@@ -3,6 +3,35 @@ import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { DisplayNotification } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+
+const SELLER_CENTRAL_URLS = {
+  // North America
+  'A2Q3Y263D00KWC': 'https://sellercentral.amazon.com.br',    // Brazil
+  'A2EUQ1WTGCTBG2': 'https://sellercentral.amazon.ca',        // Canada
+  'A1AM78C64UM0Y8': 'https://sellercentral.amazon.com.mx',    // Mexico
+  'ATVPDKIKX0DER':  'https://sellercentral.amazon.com',       // USA
+  // Europe
+  'A2VIGQ35RCS4UG': 'https://sellercentral.amazon.ae',        // UAE
+  'A1PA6795UKMFR9': 'https://sellercentral-europe.amazon.com',// Germany
+  'A1RKKUPIHCS9HS': 'https://sellercentral-europe.amazon.com',// Spain
+  'A13V1IB3VIYZZH': 'https://sellercentral-europe.amazon.com',// France
+  'AMEN7PMS3EDWL':  'https://sellercentral-europe.amazon.com',// Belgium
+  'A1F83G8C2ARO7P': 'https://sellercentral-europe.amazon.com',// UK
+  'A21TJRUUN4KGV':  'https://sellercentral.amazon.in',        // India
+  'APJ6JRA9NG5V4':  'https://sellercentral-europe.amazon.com',// Italy
+  'A1805IZSGTT6HS': 'https://sellercentral.amazon.nl',        // Netherlands
+  'A2NODRKZP88ZB9': 'https://sellercentral.amazon.se',        // Sweden
+  'AE08WJ6YKNBMC':  'https://sellercentral-europe.amazon.com',// South Africa
+  'A1C3SOZRARQ6R3': 'https://sellercentral.amazon.pl',        // Poland
+  'ARBP9OOSHTCHU':  'https://sellercentral.amazon.eg',        // Egypt
+  'A17E79C6D8DWNP': 'https://sellercentral.amazon.com.sa',    // Saudi Arabia
+  'A33AVAJ2PDY3EV': 'https://sellercentral.amazon.com.tr',    // Turkey
+  // Far East
+  'A19VAU5U5O7RUS': 'https://sellercentral.amazon.sg',        // Singapore
+  'A39IBJ37TRP1C6': 'https://sellercentral.amazon.com.au',    // Australia
+  'A1VC38T7YXB528': 'https://sellercentral.amazon.co.jp',     // Japan
+};
+
 export default function (props) {
   const { show, onHide, cred } = props;
   const [loading, setLoading] = useState(true);
@@ -98,8 +127,11 @@ export default function (props) {
           ) : (
             <a
               onClick={() => {
+                const sellerCentralBase =
+                  SELLER_CENTRAL_URLS[selectedMarketplace] ||
+                  "https://sellercentral.amazon.com";
                 window?.open(
-                  `https://sellercentral.amazon.com/apps/authorize/consent?application_id=${
+                  `${sellerCentralBase}/apps/authorize/consent?application_id=${
                     cred?.lwa_application_id
                   }&state=${
                     JSON.parse(localStorage.getItem("user_data"))?.email

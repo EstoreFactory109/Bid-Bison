@@ -3,6 +3,35 @@ import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { DisplayNotification } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+
+const MARKETPLACE_SDK_REGION = {
+  // North America → na
+  'A2Q3Y263D00KWC': 'na', // Brazil
+  'A2EUQ1WTGCTBG2': 'na', // Canada
+  'A1AM78C64UM0Y8': 'na', // Mexico
+  'ATVPDKIKX0DER':  'na', // USA
+  // Europe → eu
+  'A2VIGQ35RCS4UG': 'eu', // UAE
+  'A1PA6795UKMFR9': 'eu', // Germany
+  'A1RKKUPIHCS9HS': 'eu', // Spain
+  'A13V1IB3VIYZZH': 'eu', // France
+  'AMEN7PMS3EDWL':  'eu', // Belgium
+  'A1F83G8C2ARO7P': 'eu', // UK
+  'A21TJRUUN4KGV':  'eu', // India
+  'APJ6JRA9NG5V4':  'eu', // Italy
+  'A1805IZSGTT6HS': 'eu', // Netherlands
+  'A2NODRKZP88ZB9': 'eu', // Sweden
+  'AE08WJ6YKNBMC':  'eu', // South Africa
+  'A1C3SOZRARQ6R3': 'eu', // Poland
+  'ARBP9OOSHTCHU':  'eu', // Egypt
+  'A17E79C6D8DWNP': 'eu', // Saudi Arabia
+  'A33AVAJ2PDY3EV': 'eu', // Turkey
+  // Far East → fe
+  'A19VAU5U5O7RUS': 'fe', // Singapore
+  'A39IBJ37TRP1C6': 'fe', // Australia
+  'A1VC38T7YXB528': 'fe', // Japan
+};
+
 export default function ({ show, onHide, cred, contextValue }) {
   const [loading, setLoading] = useState(true);
   const [list, setList] = useState([]);
@@ -97,14 +126,19 @@ export default function ({ show, onHide, cred, contextValue }) {
           ) : (
             <a
               onClick={() => {
+                const sdkRegion =
+                  MARKETPLACE_SDK_REGION[selectedMarketplace] || "na";
                 window.onAmazonLoginReady = function () {
                   window.amazon.Login.setClientId(cred?.advertising_client_id);
                 };
+                // Remove any previously loaded SDK script to allow region switch
+                const existingSdk = document.getElementById("amazon-login-sdk");
+                if (existingSdk) existingSdk.remove();
                 let a = document.createElement("script");
                 a.type = "text/javascript";
                 a.async = true;
                 a.id = "amazon-login-sdk";
-                a.src = "https://assets.loginwithamazon.com/sdk/na/login1.js";
+                a.src = `https://assets.loginwithamazon.com/sdk/${sdkRegion}/login1.js`;
                 const getRoot = document.getElementById("amazon-root");
                 getRoot.appendChild(a);
 
