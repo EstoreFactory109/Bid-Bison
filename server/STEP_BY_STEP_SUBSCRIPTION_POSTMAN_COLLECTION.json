@@ -1,0 +1,530 @@
+{
+    "info": {
+        "_postman_id": "step-by-step-subscription-api",
+        "name": "Step-by-Step Subscription API",
+        "description": "Complete step-by-step Stripe subscription system with access control and multi-tenant support",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+    },
+    "item": [
+        {
+            "name": "📋 Step 1: Browse & Select Plans",
+            "item": [
+                {
+                    "name": "Get Available Plans (Public)",
+                    "request": {
+                        "method": "GET",
+                        "header": [],
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/plans",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "plans"
+                            ]
+                        },
+                        "description": "Get all available subscription plans. This endpoint is public and doesn't require authentication."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "🔍 Step 2: Check Current Subscription Status",
+            "item": [
+                {
+                    "name": "Check User Subscription Plan",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/current-subscription",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "current-subscription"
+                            ]
+                        },
+                        "description": "Check if the current logged-in user has an active subscription plan. This is the first step before performing any Stripe-related actions."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Get Subscription Details",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/details?subscription_id=sub_123",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "details"
+                            ],
+                            "query": [
+                                {
+                                    "key": "subscription_id",
+                                    "value": "sub_123",
+                                    "description": "Stripe subscription ID"
+                                }
+                            ]
+                        },
+                        "description": "Get detailed information about a specific subscription. Requires subscription_id parameter."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Get Upcoming Invoice",
+                    "request": {
+                        "method": "GET",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            }
+                        ],
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/upcoming-invoice",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "upcoming-invoice"
+                            ]
+                        },
+                        "description": "Get the upcoming invoice for the current user's subscription. Useful for showing next billing amount and date."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "💳 Step 3: Subscribe & Checkout",
+            "item": [
+                {
+                    "name": "Select Plan & Checkout (Recommended)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"plan_id\": \"price_basic_monthly\",\n  \"billing_interval\": \"month\",\n  \"success_url\": \"{{base_url}}/subscription/success\",\n  \"cancel_url\": \"{{base_url}}/subscription/cancel\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/select-plan",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "select-plan"
+                            ]
+                        },
+                        "description": "Allow users to select a plan and initiate Stripe checkout. Creates a checkout session and returns the payment URL. This is the recommended method for new subscriptions."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Create Checkout Session (Legacy)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"price_id\": \"price_basic_monthly\",\n  \"success_url\": \"{{base_url}}/subscription/success\",\n  \"cancel_url\": \"{{base_url}}/subscription/cancel\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/checkout",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "checkout"
+                            ]
+                        },
+                        "description": "Legacy checkout endpoint. Use Step 3 (select-plan) instead for better functionality."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "⚙️ Step 4: Manage Existing Subscription",
+            "item": [
+                {
+                    "name": "Change Plan (Upgrade/Downgrade)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"new_plan_id\": \"price_pro_monthly\",\n  \"billing_interval\": \"month\",\n  \"success_url\": \"{{base_url}}/subscription/success\",\n  \"cancel_url\": \"{{base_url}}/subscription/cancel\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/change-plan",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "change-plan"
+                            ]
+                        },
+                        "description": "Allow users with active subscriptions to change their plan. Creates a new checkout session for plan change with automatic proration."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Update Payment Method",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"return_url\": \"{{base_url}}/subscription/manage\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/update-payment-method",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "update-payment-method"
+                            ]
+                        },
+                        "description": "Allow users to update their payment method. Creates a Stripe billing portal session for secure payment management."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Access Billing Portal",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"return_url\": \"{{base_url}}/subscription/manage\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/billing-portal",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "billing-portal"
+                            ]
+                        },
+                        "description": "Access Stripe billing portal for comprehensive subscription management. Alternative to individual update endpoints."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "❌ Step 5: Cancel & Reactivate",
+            "item": [
+                {
+                    "name": "Cancel Subscription (Recommended)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"cancel_at_period_end\": true,\n  \"reason\": \"Testing cancellation\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/cancel-subscription",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "cancel-subscription"
+                            ]
+                        },
+                        "description": "Allow users to cancel their subscription. Can cancel immediately or at the end of the billing period. This is the recommended cancellation method."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Cancel Subscription (Legacy)",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"reason\": \"Testing legacy cancellation\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/cancel",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "cancel"
+                            ]
+                        },
+                        "description": "Legacy cancellation endpoint. Use Step 5 (cancel-subscription) instead for better functionality."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Reactivate Subscription",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Authorization",
+                                "value": "Bearer {{jwt_token}}",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"plan_id\": \"price_basic_monthly\",\n  \"billing_interval\": \"month\"\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/reactivate",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "reactivate"
+                            ]
+                        },
+                        "description": "Reactivate a cancelled subscription. Useful for users who want to restore their access after cancellation."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "🔔 Step 6: Webhooks & Notifications",
+            "item": [
+                {
+                    "name": "Stripe Webhook Handler",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {
+                                "key": "Content-Type",
+                                "value": "application/json",
+                                "type": "text"
+                            },
+                            {
+                                "key": "Stripe-Signature",
+                                "value": "t=1234567890,v1=abc123...",
+                                "type": "text",
+                                "description": "Stripe webhook signature for verification"
+                            }
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"id\": \"evt_1234567890\",\n  \"object\": \"event\",\n  \"type\": \"checkout.session.completed\",\n  \"data\": {\n    \"object\": {\n      \"id\": \"cs_1234567890\",\n      \"object\": \"checkout.session\",\n      \"subscription\": \"sub_1234567890\"\n    }\n  }\n}"
+                        },
+                        "url": {
+                            "raw": "{{base_url}}/api/v1/subscription/webhook",
+                            "host": [
+                                "{{base_url}}"
+                            ],
+                            "path": [
+                                "api",
+                                "v1",
+                                "subscription",
+                                "webhook"
+                            ]
+                        },
+                        "description": "Handle Stripe webhook events for real-time subscription updates. This endpoint processes events like subscription creation, payment success, plan changes, etc. No authentication required as it's called by Stripe."
+                    },
+                    "response": []
+                }
+            ]
+        }
+    ],
+    "event": [
+        {
+            "listen": "prerequest",
+            "script": {
+                "type": "text/javascript",
+                "exec": [
+                    "// Log request details for debugging",
+                    "console.log('Request:', pm.request.method, pm.request.url);",
+                    "console.log('Headers:', pm.request.headers);",
+                    "if (pm.request.body && pm.request.body.mode === 'raw') {",
+                    "    console.log('Body:', pm.request.body.raw);",
+                    "}"
+                ]
+            }
+        },
+        {
+            "listen": "test",
+            "script": {
+                "type": "text/javascript",
+                "exec": [
+                    "// Test response structure",
+                    "pm.test('Response has correct structure', function () {",
+                    "    const response = pm.response.json();",
+                    "    pm.expect(response).to.have.property('code');",
+                    "    pm.expect(response).to.have.property('status');",
+                    "    pm.expect(response).to.have.property('message');",
+                    "    pm.expect(response).to.have.property('data');",
+                    "    pm.expect(response).to.have.property('error');",
+                    "});",
+                    "",
+                    "// Test response code",
+                    "pm.test('Response code is valid', function () {",
+                    "    const response = pm.response.json();",
+                    "    pm.expect(['200', '400', '401', '500']).to.include(response.code);",
+                    "});",
+                    "",
+                    "// Log response for debugging",
+                    "console.log('Response Status:', pm.response.status);",
+                    "console.log('Response Body:', pm.response.text());"
+                ]
+            }
+        }
+    ],
+    "variable": [
+        {
+            "key": "base_url",
+            "value": "http://localhost/esf-ppc-tool-php/web",
+            "type": "string"
+        },
+        {
+            "key": "jwt_token",
+            "value": "YOUR_JWT_TOKEN_HERE",
+            "type": "string",
+            "description": "Replace with your actual JWT token"
+        }
+    ]
+}

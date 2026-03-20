@@ -1,0 +1,10 @@
+node_modules
+runtime/logs/*
+runtime/debug/*
+runtime/cache/*
+web/assets/*
+local-config/local.php
+.git
+.gitignore
+tests
+*.md

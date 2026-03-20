@@ -1,0 +1,11 @@
+{
+	email {$ADMIN_EMAIL:admin@bidbison.com}
+}
+
+members.bidbison.com {
+	reverse_proxy client:80
+}
+
+api.bidbison.com {
+	reverse_proxy nginx:80
+}

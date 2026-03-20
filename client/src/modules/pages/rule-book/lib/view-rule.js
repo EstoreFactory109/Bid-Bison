@@ -1,0 +1,520 @@
+import {
+  Badge,
+  Button,
+  Col,
+  Divider,
+  Flex,
+  Modal,
+  Popover,
+  Row,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import React, { useEffect } from "react";
+import { Icon } from "@iconify/react/dist/iconify.js";
+import EsfTable from "../../../../component/esf-table";
+import { ViewRuleWrapper } from "../style";
+import dayjs from "dayjs";
+const { Title, Text } = Typography;
+
+export default function (props) {
+  const { show, onHide, data } = props;
+  let primaryColor = "#e6332a";
+
+  const columns = [
+    {
+      title: "",
+      dataIndex: "conditionType",
+      key: "conditionType",
+      width: 80,
+      render: (text, record, index) => (
+        <Text strong>{index === 0 ? "If" : "And If"}</Text>
+      ),
+    },
+    {
+      title: "Attribute",
+      dataIndex: "attribute",
+      key: "attribute",
+    },
+    {
+      title: "Measurement Type",
+      dataIndex: "measurement_type",
+      key: "measurement_type",
+      render: (text) => {
+        return (
+          <Text style={{ textTransform: "capitalize" }}>
+            {text?.replaceAll("_", " ")?.toLowerCase()}
+          </Text>
+        );
+      },
+    },
+    {
+      title: "Operator",
+      dataIndex: "operator",
+      key: "operator",
+      width: 100,
+    },
+    {
+      title: "Value",
+      dataIndex: "value",
+      key: "value",
+    },
+  ];
+
+  const actionColumns = [
+    {
+      title: "ACTION NAME",
+      dataIndex: "actionName",
+      key: "actionName",
+      render: (text) => (
+        <Text style={{ textTransform: "capitalize" }}>
+          {text?.replaceAll("_", " ")?.toLowerCase()}
+        </Text>
+      ),
+    },
+    {
+      title: "VALUE",
+      dataIndex: "value",
+      key: "value",
+      render: (text) => <Text>{text}</Text>,
+    },
+    {
+      title: "MIN",
+      dataIndex: "min",
+      key: "min",
+      render: (text) => <Text>{text}</Text>,
+    },
+    {
+      title: "MAX",
+      dataIndex: "max",
+      key: "max",
+      render: (text) => <Text>{text}</Text>,
+    },
+  ];
+
+  const criteriaColumns = [
+    {
+      title: "",
+      dataIndex: "condition_name",
+      key: "condition_name",
+      render: (text) => <Text>{text}</Text>,
+    },
+    {
+      title: "ATTRIBUTE",
+      dataIndex: "attribute",
+      key: "attribute",
+      render: (text) => <Text>{text}</Text>,
+    },
+    {
+      title: "MEASUREMENT TYPE",
+      dataIndex: "measurement_type",
+      key: "measurement_type",
+      render: (text) => (
+        <Text style={{ textTransform: "capitalize" }}>
+          {text?.replaceAll("_", " ")?.toLowerCase()}
+        </Text>
+      ),
+    },
+    {
+      title: "OPERATOR",
+      dataIndex: "operator",
+      key: "operator",
+      render: (text) => <Text>{text}</Text>,
+    },
+    {
+      title: "VALUE",
+      dataIndex: "value",
+      key: "value",
+      render: (text) => <Text>{text}</Text>,
+    },
+  ];
+
+  return (
+    <>
+      <Modal
+        title={<Title level={4}>View Rule</Title>}
+        open={show}
+        onCancel={onHide}
+        width={900}
+        footer={
+          <Button onClick={onHide} type="primary" danger>
+            Cancel
+          </Button>
+        }
+        centered
+        maskClosable={false}
+      >
+        <ViewRuleWrapper
+          style={{ height: "700px", overflow: "auto" }}
+          className="px-3"
+        >
+          <Row
+            style={{
+              backgroundColor: "#161616",
+              borderRadius: "8px",
+              border: "1px solid #121212",
+            }}
+            className="p-4"
+          >
+            <Col span={24}>
+              <Flex align="center" justify="start">
+                <Title className="my-0" style={{ fontSize: "18px" }}>
+                  {data?.name}
+                </Title>
+
+                <Tag
+                  className="ms-2 py-2"
+                  color={data?.rule_status === "ACTIVE" ? "success" : "error"}
+                  style={{ textTransform: "capitalize", fontSize: "15px" }}
+                  bordered={false}
+                >
+                  {data?.rule_status?.toLowerCase()}
+                </Tag>
+              </Flex>
+            </Col>
+
+            <Col span={24} className="mt-3">
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Schedule Type
+                  </Text>
+                </Flex>
+                <Text
+                  strong
+                  style={{
+                    fontSize: "15px",
+                    textTransform: "capitalize",
+                    color: "#a1a1a1",
+                  }}
+                >
+                  {data?.schedule_type === "custom_schedule"
+                    ? "On a Custom Schedule"
+                    : data?.schedule_type}
+                </Text>
+              </Flex>
+
+              {data?.schedule_type !== "daily" && (
+                <>
+                  <Divider className="my-2" />
+                  <Flex className="">
+                    <Flex style={{ width: "250px" }}>
+                      <Text style={{ fontSize: "15px", color: "#797979" }}>
+                        Schedule Day
+                      </Text>
+                    </Flex>
+                    <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
+                      {data?.schedule_day}
+                    </Text>
+                  </Flex>
+                </>
+              )}
+
+              {data?.schedule_type !== "daily" && (
+                <>
+                  <Divider className="my-2" />
+                  <Flex className="">
+                    <Flex style={{ width: "250px" }}>
+                      <Text style={{ fontSize: "15px", color: "#797979" }}>
+                        Schedule Week Days
+                      </Text>
+                    </Flex>
+
+                    <Text
+                      strong
+                      style={{
+                        textTransform: "capitalize",
+                        fontSize: "15px",
+                        color: "#a1a1a1",
+                      }}
+                    >
+                      {data?.schedule_week_days?.map((d) => {
+                        return d + ", ";
+                      })}
+                    </Text>
+                  </Flex>
+                </>
+              )}
+
+              {data?.schedule_time && (
+                <>
+                  <Divider className="my-2" />
+                  <Flex className="">
+                    <Text
+                      style={{
+                        fontSize: "15px",
+                        color: "#797979",
+                      }}
+                    >
+                      Schedule Time
+                    </Text>
+                    <Text
+                      strong
+                      style={{
+                        fontSize: "15px",
+                        color: "#a1a1a1",
+                      }}
+                    >
+                      {data?.schedule_time}
+                    </Text>
+                  </Flex>
+                </>
+              )}
+            </Col>
+          </Row>
+          <Divider className="mt-5 mb-3" />
+          <Row className="mb-3">
+            <Col span={24}>
+              <Text style={{ fontSize: "20px", fontWeight: "600" }}>
+                Sub Rule
+              </Text>
+            </Col>
+          </Row>
+          {data?.sub_rule_list?.map((d, i) => {
+            const timePeriods = JSON.parse(d?.time_periods);
+            const timePeriodType = timePeriods?.type;
+            return (
+              <Row
+                style={{
+                  backgroundColor: "#161616",
+                  borderRadius: "8px",
+                  border: "1px solid #121212",
+                }}
+                className="p-4 my-4"
+              >
+                <Col span={24}>
+                  <Flex align="center" justify="space-between">
+                    <Flex align="center">
+                      <Text style={{ fontSize: "16px" }}> {d?.rule_name}</Text>
+                      <Tag
+                        color="blue"
+                        bordered={false}
+                        className="ms-2 py-1"
+                        style={{ fontSize: "14px" }}
+                      >
+                        {d?.rule_type}
+                      </Tag>
+                      <Text
+                        style={{
+                          color: "#838383",
+                          textTransform: "capitalize",
+                        }}
+                        className="ms-2"
+                      >
+                        Time Period:
+                        {timePeriodType === "date_range"
+                          ? dayjs(timePeriods?.start_date)?.format(
+                              "MMM DD, YYYY"
+                            ) +
+                            " To " +
+                            dayjs(timePeriods?.end_date)?.format("MMM DD, YYYY")
+                          : timePeriodType === "lookback_period"
+                          ? `Days - ${timePeriods?.days} & Delay Days - ${timePeriods?.delay_days}`
+                          : timePeriodType?.replaceAll("_", " ")?.toLowerCase()}
+                      </Text>
+                    </Flex>
+                    <Flex>
+                      <Tag
+                        color={primaryColor}
+                        className="py-1"
+                        style={{ fontSize: "14px" }}
+                      >
+                        Sub Rule {i + 1}
+                      </Tag>
+                    </Flex>
+                  </Flex>
+                </Col>
+                <Col
+                  span={24}
+                  className="px-5"
+                  style={{
+                    marginTop: "10px",
+                    // background: "#fff",
+                    borderRadius: "8px",
+                  }}
+                >
+                  <Row>
+                    <Col span={24} className="mt-3">
+                      <Text
+                        style={{
+                          fontSize: "16px",
+                          color: primaryColor,
+                          fontWeight: 600,
+                        }}
+                      >
+                        CRITERIA
+                      </Text>
+                    </Col>
+                    <Col span={24} className="mb-2 mt-2">
+                      <Table
+                        columns={criteriaColumns}
+                        dataSource={JSON.parse(d?.criteria)?.map((c, i) => {
+                          return {
+                            ...c,
+                            condition_name: i === 0 ? "If" : "And If",
+                          };
+                        })}
+                        pagination={false}
+                      />
+                    </Col>
+                  </Row>
+                  <Row>
+                    <Col span={24} className="mt-3">
+                      <Flex align="center">
+                        <Text
+                          style={{
+                            fontSize: "16px",
+                            color: primaryColor,
+                            fontWeight: 600,
+                          }}
+                        >
+                          CAMPAIGN LIST
+                        </Text>
+                        <Flex align="center" className="ms-4">
+                          {Array.isArray(d?.exclude_campaigns) &&
+                          d?.exclude_campaigns.length > 0 ? (
+                            <>
+                              <Text
+                                style={{
+                                  fontWeight: 400,
+                                  fontSize: "14px",
+                                }}
+                              >
+                                See What Excluded
+                              </Text>
+                              <Popover
+                                content={
+                                  <div
+                                    style={{
+                                      height: "max-content",
+                                      minWidth: "500px",
+                                      maxWidth: "550px",
+                                    }}
+                                  >
+                                    {d?.exclude_campaigns?.map((ec) => {
+                                      return (
+                                        <>
+                                          <Flex
+                                            align="center"
+                                            justify="space-between"
+                                          >
+                                            <Text
+                                              strong
+                                              style={{ color: "#666666" }}
+                                            >
+                                              {ec?.campaign_name}
+                                            </Text>
+                                            <Tag
+                                              color={
+                                                ec?.campaign_type ===
+                                                "SPONSORED_PRODUCTS"
+                                                  ? "gold"
+                                                  : ec?.campaign_type ===
+                                                    "SPONSORED_DISPLAY"
+                                                  ? "green"
+                                                  : ec?.campaign_type ===
+                                                    "SPONSORED_BRAND"
+                                                  ? "geekblue"
+                                                  : "purple"
+                                              }
+                                              className="ms-2"
+                                            >
+                                              {ec?.campaign_type}
+                                            </Tag>
+                                          </Flex>
+                                          <Divider className="my-4" />
+                                        </>
+                                      );
+                                    })}
+                                  </div>
+                                }
+                                placement="bottom"
+                                trigger={"click"}
+                              >
+                                <Icon
+                                  className="ms-1"
+                                  icon="si:warning-fill"
+                                  style={{ fontSize: "20px", color: "#b4b4b4" }}
+                                />
+                              </Popover>
+                            </>
+                          ) : (
+                            <Text
+                              style={{
+                                fontWeight: 400,
+                                fontSize: "14px",
+                                color: "#b4b4b4",
+                              }}
+                            >
+                              No campaigns excluded
+                            </Text>
+                          )}
+                        </Flex>
+                      </Flex>
+                    </Col>
+                    <Col span={24} className="mt-4">
+                      {JSON.parse(d?.filtered_by)?.campaign_list?.map((cl) => {
+                        return (
+                          <>
+                            <Flex align="center" justify="space-between">
+                              <Text strong style={{ color: "#a1a1a1" }}>
+                                {cl?.campaign_name}
+                              </Text>
+                              <Tag
+                                color={
+                                  cl?.campaign_type === "SPONSORED_PRODUCTS"
+                                    ? "gold"
+                                    : cl?.campaign_type === "SPONSORED_DISPLAY"
+                                    ? "green"
+                                    : cl?.campaign_type === "SPONSORED_BRAND"
+                                    ? "geekblue"
+                                    : "purple"
+                                }
+                              >
+                                {cl?.campaign_type}
+                              </Tag>
+                            </Flex>
+                            <Divider className="my-4" />
+                          </>
+                        );
+                      })}
+                      <Flex></Flex>
+                    </Col>
+                  </Row>
+                  <Row>
+                    <Col span={24} className="mt-3">
+                      <Text
+                        style={{
+                          fontSize: "16px",
+                          color: primaryColor,
+                          fontWeight: 600,
+                        }}
+                      >
+                        ACTION
+                      </Text>
+                    </Col>
+                    <Col span={24} className="mb-2 mt-2">
+                      <Table
+                        columns={actionColumns}
+                        dataSource={[
+                          {
+                            actionName: d?.bid_change_type,
+                            value: d?.bid_value,
+                            min: d?.min_bid,
+                            max: d?.max_bid,
+                          },
+                        ]}
+                        pagination={false}
+                      />
+                    </Col>
+                  </Row>
+                </Col>
+              </Row>
+            );
+          })}
+        </ViewRuleWrapper>
+      </Modal>
+    </>
+  );
+}

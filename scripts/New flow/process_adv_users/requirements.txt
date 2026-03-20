@@ -1,0 +1,4 @@
+pytz
+python-dotenv
+retry
+mysql-connector-python

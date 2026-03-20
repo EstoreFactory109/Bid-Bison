@@ -1,0 +1,5 @@
+python-amazon-ad-api
+mysql-connector-python
+python-dotenv
+retry
+pytz
