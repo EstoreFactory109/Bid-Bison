@@ -22,6 +22,5 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Lock files
+# Lock files (keep yarn.lock tracked for reproducible Docker builds)
 package-lock.json
-yarn.lock
