@@ -149,8 +149,23 @@ class UserSettingController extends Controller
             UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
             $appConfig = AppConfiguration::find()->select(['lwa_application_id','lwa_client_id','lwa_return_url','advertising_client_id','advertising_return_url'])
                 ->asArray()->one();
+            if (empty($appConfig)) {
+                $appConfig = [];
+            }
             if (empty($appConfig['lwa_application_id'])) {
                 $appConfig['lwa_application_id'] = defined('LWA_APPLICATION_ID') ? LWA_APPLICATION_ID : '';
+            }
+            if (empty($appConfig['lwa_client_id'])) {
+                $appConfig['lwa_client_id'] = defined('LWA_CLIENT_ID') ? LWA_CLIENT_ID : '';
+            }
+            if (empty($appConfig['lwa_return_url'])) {
+                $appConfig['lwa_return_url'] = defined('LWA_RETURN_URL') ? LWA_RETURN_URL : '';
+            }
+            if (empty($appConfig['advertising_client_id'])) {
+                $appConfig['advertising_client_id'] = defined('ADVERTISING_CLIENT_ID') ? ADVERTISING_CLIENT_ID : '';
+            }
+            if (empty($appConfig['advertising_return_url'])) {
+                $appConfig['advertising_return_url'] = defined('ADVERTISING_RETURN_URL') ? ADVERTISING_RETURN_URL : '';
             }
             $searchModel = new UserCredentialsSearch();
             $dataProvider = $searchModel->search(['UserCredentialsSearch' => $this->request->queryParams]);
