@@ -73,7 +73,20 @@ class UserSettingController extends Controller
                         }
                         $result = ApiResponse::getJson(ApiResponse::SUCCESS_CODE, true, 'User Credentials Added', $model->getAttributes());
                     } else {
-                        $result = ApiResponse::getJson(ApiResponse::ERROR_CODE, false, 'Refresh token not found');
+                        $errorMsg = 'Refresh token not found';
+                        if (is_array($response)) {
+                            $amazonError = isset($response['error']) ? $response['error'] : '';
+                            $amazonDesc = isset($response['error_description']) ? $response['error_description'] : '';
+                            if (!empty($amazonError)) {
+                                $errorMsg = "Amazon error: {$amazonError} - {$amazonDesc}";
+                            }
+                        }
+                        $this->logHelperObj->adminSystemLog(
+                            $userData->id,
+                            "SP-API token exchange failed: {$errorMsg} | redirect_uri={$returnUrl} | client_id=" . substr($clientId, 0, 15) . '...',
+                            "Error", 400, null
+                        );
+                        $result = ApiResponse::getJson(ApiResponse::ERROR_CODE, false, $errorMsg);
                     }
                 }
             } else {
