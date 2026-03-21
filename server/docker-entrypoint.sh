@@ -23,6 +23,7 @@ define('CC_EMAIL', getenv('CC_EMAIL') ?: '');
 define('APP_URL', getenv('APP_URL') ?: 'https://members.bidbison.com');
 define('PASSWORD_ENCRYPT_KEY', getenv('PASSWORD_ENCRYPT_KEY') ?: 'change-this');
 define('PASSWORD_ENCRYPT_IV', getenv('PASSWORD_ENCRYPT_IV') ?: 'change-this');
+define('LWA_APPLICATION_ID', getenv('LWA_APPLICATION_ID') ?: '');
 define('LWA_CLIENT_ID', getenv('LWA_CLIENT_ID') ?: '');
 define('LWA_CLIENT_SECRET', getenv('LWA_CLIENT_SECRET') ?: '');
 define('LWA_ARN', getenv('LWA_ARN') ?: '');
