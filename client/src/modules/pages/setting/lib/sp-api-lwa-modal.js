@@ -131,9 +131,7 @@ export default function (props) {
                   SELLER_CENTRAL_URLS[selectedMarketplace] ||
                   "https://sellercentral.amazon.com";
                 window?.open(
-                  `${sellerCentralBase}/apps/authorize/consent?application_id=${
-                    cred?.lwa_application_id
-                  }&state=${
+                  `${sellerCentralBase}/apps/authorize/consent?application_id=amzn1.sp.solution.a3d40a25-a9ea-4483-adb3-f58e31c2ac74&state=${
                     JSON.parse(localStorage.getItem("user_data"))?.email
                   }!!${JSON.parse(
                     localStorage.getItem("user_data")
