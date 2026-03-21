@@ -1,51 +1,52 @@
 #!/bin/bash
 set -e
 
-# Generate local.php from environment variables
-cat > /var/www/server/local-config/local.php << 'EOPHP'
+# Generate local.php with actual values baked in (not getenv calls)
+# PHP-FPM clears env vars by default, so we must write concrete values
+cat > /var/www/server/local-config/local.php << EOPHP
 <?php
-define('DB_HOST', getenv('DB_HOST') ?: 'db');
-define('DB_PORT', getenv('DB_PORT') ?: '3306');
-define('DB_USERNAME', getenv('DB_USERNAME') ?: 'root');
-define('DB_PASSWORD', getenv('DB_PASSWORD') ?: '');
-define('DB_NAME', getenv('DB_NAME') ?: 'bidbison');
-define('ADMIN_EMAIL', getenv('ADMIN_EMAIL') ?: 'admin@bidbison.com');
-define('EMAIL_USERNAME', getenv('EMAIL_USERNAME') ?: '');
-define('EMAIL_PASSWORD', getenv('EMAIL_PASSWORD') ?: '');
-define('EMAIL_HOST', getenv('EMAIL_HOST') ?: 'smtp.gmail.com');
-define('EMAIL_PORT', getenv('EMAIL_PORT') ?: '465');
-define('JWT_KEY', getenv('JWT_KEY') ?: 'change-this-in-production');
-define('JWT_ISSUER', getenv('JWT_ISSUER') ?: 'bidbison');
-define('JWT_AUDIENCE', getenv('JWT_AUDIENCE') ?: 'bidbison-client');
-define('JWT_ID', getenv('JWT_ID') ?: 'bidbison-jwt-id');
-define('FROM_EMAIL', getenv('FROM_EMAIL') ?: '');
-define('CC_EMAIL', getenv('CC_EMAIL') ?: '');
-define('APP_URL', getenv('APP_URL') ?: 'https://members.bidbison.com');
-define('PASSWORD_ENCRYPT_KEY', getenv('PASSWORD_ENCRYPT_KEY') ?: 'change-this');
-define('PASSWORD_ENCRYPT_IV', getenv('PASSWORD_ENCRYPT_IV') ?: 'change-this');
-define('LWA_APPLICATION_ID', getenv('LWA_APPLICATION_ID') ?: '');
-define('LWA_CLIENT_ID', getenv('LWA_CLIENT_ID') ?: '');
-define('LWA_CLIENT_SECRET', getenv('LWA_CLIENT_SECRET') ?: '');
-define('LWA_ARN', getenv('LWA_ARN') ?: '');
-define('LWA_RETURN_URL', getenv('LWA_RETURN_URL') ?: '');
-define('AWS_ACCESS_KEY', getenv('AWS_ACCESS_KEY') ?: '');
-define('AWS_SECRET_KEY', getenv('AWS_SECRET_KEY') ?: '');
-define('AWS_REGION', getenv('AWS_REGION') ?: 'us-east-1');
-define('AWS_IAM_ACCESS_KEY', getenv('AWS_IAM_ACCESS_KEY') ?: '');
-define('AWS_IAM_SECRET_KEY', getenv('AWS_IAM_SECRET_KEY') ?: '');
-define('ADVERTISING_CLIENT_ID', getenv('ADVERTISING_CLIENT_ID') ?: '');
-define('ADVERTISING_CLIENT_SECRET', getenv('ADVERTISING_CLIENT_SECRET') ?: '');
-define('ADVERTISING_RETURN_URL', getenv('ADVERTISING_RETURN_URL') ?: '');
-define('SELLER_ID', getenv('SELLER_ID') ?: '');
-define('MARKETPLACE_ID', getenv('MARKETPLACE_ID') ?: 'ATVPDKIKX0DER');
-define('ACCESS_KEY_ID', getenv('ACCESS_KEY_ID') ?: '');
-define('SECRET_KEY', getenv('SECRET_KEY') ?: '');
-define('MWS_AUTH_TOKEN', getenv('MWS_AUTH_TOKEN') ?: '');
-define('SERVICE_URL', getenv('SERVICE_URL') ?: 'https://mws.amazonservices.com/');
+define('DB_HOST', '${DB_HOST:-db}');
+define('DB_PORT', '${DB_PORT:-3306}');
+define('DB_USERNAME', '${DB_USERNAME:-root}');
+define('DB_PASSWORD', '${DB_PASSWORD}');
+define('DB_NAME', '${DB_NAME:-bidbison}');
+define('ADMIN_EMAIL', '${ADMIN_EMAIL:-admin@bidbison.com}');
+define('EMAIL_USERNAME', '${EMAIL_USERNAME}');
+define('EMAIL_PASSWORD', '${EMAIL_PASSWORD}');
+define('EMAIL_HOST', '${EMAIL_HOST:-smtp.gmail.com}');
+define('EMAIL_PORT', '${EMAIL_PORT:-465}');
+define('JWT_KEY', '${JWT_KEY:-change-this-in-production}');
+define('JWT_ISSUER', '${JWT_ISSUER:-bidbison}');
+define('JWT_AUDIENCE', '${JWT_AUDIENCE:-bidbison-client}');
+define('JWT_ID', '${JWT_ID:-bidbison-jwt-id}');
+define('FROM_EMAIL', '${FROM_EMAIL}');
+define('CC_EMAIL', '${CC_EMAIL}');
+define('APP_URL', '${APP_URL:-https://members.bidbison.com}');
+define('PASSWORD_ENCRYPT_KEY', '${PASSWORD_ENCRYPT_KEY:-change-this}');
+define('PASSWORD_ENCRYPT_IV', '${PASSWORD_ENCRYPT_IV:-change-this}');
+define('LWA_APPLICATION_ID', '${LWA_APPLICATION_ID}');
+define('LWA_CLIENT_ID', '${LWA_CLIENT_ID}');
+define('LWA_CLIENT_SECRET', '${LWA_CLIENT_SECRET}');
+define('LWA_ARN', '${LWA_ARN}');
+define('LWA_RETURN_URL', '${LWA_RETURN_URL}');
+define('AWS_ACCESS_KEY', '${AWS_ACCESS_KEY}');
+define('AWS_SECRET_KEY', '${AWS_SECRET_KEY}');
+define('AWS_REGION', '${AWS_REGION:-us-east-1}');
+define('AWS_IAM_ACCESS_KEY', '${AWS_IAM_ACCESS_KEY}');
+define('AWS_IAM_SECRET_KEY', '${AWS_IAM_SECRET_KEY}');
+define('ADVERTISING_CLIENT_ID', '${ADVERTISING_CLIENT_ID}');
+define('ADVERTISING_CLIENT_SECRET', '${ADVERTISING_CLIENT_SECRET}');
+define('ADVERTISING_RETURN_URL', '${ADVERTISING_RETURN_URL}');
+define('SELLER_ID', '${SELLER_ID}');
+define('MARKETPLACE_ID', '${MARKETPLACE_ID:-ATVPDKIKX0DER}');
+define('ACCESS_KEY_ID', '${ACCESS_KEY_ID}');
+define('SECRET_KEY', '${SECRET_KEY}');
+define('MWS_AUTH_TOKEN', '${MWS_AUTH_TOKEN}');
+define('SERVICE_URL', '${SERVICE_URL:-https://mws.amazonservices.com/}');
 define('MWS_CONFIG_FILE', __DIR__.'/amazon-mws-config.php');
-define('ADVERTISING_CSV_FTP_HOST', getenv('ADVERTISING_CSV_FTP_HOST') ?: '');
-define('ADVERTISING_CSV_FTP_USER', getenv('ADVERTISING_CSV_FTP_USER') ?: '');
-define('ADVERTISING_CSV_FTP_PASSWORD', getenv('ADVERTISING_CSV_FTP_PASSWORD') ?: '');
+define('ADVERTISING_CSV_FTP_HOST', '${ADVERTISING_CSV_FTP_HOST}');
+define('ADVERTISING_CSV_FTP_USER', '${ADVERTISING_CSV_FTP_USER}');
+define('ADVERTISING_CSV_FTP_PASSWORD', '${ADVERTISING_CSV_FTP_PASSWORD}');
 EOPHP
 
 # Wait for database to be ready
