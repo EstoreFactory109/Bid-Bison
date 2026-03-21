@@ -249,9 +249,9 @@ class UserSettingController extends Controller
                 $authCode = $post['ad_code'];
                 $marketplaceId = $post['marketplace_id'];
                 $seller_name = isset($post['seller_name']) ? $post['seller_name'] : null;
-                $clientId = isset($appConfig['advertising_client_id']) ? $appConfig['advertising_client_id'] : ADVERTISING_CLIENT_ID;
-                $clientSecret = isset($appConfig['advertising_client_secret']) ? $appConfig['advertising_client_secret'] : ADVERTISING_CLIENT_SECRET;
-                $returnUrl = isset($appConfig['advertising_return_url']) ? $appConfig['advertising_return_url'] : ADVERTISING_RETURN_URL;
+                $clientId = !empty($appConfig['advertising_client_id']) ? $appConfig['advertising_client_id'] : (defined('ADVERTISING_CLIENT_ID') ? ADVERTISING_CLIENT_ID : '');
+                $clientSecret = !empty($appConfig['advertising_client_secret']) ? $appConfig['advertising_client_secret'] : (defined('ADVERTISING_CLIENT_SECRET') ? ADVERTISING_CLIENT_SECRET : '');
+                $returnUrl = !empty($appConfig['advertising_return_url']) ? $appConfig['advertising_return_url'] : (defined('ADVERTISING_RETURN_URL') ? ADVERTISING_RETURN_URL : '');
                 $region = $this->amazonAdvertisingHelperObj->getRegion($marketplaceId);
                 $response = $this->amazonAdvertisingHelperObj->getAuthorizationToken($authCode, $returnUrl, $clientId, $clientSecret);
 
@@ -335,7 +335,7 @@ class UserSettingController extends Controller
                         'currency_code' => isset($profileData['currencyCode']) ? $profileData['currencyCode']:null,
                         'daily_budget' => isset($profileData['dailyBudget']) ? $profileData['dailyBudget'] : 0,
                         'time_zone' => isset($profileData['timezone']) ? $profileData['timezone'] :null,
-                        'return_url' => isset($appConfig['advertising_return_url']) ? $appConfig['advertising_return_url'] : ADVERTISING_RETURN_URL,
+                        'return_url' => !empty($appConfig['advertising_return_url']) ? $appConfig['advertising_return_url'] : (defined('ADVERTISING_RETURN_URL') ? ADVERTISING_RETURN_URL : ''),
                         'access_token' => $user->amazon_advertising_access_token,
                         'refresh_token' => $user->amazon_advertising_refresh_token,
                         'seller_name' => $adSellerName,
