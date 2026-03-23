@@ -77,6 +77,7 @@ class AmazonAdvertisingService extends Component
     {
         try {
             $url = $this->authTokenUrl;
+
             $data = [
                 'grant_type' => 'refresh_token',
                 'client_id' => $clientId,

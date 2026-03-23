@@ -93,9 +93,24 @@ const AdsApi = (props) => {
       // return console.log(urlDecode(location), "location");
     }
   }, [location || contextValue?.data?.selected_sub_user]);
+
+  const decodeStatePayload = (state) => {
+    if (!state) return {};
+    try {
+      const decodedState = decodeURIComponent(escape(atob(state)));
+      return JSON.parse(decodedState);
+    } catch (error) {
+      return {};
+    }
+  };
+
   const NextApiCallAdList = () => {
     if (location?.search) {
-      const { code, marketplace_id, seller_name } = urlDecode(location);
+      const { code, marketplace_id, seller_name, state } = urlDecode(location);
+      const statePayload = decodeStatePayload(state);
+      const resolvedMarketplaceId =
+        marketplace_id || statePayload?.marketplace_id || null;
+      const resolvedSellerName = seller_name || statePayload?.seller_name || "";
       if (!code) {
         getList("Advertising-API");
         return;
@@ -106,8 +121,8 @@ const AdsApi = (props) => {
       message.loading("Loading...", 0);
       GenerateAdRefreshToekn({
         ad_code: localStorage.getItem("adCode"),
-        marketplace_id,
-        seller_name,
+        marketplace_id: resolvedMarketplaceId,
+        seller_name: resolvedSellerName,
       });
     } else {
       getList("Advertising-API");
