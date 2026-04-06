@@ -127,20 +127,31 @@ export default function (props) {
           ) : (
             <a
               onClick={() => {
+                const appId = cred?.lwa_application_id;
+                const returnUrl =
+                  cred?.lwa_return_url ||
+                  "https://members.bidbison.com/callbacksp";
+                if (!appId) {
+                  DisplayNotification(
+                    "error",
+                    "Error",
+                    "Seller Central application ID is not configured. Set lwa_application_id in app configuration or LWA_APPLICATION_ID for this environment."
+                  );
+                  return;
+                }
                 const sellerCentralBase =
                   SELLER_CENTRAL_URLS[selectedMarketplace] ||
                   "https://sellercentral.amazon.com";
+                const redirectUri = encodeURIComponent(returnUrl);
                 window?.open(
-                  `${sellerCentralBase}/apps/authorize/consent?application_id=${
-                    cred?.lwa_application_id
-                  }&state=${
+                  `${sellerCentralBase}/apps/authorize/consent?application_id=${appId}&state=${
                     JSON.parse(localStorage.getItem("user_data"))?.email
                   }!!${JSON.parse(
                     localStorage.getItem("user_data")
                   )?.name.replace(
                     /\s/g,
                     ""
-                  )}!!${selectedMarketplace}&version=beta&redirect_uri=https://members.bidbison.com/callbacksp`
+                  )}!!${selectedMarketplace}&version=beta&redirect_uri=${redirectUri}`
                 );
               }}
               className="btn btn-warning fs-7 fw-bolder text-dark"

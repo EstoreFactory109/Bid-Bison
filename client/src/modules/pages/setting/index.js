@@ -45,12 +45,6 @@ const Setting = () => {
     );
   }, [location]);
 
-  // useEffect(() => {
-  //   setLoading(true);
-  //   const type = selectedTabs === "2" ? "SP-API" : "Advertising-API";
-  //   getList(type);
-  // }, []);
-
   const getList = async (type) => {
     const response = await MakeApiCall(
       `user-credentials?credential_type=${type}`,
@@ -69,6 +63,14 @@ const Setting = () => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
+
+  // Load app_config (LWA application id, client ids, return URLs) as soon as Settings opens.
+  // Without this, cred stays {} until a tab navigates to /callbacksp or /callbackads, so
+  // application_id is undefined when opening Connect to Seller Account.
+  useEffect(() => {
+    getList("SP-API");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount; getList is stable enough for this page
+  }, []);
 
   const modules = {
     Profile: <Profile />,
