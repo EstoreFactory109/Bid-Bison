@@ -1,14 +1,9 @@
-import { Button, Popover, Table, Tooltip, message } from "antd";
+import { message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
-import {
-  DisplayNotification,
-  getTableLoading,
-  urlDecode,
-} from "../../../../config";
+import { DisplayNotification, urlDecode } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
-import NoData from "../../../../component/no-data";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
 import SpApiLwaModal from "./sp-api-lwa-modal";
@@ -18,7 +13,6 @@ const SpApi = (props) => {
   const location = useLocation();
   const contextValue = useContext(GlobalContext);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
-  const { credentials, user_data } = contextValue?.data;
 
   const GenerateSPRefreshToken = async (data) => {
     const response = await MakeApiCall(
@@ -75,143 +69,20 @@ const SpApi = (props) => {
 
   const columns = [
     {
-      title: "Seller Account Name",
-      width: 300,
+      title: "Seller Name",
       render: (record) =>
         JSON.parse(record.credential_details)?.seller_name || "-",
     },
     {
-      title: "ARN",
-      width: 150,
-      render: (record) => (
-        <div>{JSON.parse(record.credential_details)?.role_arn || "-"}</div>
-      ),
-    },
-    {
       title: "Region",
-      width: 120,
-      render: (record) => (
-        <div>{JSON.parse(record.credential_details)?.region || "-"}</div>
-      ),
+      render: (record) => {
+        const details = JSON.parse(record.credential_details);
+        return record?.region || details?.region || "-";
+      },
     },
     {
       title: "Marketplace",
-      width: 150,
       render: (record) => record?.marketplace || "-",
-    },
-    {
-      title: "AWS Access Key",
-      width: 200,
-      render: (record) =>
-        JSON.parse(record.credential_details)?.access_key || "-",
-    },
-    {
-      title: "AWS Secret Key",
-      width: 200,
-      render: (record) => (
-        <Popover
-          content={
-            <div
-              style={{
-                height: "max-content",
-                maxWidth: "300px",
-                wordBreak: "break-all",
-              }}
-            >
-              {JSON.parse(record.credential_details)?.secret_key || "-"}
-            </div>
-          }
-          placement="bottomLeft"
-        >
-          <div
-            className="mb-1 text-one fs-6 popoverActionIconSingleLine"
-            style={{ minWidth: "200px", wordBreak: "break-all" }}
-          >
-            {JSON.parse(record.credential_details)?.secret_key || "-"}
-          </div>
-        </Popover>
-      ),
-    },
-    {
-      title: "LWA ClientID",
-      width: 200,
-      render: (record) => (
-        <Popover
-          content={
-            <div
-              style={{
-                height: "max-content",
-                maxWidth: "300px",
-                wordBreak: "break-all",
-              }}
-            >
-              {JSON.parse(record.credential_details)?.client_id || "-"}
-            </div>
-          }
-          placement="bottomLeft"
-        >
-          <div
-            className="mb-1 text-one fs-6 popoverActionIconSingleLine"
-            style={{ minWidth: "200px", wordBreak: "break-all" }}
-          >
-            {JSON.parse(record.credential_details)?.client_id || "-"}
-          </div>
-        </Popover>
-      ),
-    },
-    {
-      title: "LWA Secret",
-      width: 200,
-      render: (record) => (
-        <Popover
-          content={
-            <div
-              style={{
-                height: "max-content",
-                maxWidth: "300px",
-                wordBreak: "break-all",
-              }}
-            >
-              {JSON.parse(record.credential_details)?.client_secret || "-"}
-            </div>
-          }
-          placement="bottomLeft"
-        >
-          <div
-            className="mb-1 text-one fs-6 popoverActionIconSingleLine"
-            style={{ minWidth: "200px", wordBreak: "break-all" }}
-          >
-            {JSON.parse(record.credential_details)?.client_secret || "-"}
-          </div>
-        </Popover>
-      ),
-    },
-    {
-      title: "Refresh Token",
-      width: 200,
-      render: (record) => (
-        <Popover
-          content={
-            <div
-              style={{
-                height: "max-content",
-                maxWidth: "300px",
-                wordBreak: "break-all",
-              }}
-            >
-              {JSON.parse(record.credential_details)?.refresh_token || "-"}
-            </div>
-          }
-          placement="bottomLeft"
-        >
-          <div
-            className="mb-1 text-one fs-6 popoverActionIconSingleLine"
-            style={{ minWidth: "200px", wordBreak: "break-all" }}
-          >
-            {JSON.parse(record.credential_details)?.refresh_token || "-"}
-          </div>
-        </Popover>
-      ),
     },
   ];
 
@@ -224,7 +95,7 @@ const SpApi = (props) => {
         <div className="card card-xxl-stretch mb-5 mb-xl-8">
           <div className="card-header border-bottom-dashed">
             <div className="card-title m-0">
-              <h3 className="fw-bold m-0 "> Amazon SP API Credentials List</h3>
+              <h3 className="fw-bold m-0 ">Seller Account Details</h3>
             </div>
             <div className="card-toolbar" data-select2-id="select2-data-8-sylk">
               <span
@@ -233,7 +104,7 @@ const SpApi = (props) => {
                 }}
                 className="btn btn-warning fs-7 fw-bolder text-dark"
               >
-                <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+                <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
               </span>
             </div>
           </div>

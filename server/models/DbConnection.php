@@ -22,6 +22,9 @@ trait DbConnection
      */
     public static function getDb()
     {
+        if (empty(self::$db)) {
+            return \Yii::$app->db;
+        }
         $dbObj = new DbHelper();
         return $dbObj->getDynamicDbConnection(self::$db, self::$userData);
     }

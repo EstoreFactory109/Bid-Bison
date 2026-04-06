@@ -143,21 +143,30 @@ class DbHelper extends Component
         }
     }
 
+    private static $_dynamicDbCache = [];
+
     public function getDynamicDbConnection($dbName, $userDataObj = null)
     {
-        $userData = \Yii::$app->jwtService->getUserData();
-        if(!empty($userDataObj)) {
-            $userRds = RdsCredentials::findOne($userDataObj->rds_credential_id);
-        } else {
-            $userRds = RdsCredentials::findOne($userData->rds_credential_id);
+        if (empty($dbName)) {
+            return Yii::$app->db;
         }
+
+        if (isset(self::$_dynamicDbCache[$dbName])) {
+            return self::$_dynamicDbCache[$dbName];
+        }
+
         Yii::$container->set(yii\db\Connection::class, [
             'dsn' => 'mysql:host=' . DB_HOST . ';port=' . DB_PORT . ';dbname=' . $dbName,
             'username' => DB_USERNAME,
             'password' => DB_PASSWORD,
             'charset' => 'utf8',
+            'attributes' => [
+                \PDO::ATTR_TIMEOUT => 5,
+            ],
         ]);
-        return Yii::$container->get(yii\db\Connection::class);
+        $connection = Yii::$container->get(yii\db\Connection::class);
+        self::$_dynamicDbCache[$dbName] = $connection;
+        return $connection;
     }
 
     /**

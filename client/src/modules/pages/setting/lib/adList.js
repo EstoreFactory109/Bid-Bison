@@ -22,72 +22,24 @@ const marketplaceObj = {
   A1VC38T7YXB528: "Amazon.jp",
   AAHKV2X7AFYLW: "Amazon.cn",
 };
-const numberWithCommas = (x) => {
-  if (x) {
-    if (x) {
-      return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    }
-    return x;
-  }
-  return x;
-};
 const columns = [
   {
-    title: "Ad Profile Id",
-    dataIndex: "profileId",
-  },
-  {
-    title: "Country Code",
-    dataIndex: "countryCode",
-  },
-  {
     title: "Seller Name",
-    render: (text) => {
-      return <span>{text?.accountInfo?.name || "-"}</span>;
-    },
+    render: (_, record) => (
+      <span>{record?.accountInfo?.name || "-"}</span>
+    ),
   },
   {
-    title: "Brand Entity Id",
-    render: (text) => {
-      return <span>{text?.accountInfo?.brandEntityId || "-"}</span>;
-    },
-  },
-  {
-    title: "brand Name",
-    render: (text) => {
-      return <span>{text?.accountInfo?.brandName || "-"}</span>;
-    },
-  },
-  {
-    title: "Daily Budget",
-    render: (text) => {
-      return <span>{numberWithCommas(text?.dailyBudget || 0)}</span>;
-    },
-  },
-  {
-    title: "Time Zone",
-    dataIndex: "timezone",
-  },
-  {
-    title: "Currency Code",
-    dataIndex: "currencyCode",
+    title: "Region",
+    render: (_, record) => <span>{record?.countryCode || "-"}</span>,
   },
   {
     title: "Marketplace",
-    render: (text) => {
-      return (
-        <span>
-          {marketplaceObj[text?.accountInfo?.marketplaceStringId] || "-"}
-        </span>
-      );
-    },
-  },
-
-  {
-    title: "Marketplace Id",
-    render: (text) => {
-      return <span>{text?.accountInfo?.marketplaceStringId || "-"}</span>;
-    },
+    render: (_, record) => (
+      <span>
+        {marketplaceObj[record?.accountInfo?.marketplaceStringId] || "-"}
+      </span>
+    ),
   },
 ];
 

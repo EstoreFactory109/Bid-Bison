@@ -93,7 +93,7 @@ export default function ({ show, onHide, cred, contextValue }) {
               className="btn btn-warning fs-7 fw-bolder text-dark"
               disabled={!selectedMarketplace}
             >
-              <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+              <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
             </button>
           ) : (
             <a
@@ -118,7 +118,10 @@ export default function ({ show, onHide, cred, contextValue }) {
                 };
                 const encodedState = btoa(
                   unescape(encodeURIComponent(JSON.stringify(statePayload)))
-                );
+                )
+                  .replace(/\+/g, "-")
+                  .replace(/\//g, "_")
+                  .replace(/=+$/, "");
 
                 const amazonAdsAuthUrl = new URL("https://www.amazon.com/ap/oa");
                 amazonAdsAuthUrl.searchParams.append("client_id", clientId);
@@ -133,7 +136,7 @@ export default function ({ show, onHide, cred, contextValue }) {
               }}
               className="btn btn-warning fs-7 fw-bolder text-dark"
             >
-              <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+              <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
             </a>
           )}
         </Modal.Footer>

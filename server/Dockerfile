@@ -28,7 +28,7 @@ RUN mkdir -p runtime/logs web/assets \
     && chown -R www-data:www-data runtime web/assets \
     && chmod -R 0775 runtime web/assets
 
-RUN echo '* * * * * cd /var/www/server && php yii schedule/run >> /var/log/cron.log 2>&1' > /etc/cron.d/bidbison-cron \
+RUN echo '* * * * * cd /var/www/server && php yii schedule/run --scheduleFile=@console/config/schedule.php >> /var/log/cron.log 2>&1' > /etc/cron.d/bidbison-cron \
     && chmod 0644 /etc/cron.d/bidbison-cron \
     && crontab /etc/cron.d/bidbison-cron \
     && touch /var/log/cron.log

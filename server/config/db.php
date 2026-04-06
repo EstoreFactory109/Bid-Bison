@@ -8,6 +8,9 @@ return [
     'username' => DB_USERNAME,
     'password' => DB_PASSWORD,
     'charset' => 'utf8',
+    'attributes' => [
+        PDO::ATTR_TIMEOUT => 5,
+    ],
 
     // Schema cache options (for production environment)
     //'enableSchemaCache' => true,

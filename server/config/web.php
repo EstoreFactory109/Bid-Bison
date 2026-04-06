@@ -75,12 +75,16 @@ $config = [
     ],
     'modules' => $modules,
     'on beforeAction' => function ($event) use ($db) {
-        // to do
         $userData = \Yii::$app->jwtService->getUserData();
-        if ($userData && ($userData->user_type != \app\models\User::ROLE_SUPER_ADMIN)) {
-            $dbHelper =  new \app\components\DbHelper();
-            $dbConnection =  $dbHelper->getDynamicDbConnection($userData->db_name);
-            \Yii::$app->params['loggedUserData'] = ['user' => $userData, 'userDbConnection' => $dbConnection];
+        if ($userData && !empty($userData->user_type) && ($userData->user_type != \app\models\User::ROLE_SUPER_ADMIN)) {
+            try {
+                $dbHelper = new \app\components\DbHelper();
+                $dbConnection = $dbHelper->getDynamicDbConnection($userData->db_name);
+                \Yii::$app->params['loggedUserData'] = ['user' => $userData, 'userDbConnection' => $dbConnection];
+            } catch (\Exception $e) {
+                \Yii::error('Dynamic DB connection failed: ' . $e->getMessage(), __METHOD__);
+                \Yii::$app->params['loggedUserData'] = ['user' => $userData, 'userDbConnection' => $db];
+            }
         } else {
             \Yii::$app->params['loggedUserData'] = ['user' => $userData, 'userDbConnection' => $db];
         }

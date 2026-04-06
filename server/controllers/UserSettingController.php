@@ -158,8 +158,12 @@ class UserSettingController extends Controller
     public function actionUserCredentials()
     {
         try {
-            $user = \Yii::$app->params['loggedUserData']['user'];
-            UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
+            $user = \Yii::$app->params['loggedUserData']['user'] ?? null;
+            $dbName = is_object($user) ? $user->db_name : (is_array($user) ? ($user['db_name'] ?? null) : null);
+            if (empty($dbName)) {
+                return ApiResponse::getJson(ApiResponse::ERROR_CODE, false, 'User database configuration not found. Please re-login.');
+            }
+            UserCredentials::setDb($dbName);
             $appConfig = AppConfiguration::find()->select(['lwa_application_id','lwa_client_id','lwa_return_url','advertising_client_id','advertising_return_url'])
                 ->asArray()->one();
             if (empty($appConfig)) {

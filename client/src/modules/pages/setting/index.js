@@ -74,7 +74,7 @@ const Setting = () => {
     Profile: <Profile />,
     // "Reset Password": <ResetPassword />,
     // "Seller Profile": <SellerProfile />,
-    "Amazon SP API Credentials": (
+    "Seller Account Details": (
       <SpApi
         loading={loading}
         list={list}
@@ -87,7 +87,7 @@ const Setting = () => {
         cred={appConfig}
       />
     ),
-    "Amazon Advertising Credentials": (
+    "Advertising Account Details": (
       <AdsApi
         loading={loading}
         list={list}
@@ -126,8 +126,8 @@ const Setting = () => {
           "Profile",
           // "Reset Password",
           // "Seller Profile",
-          "Amazon SP API Credentials",
-          "Amazon Advertising Credentials",
+          "Seller Account Details",
+          "Advertising Account Details",
           "Subscription Plan",
         ].map((_, i) => {
           const id = String(i + 1);

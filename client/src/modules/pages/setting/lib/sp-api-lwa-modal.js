@@ -122,7 +122,7 @@ export default function (props) {
               className="btn btn-warning fs-7 fw-bolder text-dark"
               disabled={!selectedMarketplace}
             >
-              <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+              <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
             </button>
           ) : (
             <a
@@ -145,7 +145,7 @@ export default function (props) {
               }}
               className="btn btn-warning fs-7 fw-bolder text-dark"
             >
-              <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+              <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
             </a>
           )}
         </Modal.Footer>

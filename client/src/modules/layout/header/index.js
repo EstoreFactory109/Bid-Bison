@@ -145,9 +145,9 @@ const Header = (props) => {
               style={{ textTransform: "capitalize" }}
             >
               {full_path?.[1] === "callbacksp"
-                ? "Amazon SP API Credentials"
+                ? "Seller Account Details"
                 : full_path?.[1] === "callbackads"
-                ? "Amazon Advertising Credentials"
+                ? "Advertising Account Details"
                 : full_path?.[1]?.replaceAll("-", " ")}
             </h1>
             {/* <div className="me-2 fs-4">/</div> */}
@@ -178,9 +178,9 @@ const Header = (props) => {
                             style={{ textTransform: "capitalize" }}
                           >
                             {d === "callbacksp"
-                              ? "Amazon SP API Credentials"
+                              ? "Seller Account Details"
                               : d === "callbackads"
-                              ? "Amazon Advertising Credentials"
+                              ? "Advertising Account Details"
                               : d?.replaceAll("-", " ")}
                           </span>
                         ) : (
@@ -190,9 +190,9 @@ const Header = (props) => {
                             style={{ textTransform: "capitalize" }}
                           >
                             {d === "callbacksp"
-                              ? "Amazon SP API Credentials"
+                              ? "Seller Account Details"
                               : d === "callbackads"
-                              ? "Amazon Advertising Credentials"
+                              ? "Advertising Account Details"
                               : d?.replaceAll("-", " ")}
                           </span>
                         )}

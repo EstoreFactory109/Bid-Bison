@@ -5,7 +5,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import {
   DisplayNotification,
   getTableLoading,
-  urlDecode,
 } from "../../../../config";
 import { GlobalContext } from "../../../../commonContext";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -97,8 +96,11 @@ const AdsApi = (props) => {
   const decodeStatePayload = (state) => {
     if (!state) return {};
     try {
-      const decodedState = decodeURIComponent(escape(atob(state)));
-      return JSON.parse(decodedState);
+      const normalized = state.replace(/-/g, "+").replace(/_/g, "/");
+      const padded =
+        normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+      const decodedJson = decodeURIComponent(escape(atob(padded)));
+      return JSON.parse(decodedJson);
     } catch (error) {
       return {};
     }
@@ -106,7 +108,11 @@ const AdsApi = (props) => {
 
   const NextApiCallAdList = () => {
     if (location?.search) {
-      const { code, marketplace_id, seller_name, state } = urlDecode(location);
+      const params = new URLSearchParams(location.search);
+      const code = params.get("code");
+      const marketplace_id = params.get("marketplace_id");
+      const seller_name = params.get("seller_name");
+      const state = params.get("state");
       const statePayload = decodeStatePayload(state);
       const resolvedMarketplaceId =
         marketplace_id || statePayload?.marketplace_id || null;
@@ -131,40 +137,20 @@ const AdsApi = (props) => {
 
   const columns = [
     {
-      title: "Seller Account Name",
-
+      title: "Seller Name",
       render: (record) =>
         JSON.parse(record.credential_details)?.seller_name || "-",
     },
     {
-      title: "Profile ID",
-
-      render: (record) =>
-        JSON.parse(record.credential_details)?.profile_id || "-",
+      title: "Region",
+      render: (record) => {
+        const details = JSON.parse(record.credential_details);
+        return record?.region || details?.region || "-";
+      },
     },
     {
-      title: "Client ID",
-
-      render: (record) =>
-        JSON.parse(record.credential_details)?.client_id || "-",
-    },
-    {
-      title: "Country Code",
-
-      render: (record) =>
-        JSON.parse(record.credential_details)?.country_code || "-",
-    },
-    {
-      title: "Currency Code",
-
-      render: (record) =>
-        JSON.parse(record.credential_details)?.currency_code || "-",
-    },
-    {
-      title: "Time Zone",
-
-      render: (record) =>
-        JSON.parse(record.credential_details)?.time_zone || "-",
+      title: "Marketplace",
+      render: (record) => record?.marketplace || "-",
     },
   ];
 
@@ -175,7 +161,7 @@ const AdsApi = (props) => {
           <div className="card-header border-bottom-dashed">
 
             <div className="card-title m-0">
-                <h3 className="fw-bold m-0 ">  Amazon Advertising Credentials List</h3>
+                <h3 className="fw-bold m-0 ">Advertising Account Details</h3>
               </div>
             <div className="card-toolbar">
               <Popconfirm
@@ -201,7 +187,7 @@ const AdsApi = (props) => {
                   setIsOpenLwaModal(true);
                 }}
               >
-                <i className="fab fa-amazon text-dark fs-2" /> Login with Amazon
+                <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
               </button>
             </div>
           </div>
