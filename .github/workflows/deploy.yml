@@ -63,26 +63,33 @@ jobs:
         id: tag
         run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      # SCP fails with "Process exited with status 1" if /opt/bidbison is missing or not writable.
-      - name: Ensure deploy directory exists on EC2
+      # drone-scp (appleboy/scp-action) often fails with "Process exited with status 1" on remote
+      # extract; plain OpenSSH scp from the runner avoids that and does not need rsync on EC2.
+      - name: Ensure deploy directories exist on EC2
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            sudo mkdir -p /opt/bidbison
+            sudo mkdir -p /opt/bidbison/nginx /opt/bidbison/caddy
             sudo chown -R "$(whoami):$(whoami)" /opt/bidbison
 
-      - name: Copy deployment files to EC2
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          source: "docker-compose.prod.yml,nginx/api.conf,caddy/Caddyfile"
-          target: /opt/bidbison
-          overwrite: true
+      - name: Copy deployment files to EC2 (OpenSSH scp)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
+          REMOTE_HOST: ${{ secrets.EC2_HOST }}
+          REMOTE_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/ec2_deploy
+          chmod 600 ~/.ssh/ec2_deploy
+          ssh-keyscan -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          SCP_OPTS="-i $HOME/.ssh/ec2_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          scp $SCP_OPTS docker-compose.prod.yml "${REMOTE_USER}@${REMOTE_HOST}:/opt/bidbison/"
+          scp $SCP_OPTS nginx/api.conf "${REMOTE_USER}@${REMOTE_HOST}:/opt/bidbison/nginx/"
+          scp $SCP_OPTS caddy/Caddyfile "${REMOTE_USER}@${REMOTE_HOST}:/opt/bidbison/caddy/"
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3
