@@ -94,7 +94,7 @@ $config = [
             [
                 'class' => \yii\filters\Cors::class,
                 'cors' => [
-                    'Origin' => ['http://localhost', 'http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173', 'http://127.0.0.1:80', 'http://192.168.114.48'], // restrict access to domains `*`: allow access to all domains
+                    'Origin' => ['http://localhost', 'http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173', 'http://127.0.0.1:80', 'http://192.168.114.48', 'https://members.bidbison.com', 'https://api.bidbison.com'],
                     'Access-Control-Request-Method' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
                     'Access-Control-Allow-Credentials' => true,
                     'Access-Control-Request-Headers' => ['*'],

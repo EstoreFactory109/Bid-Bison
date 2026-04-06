@@ -107,11 +107,12 @@ jobs:
             export IMAGE_TAG=${{ steps.tag.outputs.sha }}
             export DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }}
 
-            # Pull latest images
+            # Frontend is built inside the client image in the build-and-push job (yarn build), not on EC2.
+            # IMAGE_TAG must match this commit’s 7-char SHA so compose pulls the images we just pushed.
             docker compose -f docker-compose.prod.yml pull
 
-            # Deploy with zero-downtime restart
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            # --pull always: re-pull even if a tag already exists locally (avoids stale client JS after deploy)
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans --pull always
 
             # Cleanup old images
             docker image prune -f
