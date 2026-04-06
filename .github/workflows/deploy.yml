@@ -34,6 +34,7 @@ jobs:
         with:
           context: ./client
           push: true
+          no-cache: true
           tags: |
             ${{ env.REPO }}:client-latest
             ${{ env.REPO }}:client-${{ steps.tag.outputs.sha }}
@@ -47,6 +48,7 @@ jobs:
         with:
           context: ./server
           push: true
+          no-cache: true
           tags: |
             ${{ env.REPO }}:server-latest
             ${{ env.REPO }}:server-${{ steps.tag.outputs.sha }}
@@ -112,7 +114,7 @@ jobs:
             docker compose -f docker-compose.prod.yml pull
 
             # --pull always: re-pull even if a tag already exists locally (avoids stale client JS after deploy)
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans --pull always
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans --pull always --force-recreate
 
             # Cleanup old images
             docker image prune -f

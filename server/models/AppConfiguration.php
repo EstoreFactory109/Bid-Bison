@@ -27,7 +27,6 @@ use Yii;
  */
 class AppConfiguration extends \yii\db\ActiveRecord
 {
-    use DbConnection;
     /**
      * {@inheritdoc}
      */

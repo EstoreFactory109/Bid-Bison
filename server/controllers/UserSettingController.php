@@ -43,7 +43,6 @@ class UserSettingController extends Controller
                 $userId = $userData->id;
                 $model = new UserCredentials();
                 UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
-                AppConfiguration::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
                 $appConfig = AppConfiguration::find()->asArray()->one();
 
                 $authCode = isset($post['spapi_oauth_code']) ? $post['spapi_oauth_code'] : null;
@@ -166,7 +165,6 @@ class UserSettingController extends Controller
                 return ApiResponse::getJson(ApiResponse::ERROR_CODE, false, 'User database configuration not found. Please re-login.');
             }
             UserCredentials::setDb($dbName);
-            AppConfiguration::setDb($dbName);
             $appConfig = AppConfiguration::find()->select(['lwa_application_id','lwa_client_id','lwa_return_url','advertising_client_id','advertising_return_url'])
                 ->asArray()->one();
             if (empty($appConfig)) {
@@ -263,9 +261,7 @@ class UserSettingController extends Controller
             $json = file_get_contents('php://input');
             $post = Json::decode($json);
             $userId = \Yii::$app->params['loggedUserData']['user']['id'];
-            $dbName = is_object(\Yii::$app->params['loggedUserData']['user']) ? \Yii::$app->params['loggedUserData']['user']->db_name : (\Yii::$app->params['loggedUserData']['user']['db_name'] ?? null);
             $model = User::find()->andWhere(['id' => $userId])->one();
-            AppConfiguration::setDb($dbName);
             $appConfig = AppConfiguration::find()->asArray()->one();
             if (!empty($post)) {
                 $authCode = $post['ad_code'];
@@ -333,7 +329,6 @@ class UserSettingController extends Controller
                 $isError = false;
                 $user = User::find()->andWhere(['id' =>$userId])->one();
                 UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
-                AppConfiguration::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
                 $appConfig = AppConfiguration::find()->asArray()->one();
                 foreach ($adProfileIds as $adProfileId) {
                     $advertisingResponseArr = JSon::decode($user->amazon_advertising_response);
