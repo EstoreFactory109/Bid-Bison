@@ -105,16 +105,24 @@ jobs:
             # Login to Docker Hub
             echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
 
-            # Set image tag
+            # Set image tag (required — compose has no :latest fallback)
             export IMAGE_TAG=${{ steps.tag.outputs.sha }}
             export DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }}
 
-            # Frontend is built inside the client image in the build-and-push job (yarn build), not on EC2.
-            # IMAGE_TAG must match this commit’s 7-char SHA so compose pulls the images we just pushed.
-            docker compose -f docker-compose.prod.yml pull
+            if [ -z "$IMAGE_TAG" ]; then
+              echo "IMAGE_TAG is not set. Failing deployment."
+              exit 1
+            fi
+            if [ -z "$DOCKERHUB_USERNAME" ]; then
+              echo "DOCKERHUB_USERNAME is not set. Failing deployment."
+              exit 1
+            fi
 
-            # --pull always: re-pull even if a tag already exists locally (avoids stale client JS after deploy)
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans --pull always --force-recreate
+            echo "Deploying IMAGE_TAG=$IMAGE_TAG"
+            echo "DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME"
+
+            docker compose -f docker-compose.prod.yml pull
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans --force-recreate
 
             # Cleanup old images
             docker image prune -f

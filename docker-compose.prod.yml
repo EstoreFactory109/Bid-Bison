@@ -1,14 +1,14 @@
 services:
   # ─── React Frontend (pre-built image from Docker Hub) ───
   client:
-    image: ${DOCKERHUB_USERNAME}/bidbison:client-${IMAGE_TAG:-latest}
+    image: ${DOCKERHUB_USERNAME}/bidbison:client-${IMAGE_TAG}
     restart: unless-stopped
     depends_on:
       - server
 
   # ─── PHP API Server (pre-built image from Docker Hub) ───
   server:
-    image: ${DOCKERHUB_USERNAME}/bidbison:server-${IMAGE_TAG:-latest}
+    image: ${DOCKERHUB_USERNAME}/bidbison:server-${IMAGE_TAG}
     volumes:
       - server_runtime:/var/www/server/runtime
       - server_assets:/var/www/server/web/assets
