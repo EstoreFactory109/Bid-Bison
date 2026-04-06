@@ -63,6 +63,17 @@ jobs:
         id: tag
         run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
+      # SCP fails with "Process exited with status 1" if /opt/bidbison is missing or not writable.
+      - name: Ensure deploy directory exists on EC2
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            sudo mkdir -p /opt/bidbison
+            sudo chown -R "$(whoami):$(whoami)" /opt/bidbison
+
       - name: Copy deployment files to EC2
         uses: appleboy/scp-action@v0.1.7
         with:
@@ -71,6 +82,7 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           source: "docker-compose.prod.yml,nginx/api.conf,caddy/Caddyfile"
           target: /opt/bidbison
+          overwrite: true
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3
