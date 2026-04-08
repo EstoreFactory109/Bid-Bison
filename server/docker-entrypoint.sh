@@ -64,9 +64,15 @@ until php -r "new PDO('mysql:host='.getenv('DB_HOST').';port='.getenv('DB_PORT')
 done
 echo "Database connection ready."
 
-# Run migrations
+# Run migrations using migrate-console config (no gii/debug modules)
 echo "Running database migrations..."
-php yii migrate --interactive=0 || echo "Migrations failed or already up to date"
+php -r "
+require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/yiisoft/yii2/Yii.php';
+\$config = require __DIR__ . '/config/migrate-console.php';
+\$app = new yii\console\Application(\$config);
+exit(\$app->runAction('migrate', ['interactive' => false]));
+" || echo "Migrations failed or already up to date"
 
 # Start cron daemon in background
 cron
