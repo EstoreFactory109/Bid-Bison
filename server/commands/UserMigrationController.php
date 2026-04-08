@@ -5,6 +5,7 @@ namespace app\commands;
 
 
 use app\components\CommonHelper;
+use app\components\DbHelper;
 use app\components\LogHelper;
 use app\models\User;
 use yii\console\Controller;
@@ -12,12 +13,13 @@ use yii\console\Controller;
 class UserMigrationController extends Controller
 {
 
-    public $logHelperObj, $commonHelperObj;
+    public $logHelperObj, $commonHelperObj, $dbHelperObj;
 
     public function __construct($id, $module, array $config = [])
     {
         $this->logHelperObj = (new LogHelper());
         $this->commonHelperObj = (new CommonHelper());
+        $this->dbHelperObj = (new DbHelper());
         parent::__construct($id, $module, $config);
     }
 
@@ -30,6 +32,11 @@ class UserMigrationController extends Controller
             ->all();
         foreach ($userData as $user) {
             try{
+                // Skip users whose migration is already completed
+                if ($id === null && $user->migration_status == 1) {
+                    continue;
+                }
+
                 $rdsCreds = $user->rdsCredential;
                 $dbName = $user->db_name;
                 // Keep current application
@@ -50,7 +57,17 @@ class UserMigrationController extends Controller
                 \Yii::$app->runAction('migrate', ['migrationPath' => '@app/migrations/user_migrations', 'interactive' => false, 'db' => 'migrate-db']);
                 \Yii::$app->runAction('migrate', ['migrationPath' => '@app/migrations/user_migrations/advertising', 'interactive' => false, 'db' => 'migrate-db']);
 
+                // Revert application and mark migration as completed
+                \Yii::$app = $oldApp;
+                if (ob_get_level() > 0) ob_get_clean();
+                User::updateAll(['migration_status' => 1], ['id' => $user->id]);
+
             }catch (\Exception $e) {
+                if (isset($oldApp)) {
+                    \Yii::$app = $oldApp;
+                    if (ob_get_level() > 0) ob_get_clean();
+                }
+                User::updateAll(['migration_status' => 2], ['id' => $user->id]);
                 $this->logHelperObj->adminSystemLog($user->id, 'Run User Migration', "Error", $e->getCode(), $e);
             }
         }

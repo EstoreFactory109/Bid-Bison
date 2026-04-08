@@ -220,7 +220,6 @@ class UserController extends Controller
                         if ($userDb) {
                             $model->db_name = $userDb;
                             User::updateAll(['db_name' => $userDb], ['id' => $model->id]);
-                            sleep(5);
                         }
                         $model->password = null;
                         $model->db_name = null;

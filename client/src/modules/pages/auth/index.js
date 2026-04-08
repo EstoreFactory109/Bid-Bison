@@ -20,6 +20,13 @@ function Login() {
     setLoading(true);
     const response = await MakeApiCall("login", "post", { ...userInfo });
     if (response?.status) {
+      const migrationStatus = Number(response?.data?.user_data?.migration_status);
+      if (migrationStatus === 0 || migrationStatus === 2) {
+        SetUserInformation(contextValue, response?.data);
+        setLoading(false);
+        navigate("/account-setup");
+        return;
+      }
       SetUserInformation(contextValue, response?.data);
       setLoading(false);
       setTimeout(() => {

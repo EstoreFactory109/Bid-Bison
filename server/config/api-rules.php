@@ -6,6 +6,7 @@ return [
     'OPTIONS,POST api/v1/user-token' => 'auth/user-token',
     'OPTIONS,POST api/v1/sign-up' => 'auth/sign-up',
     'OPTIONS,POST api/v1/check-verification-code' => 'auth/check-verification-code',
+    'OPTIONS,POST api/v1/check-migration-status' => 'auth/check-migration-status',
     'OPTIONS,POST api/v1/forgot-password' => 'auth/forgot-password',
     'OPTIONS,PUT api/v1/reset-password' => 'auth/reset-password',
     'OPTIONS,GET api/v1/countries' => 'auth/get-country',

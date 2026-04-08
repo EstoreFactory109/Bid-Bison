@@ -5,6 +5,9 @@
 
 // Place here all of your cron jobs
 
+// Run pending user database migrations every minute
+$schedule->command("user-migration/run")->everyMinute();
+
 // This command will execute ls command every five minutes
 use app\models\User;
 use app\components\DbHelper;

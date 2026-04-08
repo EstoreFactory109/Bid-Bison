@@ -76,7 +76,7 @@ class User extends \yii\db\ActiveRecord implements \yii\web\IdentityInterface
     public function rules()
     {
         return [
-            [['rds_credential_id', 'server_credential_id', 'user_type', 'status', 'pending_reports', 'user_status', 'created_at', 'updated_at', 'deleted_at', 'deleted_by', 'parent', 'verification_code', 'email_verify'], 'integer'],
+            [['rds_credential_id', 'server_credential_id', 'user_type', 'status', 'pending_reports', 'user_status', 'created_at', 'updated_at', 'deleted_at', 'deleted_by', 'parent', 'verification_code', 'email_verify', 'migration_status'], 'integer'],
             [['name', 'user_type', 'email'], 'required'],
             [['email'], 'email'],
             [['password', 'confirm_password', 'seller_name'], 'required', 'on' => 'create', 'message' => ''],
@@ -334,12 +334,16 @@ class User extends \yii\db\ActiveRecord implements \yii\web\IdentityInterface
     {
         $isUserCredential = 0;
         if (($model = User::findOne($id)) !== null) {
-            if ($model->user_type == 2) {
-                $dbHelperObj = (new DbHelper());
-                $dbConnection = $dbHelperObj->getUserDBConnection($model);
-                $userCredential = $dbConnection->createCommand("SELECT * FROM user_credentials")->queryOne();
-                if (!empty($userCredential)) {
-                    $isUserCredential = 1;
+            if ($model->user_type == 2 && $model->migration_status == 1) {
+                try {
+                    $dbHelperObj = (new DbHelper());
+                    $dbConnection = $dbHelperObj->getUserDBConnection($model);
+                    $userCredential = $dbConnection->createCommand("SELECT * FROM user_credentials")->queryOne();
+                    if (!empty($userCredential)) {
+                        $isUserCredential = 1;
+                    }
+                } catch (\Exception $e) {
+                    $isUserCredential = 0;
                 }
             }
         }

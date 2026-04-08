@@ -185,22 +185,27 @@ class UserSettingController extends Controller
             if (empty($appConfig['advertising_return_url'])) {
                 $appConfig['advertising_return_url'] = defined('ADVERTISING_RETURN_URL') ? ADVERTISING_RETURN_URL : '';
             }
-            $searchModel = new UserCredentialsSearch();
-            $dataProvider = $searchModel->search(['UserCredentialsSearch' => $this->request->queryParams]);
-            $dataProvider->pagination = false;
-            $userCredentialData = $dataProvider->getModels();
             $data['list'] = [];
             $data['app_config'] = $appConfig;
-            if (!empty($userCredentialData)) {
-                foreach ($userCredentialData as $credential) {
-                    $newCredential = $credential->getAttributes();
-                    $newCredential['profile_id'] = null;
-                    if(!empty($newCredential['credential_details'])) {
-                        $credentialDetails = Json::decode($newCredential['credential_details']);
-                        $newCredential['profile_id'] = isset($credentialDetails['profile_id']) ? $credentialDetails['profile_id'] : null;
+            try {
+                $searchModel = new UserCredentialsSearch();
+                $dataProvider = $searchModel->search(['UserCredentialsSearch' => $this->request->queryParams]);
+                $dataProvider->pagination = false;
+                $userCredentialData = $dataProvider->getModels();
+                if (!empty($userCredentialData)) {
+                    foreach ($userCredentialData as $credential) {
+                        $newCredential = $credential->getAttributes();
+                        $newCredential['profile_id'] = null;
+                        if(!empty($newCredential['credential_details'])) {
+                            $credentialDetails = Json::decode($newCredential['credential_details']);
+                            $newCredential['profile_id'] = isset($credentialDetails['profile_id']) ? $credentialDetails['profile_id'] : null;
+                        }
+                        $data['list'][] = $newCredential;
                     }
-                    $data['list'][] = $newCredential;
                 }
+            } catch (\Exception $e) {
+                // User tables may not be ready yet (migration still running)
+                \Yii::warning("User credentials table not ready for db {$dbName}: " . $e->getMessage(), __METHOD__);
             }
             $result = ApiResponse::getJson(ApiResponse::SUCCESS_CODE, true, 'User Credentials Data Found.', $data);
         } catch (\Exception $e) {

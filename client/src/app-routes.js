@@ -5,6 +5,7 @@ import Login from "./modules/pages/auth/index";
 import PageIndex from "./modules/pages";
 import ClientInvitation from "./modules/pages/client-invitation/client-invitation";
 import SignUp from "./modules/pages/auth/sign-up";
+import AccountSetup from "./modules/pages/auth/account-setup";
 import Forgotpassword from "./modules/pages/reset-password/forgot-password";
 import Resetpassword from "./modules/pages/reset-password/reset-password";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
@@ -16,6 +17,7 @@ function AppRouter() {
       <Routes>
         <Route path="/sign-in" element={<Login />} />
         <Route path="/sign-up" element={<SignUp />} />
+        <Route path="/account-setup" element={<AccountSetup />} />
         <Route path="/forgot-password" element={<Forgotpassword />} />
         <Route path="/reset-password" element={<Resetpassword />} />
         {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}

@@ -53,9 +53,18 @@ class DbController extends Controller
             // Revert Application
             \Yii::$app = $oldApp;
             // Clean Run Action Response
-            ob_get_clean();
+            if (ob_get_level() > 0) ob_get_clean();
+            // Mark migration as completed
+            User::updateAll(['migration_status' => 1], ['id' => $userId]);
             return true;
         } catch (\Exception $e) {
+            // Revert Application on failure too
+            if (isset($oldApp)) {
+                \Yii::$app = $oldApp;
+                if (ob_get_level() > 0) ob_get_clean();
+            }
+            // Mark migration as failed
+            User::updateAll(['migration_status' => 2], ['id' => $userId]);
             $this->logHelperObj->adminSystemLog($userId, 'Run User Migration', "Error", $e->getCode(), $e);
             return false;
         }

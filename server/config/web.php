@@ -112,6 +112,7 @@ $config = [
                     'login',
                     'sign-up',
                     'check-verification-code',
+                    'check-migration-status',
                     'forgot-password',
                     'reset-password',
                     'get-country',

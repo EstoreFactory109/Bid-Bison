@@ -204,6 +204,7 @@ class AuthController extends Controller
                     $model->user_type = User::ROLE_SELLER;
                 }
                 $model->seller_name = isset($post['name']) ? $post['name'] :null;
+                $model->migration_status = 0; // pending
                 if ($model->validate()) {
                     if ($model->save(false)) {
                         $dbHelperObj = new DbHelper();
@@ -211,7 +212,6 @@ class AuthController extends Controller
                         if ($userDb) {
                             $model->db_name = $userDb;
                             User::updateAll(['db_name' => $userDb], ['id' => $model->id]);
-                            sleep(5);
                         }
                         //$jwtToken = \Yii::$app->jwtService->generateToken($model->id);
                         $uData = $model->getAttributes(['id', 'name', 'email', 'contact_no']);
@@ -380,6 +380,27 @@ class AuthController extends Controller
             $result = ApiResponse::getJson($e->getCode(), false, 'Something went wrong on user switch plan', null, null, $e);
         }
         return $result;
+    }
+
+    /**
+     * Check migration status for a user (polling endpoint)
+     */
+    public function actionCheckMigrationStatus()
+    {
+        try {
+            $json = file_get_contents('php://input');
+            $postData = Json::decode($json);
+            $userId = isset($postData['user_id']) ? $postData['user_id'] : 0;
+            $user = User::findOne($userId);
+            if ($user) {
+                $data = ['migration_status' => (int) $user->migration_status];
+                $message = $user->migration_status == 1 ? 'Account setup complete.' : ($user->migration_status == 2 ? 'Account setup failed. Please contact support.' : 'Account setup in progress.');
+                return ApiResponse::getJson(ApiResponse::SUCCESS_CODE, true, $message, $data);
+            }
+            return ApiResponse::getJson(ApiResponse::NOT_FOUND_CODE, false, 'User not found.');
+        } catch (\Exception $e) {
+            return ApiResponse::getJson(ApiResponse::ERROR_CODE, false, 'Something went wrong.', null, null, $e);
+        }
     }
 
     public function actionFilterData()

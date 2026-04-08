@@ -14,6 +14,15 @@ const PageIndex = () => {
   const [showPlanAlert, setShowPlanAlert] = useState(false);
   useEffect(() => {
     if (localStorage.getItem("token")) {
+      // Check if account setup is still pending
+      const userDataRaw = localStorage.getItem("user_data");
+      const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+      const migrationStatus = Number(userData?.migration_status);
+      if (migrationStatus === 0 || migrationStatus === 2) {
+        navigate("/account-setup", { replace: true });
+        return;
+      }
+
       console.log(location?.pathname, "-----location?.pathname");
       setTimeout(() => {
         setIsTokenChecking(false);

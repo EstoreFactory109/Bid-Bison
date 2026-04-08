@@ -20,15 +20,15 @@ COPY . .
 
 RUN composer run-script post-install-cmd --no-interaction || true
 
-# Patch lcobucci/jwt for PHP 8.1+ compatibility
-RUN sed -i 's/public function jsonSerialize()/#[\\ReturnTypeWillChange]\n    public function jsonSerialize()/' \
+# Remove duplicate #[ReturnTypeWillChange] attributes in lcobucci/jwt (PHP 8.2 compat)
+RUN sed -i '/^[[:space:]]*#\[\\ReturnTypeWillChange\]/{N;/\n[[:space:]]*#\[\\ReturnTypeWillChange\]/s/\n[[:space:]]*#\[\\ReturnTypeWillChange\]//}' \
     vendor/lcobucci/jwt/src/Claim/Basic.php 2>/dev/null || true
 
 RUN mkdir -p runtime/logs web/assets \
     && chown -R www-data:www-data runtime web/assets \
     && chmod -R 0775 runtime web/assets
 
-RUN echo '* * * * * cd /var/www/server && php yii schedule/run --scheduleFile=@console/config/schedule.php >> /var/log/cron.log 2>&1' > /etc/cron.d/bidbison-cron \
+RUN echo '* * * * * cd /var/www/server && /usr/local/bin/php yii schedule/run --scheduleFile=@console/config/schedule.php >> /var/log/cron.log 2>&1' > /etc/cron.d/bidbison-cron \
     && chmod 0644 /etc/cron.d/bidbison-cron \
     && crontab /etc/cron.d/bidbison-cron \
     && touch /var/log/cron.log

@@ -239,12 +239,27 @@ class DbHelper extends Component
             $rdsCredentials = RdsCredentials::findOne($user->rds_credential_id);
             $dbCheckResults = $instModel->dbSetup($rdsCredentials->hostname, $rdsCredentials->username, $rdsCredentials->password, $dynaDbName, $user->id);
             if ($dbCheckResults['status']) {
-                $this->consoleRunner->run("db/run-user-migration {$user->id} {$dynaDbName}");
+                $migrationResult = $this->runUserMigration($user, $dynaDbName, $rdsCredentials);
+                if (!$migrationResult) {
+                    Yii::error("User migration failed for user {$user->id}, db: {$dynaDbName}", __METHOD__);
+                }
             }
             return $dynaDbName;
         } catch (\Exception $e) {
+            Yii::error("createUserDb failed for user {$user->id}: " . $e->getMessage(), __METHOD__);
             return false;
         }
+    }
+
+    /**
+     * Run user migrations in background with logging
+     */
+    private function runUserMigration($user, $dbName, $rdsCredentials)
+    {
+        // Migration is handled by the cron job (user-migration/run every 2 minutes)
+        // which picks up users with migration_status != 1
+        Yii::info("User {$user->id} DB {$dbName} created, migration will be picked up by cron", __METHOD__);
+        return true;
     }
 
     public function getUserDBConnection($user)
