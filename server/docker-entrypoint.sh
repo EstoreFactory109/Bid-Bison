@@ -47,6 +47,7 @@ define('MWS_CONFIG_FILE', __DIR__.'/amazon-mws-config.php');
 define('ADVERTISING_CSV_FTP_HOST', '${ADVERTISING_CSV_FTP_HOST}');
 define('ADVERTISING_CSV_FTP_USER', '${ADVERTISING_CSV_FTP_USER}');
 define('ADVERTISING_CSV_FTP_PASSWORD', '${ADVERTISING_CSV_FTP_PASSWORD}');
+define('APP_ENV_VALUE', '${APP_ENV:-production}');
 EOPHP
 
 # Wait for database to be ready

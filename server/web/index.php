@@ -1,6 +1,8 @@
 <?php
 
-$isProduction = getenv('APP_ENV') === 'production' || getenv('YII_ENV') === 'prod';
+// Load local config first so APP_ENV_VALUE is available
+require_once __DIR__ . '/../local-config/local.php';
+$isProduction = (defined('APP_ENV_VALUE') && APP_ENV_VALUE === 'production') || getenv('APP_ENV') === 'production' || getenv('YII_ENV') === 'prod';
 defined('YII_DEBUG') or define('YII_DEBUG', !$isProduction);
 defined('YII_ENV') or define('YII_ENV', $isProduction ? 'prod' : 'dev');
 

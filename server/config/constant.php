@@ -1,7 +1,7 @@
 <?php
 $localFile = __DIR__ . "/../local-config/local.php";
 if(!file_exists($localFile)) die("Local file is not set.");
-require $localFile;
+require_once $localFile;
 
 # System even process constants
 define('HIGH_PRIORITY', 1);
