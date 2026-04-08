@@ -68,6 +68,7 @@ echo "Database connection ready."
 # Run migrations using migrate-console config (no gii/debug modules)
 echo "Running database migrations..."
 php -r "
+require __DIR__ . '/config/constant.php';
 require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/vendor/yiisoft/yii2/Yii.php';
 \$config = require __DIR__ . '/config/migrate-console.php';
