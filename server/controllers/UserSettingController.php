@@ -123,7 +123,7 @@ class UserSettingController extends Controller
             'selling_partner_id' => $selling_partner_id,
             'region' => $marketplaceData['region_name']
         ];
-        $model->app_id = '';
+        $model->app_id = null;
         $model->app_type = 'Marketplace';
         $model->credential_type = UserCredentials::SP_API_TPYE;
         $model->credential_details = Json::encode($credential_details);
@@ -372,7 +372,7 @@ class UserSettingController extends Controller
                     ];
 
 
-                    $model->app_id = '';
+                    $model->app_id = null;
                     $model->app_type = 'Marketplace';
                     $model->credential_type = UserCredentials::ADVERTISING_API_TYPE;
                     $model->credential_details = Json::encode($credential_details);
