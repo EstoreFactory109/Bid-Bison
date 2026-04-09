@@ -23,7 +23,7 @@ export const urlDecode = (url) => {
     ?.split("&")
     ?.forEach((e) => {
       const obj = e?.split("=");
-      newObj = { ...newObj, [obj[0]]: obj[1] };
+      newObj = { ...newObj, [obj[0]]: decodeURIComponent(obj[1] || "") };
     });
   return newObj || {};
 };

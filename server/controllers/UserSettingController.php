@@ -43,6 +43,7 @@ class UserSettingController extends Controller
                 $userId = $userData->id;
                 $model = new UserCredentials();
                 UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
+                AppConfiguration::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
                 $appConfig = AppConfiguration::find()->asArray()->one();
 
                 $authCode = isset($post['spapi_oauth_code']) ? $post['spapi_oauth_code'] : null;
