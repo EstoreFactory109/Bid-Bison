@@ -43,7 +43,6 @@ class UserSettingController extends Controller
                 $userId = $userData->id;
                 $model = new UserCredentials();
                 UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
-                AppConfiguration::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
                 $appConfig = AppConfiguration::find()->asArray()->one();
 
                 $authCode = isset($post['spapi_oauth_code']) ? $post['spapi_oauth_code'] : null;
@@ -108,7 +107,6 @@ class UserSettingController extends Controller
 
         $model = new UserCredentials();
         UserCredentials::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
-        AppConfiguration::setDb(\Yii::$app->params['loggedUserData']['user']['db_name']);
         $appConfig = AppConfiguration::find()->asArray()->one();
         $clientId = isset($appConfig['lwa_client_id']) ? $appConfig['lwa_client_id'] : LWA_CLIENT_ID;
         $clientSecret = isset($appConfig['lwa_client_secret']) ? $appConfig['lwa_client_secret'] : LWA_CLIENT_SECRET;
