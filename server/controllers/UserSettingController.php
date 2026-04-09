@@ -99,6 +99,7 @@ class UserSettingController extends Controller
             $this->logHelperObj->adminSystemLog($userData->id, 'Something went wrong on add user credentials', "Error", $e->getCode(), $e);
 
         }
+        \Yii::error("generate-refresh-token response: " . Json::encode($result), __METHOD__);
         return $result;
     }
 
