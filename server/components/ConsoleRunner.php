@@ -39,7 +39,7 @@ class ConsoleRunner extends Component
      */
     public $file;
 
-    public $phpPath = PHP_BINARY;
+    public $phpPath;
 
     /**
      * @inheritdoc
@@ -52,8 +52,14 @@ class ConsoleRunner extends Component
             throw new InvalidConfigException('The "file" property must be set.');
         }
 
-        if(!$this->phpPath) {
-            $this->phpPath = exec("which php");
+        if (!$this->phpPath) {
+            // PHP_BINARY returns php-fpm path when running under FPM,
+            // which cannot execute CLI scripts. Always resolve the CLI binary.
+            if (PHP_SAPI !== 'cli' || !PHP_BINARY || str_contains(PHP_BINARY, 'fpm')) {
+                $this->phpPath = trim(exec("which php"));
+            } else {
+                $this->phpPath = PHP_BINARY;
+            }
         }
     }
 
