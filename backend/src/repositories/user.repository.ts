@@ -1,0 +1,82 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { db } from '../config/db.js';
+import { users } from '../db/schema.js';
+import type { User } from '../models/user.model.js';
+
+function isDuplicateKeyError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code: string }).code === 'ER_DUP_ENTRY'
+  );
+}
+
+export const userRepository = {
+  async findByEmail(email: string): Promise<User | undefined> {
+    const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    return rows[0];
+  },
+
+  async findById(id: string): Promise<User | undefined> {
+    const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    return rows[0];
+  },
+
+  async create(data: {
+    name: string;
+    email: string;
+    password: string;
+    contact_no?: string | undefined;
+    verification_code: string;
+  }): Promise<User> {
+    const id = randomUUID();
+    const now = Math.floor(Date.now() / 1000);
+
+    try {
+      await db.insert(users).values({
+        id,
+        name:              data.name,
+        email:             data.email,
+        password:          data.password,
+        contact_no:        data.contact_no ?? null,
+        is_verified:       false,
+        verification_code: data.verification_code,
+        created_at:        now,
+        updated_at:        now,
+      });
+    } catch (err) {
+      if (isDuplicateKeyError(err)) throw new Error('Email already exists');
+      throw err;
+    }
+
+    const user = await this.findById(id);
+    if (!user) throw new Error('Failed to create user');
+    return user;
+  },
+
+  async verifyUser(id: string): Promise<void> {
+    await db.update(users)
+      .set({ is_verified: true, verification_code: null, updated_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, id));
+  },
+
+  async updateResetToken(id: string, hashedToken: string, expiry: number): Promise<void> {
+    await db.update(users)
+      .set({ reset_token: hashedToken, reset_token_expiry: expiry, updated_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, id));
+  },
+
+  async updatePassword(id: string, hashedPassword: string): Promise<void> {
+    await db.update(users)
+      .set({
+        password:           hashedPassword,
+        verification_code:  null,
+        reset_token:        null,
+        reset_token_expiry: null,
+        updated_at:         Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, id));
+  },
+};
