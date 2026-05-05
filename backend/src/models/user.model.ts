@@ -2,7 +2,8 @@ import type { users } from '../db/schema.js';
 
 // Single source of truth: derived from Drizzle schema to guarantee DB/type alignment
 export type User = typeof users.$inferSelect;
-export type UserPublic = Omit<User, 'password' | 'verification_code' | 'reset_token' | 'reset_token_expiry'>;
+export type UserPublic = Omit<User, 'password' | 'otp_hash' | 'otp_expiry' | 'reset_token' | 'reset_token_expiry'>;
+export type OtpPurpose = 'signup' | 'forgot_password';
 
 export interface SignupInput {
   name: string;
@@ -12,7 +13,7 @@ export interface SignupInput {
 }
 
 export interface LoginInput {
-  username: string; // mirrors PHP LoginForm: username = email field
+  email: string;
   password: string;
 }
 
@@ -21,6 +22,4 @@ export interface AuthResponse {
   user_data: UserPublic & { login_source: string };
 }
 
-export interface SignupResponse extends AuthResponse {
-  verification_code: string; // returned directly since no email sending
-}
+export type SignupResponse = AuthResponse;

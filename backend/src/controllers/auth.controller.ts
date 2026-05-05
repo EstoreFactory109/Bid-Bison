@@ -1,14 +1,19 @@
 import type { Request, Response } from 'express';
 import { authService } from '../services/auth.service.js';
 import { countries } from '../utils/countries.js';
-import type { SignupInput, LoginInput } from '../models/user.model.js';
+import type { LoginInput, OtpPurpose } from '../models/user.model.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LEN = 6;
 
 export const authController = {
   async signup(req: Request, res: Response): Promise<void> {
-    const { name, email, password, contact_no } = req.body as SignupInput & { contact_no?: string };
+    const { name, email, password, contact_no } = req.body as {
+      name?: string;
+      email?: string;
+      password?: string;
+      contact_no?: string;
+    };
 
     if (!name || !email || !password) {
       res.status(400).json({ message: 'name, email, and password are required' });
@@ -25,31 +30,75 @@ export const authController = {
 
     try {
       const result = await authService.signup({ name, email, password, contact_no });
-      res.status(201).json(result);
+      res.status(200).json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Signup failed';
+      const message = err instanceof Error ? err.message : 'Failed to send signup OTP';
       if (message === 'Email already exists') {
         res.status(409).json({ message });
       } else {
-        res.status(500).json({ message: 'Signup failed' });
+        res.status(500).json({ message: 'Failed to send signup OTP' });
       }
     }
   },
 
-  async login(req: Request, res: Response): Promise<void> {
-    const { username, password } = req.body as LoginInput;
+  async sendOtp(req: Request, res: Response): Promise<void> {
+    const { email } = req.body as {
+      email?: string;
+    };
 
-    if (!username || !password) {
-      res.status(400).json({ message: 'username and password are required' });
+    if (!email) {
+      res.status(400).json({ message: 'email is required' });
       return;
     }
-    if (!EMAIL_RE.test(username)) {
+    if (!EMAIL_RE.test(email)) {
       res.status(400).json({ message: 'Invalid email format' });
       return;
     }
 
     try {
-      const result = await authService.login({ username, password });
+      const result = await authService.sendOtp({ email });
+      res.status(200).json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to send OTP';
+      res.status(500).json({ message });
+    }
+  },
+
+  async forgotPassword(req: Request, res: Response): Promise<void> {
+    const { email } = req.body as { email?: string };
+
+    if (!email) {
+      res.status(400).json({ message: 'email is required' });
+      return;
+    }
+    if (!EMAIL_RE.test(email)) {
+      res.status(400).json({ message: 'Invalid email format' });
+      return;
+    }
+
+    try {
+      const result = await authService.forgotPassword({ email });
+      res.status(200).json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to send OTP';
+      res.status(500).json({ message });
+    }
+  },
+
+  async login(req: Request, res: Response): Promise<void> {
+    const { email, password } = req.body as LoginInput;
+
+    if (!email || !password) {
+      res.status(400).json({ message: 'email and password are required' });
+      return;
+    }
+    if (!EMAIL_RE.test(email)) {
+      res.status(400).json({ message: 'Invalid email format' });
+      return;
+    }
+
+    try {
+      const result = await authService.login({ email, password });
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Login failed';
@@ -73,16 +122,16 @@ export const authController = {
     }
   },
 
-  async checkVerificationCode(req: Request, res: Response): Promise<void> {
-    const { email, code } = req.body as { email?: string; code?: string };
+  async verifyOtp(req: Request, res: Response): Promise<void> {
+    const { email, otp, purpose } = req.body as { email?: string; otp?: string; purpose?: OtpPurpose };
 
-    if (!email || !code) {
-      res.status(400).json({ message: 'email and code are required' });
+    if (!email || !otp || !purpose) {
+      res.status(400).json({ message: 'email, otp, and purpose are required' });
       return;
     }
 
     try {
-      const result = await authService.checkVerificationCode(email, code);
+      const result = await authService.verifyOtp(email, otp, purpose);
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Verification failed';
@@ -92,27 +141,6 @@ export const authController = {
 
   checkMigrationStatus(_req: Request, res: Response): void {
     res.status(200).json({ migrated: true });
-  },
-
-  async forgotPassword(req: Request, res: Response): Promise<void> {
-    const { email } = req.body as { email?: string };
-
-    if (!email) {
-      res.status(400).json({ message: 'email is required' });
-      return;
-    }
-    if (!EMAIL_RE.test(email)) {
-      res.status(400).json({ message: 'Invalid email format' });
-      return;
-    }
-
-    try {
-      const result = await authService.forgotPassword(email);
-      res.status(200).json(result);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Request failed';
-      res.status(500).json({ message });
-    }
   },
 
   async resetPassword(req: Request, res: Response): Promise<void> {

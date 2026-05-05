@@ -29,7 +29,6 @@ export const userRepository = {
     email: string;
     password: string;
     contact_no?: string | undefined;
-    verification_code: string;
   }): Promise<User> {
     const id = randomUUID();
     const now = Math.floor(Date.now() / 1000);
@@ -41,8 +40,7 @@ export const userRepository = {
         email:             data.email,
         password:          data.password,
         contact_no:        data.contact_no ?? null,
-        is_verified:       false,
-        verification_code: data.verification_code,
+        is_verified:       true,
         created_at:        now,
         updated_at:        now,
       });
@@ -56,9 +54,81 @@ export const userRepository = {
     return user;
   },
 
+  async updateOtp(id: string, otpHash: string, otpExpiry: number): Promise<void> {
+    await db.update(users)
+      .set({
+        otp_hash:   otpHash,
+        otp_expiry: otpExpiry,
+        updated_at: Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, id));
+  },
+
+  async clearOtp(id: string): Promise<void> {
+    await db.update(users)
+      .set({
+        otp_hash:   null,
+        otp_expiry: null,
+        updated_at: Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, id));
+  },
+
+  async upsertPendingSignup(data: {
+    name: string;
+    email: string;
+    password: string;
+    contact_no?: string | undefined;
+    otpHash: string;
+    otpExpiry: number;
+  }): Promise<User> {
+    const existing = await this.findByEmail(data.email);
+    const now = Math.floor(Date.now() / 1000);
+
+    if (existing) {
+      await db.update(users)
+        .set({
+          name:              data.name,
+          password:          data.password,
+          contact_no:        data.contact_no ?? null,
+          is_verified:       false,
+          otp_hash:          data.otpHash,
+          otp_expiry:        data.otpExpiry,
+          updated_at:        now,
+        })
+        .where(eq(users.id, existing.id));
+
+      const updated = await this.findById(existing.id);
+      if (!updated) throw new Error('Failed to update pending signup');
+      return updated;
+    }
+
+    const id = randomUUID();
+    await db.insert(users).values({
+      id,
+      name:              data.name,
+      email:             data.email,
+      password:          data.password,
+      contact_no:        data.contact_no ?? null,
+      is_verified:       false,
+      otp_hash:          data.otpHash,
+      otp_expiry:        data.otpExpiry,
+      created_at:        now,
+      updated_at:        now,
+    });
+    const created = await this.findById(id);
+    if (!created) throw new Error('Failed to create pending signup');
+    return created;
+  },
+
   async verifyUser(id: string): Promise<void> {
     await db.update(users)
-      .set({ is_verified: true, verification_code: null, updated_at: Math.floor(Date.now() / 1000) })
+      .set({
+        is_verified: true,
+        otp_hash:    null,
+        otp_expiry:  null,
+        updated_at:  Math.floor(Date.now() / 1000),
+      })
       .where(eq(users.id, id));
   },
 
@@ -72,7 +142,8 @@ export const userRepository = {
     await db.update(users)
       .set({
         password:           hashedPassword,
-        verification_code:  null,
+        otp_hash:           null,
+        otp_expiry:         null,
         reset_token:        null,
         reset_token_expiry: null,
         updated_at:         Math.floor(Date.now() / 1000),
