@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
+import './workers/user-db-migration.worker.js';
 const PORT = Number(process.env['PORT'] ?? '3000');
 
 const server = app.listen(PORT, () => {

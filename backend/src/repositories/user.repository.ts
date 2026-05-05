@@ -150,4 +150,23 @@ export const userRepository = {
       })
       .where(eq(users.id, id));
   },
+
+  async saveUserDb(id: string, dbName: string): Promise<void> {
+    await db.update(users)
+      .set({
+        db_name:          dbName,
+        migration_status: 0,
+        updated_at:       Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, id));
+  },
+
+  async updateMigrationStatus(id: string, migrationStatus: 0 | 1 | 2): Promise<void> {
+    await db.update(users)
+      .set({
+        migration_status: migrationStatus,
+        updated_at:       Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, id));
+  },
 };

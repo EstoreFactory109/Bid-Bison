@@ -4,6 +4,7 @@ import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateResetToken, hashToken } from '../utils/token.js';
 import { generateOtp, hashOtp, OTP_TTL_SECONDS, verifyOtp } from '../utils/otp.js';
 import { sendOtpEmail } from './mail.service.js';
+import { dbProvisionerService } from './db-provisioner.service.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
   SignupInput,
@@ -93,6 +94,7 @@ export const authService = {
     if (!validOtp) throw new Error('Invalid OTP');
 
     await userRepository.verifyUser(user.id);
+    await dbProvisionerService.provisionUserDb(user.id, user.name);
     const verifiedUser = await userRepository.findById(user.id);
     if (!verifiedUser) throw new Error('User not found');
 

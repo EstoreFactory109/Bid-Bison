@@ -11,6 +11,8 @@ export const users = mysqlTable('users', {
   otp_expiry:          int('otp_expiry'),
   reset_token:         varchar('reset_token', { length: 255 }),
   reset_token_expiry:  int('reset_token_expiry'),
+  db_name:             varchar('db_name', { length: 100 }),
+  migration_status:    int('migration_status').notNull().default(0),
   created_at:          int('created_at').notNull(),
   updated_at:          int('updated_at').notNull(),
 });

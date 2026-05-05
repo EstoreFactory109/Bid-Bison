@@ -1,0 +1,37 @@
+import {
+  bigint,
+  char,
+  date,
+  int,
+  mysqlTable,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const sdPurchasedProductReport = mysqlTable(
+  'sd_purchased_product_report',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    system_event_process_id: int('system_event_process_id'),
+    brand_id: int('brand_id'),
+    report_date: date('report_date', { mode: 'string' }),
+    ad_group_name: varchar('ad_group_name', { length: 255 }),
+    ad_group_id: varchar('ad_group_id', { length: 255 }),
+    asin_brand_halo: int('asin_brand_halo'),
+    campaign_budget_currency_code: varchar('campaign_budget_currency_code', { length: 50 }),
+    campaign_name: varchar('campaign_name', { length: 255 }),
+    campaign_id: varchar('campaign_id', { length: 255 }),
+    conversions_brand_halo: int('conversions_brand_halo'),
+    conversions_brand_halo_clicks: int('conversions_brand_halo_clicks'),
+    promoted_asin: varchar('promoted_asin', { length: 255 }),
+    promoted_sku: varchar('promoted_sku', { length: 255 }),
+    sales_brand_halo: int('sales_brand_halo'),
+    sales_brand_halo_clicks: int('sales_brand_halo_clicks'),
+    units_sold_brand_halo: int('units_sold_brand_halo'),
+    units_sold_brand_halo_clicks: int('units_sold_brand_halo_clicks'),
+    marketplace_id: varchar('marketplace_id', { length: 100 }),
+    marketplace: varchar('marketplace', { length: 100 }),
+    profile_id: varchar('profile_id', { length: 255 }),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+);
