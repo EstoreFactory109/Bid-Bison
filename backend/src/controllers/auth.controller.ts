@@ -171,4 +171,96 @@ export const authController = {
   getCountries(_req: Request, res: Response): void {
     res.status(200).json({ countries });
   },
+
+  // GET /api/v1/filter-data — static enum data used for dropdown filters
+  filterData(_req: Request, res: Response): void {
+    res.status(200).json({
+      campaign_type: {
+        SPONSORED_PRODUCTS: 'Sponsored Products',
+        SPONSORED_BRANDS:   'Sponsored Brands',
+        SPONSORED_DISPLAY:  'Sponsored Display',
+        SPONSORED_TELEVISION: 'Sponsored TV',
+      },
+      campaign_status: {
+        ENABLED:  'ENABLED',
+        PAUSED:   'PAUSED',
+        ARCHIVED: 'ARCHIVED',
+      },
+      keyword_status: {
+        enabled:  'ENABLED',
+        paused:   'PAUSED',
+        archived: 'ARCHIVED',
+      },
+      keyword_type: {
+        exact:  'Exact',
+        broad:  'Board',
+        phrase: 'Phrase',
+      },
+      product_ad_status: {
+        Advertised:     'Advertised',
+        'Non Advertised': 'Non Advertised',
+      },
+      targeting_type: {
+        manual: 'Manual',
+        auto:   'Auto',
+      },
+      match_type: {
+        EXACT:  'Exact',
+        BROAD:  'Broad',
+        PHRASE: 'Phrase',
+      },
+      keyword_state: {
+        ENABLED:  'ENABLED',
+        PAUSED:   'PAUSED',
+        DISABLED: 'DISABLED',
+      },
+      metrics: {
+        impressions:         'Impressions',
+        clicks:              'Clicks',
+        spend:               'Cost',
+        sales:               'Total Sales',
+        orders:              'Orders',
+        units_sold:          'Units Sold',
+        CPC:                 'CPC',
+        ACoS:                'ACoS',
+        RoAS:                'RoAS',
+        CTR:                 'CTR',
+        CPM:                 'CPM',
+        SPM:                 'SPM',
+        total_acos:          'Total ACoS',
+        RoAS_per:            'RoAS %',
+        unit_ordered:        'Orderes',
+        SPC:                 'SPC',
+        sales14d:            'Attributed Sales (14 Day)',
+        ad_sales_percentage: 'Ad Sales Percentage',
+        CVR:                 'Conversion Rate',
+      },
+    });
+  },
+
+  // POST /api/v1/check-migration-status — polls user DB migration status
+  async checkMigrationStatusById(req: Request, res: Response): Promise<void> {
+    const { user_id } = req.body as { user_id?: string };
+    if (!user_id) {
+      res.status(400).json({ message: 'user_id is required' });
+      return;
+    }
+    try {
+      const { userRepository: repo } = await import('../repositories/user.repository.js');
+      const user = await repo.findById(user_id);
+      if (!user) {
+        res.status(404).json({ message: 'User not found.' });
+        return;
+      }
+      const status  = user.migration_status as number;
+      const message = status === 1
+        ? 'Account setup complete.'
+        : status === 2
+          ? 'Account setup failed. Please contact support.'
+          : 'Account setup in progress.';
+      res.status(200).json({ migration_status: status, message });
+    } catch {
+      res.status(500).json({ message: 'Something went wrong.' });
+    }
+  },
 };
