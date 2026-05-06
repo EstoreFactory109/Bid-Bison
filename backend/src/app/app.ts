@@ -25,6 +25,9 @@ app.use('/api/v1/marketplaces', marketplaceRoutes);
 // Mounted at /api/v1 so paths inside the router match PHP exactly
 app.use('/api/v1', systemLogRoutes);
 
+// ── User credentials / settings ───────────────────────────────────────────
+app.use('/api/v1', userSettingRoutes);
+
 // ── Health check ──────────────────────────────────────────────────────────
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
