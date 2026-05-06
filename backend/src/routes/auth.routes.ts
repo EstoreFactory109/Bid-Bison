@@ -10,7 +10,7 @@ router.post('/send-otp',                 (req, res) => authController.sendOtp(re
 router.post('/forgot-password',          (req, res) => authController.forgotPassword(req, res));
 router.post('/login',                   (req, res) => authController.login(req, res));
 router.post('/verify-otp',              (req, res) => authController.verifyOtp(req, res));
-router.post('/check-migration-status',  (req, res) => authController.checkMigrationStatus(req, res));
+router.post('/check-migration-status',  (req, res) => authController.checkMigrationStatusById(req, res));
 router.put('/reset-password',           (req, res) => authController.resetPassword(req, res));
 router.get('/countries',                (req, res) => authController.getCountries(req, res));
 
