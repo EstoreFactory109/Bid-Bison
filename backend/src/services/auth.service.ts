@@ -32,13 +32,21 @@ function generateToken(user: { id: string; email: string }): string {
 
 function toPublic(user: User): UserPublic {
   return {
-    id:          user.id,
-    name:        user.name,
-    email:       user.email,
-    contact_no:  user.contact_no,
-    is_verified: user.is_verified,
-    created_at:  user.created_at,
-    updated_at:  user.updated_at,
+    id:                  user.id,
+    name:                user.name,
+    email:               user.email,
+    contact_no:          user.contact_no,
+    is_verified:         user.is_verified,
+    created_at:          user.created_at,
+    updated_at:          user.updated_at,
+    user_type:           user.user_type,
+    status:              user.status,
+    deleted_at:          user.deleted_at,
+    seller_name:         user.seller_name,
+    company_name:        user.company_name,
+    photo:               user.photo,
+    default_marketplace: user.default_marketplace,
+    pending_reports:     user.pending_reports,
   };
 }
 
