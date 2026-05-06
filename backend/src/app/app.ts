@@ -4,6 +4,7 @@ import authRoutes from '../routes/auth.routes.js';
 import userRoutes from '../routes/user.routes.js';
 import marketplaceRoutes from '../routes/marketplace.routes.js';
 import systemLogRoutes from '../routes/system-log.routes.js';
+import userSettingRoutes from '../routes/user-setting.routes.js';
 
 const app = express();
 
