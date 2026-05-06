@@ -17,4 +17,7 @@ router.get('/countries',                (req, res) => authController.getCountrie
 // --- Protected routes (JWT required) ---
 router.post('/user-token', authMiddleware, (req, res) => authController.userToken(req, res));
 
+// --- Static / shared ---
+router.get('/filter-data', (req, res) => authController.filterData(req, res));
+
 export default router;
