@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, boolean, int } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, boolean, int, text } from 'drizzle-orm/mysql-core';
 
 export const users = mysqlTable('users', {
   id:                  varchar('id', { length: 36 }).primaryKey(),
@@ -23,7 +23,16 @@ export const users = mysqlTable('users', {
   company_name:        varchar('company_name', { length: 255 }),
   photo:               varchar('photo', { length: 500 }),
   default_marketplace: varchar('default_marketplace', { length: 100 }),
-  pending_reports:     int('pending_reports').default(0),
+  pending_reports:                    int('pending_reports').default(0),
+  // Amazon Advertising OAuth fields
+  amazon_advertising_client_id:       varchar('amazon_advertising_client_id', { length: 255 }),
+  amazon_advertising_client_secret:   varchar('amazon_advertising_client_secret', { length: 255 }),
+  amazon_advertising_return_url:      varchar('amazon_advertising_return_url', { length: 500 }),
+  amazon_advertising_response:        text('amazon_advertising_response'),
+  amazon_advertising_access_token:    text('amazon_advertising_access_token'),
+  amazon_advertising_refresh_token:   varchar('amazon_advertising_refresh_token', { length: 500 }),
+  amazon_advertising_token_type:      varchar('amazon_advertising_token_type', { length: 50 }),
+  amazon_advertising_access_token_expiry: int('amazon_advertising_access_token_expiry'),
 });
 
 export const agencySellerMapping = mysqlTable('agency_seller_mapping', {

@@ -169,4 +169,19 @@ export const userRepository = {
       })
       .where(eq(users.id, id));
   },
+
+  async updateAdvertisingFields(id: string, fields: {
+    amazon_advertising_client_id?: string;
+    amazon_advertising_client_secret?: string;
+    amazon_advertising_return_url?: string;
+    amazon_advertising_response?: string;
+    amazon_advertising_access_token?: string;
+    amazon_advertising_refresh_token?: string;
+    amazon_advertising_token_type?: string;
+    amazon_advertising_access_token_expiry?: number;
+  }): Promise<void> {
+    await db.update(users)
+      .set({ ...fields, updated_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, id));
+  },
 };
