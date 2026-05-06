@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { pool } from '../config/db.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
+import { userDbMigrationService } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
 
 function buildDbName(userName: string): string {
@@ -65,8 +66,21 @@ export const dbProvisionerService = {
       );
     } catch (err) {
       logger.error(
-        `Unable to enqueue DB migration for userId=${userId}. Ensure Redis is running. Error: ${(err as Error).message}`
+        `Unable to enqueue DB migration for userId=${userId}. Running inline fallback migration. Error: ${(err as Error).message}`
       );
+      try {
+        await userDbMigrationService.migrateDatabase(dbName);
+        await userRepository.updateMigrationStatus(userId, 1);
+        logger.info(`Inline user DB migration completed for userId=${userId}`);
+      } catch (fallbackErr) {
+        await userRepository.updateMigrationStatus(userId, 2).catch(() => {});
+        throw new Error(
+          `User DB created but schema migration failed for userId=${userId}: ${(fallbackErr as Error).message}`
+        );
+      }
+      return;
     }
+
+    logger.info(`Queued user DB migration for userId=${userId}`);
   },
 };

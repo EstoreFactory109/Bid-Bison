@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
-const sourceDir = path.join(root, '..', 'server', 'migrations', 'user_migrations', 'advertising');
-const targetDir = path.join(root, 'src', 'migration', 'user_migrations', 'advertising');
+const sourceDir = path.resolve(root, process.argv[2] ?? path.join('..', 'server', 'migrations', 'user_migrations', 'advertising'));
+const targetDir = path.resolve(root, process.argv[3] ?? path.join('src', 'migration', 'user_migrations', 'advertising'));
 
 function scanCall(text, start) {
   const open = text.indexOf('(', start);
@@ -116,44 +116,74 @@ function defaultValue(builder) {
   return raw;
 }
 
+function typedDefault(builder, columnKind) {
+  const raw = defaultValue(builder);
+  if (raw === null) return null;
+  if (['char', 'date', 'datetime', 'decimal', 'text', 'timestamp', 'varchar'].includes(columnKind)) {
+    if (/^['"][^'"]*['"]$/.test(raw)) return raw;
+    return JSON.stringify(String(raw));
+  }
+  return raw;
+}
+
 function convertColumn(name, builder) {
   let expr;
+  let columnKind;
   if (builder.includes('->bigPrimaryKey(') || builder.includes('->bigPrimaryKey()')) {
+    columnKind = 'bigint';
     expr = `bigint('${name}', { mode: 'number' }).primaryKey().autoincrement()`;
   } else if (builder.includes('->primaryKey(') || builder.includes('->primaryKey()')) {
+    columnKind = 'int';
     expr = `int('${name}').primaryKey().autoincrement()`;
   } else if (builder.includes('->bigInteger(') || builder.includes('->bigInteger()')) {
+    columnKind = 'bigint';
     expr = `bigint('${name}', { mode: 'number' })`;
   } else if (builder.includes('->smallInteger(') || builder.includes('->smallInteger()')) {
+    columnKind = 'smallint';
     expr = `smallint('${name}')`;
   } else if (builder.includes('->tinyInteger(') || builder.includes('->tinyInteger()')) {
+    columnKind = 'tinyint';
     expr = `tinyint('${name}')`;
   } else if (builder.includes('->integer(') || builder.includes('->integer()')) {
+    columnKind = 'int';
     expr = `int('${name}')`;
   } else if (builder.includes('->float(') || builder.includes('->float()')) {
+    columnKind = 'float';
     expr = `float('${name}')`;
   } else if (builder.includes('->double(') || builder.includes('->double()')) {
+    columnKind = 'double';
     expr = `double('${name}')`;
   } else if (builder.includes('->decimal(') || builder.includes('->decimal()')) {
-    expr = `decimal('${name}')`;
+    columnKind = 'decimal';
+    const precision = builder.match(/->decimal\((\d+)\s*,\s*(\d+)\)/);
+    expr = precision ? `decimal('${name}', { precision: ${precision[1]}, scale: ${precision[2]} })` : `decimal('${name}')`;
+  } else if (builder.includes('->boolean(') || builder.includes('->boolean()')) {
+    columnKind = 'boolean';
+    expr = `boolean('${name}')`;
   } else if (builder.includes('->dateTime(') || builder.includes('->dateTime()')) {
+    columnKind = 'datetime';
     expr = `datetime('${name}', { mode: 'string' })`;
   } else if (builder.includes('->timestamp(') || builder.includes('->timestamp()')) {
+    columnKind = 'timestamp';
     expr = `timestamp('${name}', { mode: 'string' })`;
   } else if (builder.includes('->date(') || builder.includes('->date()')) {
+    columnKind = 'date';
     expr = `date('${name}', { mode: 'string' })`;
   } else if (builder.includes('->char(') || builder.includes('->char()')) {
+    columnKind = 'char';
     const len = builder.match(/->char\((\d+)\)/)?.[1] ?? '1';
     expr = `char('${name}', { length: ${len} })`;
   } else if (builder.includes('->text(') || builder.includes('->text()')) {
+    columnKind = 'text';
     expr = `text('${name}')`;
   } else {
+    columnKind = 'varchar';
     const len = builder.match(/->string\((\d+)\)/)?.[1] ?? '255';
     expr = `varchar('${name}', { length: ${len} })`;
   }
 
   if (builder.includes('->notNull()')) expr += '.notNull()';
-  const def = defaultValue(builder);
+  const def = typedDefault(builder, columnKind);
   if (def !== null) expr += `.default(${def})`;
   return `${normalizeProp(name)}: ${expr}`;
 }
@@ -203,9 +233,9 @@ function parseFile(text, tables) {
     const args = splitTopLevel(scanCall(body, match.index));
     const indexName = stringArg(args[0] ?? '');
     const tableName = stringArg(args[1] ?? '');
-    const columnName = stringArg(args[2] ?? '');
-    if (!indexName || !tableName || !columnName) continue;
-    ensureTable(tables, tableName).indexes.set(indexName, columnName);
+    const columnNames = [...(args[2] ?? '').matchAll(/['"]([^'"]+)['"]/g)].map((item) => item[1]);
+    if (!indexName || !tableName || columnNames.length === 0) continue;
+    ensureTable(tables, tableName).indexes.set(indexName, columnNames);
   }
 }
 
@@ -213,6 +243,7 @@ function importsFor(columns) {
   const used = new Set(['mysqlTable']);
   for (const col of columns) {
     if (col.includes('bigint(')) used.add('bigint');
+    if (col.includes('boolean(')) used.add('boolean');
     if (col.includes('char(')) used.add('char');
     if (col.includes('date(')) used.add('date');
     if (col.includes('datetime(')) used.add('datetime');
@@ -233,14 +264,14 @@ function renderTable(tableName, table) {
   const variableName = camelCase(tableName);
   const columnLines = [...table.columns.entries()].map(([name, builder]) => `    ${convertColumn(name, builder)},`);
   const indexLines = [...table.indexes.entries()].map(
-    ([indexName, columnName]) => `    index('${indexName}').on(table.${normalizeProp(columnName)}),`,
+    ([indexName, columnNames]) => `    index('${indexName}').on(${columnNames.map((columnName) => `table.${normalizeProp(columnName)}`).join(', ')}),`,
   );
   const imports = importsFor(columnLines);
   if (indexLines.length) imports.push('index');
   imports.sort();
 
   const tableArgs = indexLines.length
-    ? `,\n  (table) => [\n${indexLines.join('\n')}\n  ],`
+    ? `,\n  (table) => [\n${indexLines.join('\n')}\n  ]`
     : '';
 
   return `import {\n${imports.map((name) => `  ${name},`).join('\n')}\n} from 'drizzle-orm/mysql-core';\n\nexport const ${variableName} = mysqlTable(\n  '${tableName}',\n  {\n${columnLines.join('\n')}\n  }${tableArgs},\n);\n`;

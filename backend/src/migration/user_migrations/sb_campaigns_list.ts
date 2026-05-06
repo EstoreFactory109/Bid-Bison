@@ -1,0 +1,37 @@
+import {
+  bigint,
+  char,
+  date,
+  float,
+  int,
+  mysqlTable,
+  text,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const sbCampaignsList = mysqlTable(
+  'sb_campaigns_list',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    campaign_id: varchar('campaign_id', { length: 255 }),
+    campaign_name: varchar('campaign_name', { length: 255 }),
+    budget: float('budget').default(0),
+    start_date: date('start_date', { mode: 'string' }),
+    bid_optimization: int('bid_optimization').default(0),
+    portfolio_id: varchar('portfolio_id', { length: 255 }),
+    ad_format: varchar('ad_format', { length: 100 }),
+    bid_adjustments: text('bid_adjustments'),
+    budget_type: varchar('budget_type', { length: 100 }),
+    state: varchar('state', { length: 100 }),
+    serving_status: varchar('serving_status', { length: 100 }),
+    brand_entity_id: varchar('brand_entity_id', { length: 100 }),
+    creative: text('creative'),
+    landing_page: text('landing_page'),
+    supply_source: varchar('supply_source', { length: 100 }),
+    marketplace_id: varchar('marketplace_id', { length: 100 }),
+    marketplace: varchar('marketplace', { length: 100 }),
+    profile_id: varchar('profile_id', { length: 255 }),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+);

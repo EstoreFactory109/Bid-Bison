@@ -1,0 +1,38 @@
+import {
+  bigint,
+  char,
+  int,
+  mysqlTable,
+  text,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const advertisingBrandAds = mysqlTable(
+  'advertising_brand_ads',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    advertising_type: varchar('advertising_type', { length: 50 }),
+    campaign_id: varchar('campaign_id', { length: 100 }),
+    ad_group_id: varchar('ad_group_id', { length: 100 }),
+    ad_id: varchar('ad_id', { length: 100 }),
+    landing_page_asins: text('landing_page_asins'),
+    landing_page_type: varchar('landing_page_type', { length: 20 }),
+    landing_page_url: varchar('landing_page_url', { length: 20 }),
+    ad_name: varchar('ad_name', { length: 255 }),
+    state: varchar('state', { length: 20 }),
+    asins: text('asins'),
+    brand_logo_crop: text('brand_logo_crop'),
+    brand_name: varchar('brand_name', { length: 100 }),
+    consent_to_translate: varchar('consent_to_translate', { length: 10 }),
+    video_asset_ids: text('video_asset_ids'),
+    brand_logo_asset_id: varchar('brand_logo_asset_id', { length: 255 }),
+    head_line: varchar('head_line', { length: 255 }),
+    ad_group_table_id: bigint('ad_group_table_id', { mode: 'number' }).default(0),
+    campaigns_table_id: bigint('campaigns_table_id', { mode: 'number' }).default(0),
+    marketplace_name: varchar('marketplace_name', { length: 50 }),
+    marketplace_id: varchar('marketplace_id', { length: 50 }),
+    status: int('status').default(0),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+);
