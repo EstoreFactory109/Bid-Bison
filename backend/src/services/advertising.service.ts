@@ -2,7 +2,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
-import { normalizeDateRange } from '../utils/date-range.util.js';
+import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
 import { applyMetricFiltersInMemory, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import {
   calcAcos, calcRoas, calcRoasPer, calcCpc, calcCtr,
@@ -12,18 +12,86 @@ import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-gr
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
+import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
+import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
+import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
   AdGroupListQuery, AmazonPortfolio,
   DashboardQuery, DashboardCardData, PerformanceMetricsData, DailyTrendPoint,
   ActiveCampaignType, TargetingDataItem,
   CampaignsAnalyticsQuery, CampaignsListQuery,
+  MasterRuleInput, SubRuleInput, RuleListQuery, RuleLogsQuery, ActionLogsQuery,
+  RecommendationAlertQuery, CampaignHealthQuery, KpiEvaluationQuery,
+  KpiSnapshot,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   const user = await userRepository.findById(userId);
   if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
   return { dbName: user.db_name };
+}
+
+function safeJsonParse<T = unknown>(val: unknown, fallback: T): T {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val !== 'string') return val as T;
+  try { return JSON.parse(val) as T; } catch { return fallback; }
+}
+
+function parseSubRule(r: Record<string, unknown>) {
+  return {
+    ...r,
+    campaign_list:                 safeJsonParse(r['campaign_list'], {}),
+    asin_included:                 safeJsonParse(r['asin_included'], []),
+    criteria:                      safeJsonParse(r['criteria'], []),
+    filtered_by:                   safeJsonParse(r['filtered_by'], []),
+    frequency:                     safeJsonParse(r['frequency'], []),
+    time_periods:                  safeJsonParse(r['time_periods'], []),
+    exclude_campaigns:             safeJsonParse(r['exclude_campaigns'], []),
+    move_to_negative_targeting_ids: safeJsonParse(r['move_to_negative_targeting_ids'], []),
+    budget_date_range:             safeJsonParse(r['budget_date_range'], []),
+    budget_recommended_events:     safeJsonParse(r['budget_recommended_events'], []),
+    recurrence:                    safeJsonParse(r['recurrence'], []),
+    performance_metric:            safeJsonParse(r['performance_metric'], []),
+  };
+}
+
+function serializeSubRule(
+  sub: SubRuleInput,
+  masterId: number,
+  master: Pick<MasterRuleInput, 'marketplace_id' | 'rule_type' | 'rule_status' | 'marketplace_name'>,
+) {
+  return {
+    master_rule_id:                   masterId,
+    rule_name:                        sub.rule_name,
+    rule_type:                        sub.rule_type ?? master.rule_type,
+    marketplace_id:                   master.marketplace_id,
+    marketplace_name:                 master.marketplace_name,
+    rule_status:                      master.rule_status ?? 'ACTIVE',
+    campaign_list:                    JSON.stringify(sub.campaign_list ?? {}),
+    asin_included:                    JSON.stringify(sub.asin_included ?? []),
+    criteria:                         JSON.stringify(sub.criteria ?? []),
+    filtered_by:                      JSON.stringify(sub.filtered_by ?? []),
+    bid_change_type:                  sub.bid_change_type,
+    bid_value:                        sub.bid_value,
+    bid_value_type:                   sub.bid_value_type,
+    min_bid:                          sub.min_bid,
+    max_bid:                          sub.max_bid,
+    max_afford_bid:                   sub.max_afford_bid,
+    move_from_negative_targeting:     sub.move_from_negative_targeting,
+    move_to_negative_targeting_type:  sub.move_to_negative_targeting_type,
+    move_to_negative_targeting_ids:   JSON.stringify(sub.move_to_negative_targeting_ids ?? []),
+    time_periods:                     JSON.stringify(sub.time_periods ?? []),
+    exclude_campaigns:                JSON.stringify(sub.exclude_campaigns ?? []),
+    frequency:                        JSON.stringify(sub.frequency ?? []),
+    budget_rule_type:                 sub.budget_rule_type,
+    budget_date_range:                JSON.stringify(sub.budget_date_range ?? []),
+    budget_recommended_events:        JSON.stringify(sub.budget_recommended_events ?? []),
+    recurrence:                       JSON.stringify(sub.recurrence ?? []),
+    performance_metric:               JSON.stringify(sub.performance_metric ?? []),
+    increase_by_percentage:           sub.increase_by_percentage,
+    increased_budget_amount:          sub.increased_budget_amount,
+  };
 }
 
 function buildAdGroupSummary(rows: Record<string, unknown>[]) {
@@ -709,5 +777,300 @@ export const advertisingService = {
     };
 
     return rowsToCsv(rows, columns, headerLabels);
+  },
+
+  // ── Wave 5: Rule Management ───────────────────────────────────────────────
+
+  getRuleDropDownData() {
+    return {
+      attributes: [
+        { key: 'acos',                label: 'ACoS' },
+        { key: 'roas',                label: 'ROAS' },
+        { key: 'spends',              label: 'Spend' },
+        { key: 'sales',               label: 'Sales' },
+        { key: 'cpc',                 label: 'CPC' },
+        { key: 'cvr',                 label: 'CVR' },
+        { key: 'unit_ordered',        label: 'Units Ordered' },
+        { key: 'clicks',              label: 'Clicks' },
+        { key: 'impressions',         label: 'Impressions' },
+        { key: 'ctr',                 label: 'CTR' },
+        { key: 'ad_sales_percentage', label: 'Ad Sales %' },
+        { key: 'total_sales',         label: 'Total Sales' },
+        { key: 'total_orders',        label: 'Total Orders' },
+        { key: 'total_acos',          label: 'Total ACoS' },
+      ],
+      operators:        ['>=', '<=', '>', '<', '='],
+      rule_types:       ['bid', 'search_term', 'budget'],
+      bid_change_types: ['INCREASE', 'DECREASE', 'SET_TO'],
+      bid_value_types:  ['PERCENTAGE', 'FIXED'],
+      budget_rule_types: ['SCHEDULE', 'PERFORMANCE'],
+      schedule_types:   ['DAILY', 'WEEKLY', 'MONTHLY'],
+      match_types:      ['EXACT', 'PHRASE', 'BROAD'],
+    };
+  },
+
+  async listRules(userId: string, q: RuleListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listMasterRules(
+      dbName, { marketplace_id: q.marketplace_id, rule_type: q.rule_type, rule_status: q.rule_status, search: q.search },
+      limit, offset,
+    );
+
+    const parsed = (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      campaign_list:     safeJsonParse(r['campaign_list'], {}),
+      asin_included:     safeJsonParse(r['asin_included'], []),
+      schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
+    }));
+
+    return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getRule(userId: string, ruleId: number) {
+    const { dbName } = await requireDb(userId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    return {
+      master_rule: {
+        ...master,
+        campaign_list:      safeJsonParse((master as Record<string, unknown>)['campaign_list'], {}),
+        asin_included:      safeJsonParse((master as Record<string, unknown>)['asin_included'], []),
+        schedule_week_days: safeJsonParse((master as Record<string, unknown>)['schedule_week_days'], []),
+      },
+      sub_rules: (subRules as Record<string, unknown>[]).map(parseSubRule),
+    };
+  },
+
+  async createRule(userId: string, body: MasterRuleInput) {
+    const { dbName } = await requireDb(userId);
+    const masterId = await advertisingRepository.createMasterRule(dbName, {
+      name:                  body.name,
+      description:           body.description,
+      rule_type:             body.rule_type,
+      rule_status:           body.rule_status ?? 'ACTIVE',
+      rule_mode:             body.rule_mode,
+      marketplace_id:        body.marketplace_id,
+      marketplace_name:      body.marketplace_name,
+      campaign_list:         JSON.stringify(body.campaign_list ?? {}),
+      asin_included:         JSON.stringify(body.asin_included ?? []),
+      schedule_type:         body.schedule_type,
+      schedule_day:          body.schedule_day,
+      schedule_day_name:     body.schedule_day_name,
+      schedule_week_days:    JSON.stringify(body.schedule_week_days ?? []),
+      schedule_week_day_index: body.schedule_week_day_index,
+    });
+
+    for (const sub of body.sub_rules ?? []) {
+      await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, masterId, body));
+    }
+
+    return { id: masterId, message: 'Rule created successfully.' };
+  },
+
+  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    await advertisingRepository.updateMasterRule(dbName, ruleId, {
+      name:               body.name,
+      description:        body.description,
+      rule_type:          body.rule_type,
+      rule_status:        body.rule_status,
+      rule_mode:          body.rule_mode,
+      marketplace_id:     body.marketplace_id,
+      marketplace_name:   body.marketplace_name,
+      campaign_list:      body.campaign_list ? JSON.stringify(body.campaign_list) : undefined,
+      asin_included:      body.asin_included ? JSON.stringify(body.asin_included) : undefined,
+      schedule_type:      body.schedule_type,
+      schedule_day:       body.schedule_day,
+      schedule_day_name:  body.schedule_day_name,
+      schedule_week_days: body.schedule_week_days ? JSON.stringify(body.schedule_week_days) : undefined,
+    });
+
+    if (body.sub_rules?.length) {
+      await advertisingRepository.deleteSubRulesByMasterId(dbName, ruleId);
+      const masterRecord = master as Record<string, unknown>;
+      const marketplaceId = String(body.marketplace_id ?? masterRecord['marketplace_id'] ?? '');
+      const ruleType = String(body.rule_type ?? masterRecord['rule_type'] ?? 'bid');
+      for (const sub of body.sub_rules) {
+        await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, ruleId, {
+          marketplace_id: marketplaceId,
+          rule_type: ruleType as MasterRuleInput['rule_type'],
+          rule_status: body.rule_status ?? (masterRecord['rule_status'] as MasterRuleInput['rule_status']),
+          marketplace_name: body.marketplace_name ?? String(masterRecord['marketplace_name'] ?? ''),
+          name: body.name ?? String(masterRecord['name'] ?? ''),
+          sub_rules: [],
+        }));
+      }
+    }
+
+    return { message: 'Rule updated successfully.' };
+  },
+
+  async deleteRule(userId: string, ruleId: number) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+    await advertisingRepository.deleteMasterRule(dbName, ruleId);
+    return { message: 'Rule deleted successfully.' };
+  },
+
+  async updateRuleStatus(userId: string, ruleId: number, status: string) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+    await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
+    return { message: `Rule status updated to ${status}.` };
+  },
+
+  async getAppliedRuleLogs(userId: string, q: RuleLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.getAppliedRuleLogs(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getActionLogs(userId: string, q: ActionLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getActionLogs(dbName, q);
+    return rows;
+  },
+
+  async getTargetList(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getTargetingList(dbName, marketplaceId);
+    return rows;
+  },
+
+  // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
+
+  async getRecommendationAlerts(userId: string, q: RecommendationAlertQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(undefined, 20);
+    const { rows, total } = await advertisingRepository.listRecommendationAlerts(dbName, q, limit, offset);
+    const parsed = (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      json_data: safeJsonParse(r['json_data'], null),
+    }));
+    return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getRecommendationProductList(userId: string, q: RecommendationAlertQuery) {
+    const { dbName } = await requireDb(userId);
+    const { rows } = await advertisingRepository.listRecommendationAlerts(
+      dbName, { ...q, is_read: undefined }, 100, 0,
+    );
+    const byType = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows as Record<string, unknown>[]) {
+      const type = String(row['alert_type'] ?? '');
+      if (!byType.has(type)) byType.set(type, []);
+      const parsed = safeJsonParse(row['json_data'], null);
+      if (parsed) byType.get(type)!.push(parsed as Record<string, unknown>);
+    }
+    return Object.fromEntries(byType);
+  },
+
+  async getUnreadAlertCounts(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getUnreadAlertCounts(dbName, marketplaceId);
+    const counts: Record<string, number> = {};
+    for (const row of rows as Record<string, unknown>[]) {
+      counts[String(row['alert_type'] ?? '')] = Number(row['unread_count'] ?? 0);
+    }
+    return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+  },
+
+  async markAlertsRead(userId: string, q: { marketplace_id: string; alert_types?: string[] }) {
+    const { dbName } = await requireDb(userId);
+    await advertisingRepository.markAlertsAsRead(dbName, q.marketplace_id, q.alert_types);
+    return { message: 'Alerts marked as read.' };
+  },
+
+  // ── Wave 5: Campaign Health & KPI Evaluation ──────────────────────────────
+
+  async evaluateCampaignHealth(userId: string, q: CampaignHealthQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignMetricsSnapshot(
+      dbName, q.marketplace_id ?? '', start_date, end_date, q.campaign_id, q.advertising_type,
+    );
+
+    const allRows = [...sp, ...sb, ...sd] as Record<string, number>[];
+    if (!allRows.length) {
+      return { health: { status: 'critical', score: 0, flags: [{ metric: 'data', value: 0, status: 'critical', message: 'No data found for the given filters' }] }, recommendations: [] };
+    }
+
+    const aggregate = (key: string) => allRows.reduce((s, r) => s + Number(r[key] ?? 0), 0);
+    const impressions = aggregate('impressions');
+    const clicks      = aggregate('clicks');
+    const orders      = aggregate('orders');
+    const sales       = aggregate('sales');
+    const spend       = aggregate('spend');
+
+    const snapshot: KpiSnapshot = {
+      impressions,
+      clicks,
+      orders,
+      sales,
+      spend,
+      acos: spend > 0 && sales > 0 ? Math.round((spend / sales) * 10000) / 100 : 0,
+      roas: spend > 0 && sales > 0 ? Math.round((sales / spend) * 100) / 100 : 0,
+      cpc:  clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : 0,
+      ctr:  impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
+      cvr:  clicks > 0 ? Math.round((orders / clicks) * 10000) / 100 : 0,
+    };
+
+    const health = classifyCampaignHealth(snapshot);
+    const recs   = prioritizeRecommendations(
+      generateRecommendations(snapshot, q.campaign_id),
+    );
+
+    return { health, recommendations: recs, metrics: snapshot };
+  },
+
+  async evaluateKpis(userId: string, q: KpiEvaluationQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignMetricsSnapshot(
+      dbName, q.marketplace_id ?? '', start_date, end_date, q.campaign_id, q.advertising_type,
+    );
+
+    const allRows = [...sp, ...sb, ...sd] as Record<string, number>[];
+    const aggregate = (key: string) => allRows.reduce((s, r) => s + Number(r[key] ?? 0), 0);
+    const impressions = aggregate('impressions');
+    const clicks      = aggregate('clicks');
+    const orders      = aggregate('orders');
+    const sales       = aggregate('sales');
+    const spend       = aggregate('spend');
+
+    const metrics: Record<string, number> = {
+      impressions,
+      clicks,
+      orders,
+      sales,
+      spend,
+      acos: spend > 0 && sales > 0 ? Math.round((spend / sales) * 10000) / 100 : 0,
+      roas: spend > 0 && sales > 0 ? Math.round((sales / spend) * 100) / 100 : 0,
+      cpc:  clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : 0,
+      ctr:  impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
+      cvr:  clicks > 0 ? Math.round((orders / clicks) * 10000) / 100 : 0,
+    };
+
+    let evaluation = null;
+    if (q.conditions) {
+      try {
+        const conditions = JSON.parse(q.conditions);
+        evaluation = evaluateAllConditions(metrics, conditions);
+      } catch {
+        throw new Error('Invalid conditions JSON');
+      }
+    }
+
+    return { metrics, evaluation };
   },
 };

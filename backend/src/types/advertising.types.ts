@@ -229,3 +229,191 @@ export interface CampaignsListQuery extends PaginationQuery, DateRangeQuery {
   no_pagination?: boolean | string;
   request_type?: string;
 }
+
+// ── Wave 5: Rule Management & Recommendations ──────────────────────────────
+
+export type RuleType = 'bid' | 'search_term' | 'budget';
+export type RuleStatus = 'ACTIVE' | 'INACTIVE';
+export type BidChangeType = 'INCREASE' | 'DECREASE' | 'SET_TO';
+export type BidValueType = 'PERCENTAGE' | 'FIXED';
+export type BudgetRuleType = 'SCHEDULE' | 'PERFORMANCE';
+export type ScheduleType = 'DAILY' | 'WEEKLY' | 'MONTHLY';
+export type ConditionOperator = '>=' | '<=' | '>' | '<' | '=' | '!=';
+
+export type RuleAttribute =
+  | 'acos' | 'roas' | 'spends' | 'sales' | 'cpc' | 'cvr'
+  | 'unit_ordered' | 'clicks' | 'impressions' | 'ctr'
+  | 'ad_sales_percentage' | 'total_sales' | 'total_orders' | 'total_acos';
+
+export interface RuleCondition {
+  attribute: RuleAttribute;
+  operator: ConditionOperator;
+  value: number;
+}
+
+export interface SubRuleInput {
+  rule_name: string;
+  rule_type: RuleType;
+  campaign_list?: Record<string, string>;
+  asin_included?: string[];
+  criteria: RuleCondition[];
+  filtered_by?: Array<{ field: string; value: string }>;
+  bid_change_type?: BidChangeType;
+  bid_value?: number;
+  bid_value_type?: BidValueType;
+  min_bid?: number;
+  max_bid?: number;
+  max_afford_bid?: number;
+  move_from_negative_targeting?: string;
+  move_to_negative_targeting_type?: string;
+  move_to_negative_targeting_ids?: string[];
+  time_periods?: string[];
+  exclude_campaigns?: string[];
+  frequency?: unknown[];
+  budget_rule_type?: BudgetRuleType;
+  budget_date_range?: string[];
+  budget_recommended_events?: unknown[];
+  recurrence?: unknown[];
+  performance_metric?: unknown[];
+  increase_by_percentage?: number;
+  increased_budget_amount?: number;
+}
+
+export interface SubRule extends SubRuleInput {
+  id: number;
+  master_rule_id: number;
+  marketplace_id?: string;
+  marketplace_name?: string;
+  rule_status?: RuleStatus;
+  next_execution_time?: number | null;
+  previous_execution_time?: number | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MasterRuleInput {
+  name: string;
+  description?: string;
+  rule_type: RuleType;
+  rule_status?: RuleStatus;
+  rule_mode?: string;
+  marketplace_id: string;
+  marketplace_name?: string;
+  campaign_list?: Record<string, string>;
+  asin_included?: string[];
+  schedule_type?: ScheduleType;
+  schedule_day?: number;
+  schedule_day_name?: string;
+  schedule_week_days?: string[];
+  schedule_week_day_index?: number;
+  sub_rules: SubRuleInput[];
+}
+
+export interface MasterRule extends Omit<MasterRuleInput, 'sub_rules'> {
+  id: number;
+  next_execution_time?: number | null;
+  previous_execution_time?: number | null;
+  created_at?: string;
+  updated_at?: string;
+  sub_rule_list?: SubRule[];
+}
+
+export interface RuleListQuery extends PaginationQuery {
+  marketplace_id?: string;
+  rule_type?: RuleType;
+  rule_status?: RuleStatus;
+  search?: string;
+}
+
+export interface RuleLogsQuery extends PaginationQuery, DateRangeQuery {
+  marketplace_id?: string;
+  rule_id?: string | number;
+  master_rule_id?: string | number;
+  rule_type?: string;
+  campaign_id?: string;
+}
+
+export interface ActionLogsQuery extends DateRangeQuery {
+  marketplace_id?: string;
+}
+
+export type RecommendationAlertType =
+  | 'negative_seller_feedbacks'
+  | 'payment_billing_notifications'
+  | 'buyBox_affected_products'
+  | 'acos_increasing_by_higher_margin'
+  | 'adv_performance_reduced'
+  | 'diff_sku_of_same_asin';
+
+export type RecommendationSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface GeneratedRecommendation {
+  type: string;
+  severity: RecommendationSeverity;
+  priority: number;
+  title: string;
+  description: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  metrics_snapshot?: Partial<KpiSnapshot>;
+  suggested_action?: string;
+}
+
+export interface RecommendationAlertQuery {
+  marketplace_id?: string;
+  alert_type?: RecommendationAlertType;
+  is_read?: boolean | string;
+  start_date?: string;
+  end_date?: string;
+}
+
+export interface KpiSnapshot {
+  impressions: number;
+  clicks: number;
+  spend: number;
+  sales: number;
+  orders: number;
+  acos: number;
+  roas: number;
+  cpc: number;
+  ctr: number;
+  cvr: number;
+  tacos?: number;
+}
+
+export type HealthStatus = 'excellent' | 'good' | 'warning' | 'critical';
+
+export interface KpiClassification {
+  status: HealthStatus;
+  score: number;
+  flags: Array<{
+    metric: string;
+    value: number;
+    status: HealthStatus;
+    message: string;
+  }>;
+}
+
+export interface EvaluationResult {
+  passed: boolean;
+  conditions: Array<{
+    attribute: string;
+    operator: string;
+    threshold: number;
+    actual: number;
+    passed: boolean;
+  }>;
+}
+
+export interface CampaignHealthQuery extends DateRangeQuery {
+  marketplace_id?: string;
+  campaign_id?: string;
+  advertising_type?: string;
+}
+
+export interface KpiEvaluationQuery extends DateRangeQuery {
+  marketplace_id?: string;
+  campaign_id?: string;
+  advertising_type?: string;
+  conditions?: string;
+}

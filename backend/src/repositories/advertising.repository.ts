@@ -1,4 +1,4 @@
-import type { RowDataPacket } from 'mysql2/promise';
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery } from '../types/advertising.types.js';
@@ -855,5 +855,443 @@ export const advertisingRepository = {
       params,
     );
     return rows;
+  },
+
+  // ── Wave 5: Rule Management ───────────────────────────────────────────────
+
+  async listMasterRules(
+    dbName: string,
+    q: { marketplace_id?: string; rule_type?: string; rule_status?: string; search?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['deleted_at IS NULL'];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.rule_type)      { conds.push('rule_type = ?');      params.push(q.rule_type); }
+    if (q.rule_status)    { conds.push('rule_status = ?');    params.push(q.rule_status); }
+    if (q.search)         { conds.push('name LIKE ?');        params.push(`%${q.search}%`); }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM master_rule_data ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, description, rule_type, rule_status, rule_mode, marketplace_id,
+              marketplace_name, campaign_list, asin_included, schedule_type, schedule_day,
+              schedule_day_name, schedule_week_days, next_execution_time, previous_execution_time,
+              created_at, updated_at
+       FROM master_rule_data ${where}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async getMasterRuleById(dbName: string, id: number): Promise<{
+    master: RowDataPacket | null;
+    subRules: RowDataPacket[];
+  }> {
+    const pool = getTenantPool(dbName);
+    const [masterRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, description, rule_type, rule_status, rule_mode, marketplace_id,
+              marketplace_name, campaign_list, asin_included, schedule_type, schedule_day,
+              schedule_day_name, schedule_week_days, next_execution_time, previous_execution_time,
+              created_at, updated_at
+       FROM master_rule_data WHERE id = ? AND deleted_at IS NULL`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const master = (masterRows as RowDataPacket[])[0] ?? null;
+    if (!master) return { master: null, subRules: [] };
+
+    const [subRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, master_rule_id, rule_name, rule_type, campaign_list, asin_included, criteria,
+              filtered_by, bid_change_type, bid_value, bid_value_type, min_bid, max_bid,
+              max_afford_bid, move_from_negative_targeting, move_to_negative_targeting_type,
+              move_to_negative_targeting_ids, time_periods, exclude_campaigns, frequency,
+              budget_rule_type, budget_date_range, budget_recommended_events, recurrence,
+              performance_metric, increase_by_percentage, increased_budget_amount,
+              rule_status, marketplace_id, marketplace_name,
+              next_execution_time, previous_execution_time, created_at, updated_at
+       FROM rule_management WHERE master_rule_id = ? AND deleted_at IS NULL`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { master, subRules: subRows as RowDataPacket[] };
+  },
+
+  async createMasterRule(
+    dbName: string,
+    data: {
+      name: string; description?: string; rule_type: string; rule_status: string;
+      rule_mode?: string; marketplace_id: string; marketplace_name?: string;
+      campaign_list?: string; asin_included?: string; schedule_type?: string;
+      schedule_day?: number; schedule_day_name?: string; schedule_week_days?: string;
+      schedule_week_day_index?: number;
+    },
+  ): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO master_rule_data
+         (name, description, rule_type, rule_status, rule_mode, marketplace_id, marketplace_name,
+          campaign_list, asin_included, schedule_type, schedule_day, schedule_day_name,
+          schedule_week_days, schedule_week_day_index, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [
+        data.name, data.description ?? null, data.rule_type, data.rule_status,
+        data.rule_mode ?? null, data.marketplace_id, data.marketplace_name ?? null,
+        data.campaign_list ?? null, data.asin_included ?? null,
+        data.schedule_type ?? null, data.schedule_day ?? null, data.schedule_day_name ?? null,
+        data.schedule_week_days ?? null, data.schedule_week_day_index ?? null,
+      ],
+    );
+    return result.insertId;
+  },
+
+  async updateMasterRule(
+    dbName: string,
+    id: number,
+    data: {
+      name?: string; description?: string; rule_type?: string; rule_status?: string;
+      rule_mode?: string; marketplace_id?: string; marketplace_name?: string;
+      campaign_list?: string; asin_included?: string; schedule_type?: string;
+      schedule_day?: number; schedule_day_name?: string; schedule_week_days?: string;
+    },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: unknown[] = [];
+    const cols: Array<[string, unknown]> = [
+      ['name', data.name], ['description', data.description],
+      ['rule_type', data.rule_type], ['rule_status', data.rule_status],
+      ['rule_mode', data.rule_mode], ['marketplace_id', data.marketplace_id],
+      ['marketplace_name', data.marketplace_name], ['campaign_list', data.campaign_list],
+      ['asin_included', data.asin_included], ['schedule_type', data.schedule_type],
+      ['schedule_day', data.schedule_day], ['schedule_day_name', data.schedule_day_name],
+      ['schedule_week_days', data.schedule_week_days],
+    ];
+    for (const [col, val] of cols) {
+      if (val !== undefined) { sets.push(`${col} = ?`); params.push(val); }
+    }
+    await pool.query(`UPDATE master_rule_data SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+  },
+
+  async deleteMasterRule(dbName: string, id: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW() WHERE id = ?`, [id],
+    );
+    await pool.query(
+      `UPDATE rule_management SET deleted_at = NOW(), updated_at = NOW() WHERE master_rule_id = ?`, [id],
+    );
+  },
+
+  async updateRuleStatus(dbName: string, id: number, status: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE master_rule_data SET rule_status = ?, updated_at = NOW() WHERE id = ?`, [status, id],
+    );
+    await pool.query(
+      `UPDATE rule_management SET rule_status = ?, updated_at = NOW() WHERE master_rule_id = ?`, [status, id],
+    );
+  },
+
+  async createSubRule(
+    dbName: string,
+    data: {
+      master_rule_id: number; rule_name: string; rule_type: string; marketplace_id: string;
+      marketplace_name?: string; rule_status: string; campaign_list?: string;
+      asin_included?: string; criteria?: string; filtered_by?: string;
+      bid_change_type?: string; bid_value?: number; bid_value_type?: string;
+      min_bid?: number; max_bid?: number; max_afford_bid?: number;
+      move_from_negative_targeting?: string; move_to_negative_targeting_type?: string;
+      move_to_negative_targeting_ids?: string; time_periods?: string;
+      exclude_campaigns?: string; frequency?: string; budget_rule_type?: string;
+      budget_date_range?: string; budget_recommended_events?: string; recurrence?: string;
+      performance_metric?: string; increase_by_percentage?: number; increased_budget_amount?: number;
+    },
+  ): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO rule_management
+         (master_rule_id, rule_name, rule_type, marketplace_id, marketplace_name, rule_status,
+          campaign_list, asin_included, criteria, filtered_by, bid_change_type, bid_value,
+          bid_value_type, min_bid, max_bid, max_afford_bid, move_from_negative_targeting,
+          move_to_negative_targeting_type, move_to_negative_targeting_ids, time_periods,
+          exclude_campaigns, frequency, budget_rule_type, budget_date_range,
+          budget_recommended_events, recurrence, performance_metric, increase_by_percentage,
+          increased_budget_amount, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [
+        data.master_rule_id, data.rule_name, data.rule_type, data.marketplace_id,
+        data.marketplace_name ?? null, data.rule_status,
+        data.campaign_list ?? null, data.asin_included ?? null,
+        data.criteria ?? null, data.filtered_by ?? null,
+        data.bid_change_type ?? null, data.bid_value ?? null, data.bid_value_type ?? null,
+        data.min_bid ?? null, data.max_bid ?? null, data.max_afford_bid ?? null,
+        data.move_from_negative_targeting ?? null, data.move_to_negative_targeting_type ?? null,
+        data.move_to_negative_targeting_ids ?? null, data.time_periods ?? null,
+        data.exclude_campaigns ?? null, data.frequency ?? null,
+        data.budget_rule_type ?? null, data.budget_date_range ?? null,
+        data.budget_recommended_events ?? null, data.recurrence ?? null,
+        data.performance_metric ?? null, data.increase_by_percentage ?? null,
+        data.increased_budget_amount ?? null,
+      ],
+    );
+    return result.insertId;
+  },
+
+  async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE rule_management SET deleted_at = NOW(), updated_at = NOW() WHERE master_rule_id = ?`,
+      [masterId],
+    );
+  },
+
+  async getAppliedRuleLogs(
+    dbName: string,
+    q: { marketplace_id?: string; rule_id?: string | number; master_rule_id?: string | number; rule_type?: string; campaign_id?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id)  { conds.push('marketplace_id = ?');  params.push(q.marketplace_id); }
+    if (q.rule_id)         { conds.push('rule_id = ?');         params.push(q.rule_id); }
+    if (q.master_rule_id)  { conds.push('master_rule_id = ?');  params.push(q.master_rule_id); }
+    if (q.rule_type)       { conds.push('rule_type = ?');       params.push(q.rule_type); }
+    if (q.campaign_id)     { conds.push('campaign_id = ?');     params.push(q.campaign_id); }
+    if (q.start_date)      { conds.push('date >= ?');           params.push(q.start_date); }
+    if (q.end_date)        { conds.push('date <= ?');           params.push(q.end_date); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM adv_applied_rule_logs ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, date, rule_type, rule_id, master_rule_id, advertising_type,
+              campaign_id, campaign_name, ad_group_id, ad_group_name, target_id, target_text,
+              targeting_expression_type, targeting_expression_value, keyword_id, keyword_text,
+              match_type, old_bid, new_bid, old_budget, new_budget, display_change_text,
+              remark, marketplace_id, profile_id, marketplace_name, status, created_at
+       FROM adv_applied_rule_logs ${where}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async getActionLogs(
+    dbName: string,
+    q: { marketplace_id?: string; start_date?: string; end_date?: string },
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.start_date)     { conds.push('date >= ?');          params.push(q.start_date); }
+    if (q.end_date)       { conds.push('date <= ?');          params.push(q.end_date); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT date,
+              COUNT(*) AS total_executions,
+              SUM(CASE WHEN status = 'success' OR display_change_text NOT LIKE '%Error%' THEN 1 ELSE 0 END) AS success_count,
+              SUM(CASE WHEN status != 'success' OR display_change_text LIKE '%Error%' THEN 1 ELSE 0 END) AS failed_count
+       FROM adv_applied_rule_logs ${where}
+       GROUP BY date ORDER BY date DESC`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  async getTargetingList(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT keyword, keyword_type, match_type, targeting, campaign_id, campaign_name
+       FROM sp_targeting_report
+       WHERE marketplace_id = ? AND ad_keyword_status = 'ENABLED'
+       ORDER BY campaign_name, keyword
+       LIMIT 500`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
+
+  async listRecommendationAlerts(
+    dbName: string,
+    q: { marketplace_id?: string; alert_type?: string; is_read?: boolean | string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.alert_type)     { conds.push('alert_type = ?');     params.push(q.alert_type); }
+    if (q.start_date)     { conds.push('history_date >= ?');  params.push(q.start_date); }
+    if (q.end_date)       { conds.push('history_date <= ?');  params.push(q.end_date); }
+    if (q.is_read !== undefined) {
+      const val = q.is_read === true || q.is_read === 'true' || q.is_read === '1' ? 1 : 0;
+      conds.push('is_read = ?');
+      params.push(val);
+    }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM recommendation_alerts_history ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, history_date, alert_type, column_name, previous_value, new_value,
+              json_data, marketplace_id, is_send, is_read, status, created_at
+       FROM recommendation_alerts_history ${where}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async getUnreadAlertCounts(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT alert_type, COUNT(*) AS unread_count
+       FROM recommendation_alerts_history
+       WHERE marketplace_id = ? AND is_read = 0
+       GROUP BY alert_type`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  async markAlertsAsRead(
+    dbName: string,
+    marketplaceId: string,
+    alertTypes?: string[],
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    if (alertTypes?.length) {
+      await pool.query(
+        `UPDATE recommendation_alerts_history
+         SET is_read = 1, updated_at = NOW()
+         WHERE marketplace_id = ? AND alert_type IN (?) AND is_read = 0`,
+        [marketplaceId, alertTypes],
+      ).catch(() => null);
+    } else {
+      await pool.query(
+        `UPDATE recommendation_alerts_history
+         SET is_read = 1, updated_at = NOW()
+         WHERE marketplace_id = ? AND is_read = 0`,
+        [marketplaceId],
+      ).catch(() => null);
+    }
+  },
+
+  // ── Wave 5: Campaign KPI Snapshot ─────────────────────────────────────────
+
+  async getCampaignMetricsSnapshot(
+    dbName: string,
+    marketplaceId: string,
+    startDate: string,
+    endDate: string,
+    campaignId?: string,
+    advertisingType?: string,
+  ): Promise<{ sp: RowDataPacket[]; sb: RowDataPacket[]; sd: RowDataPacket[] }> {
+    const pool = getTenantPool(dbName);
+    const buildConds = (table: string, withCampaignId: boolean) => {
+      const c = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?'];
+      if (withCampaignId && campaignId) c.push('campaign_id = ?');
+      return c.join(' AND ');
+    };
+    const baseP = (withCampaignId: boolean): unknown[] => {
+      const p: unknown[] = [marketplaceId, startDate, endDate];
+      if (withCampaignId && campaignId) p.push(campaignId);
+      return p;
+    };
+
+    const runSP = !advertisingType || advertisingType === 'SPONSORED_PRODUCTS';
+    const runSB = !advertisingType || advertisingType === 'SPONSORED_BRANDS';
+    const runSD = !advertisingType || advertisingType === 'SPONSORED_DISPLAY';
+
+    const [sp] = runSP ? await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
+              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+       FROM sp_targeting_report
+       WHERE ${buildConds('sp_targeting_report', true)}
+       GROUP BY campaign_id`,
+      baseP(true),
+    ).catch(() => [[] as RowDataPacket[], null]) : [[] as RowDataPacket[], null];
+
+    const [sb] = runSB ? await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              IFNULL(SUM(purchases),0) AS orders,
+              ROUND(IFNULL(SUM(sales),0),2) AS sales,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
+              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS acos
+       FROM sb_campaigns_report
+       WHERE ${buildConds('sb_campaigns_report', true)}
+       GROUP BY campaign_id`,
+      baseP(true),
+    ).catch(() => [[] as RowDataPacket[], null]) : [[] as RowDataPacket[], null];
+
+    const [sd] = runSD ? await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              IFNULL(SUM(purchases),0) AS orders,
+              ROUND(IFNULL(SUM(sales),0),2) AS sales,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
+              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS acos
+       FROM sd_campaigns_report
+       WHERE ${buildConds('sd_campaigns_report', true)}
+       GROUP BY campaign_id`,
+      baseP(true),
+    ).catch(() => [[] as RowDataPacket[], null]) : [[] as RowDataPacket[], null];
+
+    return {
+      sp: sp as RowDataPacket[],
+      sb: sb as RowDataPacket[],
+      sd: sd as RowDataPacket[],
+    };
   },
 };
