@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { advertisingService } from '../services/advertising.service.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery, AdGroupListQuery,
+  DashboardQuery, CampaignsAnalyticsQuery, CampaignsListQuery,
 } from '../types/advertising.types.js';
 
 export const advertisingController = {
@@ -96,6 +97,129 @@ export const advertisingController = {
       });
     } catch (err) {
       res.status(500).json({ success: false, message: 'Something went wrong on get filter data' });
+    }
+  },
+
+  // GET /advertising/dashboard/cards
+  async getDashboardCards(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getDashboardCards(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/performance-metrics
+  async getPerformanceMetrics(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getPerformanceMetrics(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/daily-trend
+  async getDailyTrend(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getDailyTrend(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/active-campaigns
+  async getActiveCampaigns(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getActiveCampaigns(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/targeting
+  async getTargetingData(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getTargetingData(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/top-search-term
+  async getTopSearchTerms(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const limit = q.metrics ? Number(q.metrics) : 10;
+      const data = await advertisingService.getTopSearchTerms(req.user!.id, q, limit);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/dashboard/active-keywords
+  async getActiveKeywords(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DashboardQuery;
+      const data = await advertisingService.getActiveKeywords(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/campaigns/analytics
+  async getCampaignAnalytics(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as CampaignsAnalyticsQuery;
+      const data = await advertisingService.getCampaignAnalytics(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/campaigns/list
+  async getCampaignsList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as CampaignsListQuery;
+      const data = await advertisingService.getCampaignsList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /advertising/campaigns/export
+  async exportCampaigns(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as CampaignsListQuery;
+      const csv = await advertisingService.exportCampaigns(req.user!.id, q);
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', 'attachment; filename="campaigns.csv"');
+      res.status(200).send(csv);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
     }
   },
 };

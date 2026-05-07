@@ -8,9 +8,16 @@ import {
   calcAcos, calcRoas, calcRoasPer, calcCpc, calcCtr,
   calcCpm, calcSpm, calcSpc, calcCvr, sumColumn,
 } from '../utils/metrics.util.js';
+import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-grouping.util.js';
+import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
+import { computeChangePercentage } from '../utils/time-series.util.js';
+import { rowsToCsv } from '../utils/export.util.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
   AdGroupListQuery, AmazonPortfolio,
+  DashboardQuery, DashboardCardData, PerformanceMetricsData, DailyTrendPoint,
+  ActiveCampaignType, TargetingDataItem,
+  CampaignsAnalyticsQuery, CampaignsListQuery,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -266,5 +273,441 @@ export const advertisingService = {
       });
     }
     return result;
+  },
+
+  // ── Wave 4: Dashboard & Analytics ─────────────────────────────────────────
+
+  async getDashboardCards(userId: string, q: DashboardQuery): Promise<DashboardCardData> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+    const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+
+    const [cur, prev] = await Promise.all([
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes),
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, prevStart, prevEnd, matchTypes),
+    ]);
+
+    const curMatchRows = [
+      ...cur.spByMatchType as Record<string, unknown>[],
+      ...cur.sbByMatchType as Record<string, unknown>[],
+      ...cur.stByMatchType as Record<string, unknown>[],
+    ];
+    const prevMatchRows = [
+      ...prev.spByMatchType as Record<string, unknown>[],
+      ...prev.sbByMatchType as Record<string, unknown>[],
+      ...prev.stByMatchType as Record<string, unknown>[],
+    ];
+    const curGraphRows = [
+      ...cur.spGraph as Record<string, unknown>[],
+      ...cur.sbGraph as Record<string, unknown>[],
+      ...cur.sdGraph as Record<string, unknown>[],
+      ...cur.stGraph as Record<string, unknown>[],
+    ];
+    const prevGraphRows = [
+      ...prev.spGraph as Record<string, unknown>[],
+      ...prev.sbGraph as Record<string, unknown>[],
+      ...prev.sdGraph as Record<string, unknown>[],
+      ...prev.stGraph as Record<string, unknown>[],
+    ];
+
+    return {
+      all_ads_performance_data:           buildMatchTypeBlock(curMatchRows),
+      all_ads_performance_graph_data:     mergeGraphDataByDate(curGraphRows) as never,
+      all_prev_ads_performance_data:      buildMatchTypeBlock(prevMatchRows),
+      all_prev_ads_performance_graph_data: mergeGraphDataByDate(prevGraphRows) as never,
+    };
+  },
+
+  async getPerformanceMetrics(userId: string, q: DashboardQuery): Promise<PerformanceMetricsData> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, false),
+      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, false),
+    ]);
+
+    const curOrderSales  = (curOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+    const prevOrderSales = (prevOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+
+    const allCurRows  = [...curMetrics.sp,  ...curMetrics.sb,  ...curMetrics.sd]  as Record<string, unknown>[];
+    const allPrevRows = [...prevMetrics.sp, ...prevMetrics.sb, ...prevMetrics.sd] as Record<string, unknown>[];
+
+    return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+  },
+
+  async getDailyTrend(userId: string, q: DashboardQuery): Promise<DailyTrendPoint[]> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [metrics, orderRows] = await Promise.all([
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
+      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
+    ]);
+
+    // Order sales by date lookup
+    const orderByDate = new Map<string, number>();
+    for (const r of orderRows as Record<string,unknown>[]) {
+      orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
+    }
+
+    // Merge SP+SB+SD rows by date
+    const allRows = [
+      ...metrics.sp as Record<string,unknown>[],
+      ...metrics.sb as Record<string,unknown>[],
+      ...metrics.sd as Record<string,unknown>[],
+    ];
+
+    const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
+    const byDate = new Map<string, Record<string,unknown>>();
+    for (const row of allRows) {
+      const d = String(row['report_date'] ?? '');
+      if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
+      const entry = byDate.get(d)!;
+      for (const k of sumKeys) {
+        (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+      }
+    }
+
+    return Array.from(byDate.values())
+      .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
+      .map(row => {
+        const d = String(row['report_date']);
+        const spend      = Number(row['spend'] ?? 0);
+        const adSales    = Number(row['sales'] ?? 0);
+        const orderSales = orderByDate.get(d) ?? 0;
+        const totalSales = adSales + orderSales;
+        const tacos      = totalSales > 0 ? Math.round((spend / totalSales) * 10000) / 100 : 0;
+        return {
+          report_date:        d,
+          impressions:        Number(row['impressions'] ?? 0),
+          clicks:             Number(row['clicks'] ?? 0),
+          unit_ordered:       Number(row['unit_ordered'] ?? 0),
+          sales:              adSales,
+          spend,
+          CPC:                Number(row['CPC'] ?? 0),
+          SPC:                Number(row['SPC'] ?? 0),
+          CTR:                Number(row['CTR'] ?? 0),
+          CVR:                Number(row['CVR'] ?? 0),
+          ROAS:               Number(row['ROAS'] ?? 0),
+          ACoS:               Number(row['ACoS'] ?? 0),
+          ACoS_percentage:    Number(row['ACoS_percentage'] ?? 0),
+          TACoS:              tacos,
+          ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
+        } satisfies DailyTrendPoint;
+      });
+  },
+
+  async getActiveCampaigns(userId: string, q: DashboardQuery): Promise<Record<string, ActiveCampaignType>> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [cur, prev] = await Promise.all([
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, start_date, end_date),
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, prevStart, prevEnd),
+    ]);
+
+    const build = (key: keyof typeof cur): ActiveCampaignType => ({
+      current_count: cur[key],
+      prev_count:    prev[key],
+      change:        computeChangePercentage(cur[key], prev[key]),
+    });
+
+    return {
+      SP:  build('sp'),
+      SB:  build('sb'),
+      SBV: build('sbv'),
+      SD:  build('sd'),
+      ST:  build('st'),
+    };
+  },
+
+  async getTargetingData(userId: string, q: DashboardQuery): Promise<{
+    keyword_targeting: TargetingDataItem[];
+    pat_targeting: TargetingDataItem[];
+    auto_targeting: TargetingDataItem[];
+  }> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+    const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+
+    const [curRows, prevRows] = await Promise.all([
+      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, matchTypes),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, matchTypes),
+    ]);
+
+    // match_type → status → count
+    type CountMap = Map<string, Map<string, number>>;
+    const toMap = (rows: Record<string,unknown>[]): CountMap => {
+      const m: CountMap = new Map();
+      for (const r of rows) {
+        const mt  = String(r['match_type'] ?? '').toUpperCase();
+        const st  = String(r['ad_keyword_status'] ?? '').toUpperCase();
+        const cnt = Number(r['targeting_count'] ?? 0);
+        if (!m.has(mt)) m.set(mt, new Map());
+        m.get(mt)!.set(st, (m.get(mt)!.get(st) ?? 0) + cnt);
+      }
+      return m;
+    };
+
+    const curMap  = toMap(curRows  as Record<string,unknown>[]);
+    const prevMap = toMap(prevRows as Record<string,unknown>[]);
+
+    const getCount = (map: CountMap, mt: string, status?: string) => {
+      const inner = map.get(mt);
+      if (!inner) return 0;
+      if (status) return inner.get(status) ?? 0;
+      return Array.from(inner.values()).reduce((a, b) => a + b, 0);
+    };
+
+    const buildItem = (label: string, mt: string, status?: string): TargetingDataItem => {
+      const cur  = getCount(curMap, mt, status);
+      const prev = getCount(prevMap, mt, status);
+      return { label, current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
+    };
+
+    return {
+      keyword_targeting: [
+        buildItem('Exact',  'EXACT',  'ENABLED'),
+        buildItem('Phrase', 'PHRASE', 'ENABLED'),
+        buildItem('Broad',  'BROAD',  'ENABLED'),
+      ],
+      pat_targeting: [
+        buildItem('PAT',  'TARGETING_EXPRESSION', 'ENABLED'),
+      ],
+      auto_targeting: [
+        buildItem('Auto', 'TARGETING_EXPRESSION_PREDEFINED', 'ENABLED'),
+      ],
+    };
+  },
+
+  async getTopSearchTerms(userId: string, q: DashboardQuery, limit = 10) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    return advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit);
+  },
+
+  async getActiveKeywords(userId: string, q: DashboardQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    return advertisingRepository.getActiveKeywords(dbName, mid, start_date, end_date);
+  },
+
+  async getCampaignAnalytics(userId: string, q: CampaignsAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignAnalyticsRows(
+      dbName, mid, start_date, end_date, q.profile_id,
+    );
+
+    // Enrich with all_campaign_list data
+    const allMeta = await advertisingRepository.listAllCampaignsMeta(dbName, {
+      marketplace_id: q.marketplace_id,
+      ad_type: q.advertising_type,
+    });
+    const metaMap = new Map<string, Record<string,unknown>>();
+    for (const r of allMeta as Record<string,unknown>[]) {
+      metaMap.set(String(r['campaign_id']), r);
+    }
+
+    const enrich = (rows: Record<string,unknown>[]) =>
+      rows.map(r => {
+        const meta = metaMap.get(String(r['campaign_id'])) ?? {};
+        return {
+          ...r,
+          campaign_name:     meta['campaign_name'] ?? r['campaign_name'],
+          state:             meta['state']         ?? null,
+          bid_strategy:      meta['bid_strategy']  ?? null,
+          budget_type:       meta['budget_type']   ?? null,
+          budget_amount:     meta['budget_amount'] ?? r['campaign_budget_amount'] ?? null,
+          targeting_settings: meta['targeting_settings'] ?? null,
+          portfolio_id:      meta['portfolio_id']  ?? null,
+        };
+      });
+
+    let adType = (q.advertising_type ?? '').toUpperCase();
+    let result: Record<string,unknown>[];
+    if (adType === 'SP' || adType === 'SPONSORED_PRODUCTS') {
+      result = enrich(sp as Record<string,unknown>[]);
+    } else if (adType === 'SB' || adType === 'SPONSORED_BRANDS') {
+      result = enrich(sb as Record<string,unknown>[]);
+    } else if (adType === 'SD' || adType === 'SPONSORED_DISPLAY') {
+      result = enrich(sd as Record<string,unknown>[]);
+    } else {
+      result = enrich([
+        ...sp as Record<string,unknown>[],
+        ...sb as Record<string,unknown>[],
+        ...sd as Record<string,unknown>[],
+      ]);
+    }
+
+    return result;
+  },
+
+  async getCampaignsList(userId: string, q: CampaignsListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    const metricFilters = parseMetricFilters(q.metric_filter);
+    const noPagination  = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
+
+    if (noPagination) {
+      const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
+        marketplace_id:     q.marketplace_id,
+        campaign_name:      q.campaign_name,
+        ad_type:            q.ad_type ?? q.advertising_type,
+        state:              q.state,
+        targeting_settings: q.targeting_settings,
+      });
+      return {
+        records: metaRows,
+        pagination: buildPaginationMeta(1, metaRows.length || 1, metaRows.length),
+      };
+    }
+
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows: metaRows, total } = await advertisingRepository.listCampaignsMeta(
+      dbName,
+      {
+        marketplace_id:     q.marketplace_id,
+        campaign_name:      q.campaign_name,
+        ad_type:            q.ad_type ?? q.advertising_type,
+        state:              q.state,
+        targeting_settings: q.targeting_settings,
+        budget_type:        q.budget_type,
+        portfolio_id:       q.portfolio_id,
+        order_column:       q.order_column,
+        order_value:        q.order_value,
+      },
+      limit,
+      offset,
+    );
+
+    if (!metaRows.length) {
+      return { records: [], pagination: buildPaginationMeta(page, limit, 0) };
+    }
+
+    const campaignIds = (metaRows as Record<string,unknown>[]).map(r => String(r['campaign_id']));
+    const { sp, sb, sd } = await advertisingRepository.getCampaignListMetrics(
+      dbName, campaignIds, start_date, end_date, q.marketplace_id, q.profile_id,
+    );
+
+    const metricsMap = new Map<string, Record<string,unknown>>();
+    const mergeMetrics = (rows: Record<string,unknown>[], type: string) => {
+      for (const r of rows) {
+        const id = String(r['campaign_id']);
+        if (!metricsMap.has(id)) metricsMap.set(id, { ...r, ad_type: type });
+      }
+    };
+    mergeMetrics(sp as Record<string,unknown>[], 'SPONSORED_PRODUCTS');
+    mergeMetrics(sb as Record<string,unknown>[], 'SPONSORED_BRANDS');
+    mergeMetrics(sd as Record<string,unknown>[], 'SPONSORED_DISPLAY');
+
+    let records = (metaRows as Record<string,unknown>[]).map(meta => {
+      const m = metricsMap.get(String(meta['campaign_id'])) ?? {};
+      return { ...meta, ...m };
+    });
+
+    // Metric filter (in-memory after merge)
+    records = applyMetricFiltersInMemory(records, metricFilters) as Record<string,unknown>[];
+
+    // Totals row
+    const totalImpressions = sumColumn(records, 'impressions');
+    const totalClicks      = sumColumn(records, 'clicks');
+    const totalSpend       = sumColumn(records, 'spend');
+    const totalSales       = sumColumn(records, 'sales');
+    const totalOrders      = sumColumn(records, 'unit_ordered');
+    const sum_of_column_data = {
+      impressions:  totalImpressions,
+      clicks:       totalClicks,
+      spend:        totalSpend,
+      sales:        totalSales,
+      unit_ordered: totalOrders,
+      ACoS:  calcAcos(totalSpend, totalSales),
+      RoAS:  calcRoas(totalSales, totalSpend),
+      CPC:   calcCpc(totalSpend, totalClicks),
+      CTR:   calcCtr(totalClicks, totalImpressions),
+      SPC:   calcSpc(totalSales, totalClicks),
+      CVR:   calcCvr(totalOrders, totalClicks),
+    };
+
+    return {
+      records,
+      pagination: buildPaginationMeta(page, limit, total),
+      sum_of_column_data,
+    };
+  },
+
+  async exportCampaigns(userId: string, q: CampaignsListQuery): Promise<string> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
+      marketplace_id:     q.marketplace_id,
+      campaign_name:      q.campaign_name,
+      ad_type:            q.ad_type ?? q.advertising_type,
+      state:              q.state,
+      targeting_settings: q.targeting_settings,
+    });
+
+    if (!metaRows.length) return '';
+
+    const campaignIds = (metaRows as Record<string,unknown>[]).map(r => String(r['campaign_id']));
+    const { sp, sb, sd } = await advertisingRepository.getCampaignListMetrics(
+      dbName, campaignIds, start_date, end_date, mid, q.profile_id,
+    );
+
+    const metricsMap = new Map<string, Record<string,unknown>>();
+    for (const r of [...sp, ...sb, ...sd] as Record<string,unknown>[]) {
+      const id = String(r['campaign_id']);
+      if (!metricsMap.has(id)) metricsMap.set(id, r);
+    }
+
+    const rows = (metaRows as Record<string,unknown>[]).map(meta => ({
+      ...meta,
+      ...(metricsMap.get(String(meta['campaign_id'])) ?? {}),
+    }));
+
+    const columns = [
+      'campaign_id','campaign_name','ad_type','state','budget_type','budget_amount',
+      'impressions','clicks','spend','sales','unit_ordered','ACoS','RoAS','CPC','CTR','SPC','CVR',
+    ];
+    const headerLabels: Record<string,string> = {
+      campaign_id:   'Campaign ID',
+      campaign_name: 'Campaign Name',
+      ad_type:       'Ad Type',
+      state:         'State',
+      budget_type:   'Budget Type',
+      budget_amount: 'Budget',
+      impressions:   'Impressions',
+      clicks:        'Clicks',
+      spend:         'Spend',
+      sales:         'Sales',
+      unit_ordered:  'Orders',
+      ACoS:          'ACoS',
+      RoAS:          'RoAS',
+      CPC:           'CPC',
+      CTR:           'CTR',
+      SPC:           'SPC',
+      CVR:           'CVR',
+    };
+
+    return rowsToCsv(rows, columns, headerLabels);
   },
 };

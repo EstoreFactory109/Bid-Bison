@@ -42,4 +42,58 @@ router.get(
   (req, res) => advertisingController.getDashboardFilters(req, res),
 );
 
+// Dashboard analytics endpoints
+router.get(
+  '/advertising/dashboard/cards',
+  authMiddleware,
+  (req, res) => advertisingController.getDashboardCards(req, res),
+);
+router.get(
+  '/advertising/dashboard/performance-metrics',
+  authMiddleware,
+  (req, res) => advertisingController.getPerformanceMetrics(req, res),
+);
+router.get(
+  '/advertising/dashboard/daily-trend',
+  authMiddleware,
+  (req, res) => advertisingController.getDailyTrend(req, res),
+);
+router.get(
+  '/advertising/dashboard/active-campaigns',
+  authMiddleware,
+  (req, res) => advertisingController.getActiveCampaigns(req, res),
+);
+router.get(
+  '/advertising/dashboard/targeting',
+  authMiddleware,
+  (req, res) => advertisingController.getTargetingData(req, res),
+);
+router.get(
+  '/advertising/dashboard/top-search-term',
+  authMiddleware,
+  (req, res) => advertisingController.getTopSearchTerms(req, res),
+);
+router.get(
+  '/advertising/dashboard/active-keywords',
+  authMiddleware,
+  (req, res) => advertisingController.getActiveKeywords(req, res),
+);
+
+// Campaign analytics endpoints
+router.get(
+  '/advertising/campaigns/analytics',
+  authMiddleware,
+  (req, res) => advertisingController.getCampaignAnalytics(req, res),
+);
+router.get(
+  '/advertising/campaigns/list',
+  authMiddleware,
+  (req, res) => advertisingController.getCampaignsList(req, res),
+);
+router.get(
+  '/advertising/campaigns/export',
+  authMiddleware,
+  (req, res) => advertisingController.exportCampaigns(req, res),
+);
+
 export default router;
