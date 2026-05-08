@@ -14,6 +14,9 @@ import type {
   UsageSummaryResult,
   PlanCapabilitiesResult,
   SubscriptionPlan,
+  SubscriptionDetailsResult,
+  SelectPlanRequest,
+  ChangePlanRequest,
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
 

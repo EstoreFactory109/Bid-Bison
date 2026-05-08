@@ -169,4 +169,47 @@ router.delete("/advertising/day-parting/:id", authMiddleware, (req, res) =>
   advertisingController.deleteDayparting(req, res),
 );
 
+// ── Wave 9: Campaign Creation Helpers ─────────────────────────────────────────
+router.post("/advertising/new-campaign-creation/keyword-targeting-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getKeywordTargetingSuggestions(req, res),
+);
+router.post("/advertising/new-campaign-creation/product-targeting-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getProductTargetingSuggestions(req, res),
+);
+router.post("/advertising/new-campaign-creation/category-targeting-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getCategoryTargetingSuggestions(req, res),
+);
+router.get("/advertising/new-campaign-creation/brands-list", authMiddleware, (req, res) =>
+  advertisingController.getBrandsListForCampaign(req, res),
+);
+router.post("/advertising/new-campaign-creation/ad-group-list", authMiddleware, (req, res) =>
+  advertisingController.getAdGroupListForCreation(req, res),
+);
+router.post("/advertising/new-campaign-creation/check-product-by-asin", authMiddleware, (req, res) =>
+  advertisingController.checkProductByAsin(req, res),
+);
+router.post("/advertising/new-campaign-creation/negative-targeting-brand-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getNegativeTargetingBrandSuggestions(req, res),
+);
+router.get("/advertising/new-campaign-creation/negative-targeting-brand-search", authMiddleware, (req, res) =>
+  advertisingController.getNegativeTargetingBrandSearch(req, res),
+);
+router.post("/advertising/new-campaign-creation/check-product-targeting-by-asin", authMiddleware, (req, res) =>
+  advertisingController.checkProductTargetingByAsin(req, res),
+);
+router.post("/advertising/new-campaign-creation/targeting-categories-list", authMiddleware, (req, res) =>
+  advertisingController.getTargetingCategoriesList(req, res),
+);
+router.post("/advertising/new-campaign-creation/update-campaign-filter", authMiddleware, (req, res) =>
+  advertisingController.updateCampaignFilter(req, res),
+);
+
+// ── Wave 9: Portfolio Management ──────────────────────────────────────────────
+router.post("/advertising/create-portfolio", authMiddleware, (req, res) =>
+  advertisingController.createPortfolio(req, res),
+);
+router.put("/advertising/update-portfolio", authMiddleware, (req, res) =>
+  advertisingController.updatePortfolio(req, res),
+);
+
 export default router;

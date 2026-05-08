@@ -12,6 +12,14 @@ import type {
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
   DaypartingScheduleInput, DaypartingQuery,
+  KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
+  CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
+  CheckProductByAsinRequest, NegativeTargetingBrandRequest, ProductTargetingByAsinRequest,
+  TargetingCategoriesRequest, UpdateCampaignFilterRequest,
+  CreatePortfolioRequest, UpdatePortfolioRequest,
+  ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
+  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
+  BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 
 export const advertisingController = {
@@ -838,6 +846,260 @@ export const advertisingController = {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 9: Campaign Creation Helpers ──────────────────────────────────────
+
+  async getKeywordTargetingSuggestions(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as KeywordTargetingSuggestionsRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getKeywordTargetingSuggestions(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getProductTargetingSuggestions(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as ProductTargetingSuggestionsRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getProductTargetingSuggestions(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getCategoryTargetingSuggestions(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CategoryTargetingSuggestionsRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getCategoryTargetingSuggestions(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getBrandsListForCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as BrandListRequest;
+      if (!q.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getBrandsListForCampaign(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getAdGroupListForCreation(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as AdGroupListRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getAdGroupListForCreation(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async checkProductByAsin(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CheckProductByAsinRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.checkProductByAsin(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getNegativeTargetingBrandSuggestions(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as NegativeTargetingBrandRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getNegativeTargetingBrandSuggestionsForCampaign(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getNegativeTargetingBrandSearch(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as NegativeTargetingBrandRequest;
+      if (!q.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getNegativeTargetingBrandSearchForCampaign(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async checkProductTargetingByAsin(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as ProductTargetingByAsinRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.checkProductTargetingByAsin(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getTargetingCategoriesList(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as TargetingCategoriesRequest;
+      if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getTargetingCategoriesListForCampaign(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async updateCampaignFilter(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdateCampaignFilterRequest;
+      if (!body.campaign_filter || typeof body.campaign_filter !== 'object') {
+        res.status(400).json({ success: false, message: 'campaign_filter object is required' }); return;
+      }
+      const data = await advertisingService.updateUserCampaignFilter(req.user!.id, body);
+      res.status(200).json({ success: true, message: data.message });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // ── Wave 9: Portfolio Management ────────────────────────────────────────────
+
+  async createPortfolio(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreatePortfolioRequest;
+      if (!body.marketplace_id || !body.name) {
+        res.status(400).json({ success: false, message: 'marketplace_id and name are required' }); return;
+      }
+      const data = await advertisingService.createPortfolio(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Portfolio created.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async updatePortfolio(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdatePortfolioRequest;
+      if (!body.marketplace_id || !body.portfolio_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and portfolio_id are required' }); return;
+      }
+      const data = await advertisingService.updatePortfolio(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Portfolio updated.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // ── Wave 9: Budget Recommended Events ──────────────────────────────────────
+
+  async getBudgetRecommendedEvents(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as BudgetRecommendedEventsRequest;
+      if (!body.marketplace_id || !body.campaign_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and campaign_id are required' }); return;
+      }
+      const data = await advertisingService.getBudgetRecommendedEvents(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // ── Wave 9: Report ──────────────────────────────────────────────────────────
+
+  async getProductReportList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as ProductReportQuery;
+      const data = await advertisingService.getProductReportList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getAdvertisementReportType(_req: Request, res: Response): Promise<void> {
+    try {
+      const data = advertisingService.getAdvertisementReportTypes();
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // ── Wave 9: Targeting module ──────────────────────────────────────────────
+
+  async getTargetingKeywordList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as TargetingKeywordListQuery;
+      const data = await advertisingService.getTargetingKeywordList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getTargetingSearchTermList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as TargetingSearchTermQuery;
+      const data = await advertisingService.getTargetingSearchTermList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getTargetingProductSearchTermList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as TargetingProductSearchTermQuery;
+      const data = await advertisingService.getTargetingProductSearchTermList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // ── Wave 9: Day-Parting Legacy ────────────────────────────────────────────
+
+  async getDaypartingConfigurationById(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      if (!id) { res.status(400).json({ success: false, message: 'id is required' }); return; }
+      const data = await advertisingService.getDaypartingConfigurationById(req.user!.id, id);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getDaypartingKeywordListLegacy(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DaypartingKeywordQuery;
+      const data = await advertisingService.getDaypartingKeywordListLegacy(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getDaypartingActionLogsList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DaypartingActionLogsQuery;
+      const data = await advertisingService.getDaypartingActionLogsList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
   },
 };

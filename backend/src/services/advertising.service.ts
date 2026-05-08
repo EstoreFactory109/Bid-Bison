@@ -41,6 +41,14 @@ import type {
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
   DaypartingScheduleInput, DaypartingQuery, MutationResult,
+  KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
+  CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
+  CheckProductByAsinRequest, NegativeTargetingBrandRequest, ProductTargetingByAsinRequest,
+  TargetingCategoriesRequest, UpdateCampaignFilterRequest,
+  CreatePortfolioRequest, UpdatePortfolioRequest,
+  ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
+  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
+  BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -1654,5 +1662,235 @@ export const advertisingService = {
     if (!existing) throw new Error('Day-parting schedule not found');
     await advertisingRepository.deleteDayparting(dbName, id);
     return { message: 'Day-parting schedule deleted.' };
+  },
+
+  // ── Wave 9: Campaign Creation Helpers ──────────────────────────────────────
+
+  async getKeywordTargetingSuggestions(userId: string, body: KeywordTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getKeywordTargetingSuggestions({
+      adGroupId: body.ad_group_id,
+      asins: body.asins,
+      recommendationType: body.recommendation_type,
+    });
+  },
+
+  async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getProductTargetingSuggestions({
+      asins: body.asins,
+      maxResults: Number(body.limit ?? body['per-page'] ?? 10),
+    });
+  },
+
+  async getCategoryTargetingSuggestions(userId: string, body: CategoryTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getCategoryTargetingSuggestions({ asins: body.asins });
+  },
+
+  async getBrandsListForCampaign(userId: string, q: BrandListRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const params: Record<string, string> = {};
+    if (q.keyword) params['keyword'] = q.keyword;
+    if (q.pageSize) params['count'] = String(q.pageSize);
+    return client.getBrandsList(params);
+  },
+
+  async getAdGroupListForCreation(userId: string, body: AdGroupListRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const params: Record<string, string> = {};
+    if (body.listing_type) params['listingType'] = body.listing_type;
+    return client.getAdGroupList(params);
+  },
+
+  async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {
+    const { dbName } = await requireDb(userId);
+    const asins = body.asins ?? body.product_asins ?? [];
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async getNegativeTargetingBrandSuggestionsForCampaign(userId: string, body: NegativeTargetingBrandRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getNegativeTargetingBrandSuggestions({ keyword: body.keyword ?? '' });
+  },
+
+  async getNegativeTargetingBrandSearchForCampaign(userId: string, q: NegativeTargetingBrandRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const params: Record<string, string> = {};
+    if (q.keyword) params['keyword'] = q.keyword;
+    if (q.pageSize) params['count'] = String(q.pageSize);
+    return client.getNegativeTargetingBrandSearch(params);
+  },
+
+  async checkProductTargetingByAsin(userId: string, body: ProductTargetingByAsinRequest) {
+    const { dbName } = await requireDb(userId);
+    const asins = body.asins ?? [];
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getTargetingCategoriesList({ asins: body.asins });
+  },
+
+  async updateUserCampaignFilter(userId: string, body: UpdateCampaignFilterRequest) {
+    const { dbName } = await requireDb(userId);
+    await advertisingRepository.updateCampaignFilter(dbName, userId, JSON.stringify(body.campaign_filter));
+    return { message: 'Campaign filter updated.' };
+  },
+
+  // ── Wave 9: Portfolio Management ────────────────────────────────────────────
+
+  async createPortfolio(userId: string, body: CreatePortfolioRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const payload: Record<string, unknown> = { name: body.name };
+    if (body.state) payload['state'] = body.state;
+    if (body.amount !== undefined) {
+      payload['budget'] = {
+        amount: body.amount,
+        currencyCode: body.currency_code ?? 'USD',
+        startDate: body.start_date,
+        endDate: body.end_date,
+        policy: body.policy ?? 'dateRange',
+      };
+    }
+    const result = await client.createPortfolio(payload);
+    const pid = (result as Record<string, unknown>)['portfolioId'];
+    if (pid) {
+      await advertisingRepository.upsertPortfolio(dbName, {
+        portfolio_id: String(pid),
+        name: body.name,
+        state: body.state ?? 'ENABLED',
+        amount: body.amount ?? 0,
+        start_date: body.start_date ?? undefined,
+        end_date: body.end_date ?? undefined,
+        currency_code: body.currency_code ?? 'USD',
+        marketplace_id: body.marketplace_id,
+      });
+    }
+    return result;
+  },
+
+  async updatePortfolio(userId: string, body: UpdatePortfolioRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const payload: Record<string, unknown> = { portfolioId: body.portfolio_id, name: body.name };
+    if (body.state) payload['state'] = body.state;
+    if (body.amount !== undefined) {
+      payload['budget'] = {
+        amount: body.amount,
+        currencyCode: body.currency_code ?? 'USD',
+        startDate: body.start_date,
+        endDate: body.end_date,
+        policy: body.policy ?? 'dateRange',
+      };
+    }
+    const result = await client.updatePortfolio(payload);
+    await advertisingRepository.upsertPortfolio(dbName, {
+      portfolio_id: body.portfolio_id,
+      name: body.name,
+      state: body.state ?? 'ENABLED',
+      amount: body.amount ?? 0,
+      start_date: body.start_date ?? undefined,
+      end_date: body.end_date ?? undefined,
+      currency_code: body.currency_code ?? 'USD',
+      marketplace_id: body.marketplace_id,
+    });
+    return result;
+  },
+
+  // ── Wave 9: Budget Recommended Events ──────────────────────────────────────
+
+  async getBudgetRecommendedEvents(userId: string, body: BudgetRecommendedEventsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getBudgetRecommendedEvents(body.campaign_id);
+  },
+
+  // ── Wave 9: Report ──────────────────────────────────────────────────────────
+
+  async getProductReportList(userId: string, q: ProductReportQuery) {
+    const { dbName } = await requireDb(userId);
+    const noPagination = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductReportData(
+      dbName, q, noPagination ? 10000 : limit, noPagination ? 0 : offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  getAdvertisementReportTypes() {
+    return [
+      { key: 'sp_campaign_report',    label: 'SP Campaign Report' },
+      { key: 'sp_keyword_report',     label: 'SP Keyword Report' },
+      { key: 'sp_targeting_report',   label: 'SP Targeting Report' },
+      { key: 'sp_search_term_report', label: 'SP Search Term Report' },
+      { key: 'sp_product_ads_report', label: 'SP Product Ads Report' },
+      { key: 'sb_campaign_report',    label: 'SB Campaign Report' },
+      { key: 'sb_keyword_report',     label: 'SB Keyword Report' },
+      { key: 'sb_search_term_report', label: 'SB Search Term Report' },
+      { key: 'sd_campaign_report',    label: 'SD Campaign Report' },
+      { key: 'sd_targeting_report',   label: 'SD Targeting Report' },
+    ];
+  },
+
+  // ── Wave 9: Targeting module ──────────────────────────────────────────────
+
+  async getTargetingKeywordList(userId: string, q: TargetingKeywordListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total, sumData } = await advertisingRepository.listAllTargetingKeywords(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+  },
+
+  async getTargetingSearchTermList(userId: string, q: TargetingSearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total, sumData } = await advertisingRepository.listAllSearchTerms(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+  },
+
+  async getTargetingProductSearchTermList(userId: string, q: TargetingProductSearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  // ── Wave 9: Day-Parting Legacy ────────────────────────────────────────────
+
+  async getDaypartingConfigurationById(userId: string, id: number) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.getDaypartingConfiguration(dbName, id);
+  },
+
+  async getDaypartingKeywordListLegacy(userId: string, q: DaypartingKeywordQuery) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.getDaypartingKeywords(dbName, {
+      campaign_type: q.campaign_type,
+      campaign_ids: q.campaign_ids ? q.campaign_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+      ad_group_ids: q.ad_group_ids ? q.ad_group_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+      keyword_types: q.keyword_type ? [q.keyword_type] : undefined,
+      keywords: q.keyword ? [q.keyword] : undefined,
+      search: q.search,
+    });
+  },
+
+  async getDaypartingActionLogsList(userId: string, q: DaypartingActionLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.getDaypartingActionLogs(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
 };

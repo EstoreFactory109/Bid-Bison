@@ -41,4 +41,8 @@ router.get("/rule-management/get-target-list", authMiddleware, (req, res) =>
   advertisingController.getTargetList(req, res),
 );
 
+router.post("/rule-management/budget/get-recommended-events", authMiddleware, (req, res) =>
+  advertisingController.getBudgetRecommendedEvents(req, res),
+);
+
 export default router;
