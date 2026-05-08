@@ -89,6 +89,24 @@ export class StripeClient {
     const secret = process.env['STRIPE_WEBHOOK_SECRET'] ?? '';
     return stripe.webhooks.constructEvent(payload, signature, secret);
   }
+
+  async getUpcomingInvoice(customerId: string, subscriptionId?: string): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams({ customer: customerId });
+    if (subscriptionId) params.set('subscription', subscriptionId);
+    const resp = await fetch(`https://api.stripe.com/v1/invoices/upcoming?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${process.env['STRIPE_SECRET_KEY'] ?? ''}` },
+    });
+    if (!resp.ok) {
+      const err = await resp.json() as { error?: { message?: string } };
+      throw new Error(err.error?.message ?? 'Failed to retrieve upcoming invoice');
+    }
+    return resp.json() as unknown as Record<string, unknown>;
+  }
+
+  async listInvoices(customerId: string, limit = 10): Promise<Stripe.Invoice[]> {
+    const result = await stripe.invoices.list({ customer: customerId, limit });
+    return result.data;
+  }
 }
 
 export const stripeClient = new StripeClient();

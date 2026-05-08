@@ -272,4 +272,98 @@ export class AmazonAdvertisingClient {
       keywords,
     });
   }
+
+  // ── Wave 9: Campaign Creation Helpers ────────────────────────────────────────
+
+  async getKeywordTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/keywords/recommendations', payload);
+  }
+
+  async getProductTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/products/recommendations', payload);
+  }
+
+  async getCategoryTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  }
+
+  async getBrandsList(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v1/hsa/brands', params);
+  }
+
+  async getAdGroupList(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v2/sp/adGroups', params);
+  }
+
+  async getNegativeTargetingBrandSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/negativeTargets/brands/recommendations', payload);
+  }
+
+  async getNegativeTargetingBrandSearch(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v1/brands/search', params);
+  }
+
+  async getTargetingCategoriesList(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  }
+
+  async createStoresAssets(
+    brandEntityId: string,
+    mediaType: string | null,
+    fileBuffer: Buffer,
+    fileName: string,
+  ): Promise<unknown> {
+    const cred = await this.getCredential();
+    const token = await this.resolveToken(cred);
+    const base = this.baseUrl(cred.region ?? 'na');
+    const url = new URL('/v2/stores/assets', base).toString();
+    const boundary = `FormBoundary${Date.now()}`;
+    const assetInfoJson = JSON.stringify({ brandEntityId, mediaType });
+    const nl = '\r\n';
+    const headerPart = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="assetInfo"',
+      'Content-Type: application/json',
+      '',
+      assetInfoJson,
+      `--${boundary}`,
+      `Content-Disposition: form-data; name="asset"; filename="${fileName}"`,
+      'Content-Type: application/octet-stream',
+      '',
+      '',
+    ].join(nl);
+    const footer = `${nl}--${boundary}--${nl}`;
+    const bodyBuffer = Buffer.concat([
+      Buffer.from(headerPart, 'utf-8'),
+      fileBuffer,
+      Buffer.from(footer, 'utf-8'),
+    ]);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Amazon-Advertising-API-ClientId': cred.client_id,
+        'Amazon-Advertising-API-Scope': cred.profile_id,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body: bodyBuffer,
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json();
+  }
+
+  async createPortfolio(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/portfolios', payload);
+  }
+
+  async updatePortfolio(payload: Record<string, unknown>): Promise<unknown> {
+    return this.put<unknown>('/v2/portfolios', payload);
+  }
+
+  async getBudgetRecommendedEvents(campaignId: string): Promise<unknown> {
+    return this.get<unknown>(`/v2/sp/campaigns/${campaignId}/budget/recommendations/events`);
+  }
 }

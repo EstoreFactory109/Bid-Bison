@@ -1869,4 +1869,431 @@ export const advertisingRepository = {
 
     return { rows: rows as RowDataPacket[], total };
   },
+
+  // ── Wave 9: Portfolio upsert ──────────────────────────────────────────────
+
+  async upsertPortfolio(
+    dbName: string,
+    data: {
+      portfolio_id: string; name: string; state?: string; in_budget?: number;
+      amount?: number; start_date?: string; end_date?: string;
+      currency_code?: string; policy?: string; marketplace_id: string;
+    },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const [existing] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM campaign_portfolios WHERE portfolio_id = ? LIMIT 1`,
+      [data.portfolio_id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const now = Math.floor(Date.now() / 1000);
+    if ((existing as RowDataPacket[]).length) {
+      await pool.query(
+        `UPDATE campaign_portfolios
+         SET name=?, state=?, in_budget=?, amount=?, start_date=?, end_date=?,
+             currency_code=?, policy=?, marketplace_id=?, updated_at=?
+         WHERE portfolio_id=?`,
+        [data.name, data.state ?? null, data.in_budget ?? 0, data.amount ?? 0,
+         data.start_date ?? null, data.end_date ?? null, data.currency_code ?? null,
+         data.policy ?? null, data.marketplace_id, now, data.portfolio_id],
+      ).catch(() => null);
+    } else {
+      await pool.query(
+        `INSERT INTO campaign_portfolios
+           (portfolio_id, name, state, in_budget, amount, start_date, end_date,
+            currency_code, policy, marketplace_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.portfolio_id, data.name, data.state ?? null, data.in_budget ?? 0,
+         data.amount ?? 0, data.start_date ?? null, data.end_date ?? null,
+         data.currency_code ?? null, data.policy ?? null, data.marketplace_id, now, now],
+      ).catch(() => null);
+    }
+  },
+
+  // ── Wave 9: Product report data ───────────────────────────────────────────
+
+  async listProductReportData(
+    dbName: string,
+    q: { marketplace_id?: string; item_name?: string; asin1?: string; seller_sku?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.item_name)      { conds.push('item_name LIKE ?');   params.push(`%${q.item_name}%`); }
+    if (q.asin1)          { conds.push('asin1 LIKE ?');       params.push(`%${q.asin1}%`); }
+    if (q.seller_sku)     { conds.push('seller_sku LIKE ?');  params.push(`%${q.seller_sku}%`); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM product_report_data ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, item_name, item_description, status, listing_id, seller_sku,
+              brand_name, price, quantity, asin1, image_url, marketplace_id
+       FROM product_report_data ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // Check specific ASINs against product_report_data
+  async findProductsByAsins(dbName: string, asins: string[]): Promise<RowDataPacket[]> {
+    if (!asins.length) return [];
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, item_name, seller_sku, asin1, image_url, price
+       FROM product_report_data WHERE asin1 IN (?)`,
+      [asins],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // ── Wave 9: Day-Parting configuration (legacy tables) ────────────────────
+
+  async getDaypartingConfiguration(
+    dbName: string,
+    id: number,
+  ): Promise<{
+    profile_name: string | null;
+    campaign_type: string | null;
+    marketplace_id: string | null;
+    days_data: unknown;
+    timing_data: unknown;
+    campaign_list: RowDataPacket[];
+    configuration_data: Array<{ key: number; time: string; [day: string]: unknown }>;
+    ad_group_list: string[];
+    keyword_type_list: string[];
+    keyword_list: string[];
+  }> {
+    const pool = getTenantPool(dbName);
+
+    const [dpRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, campaign_type, marketplace_id, days_data, timing_data
+       FROM day_parting_data WHERE id = ? LIMIT 1`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const dp = (dpRows as RowDataPacket[])[0];
+
+    const result = {
+      profile_name: null as string | null,
+      campaign_type: null as string | null,
+      marketplace_id: null as string | null,
+      days_data: null as unknown,
+      timing_data: null as unknown,
+      campaign_list: [] as RowDataPacket[],
+      configuration_data: [] as Array<{ key: number; time: string; [day: string]: unknown }>,
+      ad_group_list: [] as string[],
+      keyword_type_list: [] as string[],
+      keyword_list: [] as string[],
+    };
+
+    if (!dp) return result;
+
+    result.profile_name = dp['name'] as string ?? null;
+    result.campaign_type = dp['campaign_type'] as string ?? null;
+    result.marketplace_id = dp['marketplace_id'] as string ?? null;
+
+    try { result.days_data = dp['days_data'] ? JSON.parse(dp['days_data'] as string) : null; } catch { result.days_data = null; }
+    try { result.timing_data = dp['timing_data'] ? JSON.parse(dp['timing_data'] as string) : null; } catch { result.timing_data = null; }
+
+    const [campaigns] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM day_parting_campaign WHERE day_parting_id = ?`, [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    result.campaign_list = campaigns as RowDataPacket[];
+
+    for (const c of campaigns as RowDataPacket[]) {
+      try { const ag = JSON.parse(c['ad_group_id'] as string ?? '[]'); result.ad_group_list.push(...ag); } catch { /* skip */ }
+      try { const kt = JSON.parse(c['keyword_type'] as string ?? '[]'); result.keyword_type_list.push(...kt); } catch { /* skip */ }
+      try { const kw = JSON.parse(c['keyword'] as string ?? '[]'); result.keyword_list.push(...kw); } catch { /* skip */ }
+    }
+
+    const TIME_LABELS: Record<string, string> = {
+      '00:00': '12am', '01:00': '1am', '02:00': '2am', '03:00': '3am', '04:00': '4am',
+      '05:00': '5am',  '06:00': '6am', '07:00': '7am', '08:00': '8am', '09:00': '9am',
+      '10:00': '10am', '11:00': '11am', '12:00': '12pm', '13:00': '1pm', '14:00': '2pm',
+      '15:00': '3pm',  '16:00': '4pm', '17:00': '5pm', '18:00': '6pm', '19:00': '7pm',
+      '20:00': '8pm',  '21:00': '9pm', '22:00': '10pm', '23:00': '11pm',
+    };
+    const DAY_LABELS: Record<string, string> = {
+      monday: 'Mon', tuesday: 'Tue', wednesday: 'Wed', thursday: 'Thu',
+      friday: 'Fri', saturday: 'Sat', sunday: 'Sun',
+    };
+
+    const [configRows] = await pool.query<RowDataPacket[]>(
+      `SELECT time_value, day_name, cell_value FROM day_parting_configuration WHERE day_parting_id = ?`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const configMap = new Map<string, Array<{ day_name: string; cell_value: unknown }>>();
+    for (const row of configRows as RowDataPacket[]) {
+      const tv = row['time_value'] as string;
+      if (!configMap.has(tv)) configMap.set(tv, []);
+      configMap.get(tv)!.push({ day_name: row['day_name'] as string, cell_value: row['cell_value'] });
+    }
+
+    let i = 0;
+    for (const [tv, cells] of configMap.entries()) {
+      const configData: { key: number; time: string; [day: string]: unknown } = {
+        key: i,
+        time: TIME_LABELS[tv] ?? tv,
+      };
+      for (const cell of cells) {
+        const dayKey = DAY_LABELS[cell.day_name] ?? cell.day_name;
+        configData[dayKey] = cell.cell_value;
+      }
+      result.configuration_data.push(configData);
+      i++;
+    }
+
+    return result;
+  },
+
+  // Day-parting keyword list (from sp_targeting_report, filtered for day-parting UI)
+  async getDaypartingKeywords(
+    dbName: string,
+    q: {
+      campaign_type?: string;
+      campaign_ids?: string[];
+      ad_group_ids?: string[];
+      keyword_types?: string[];
+      keywords?: string[];
+      match_type?: string;
+      search?: string;
+    },
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.campaign_ids?.length) { conds.push('campaign_id IN (?)'); params.push(q.campaign_ids); }
+    if (q.ad_group_ids?.length) { conds.push('ad_group_id IN (?)'); params.push(q.ad_group_ids); }
+    if (q.keyword_types?.length){ conds.push('keyword_type IN (?)'); params.push(q.keyword_types); }
+    if (q.keywords?.length)     { conds.push('keyword IN (?)');     params.push(q.keywords); }
+    if (q.match_type)           { conds.push('match_type = ?');     params.push(q.match_type); }
+    if (q.search)               { conds.push('keyword LIKE ?');     params.push(`%${q.search}%`); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT keyword_id, keyword, keyword_type, match_type, ad_keyword_status,
+              campaign_id, campaign_name, ad_group_id
+       FROM sp_targeting_report ${where} ORDER BY keyword LIMIT 1000`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // Day-parting action logs
+  async getDaypartingActionLogs(
+    dbName: string,
+    q: { campaign_name?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.campaign_name) { conds.push('campaign_name LIKE ?'); params.push(`%${q.campaign_name}%`); }
+    if (q.start_date)    { conds.push('date >= ?');            params.push(q.start_date); }
+    if (q.end_date)      { conds.push('date <= ?');            params.push(q.end_date); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM day_parting_history_log ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, date, campaign_name, ad_group_name, keyword_text, target_text,
+              match_type, old_bid, new_bid, time, remark
+       FROM day_parting_history_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Wave 9: Targeting module (all_targeting_list / all_search_term_list) ──
+
+  async listAllTargetingKeywords(
+    dbName: string,
+    q: {
+      marketplace_id?: string; campaign_name?: string; campaign_type?: string;
+      keyword?: string; match_type?: string; ad_keyword_status?: string;
+      targeting_type?: string; order_column?: string; order_value?: string;
+    },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
+    const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['keyword', 'impressions', 'clicks', 'cost', 'sales14d', 'keyword_bid', 'ACoS', 'RoAS', 'CPC', 'CTR']);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id)    { conds.push('marketplace_id = ?');    params.push(q.marketplace_id); }
+    if (q.campaign_name)     { conds.push('campaign_name LIKE ?');  params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_type)     { conds.push('campaign_type = ?');     params.push(q.campaign_type); }
+    if (q.keyword)           { conds.push('keyword LIKE ?');        params.push(`%${q.keyword}%`); }
+    if (q.match_type)        { conds.push('match_type = ?');        params.push(q.match_type); }
+    if (q.ad_keyword_status) { conds.push('ad_keyword_status = ?'); params.push(q.ad_keyword_status); }
+    if (q.targeting_type)    { conds.push('targeting_type = ?');    params.push(q.targeting_type); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM all_targeting_list ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, keyword, campaign_name, campaign_type, campaign_status,
+              keyword_id, ad_keyword_status, impressions, clicks, cost, sales14d,
+              match_type, keyword_bid, targeting_type, ad_group_name, marketplace_id,
+              ROUND(IFNULL(sales14d/NULLIF(cost,0),0),2) AS RoAS,
+              ROUND(IFNULL((sales14d/NULLIF(cost,0))*100,0),2) AS RoAS_per,
+              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(sales14d/NULLIF(clicks,0),0),2) AS SPC,
+              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
+              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((sales14d/NULLIF(impressions,0))*1000,0),2) AS SPM,
+              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+       FROM all_targeting_list ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const [sumRows] = await pool.query<RowDataPacket[]>(
+      `SELECT SUM(impressions) AS total_impressions, SUM(clicks) AS total_clicks,
+              ROUND(SUM(cost),2) AS total_cost, ROUND(SUM(sales14d),2) AS total_sales
+       FROM all_targeting_list ${where}`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return {
+      rows: rows as RowDataPacket[],
+      total,
+      sumData: (sumRows as RowDataPacket[])[0] ?? null,
+    };
+  },
+
+  async listAllSearchTerms(
+    dbName: string,
+    q: {
+      marketplace_id?: string; campaign_name?: string; campaign_type?: string;
+      keyword?: string; search_term?: string; portfolio_id?: string;
+      order_column?: string; order_value?: string;
+    },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
+    const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['search_term', 'clicks', 'cost', 'sales14d', 'ACoS', 'RoAS', 'CTR']);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?');    params.push(q.marketplace_id); }
+    if (q.campaign_name)  { conds.push('campaign_name LIKE ?');  params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_type)  { conds.push('campaign_type = ?');     params.push(q.campaign_type); }
+    if (q.keyword)        { conds.push('keyword LIKE ?');        params.push(`%${q.keyword}%`); }
+    if (q.search_term)    { conds.push('search_term LIKE ?');    params.push(`%${q.search_term}%`); }
+    if (q.portfolio_id)   { conds.push('portfolio_id = ?');      params.push(q.portfolio_id); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'cost';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM all_search_term_list ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, search_term, keyword, keyword_type, portfolio_id, keyword_id,
+              ad_keyword_status, campaign_name, ad_group_name, impressions, clicks,
+              cost, sales14d, portfolio_name, campaign_type, targeting_type,
+              campaign_id, ad_group_id, campaign_status, marketplace_id,
+              ROUND(IFNULL(sales14d/NULLIF(cost,0),0),2) AS RoAS,
+              ROUND(IFNULL((sales14d/NULLIF(cost,0))*100,0),2) AS RoAS_per,
+              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(sales14d/NULLIF(clicks,0),0),2) AS SPC,
+              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
+              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((sales14d/NULLIF(impressions,0))*1000,0),2) AS SPM,
+              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+       FROM all_search_term_list ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const [sumRows] = await pool.query<RowDataPacket[]>(
+      `SELECT SUM(impressions) AS total_impressions, SUM(clicks) AS total_clicks,
+              ROUND(SUM(cost),2) AS total_cost, ROUND(SUM(sales14d),2) AS total_sales
+       FROM all_search_term_list ${where}`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return {
+      rows: rows as RowDataPacket[],
+      total,
+      sumData: (sumRows as RowDataPacket[])[0] ?? null,
+    };
+  },
+
+  async listProductSearchTermsFromAllSearchTerms(
+    dbName: string,
+    q: { marketplace_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['targeting_type = \'TARGETING_EXPRESSION\''];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?');  params.push(q.marketplace_id); }
+    if (q.campaign_id)    { conds.push('campaign_id = ?');     params.push(q.campaign_id); }
+    if (q.asin)           { conds.push('search_term LIKE ?');  params.push(`%${q.asin}%`); }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM all_search_term_list ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, search_term, keyword, campaign_id, campaign_name, ad_group_id,
+              ad_group_name, impressions, clicks, cost, sales14d,
+              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(sales14d/NULLIF(cost,0),0),2) AS RoAS,
+              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
+              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+       FROM all_search_term_list ${where} ORDER BY cost DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Wave 9: Update campaign_filter on users table (main DB) ──────────────
+
+  async updateCampaignFilter(dbName: string, userId: string, filterJson: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    // campaign_filter is stored on the users record in the main DB — we use a
+    // dedicated main-DB update instead, called from the service via Drizzle.
+    // This method handles it via tenant pool when dbName is provided.
+    await pool.query(
+      `UPDATE users SET campaign_filter = ?, updated_at = ? WHERE id = ?`,
+      [filterJson, Math.floor(Date.now() / 1000), userId],
+    ).catch(() => null);
+  },
 };
