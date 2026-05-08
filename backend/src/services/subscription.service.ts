@@ -409,14 +409,149 @@ async function handleInvoiceFailed(invoice: Stripe.Invoice): Promise<void> {
   logger.warn(`webhook: invoice payment failed userId=${ctx.userId} invoiceId=${invoice.id}`);
 }
 
+// ── Subscription details (richer than status) ─────────────────────────────────
+
+async function getSubscriptionDetails(
+  userId: string,
+  dbName: string,
+): Promise<SubscriptionDetailsResult> {
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  if (!sub) {
+    return {
+      subscription_id: null,
+      customer_id: null,
+      status: null,
+      plan_name: null,
+      current_period_start: null,
+      current_period_end: null,
+      trial_start: null,
+      trial_end: null,
+      cancel_at_period_end: false,
+      amount: null,
+      currency: null,
+    };
+  }
+  const plan = await subscriptionRepository.getPlanById(sub.plan_id);
+  return {
+    subscription_id: sub.stripe_subscription_id,
+    customer_id: sub.stripe_customer_id,
+    status: sub.status,
+    plan_name: normalizePlanName(plan?.name),
+    current_period_start: sub.current_period_start,
+    current_period_end: sub.current_period_end,
+    trial_start: sub.trial_start ?? null,
+    trial_end: sub.trial_end ?? null,
+    cancel_at_period_end: Boolean(sub.cancel_at_period_end),
+    amount: sub.amount ? Number(sub.amount) : null,
+    currency: sub.currency,
+  };
+}
+
+// ── Upcoming invoice ──────────────────────────────────────────────────────────
+
+async function getUpcomingInvoice(
+  userId: string,
+  dbName: string,
+): Promise<Record<string, unknown>> {
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  if (!stripeInfo?.stripe_id) {
+    throw Object.assign(new Error('No billing account found'), { statusCode: 404 });
+  }
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  return stripeClient.getUpcomingInvoice(
+    stripeInfo.stripe_id,
+    sub?.stripe_subscription_id ?? undefined,
+  );
+}
+
+// ── Change plan ───────────────────────────────────────────────────────────────
+
+async function changePlan(
+  userId: string,
+  dbName: string,
+  body: ChangePlanRequest,
+): Promise<void> {
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  if (!sub) throw Object.assign(new Error('No active subscription'), { statusCode: 404 });
+  await stripeClient.updateSubscription(sub.stripe_subscription_id, body.price_id);
+}
+
+// ── Select plan (checkout session alias) ─────────────────────────────────────
+
+async function selectPlan(
+  userId: string,
+  email: string,
+  name: string,
+  body: SelectPlanRequest,
+): Promise<CheckoutSessionResult> {
+  return createCheckoutSession(userId, email, name, body.price_id, body.success_url, body.cancel_url);
+}
+
+// ── Check plan ID ─────────────────────────────────────────────────────────────
+
+async function checkPlanId(
+  priceId: string,
+): Promise<{ exists: boolean; plan: SubscriptionPlan | null }> {
+  const plan = await subscriptionRepository.getPlanByStripePrice(priceId);
+  return { exists: !!plan, plan: plan ?? null };
+}
+
+// ── Checkout session lookup ───────────────────────────────────────────────────
+
+async function checkoutSuccess(
+  sessionId: string,
+): Promise<Record<string, unknown>> {
+  const session = await stripeClient.getCheckoutSession(sessionId);
+  return {
+    session_id: session.id,
+    payment_status: session.payment_status,
+    customer: session.customer,
+    subscription: session.subscription,
+    status: session.status,
+  };
+}
+
+// ── Invoice list ──────────────────────────────────────────────────────────────
+
+async function listInvoices(userId: string): Promise<Stripe.Invoice[]> {
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  if (!stripeInfo?.stripe_id) return [];
+  return stripeClient.listInvoices(stripeInfo.stripe_id);
+}
+
+// ── Update payment method ─────────────────────────────────────────────────────
+
+async function updatePaymentMethod(userId: string, paymentMethodId: string): Promise<void> {
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  if (!stripeInfo?.stripe_id) {
+    throw Object.assign(new Error('No billing account found'), { statusCode: 404 });
+  }
+  await stripeClient.attachPaymentMethod(stripeInfo.stripe_id, paymentMethodId);
+}
+
+// ── Add plan ──────────────────────────────────────────────────────────────────
+
+async function addPlan(data: Parameters<typeof subscriptionRepository.insertPlan>[0]): Promise<void> {
+  await subscriptionRepository.insertPlan(data);
+}
+
 export const subscriptionService = {
   getPlans,
   createCheckoutSession,
   createBillingPortalSession,
   getSubscriptionStatus,
+  getSubscriptionDetails,
   getUsageSummary,
   getPlanCapabilities,
   cancelSubscription,
   reactivateSubscription,
   handleWebhook,
+  getUpcomingInvoice,
+  changePlan,
+  selectPlan,
+  checkPlanId,
+  checkoutSuccess,
+  listInvoices,
+  updatePaymentMethod,
+  addPlan,
 };

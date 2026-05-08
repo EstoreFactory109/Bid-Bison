@@ -38,4 +38,43 @@ router.post('/subscription/cancel', authMiddleware, subscriptionController.cance
 // POST /api/v1/subscription/reactivate
 router.post('/subscription/reactivate', authMiddleware, subscriptionController.reactivate);
 
+// GET /api/v1/subscription/details
+router.get('/subscription/details', authMiddleware, subscriptionController.getDetails);
+
+// GET /api/v1/subscription/upcoming-invoice
+router.get('/subscription/upcoming-invoice', authMiddleware, subscriptionController.getUpcomingInvoice);
+
+// POST /api/v1/subscription/change-plan
+router.post('/subscription/change-plan', authMiddleware, subscriptionController.changePlan);
+
+// POST /api/v1/subscription/select-plan
+router.post('/subscription/select-plan', authMiddleware, subscriptionController.selectPlan);
+
+// GET /api/v1/subscription/check-plan-id
+router.get('/subscription/check-plan-id', subscriptionController.checkPlanId);
+
+// GET /api/v1/subscription/checkout-success
+router.get('/subscription/checkout-success', subscriptionController.checkoutSuccess);
+
+// GET /api/v1/subscription/checkout-cancel
+router.get('/subscription/checkout-cancel', subscriptionController.checkoutCancel);
+
+// GET /api/v1/subscription/invoices
+router.get('/subscription/invoices', authMiddleware, subscriptionController.listInvoices);
+
+// POST /api/v1/subscription/update-payment-method
+router.post('/subscription/update-payment-method', authMiddleware, subscriptionController.updatePaymentMethod);
+
+// POST /api/v1/subscription/cancel-subscription (alias of /cancel)
+router.post('/subscription/cancel-subscription', authMiddleware, subscriptionController.cancel);
+
+// POST /api/v1/subscription/add-plan
+router.post('/subscription/add-plan', authMiddleware, subscriptionController.addPlan);
+
+// GET /api/v1/subscription/test
+router.get('/subscription/test', subscriptionController.test);
+
+// GET /api/v1/subscription/test-status-mapping
+router.get('/subscription/test-status-mapping', subscriptionController.testStatusMapping);
+
 export default router;

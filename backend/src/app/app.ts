@@ -12,6 +12,9 @@ import subscriptionRoutes from '../routes/subscription.routes.js';
 import adminRoutes from '../routes/admin.routes.js';
 import healthRoutes from '../routes/health.routes.js';
 import aiRoutes from '../routes/ai.routes.js';
+import reportRoutes from '../routes/report.routes.js';
+import targetingRoutes from '../routes/targeting.routes.js';
+import dayPartingRoutes from '../routes/day-parting.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 
 const app = express();
@@ -55,6 +58,15 @@ app.use('/api/v1', adminRoutes);
 
 // ── AI optimization (Wave 10) ─────────────────────────────────────────────
 app.use('/api/v1', aiRoutes);
+
+// ── Report endpoints (Wave 9) ─────────────────────────────────────────────
+app.use('/api/v1', reportRoutes);
+
+// ── Targeting endpoints (Wave 9) ──────────────────────────────────────────
+app.use('/api/v1', targetingRoutes);
+
+// ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
+app.use('/api/v1', dayPartingRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

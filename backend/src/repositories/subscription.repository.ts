@@ -307,6 +307,43 @@ async function incrementUsage(
     .catch(() => null);
 }
 
+async function insertPlan(data: {
+  name: string;
+  stripe_price_id?: string | null;
+  stripe_product_id?: string | null;
+  description?: string | null;
+  price_monthly?: string | null;
+  price_yearly?: string | null;
+  currency?: string;
+  billing_interval?: string | null;
+  trial_period_days?: number;
+  features?: string | null;
+  max_users?: number;
+  max_projects?: number;
+  is_active?: boolean;
+  sort_order?: number;
+}): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  await db.insert(subscriptionPlans).values({
+    name: data.name,
+    stripe_price_id: data.stripe_price_id ?? null,
+    stripe_product_id: data.stripe_product_id ?? null,
+    description: data.description ?? null,
+    price_monthly: data.price_monthly ?? null,
+    price_yearly: data.price_yearly ?? null,
+    currency: data.currency ?? 'USD',
+    billing_interval: data.billing_interval ?? null,
+    trial_period_days: data.trial_period_days ?? 0,
+    features: data.features ?? null,
+    max_users: data.max_users ?? 1,
+    max_projects: data.max_projects ?? 10,
+    is_active: data.is_active !== false,
+    sort_order: data.sort_order ?? 0,
+    created_at: now,
+    updated_at: now,
+  });
+}
+
 export const subscriptionRepository = {
   // Main DB
   getPlans,
@@ -315,6 +352,7 @@ export const subscriptionRepository = {
   getUserStripeInfo,
   updateUserStripeInfo,
   updateUserStripeStatus,
+  insertPlan,
   // Tenant DB
   getSubscription,
   upsertSubscription,

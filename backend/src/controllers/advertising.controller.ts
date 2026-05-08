@@ -1102,4 +1102,53 @@ export const advertisingController = {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
   },
+
+  // ── Wave 10: File uploads ──────────────────────────────────────────────────
+
+  async checkProductByFile(req: Request, res: Response): Promise<void> {
+    try {
+      if (!req.file) {
+        res.status(400).json({ success: false, message: 'file is required' });
+        return;
+      }
+      const { marketplace_id } = req.body as { marketplace_id?: string };
+      if (!marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.checkProductByFile(req.user!.id, marketplace_id, req.file.buffer);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async createStoresAssets(req: Request, res: Response): Promise<void> {
+    try {
+      if (!req.file) {
+        res.status(400).json({ success: false, message: 'asset file is required' });
+        return;
+      }
+      const { marketplace_id, brand_entity_id, media_type } = req.body as {
+        marketplace_id?: string;
+        brand_entity_id?: string;
+        media_type?: string;
+      };
+      if (!marketplace_id || !brand_entity_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and brand_entity_id are required' });
+        return;
+      }
+      const data = await advertisingService.createStoresAssets(
+        req.user!.id,
+        marketplace_id,
+        brand_entity_id,
+        media_type ?? null,
+        req.file.buffer,
+        req.file.originalname,
+      );
+      res.status(200).json({ success: true, message: 'Asset uploaded.', data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
 };

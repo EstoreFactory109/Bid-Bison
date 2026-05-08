@@ -7,6 +7,8 @@ import type {
   CreateCheckoutSessionRequest,
   CreateBillingPortalRequest,
   CancelSubscriptionRequest,
+  ChangePlanRequest,
+  SelectPlanRequest,
 } from '../types/advertising.types.js';
 
 async function getUserDbName(userId: string): Promise<string | null> {
@@ -176,5 +178,158 @@ export const subscriptionController = {
       const status = e.statusCode ?? 500;
       res.status(status).json({ message: e.message ?? 'Webhook handling failed' });
     }
+  },
+
+  async getDetails(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) { res.status(404).json({ message: 'User database not provisioned' }); return; }
+      const result = await subscriptionService.getSubscriptionDetails(userId, dbName);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async getUpcomingInvoice(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) { res.status(404).json({ message: 'User database not provisioned' }); return; }
+      const result = await subscriptionService.getUpcomingInvoice(userId, dbName);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async changePlan(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) { res.status(404).json({ message: 'User database not provisioned' }); return; }
+      const body = req.body as ChangePlanRequest;
+      if (!body.price_id) { res.status(400).json({ message: 'price_id is required' }); return; }
+      await subscriptionService.changePlan(userId, dbName, body);
+      res.json({ message: 'Plan changed successfully' });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async selectPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const email = req.user!.email;
+      const body = req.body as SelectPlanRequest;
+      if (!body.price_id || !body.success_url || !body.cancel_url) {
+        res.status(400).json({ message: 'price_id, success_url, cancel_url are required' }); return;
+      }
+      const rows = await db.select({ name: users.name }).from(users).where(eq(users.id, userId)).limit(1);
+      const name = rows[0]?.name ?? email;
+      const result = await subscriptionService.selectPlan(userId, email, name, body);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async checkPlanId(req: Request, res: Response): Promise<void> {
+    try {
+      const { price_id } = req.query as { price_id?: string };
+      if (!price_id) { res.status(400).json({ message: 'price_id is required' }); return; }
+      const result = await subscriptionService.checkPlanId(price_id);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async checkoutSuccess(req: Request, res: Response): Promise<void> {
+    try {
+      const { session_id } = req.query as { session_id?: string };
+      if (!session_id) { res.status(400).json({ message: 'session_id is required' }); return; }
+      const result = await subscriptionService.checkoutSuccess(session_id);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async checkoutCancel(_req: Request, res: Response): Promise<void> {
+    res.json({ message: 'Checkout cancelled' });
+  },
+
+  async listInvoices(req: Request, res: Response): Promise<void> {
+    try {
+      const result = await subscriptionService.listInvoices(req.user!.id);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async updatePaymentMethod(req: Request, res: Response): Promise<void> {
+    try {
+      const { payment_method_id } = req.body as { payment_method_id?: string };
+      if (!payment_method_id) {
+        res.status(400).json({ message: 'payment_method_id is required' });
+        return;
+      }
+      await subscriptionService.updatePaymentMethod(req.user!.id, payment_method_id);
+      res.json({ message: 'Payment method updated successfully' });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async addPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as { name?: string } & Record<string, unknown>;
+      if (!body.name) {
+        res.status(400).json({ message: 'name is required' });
+        return;
+      }
+      await subscriptionService.addPlan({
+        name: body.name,
+        stripe_price_id: (body['stripe_price_id'] as string | undefined) ?? null,
+        stripe_product_id: (body['stripe_product_id'] as string | undefined) ?? null,
+        description: (body['description'] as string | undefined) ?? null,
+        price_monthly: (body['price_monthly'] as string | undefined) ?? null,
+        price_yearly: (body['price_yearly'] as string | undefined) ?? null,
+        currency: (body['currency'] as string | undefined) ?? 'USD',
+        billing_interval: (body['billing_interval'] as string | undefined) ?? null,
+        trial_period_days: Number(body['trial_period_days'] ?? 0),
+        features: (body['features'] as string | undefined) ?? null,
+        max_users: Number(body['max_users'] ?? 1),
+        max_projects: Number(body['max_projects'] ?? 10),
+        is_active: body['is_active'] !== false,
+        sort_order: Number(body['sort_order'] ?? 0),
+      });
+      res.status(201).json({ message: 'Plan created successfully' });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async test(_req: Request, res: Response): Promise<void> {
+    res.json({ message: 'Subscription service is running.', timestamp: Date.now() });
+  },
+
+  async testStatusMapping(_req: Request, res: Response): Promise<void> {
+    res.json({
+      statuses: ['incomplete', 'incomplete_expired', 'trialing', 'active', 'past_due', 'canceled', 'unpaid', 'paused'],
+      mapping: {
+        active: 'active',
+        trialing: 'active',
+        past_due: 'past_due',
+        canceled: 'canceled',
+        unpaid: 'past_due',
+        incomplete: 'incomplete',
+        incomplete_expired: 'inactive',
+        paused: 'paused',
+      },
+    });
   },
 };

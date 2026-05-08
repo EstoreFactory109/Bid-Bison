@@ -107,6 +107,13 @@ export class StripeClient {
     const result = await stripe.invoices.list({ customer: customerId, limit });
     return result.data;
   }
+
+  async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
+    await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
+    await stripe.customers.update(customerId, {
+      invoice_settings: { default_payment_method: paymentMethodId },
+    });
+  }
 }
 
 export const stripeClient = new StripeClient();

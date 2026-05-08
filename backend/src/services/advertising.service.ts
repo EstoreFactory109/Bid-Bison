@@ -1893,4 +1893,30 @@ export const advertisingService = {
     const { rows, total } = await advertisingRepository.getDaypartingActionLogs(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
+
+  // ── Wave 10: File upload endpoints ────────────────────────────────────────
+
+  async checkProductByFile(userId: string, marketplaceId: string, fileBuffer: Buffer) {
+    const { dbName } = await requireDb(userId);
+    const text = fileBuffer.toString('utf-8');
+    const asins: string[] = text
+      .split(/\r?\n/)
+      .flatMap(line => line.split(',').map(v => v.trim().replace(/^"(.*)"$/, '$1')))
+      .filter(v => /^[A-Z0-9]{10}$/i.test(v));
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async createStoresAssets(
+    userId: string,
+    marketplaceId: string,
+    brandEntityId: string,
+    mediaType: string | null,
+    fileBuffer: Buffer,
+    fileName: string,
+  ) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+    return client.createStoresAssets(brandEntityId, mediaType, fileBuffer, fileName);
+  },
 };

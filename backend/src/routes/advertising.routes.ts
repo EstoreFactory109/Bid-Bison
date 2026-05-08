@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../middleware/auth.middleware.js";
 import { advertisingController } from "../controllers/advertising.controller.js";
+import { upload } from "../utils/upload.util.js";
 
 const router = Router();
 
@@ -210,6 +211,14 @@ router.post("/advertising/create-portfolio", authMiddleware, (req, res) =>
 );
 router.put("/advertising/update-portfolio", authMiddleware, (req, res) =>
   advertisingController.updatePortfolio(req, res),
+);
+
+// ── Wave 10: File uploads ──────────────────────────────────────────────────────
+router.post("/advertising/check-product-by-file", authMiddleware, upload.single("file"), (req, res) =>
+  advertisingController.checkProductByFile(req, res),
+);
+router.post("/advertising/create-stores-assets", authMiddleware, upload.single("asset"), (req, res) =>
+  advertisingController.createStoresAssets(req, res),
 );
 
 export default router;
