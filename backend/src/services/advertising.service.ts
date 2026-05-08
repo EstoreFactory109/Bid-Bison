@@ -15,6 +15,16 @@ import { rowsToCsv } from '../utils/export.util.js';
 import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
 import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
+import {
+  validateCreateCampaign, validateCampaignMutation, validateBulkCampaignMutation,
+  validateKeywordMutation, validateNegativeKeywordMutation, validateBidUpdate,
+  validateProductTargeting,
+} from '../utils/mutation-validation.util.js';
+import {
+  createAuditEvent, initMutationHistory, finalizeMutationHistory, formatMutationSummary,
+} from '../utils/execution-audit.util.js';
+import { normalizeSchedule, serializeSchedule, isCurrentlyActive, getCurrentMultiplier } from '../utils/dayparting.util.js';
+import { normalizeSuggestedBid } from '../utils/bid-adjustment.util.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
   AdGroupListQuery, AmazonPortfolio,
@@ -24,6 +34,13 @@ import type {
   MasterRuleInput, SubRuleInput, RuleListQuery, RuleLogsQuery, ActionLogsQuery,
   RecommendationAlertQuery, CampaignHealthQuery, KpiEvaluationQuery,
   KpiSnapshot,
+  CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
+  UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
+  CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
+  KeywordTargetingQuery, SearchTermQuery,
+  CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
+  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
+  DaypartingScheduleInput, DaypartingQuery, MutationResult,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -901,8 +918,6 @@ export const advertisingService = {
           rule_type: ruleType as MasterRuleInput['rule_type'],
           rule_status: body.rule_status ?? (masterRecord['rule_status'] as MasterRuleInput['rule_status']),
           marketplace_name: body.marketplace_name ?? String(masterRecord['marketplace_name'] ?? ''),
-          name: body.name ?? String(masterRecord['name'] ?? ''),
-          sub_rules: [],
         }));
       }
     }
@@ -1072,5 +1087,572 @@ export const advertisingService = {
     }
 
     return { metrics, evaluation };
+  },
+
+  // ── Wave 8: Campaign Mutations ─────────────────────────────────────────────
+
+  async createCampaign(userId: string, body: CreateCampaignRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateCreateCampaign(body as unknown as Record<string, unknown>);
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payload = {
+      name:          body.campaign_name,
+      campaignType:  body.ad_type ?? 'SPONSORED_PRODUCTS',
+      targetingType: body.targeting_type ?? 'MANUAL',
+      state:         body.state ?? 'ENABLED',
+      dailyBudget:   body.budget,
+      startDate:     body.start_date,
+      endDate:       body.end_date,
+      bidding:       body.bid_strategy ? { strategy: body.bid_strategy } : undefined,
+      portfolioId:   body.portfolio_id,
+    };
+
+    const event = createAuditEvent('campaign', 'new', 'CREATE', null, payload as Record<string, unknown>, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const result = await client.createCampaign(payload as Record<string, unknown>);
+        event.status = 'applied';
+        event.new_value = { ...payload, api_result: result };
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async updateCampaign(userId: string, body: UpdateCampaignRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateCampaignMutation({
+      campaign_id: body.campaign_id,
+      state:  body.state,
+      budget: body.budget,
+    });
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payload = {
+      campaignId: body.campaign_id,
+      ...(body.state  !== undefined && { state: body.state }),
+      ...(body.budget !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
+      ...(body.end_date !== undefined && { endDate: body.end_date }),
+    };
+
+    const event = createAuditEvent('campaign', body.campaign_id, 'UPDATE', null, payload, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const result = await client.updateCampaign(payload);
+        event.status = 'applied';
+        event.new_value = { ...payload, api_result: result };
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async bulkUpdateCampaigns(userId: string, body: BulkCampaignUpdateRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateBulkCampaignMutation(
+      body.campaigns as unknown as Record<string, unknown>[],
+    );
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payloads = body.campaigns.map(c => ({
+      campaignId: c.campaign_id,
+      ...(c.state  !== undefined && { state: c.state }),
+      ...(c.budget !== undefined && { budget: { budgetType: 'DAILY', budget: c.budget } }),
+    }));
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.bulkUpdateCampaigns(payloads);
+        for (let i = 0; i < body.campaigns.length; i++) {
+          const event = createAuditEvent(
+            'campaign', body.campaigns[i]!.campaign_id, 'BULK_UPDATE', null,
+            { ...payloads[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const c of body.campaigns) {
+          const event = createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const c of body.campaigns) {
+        history.actions.push(createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Placements ─────────────────────────────────────────────────────
+
+  async getCampaignPlacements(userId: string, q: CampaignPlacementQuery) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const data = await client.getCampaignBidding(q.campaign_id);
+    return data;
+  },
+
+  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const event = createAuditEvent(
+      'placement', body.campaign_id, 'UPDATE_PLACEMENT',
+      null,
+      { placement: body.placement, percentage: body.percentage ?? 0 },
+      mode,
+    );
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        await client.updateCampaignBidding(body.campaign_id, [
+          { predicate: body.placement, percentage: body.percentage ?? 0 },
+        ]);
+        event.status = 'applied';
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Ad Group Update ────────────────────────────────────────────────
+
+  async updateAdGroup(userId: string, body: UpdateAdGroupRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    if (body.default_bid !== undefined) {
+      const v = validateBidUpdate(body.ad_group_id, body.default_bid);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    const payload: Record<string, unknown> = { adGroupId: body.ad_group_id, campaignId: body.campaign_id };
+    if (body.ad_group_name !== undefined) payload['name']       = body.ad_group_name;
+    if (body.state         !== undefined) payload['state']      = body.state;
+    if (body.default_bid   !== undefined) payload['defaultBid'] = body.default_bid;
+
+    const event = createAuditEvent('ad_group', body.ad_group_id, 'UPDATE', null, payload, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        await client.updateAdGroup(payload);
+        event.status = 'applied';
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Keyword Targeting ──────────────────────────────────────────────
+
+  async listKeywordTargeting(userId: string, q: KeywordTargetingQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listKeywords(
+      dbName,
+      { ...q, start_date, end_date },
+      limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getSearchTermData(userId: string, q: SearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { rows, total } = await advertisingRepository.listSearchTerms(
+      dbName, { ...q, start_date, end_date }, 500, 0,
+    );
+    return rows;
+  },
+
+  async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const kw of body.keywords) {
+      const v = validateKeywordMutation(kw as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createKeywords(body.keywords);
+        for (let i = 0; i < body.keywords.length; i++) {
+          const event = createAuditEvent(
+            'keyword',
+            body.keywords[i]!.keyword_text,
+            'CREATE',
+            null,
+            { ...body.keywords[i]!, api_result: results[i] ?? null },
+            mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const kw of body.keywords) {
+          const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const kw of body.keywords) {
+        history.actions.push(createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async createNegativeKeywords(userId: string, body: CreateNegativeKeywordsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const kw of body.negative_keywords) {
+      const v = validateNegativeKeywordMutation(kw as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createNegativeKeywords(body.negative_keywords);
+        for (let i = 0; i < body.negative_keywords.length; i++) {
+          const event = createAuditEvent(
+            'keyword',
+            body.negative_keywords[i]!.keyword_text,
+            'CREATE_NEGATIVE',
+            null,
+            { ...body.negative_keywords[i]!, api_result: results[i] ?? null },
+            mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const kw of body.negative_keywords) {
+          const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const kw of body.negative_keywords) {
+        history.actions.push(createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const u of body.updates) {
+      const v = validateBidUpdate(u.keyword_id, u.bid);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const payloads = body.updates.map(u => ({ keywordId: u.keyword_id, bid: u.bid }));
+        const results = await client.bulkUpdateKeywordBids(payloads);
+        for (let i = 0; i < body.updates.length; i++) {
+          const event = createAuditEvent(
+            'keyword', body.updates[i]!.keyword_id, 'UPDATE_BID',
+            null, { bid: body.updates[i]!.bid, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const u of body.updates) {
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const u of body.updates) {
+        history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Product & Category Targeting ───────────────────────────────────
+
+  async listProductTargetingData(userId: string, q: ProductTargetingQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductTargeting(
+      dbName, { ...q, start_date, end_date }, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async createProductTargets(userId: string, body: CreateProductTargetsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const t of body.targets) {
+      const v = validateProductTargeting(t as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createProductTargets(body.targets);
+        for (let i = 0; i < body.targets.length; i++) {
+          const event = createAuditEvent(
+            'target', body.targets[i]!.value, 'CREATE_PRODUCT_TARGET',
+            null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const t of body.targets) {
+          const event = createAuditEvent('target', t.value, 'CREATE_PRODUCT_TARGET', null, t as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const t of body.targets) {
+        history.actions.push(createAuditEvent('target', t.value, 'CREATE_PRODUCT_TARGET', null, t as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async createCategoryTargets(userId: string, body: CreateCategoryTargetsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createCategoryTargets(body.targets);
+        for (let i = 0; i < body.targets.length; i++) {
+          const event = createAuditEvent(
+            'target', body.targets[i]!.category_id, 'CREATE_CATEGORY_TARGET',
+            null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const t of body.targets) {
+          const event = createAuditEvent('target', t.category_id, 'CREATE_CATEGORY_TARGET', null, t as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const t of body.targets) {
+        history.actions.push(createAuditEvent('target', t.category_id, 'CREATE_CATEGORY_TARGET', null, t as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Portfolio Campaigns ────────────────────────────────────────────
+
+  async getPortfolioCampaigns(userId: string, q: PortfolioCampaignsQuery) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.listPortfolioCampaigns(dbName, q);
+  },
+
+  // ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
+
+  async getBidSuggestions(userId: string, q: BidSuggestionsQuery) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+
+    let targets: Array<{ type: string; value?: string }> = [];
+    if (q.targets) {
+      try {
+        targets = JSON.parse(q.targets) as Array<{ type: string; value?: string }>;
+      } catch {
+        targets = [];
+      }
+    }
+
+    if (!targets.length && q.targeting_expression_type) {
+      targets = [{ type: q.targeting_expression_type }];
+    }
+
+    const raw = await client.getBidSuggestions(q.ad_group_id ?? '', targets);
+    const suggestions = (Array.isArray(raw) ? raw : ((raw as Record<string, unknown>)['bidRecommendations'] ?? [])) as Record<string, unknown>[];
+
+    return suggestions.map(s => normalizeSuggestedBid(s));
+  },
+
+  // ── Wave 8: Product Analytics ──────────────────────────────────────────────
+
+  async getProductList(userId: string, q: ProductAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductList(
+      dbName, { ...q, start_date, end_date }, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getProductAds(userId: string, q: ProductAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductAds(
+      dbName,
+      { marketplace_id: q.marketplace_id, asin: q.asin, start_date, end_date },
+      limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  // ── Wave 8: Day-Parting ────────────────────────────────────────────────────
+
+  async listDayparting(userId: string, q: DaypartingQuery) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.listDayparting(dbName, q);
+    return (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      schedule: r['schedule_data'] ? (() => {
+        try { return JSON.parse(r['schedule_data'] as string); } catch { return null; }
+      })() : null,
+      is_currently_active: r['schedule_data'] ? (() => {
+        try {
+          const s = normalizeSchedule(JSON.parse(r['schedule_data'] as string) as Record<string, unknown>);
+          return isCurrentlyActive(s);
+        } catch { return false; }
+      })() : false,
+    }));
+  },
+
+  async createDayparting(userId: string, body: DaypartingScheduleInput) {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+    if (!body.campaign_id)    throw new Error('campaign_id is required');
+    if (!body.timezone)       throw new Error('timezone is required');
+    if (!body.windows?.length) throw new Error('At least one window is required');
+
+    const schedule = normalizeSchedule({
+      timezone: body.timezone,
+      windows:  body.windows,
+    });
+
+    const id = await advertisingRepository.createDayparting(dbName, {
+      marketplace_id: body.marketplace_id,
+      campaign_id:    body.campaign_id,
+      campaign_name:  body.campaign_name,
+      timezone:       body.timezone,
+      status:         body.status ?? 'ACTIVE',
+      schedule_data:  serializeSchedule(schedule),
+    });
+
+    return { id, message: 'Day-parting schedule created.' };
+  },
+
+  async updateDayparting(userId: string, id: number, body: Partial<DaypartingScheduleInput>) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+
+    const updates: Record<string, unknown> = {};
+    if (body.campaign_name !== undefined) updates['campaign_name'] = body.campaign_name;
+    if (body.timezone !== undefined)      updates['timezone'] = body.timezone;
+    if (body.status !== undefined)        updates['status'] = body.status;
+
+    if (body.windows?.length) {
+      const tz = body.timezone ?? String((existing as Record<string, unknown>)['timezone'] ?? 'UTC');
+      const schedule = normalizeSchedule({ timezone: tz, windows: body.windows });
+      updates['schedule_data'] = serializeSchedule(schedule);
+    }
+
+    await advertisingRepository.updateDayparting(dbName, id, updates as Parameters<typeof advertisingRepository.updateDayparting>[2]);
+    return { message: 'Day-parting schedule updated.' };
+  },
+
+  async toggleDaypartingStatus(userId: string, id: number, status: string) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+    await advertisingRepository.toggleDaypartingStatus(dbName, id, status);
+    return { message: `Day-parting schedule ${status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
+  },
+
+  async deleteDayparting(userId: string, id: number) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+    await advertisingRepository.deleteDayparting(dbName, id);
+    return { message: 'Day-parting schedule deleted.' };
   },
 };

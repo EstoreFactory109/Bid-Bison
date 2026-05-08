@@ -5,6 +5,13 @@ import type {
   DashboardQuery, CampaignsAnalyticsQuery, CampaignsListQuery,
   MasterRuleInput, RuleListQuery, RuleLogsQuery, ActionLogsQuery,
   RecommendationAlertQuery, CampaignHealthQuery, KpiEvaluationQuery,
+  CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
+  UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
+  CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
+  KeywordTargetingQuery, SearchTermQuery,
+  CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
+  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
+  DaypartingScheduleInput, DaypartingQuery,
 } from '../types/advertising.types.js';
 
 export const advertisingController = {
@@ -447,6 +454,390 @@ export const advertisingController = {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Campaign Mutations ─────────────────────────────────────────────
+
+  // POST /api/v1/advertising/create-campaign
+  async createCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreateCampaignRequest;
+      if (!body.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.createCampaign(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Campaign created.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/update-campaign
+  async updateCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdateCampaignRequest;
+      if (!body.marketplace_id || !body.campaign_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and campaign_id are required' });
+        return;
+      }
+      const data = await advertisingService.updateCampaign(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Campaign updated.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/update-bulk-campaign
+  async bulkUpdateCampaigns(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as BulkCampaignUpdateRequest;
+      if (!body.marketplace_id || !Array.isArray(body.campaigns)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and campaigns[] are required' });
+        return;
+      }
+      const data = await advertisingService.bulkUpdateCampaigns(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Bulk campaign update processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Placements ─────────────────────────────────────────────────────
+
+  // GET /api/v1/advertising/campaign-placements
+  async getCampaignPlacements(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as CampaignPlacementQuery;
+      if (!q.marketplace_id || !q.campaign_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and campaign_id are required' });
+        return;
+      }
+      const data = await advertisingService.getCampaignPlacements(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/update-placement
+  async updateCampaignPlacement(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdatePlacementRequest;
+      if (!body.marketplace_id || !body.campaign_id || !body.placement) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and placement are required' });
+        return;
+      }
+      const data = await advertisingService.updateCampaignPlacement(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Placement updated.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Ad Group ───────────────────────────────────────────────────────
+
+  // PUT /api/v1/advertising/update-ad-group
+  async updateAdGroup(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdateAdGroupRequest;
+      if (!body.marketplace_id || !body.ad_group_id || !body.campaign_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and ad_group_id are required' });
+        return;
+      }
+      const data = await advertisingService.updateAdGroup(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Ad group updated.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Keyword Targeting ──────────────────────────────────────────────
+
+  // GET /api/v1/advertising/keyword-targeting
+  async listKeywordTargeting(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as KeywordTargetingQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.listKeywordTargeting(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/keyword-targeting/search-term
+  async getSearchTermData(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as SearchTermQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getSearchTermData(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/keyword-targeting/create-keywords
+  async createKeywords(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreateKeywordsRequest;
+      if (!body.marketplace_id || !Array.isArray(body.keywords)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and keywords[] are required' });
+        return;
+      }
+      const data = await advertisingService.createKeywords(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Keywords processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/keyword-targeting/create-negative-keywords
+  async createNegativeKeywords(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreateNegativeKeywordsRequest;
+      if (!body.marketplace_id || !Array.isArray(body.negative_keywords)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and negative_keywords[] are required' });
+        return;
+      }
+      const data = await advertisingService.createNegativeKeywords(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Negative keywords processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/keyword-targeting/update-bid
+  async updateKeywordBids(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as KeywordBidUpdateRequest;
+      if (!body.marketplace_id || !Array.isArray(body.updates)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and updates[] are required' });
+        return;
+      }
+      const data = await advertisingService.updateKeywordBids(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Keyword bids processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Product & Category Targeting ───────────────────────────────────
+
+  // GET /api/v1/advertising/product-targeting
+  async listProductTargeting(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as ProductTargetingQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.listProductTargetingData(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/product-targeting
+  async createProductTargets(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreateProductTargetsRequest;
+      if (!body.marketplace_id || !Array.isArray(body.targets)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and targets[] are required' });
+        return;
+      }
+      const data = await advertisingService.createProductTargets(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Product targets processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/category-targeting
+  async createCategoryTargets(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as CreateCategoryTargetsRequest;
+      if (!body.marketplace_id || !Array.isArray(body.targets)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and targets[] are required' });
+        return;
+      }
+      const data = await advertisingService.createCategoryTargets(req.user!.id, body);
+      res.status(201).json({ success: true, message: 'Category targets processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Portfolio Campaigns ────────────────────────────────────────────
+
+  // GET /api/v1/advertising/portfolio-campaigns
+  async getPortfolioCampaigns(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as PortfolioCampaignsQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getPortfolioCampaigns(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
+
+  // GET /api/v1/advertising/bid-suggestions
+  async getBidSuggestions(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as BidSuggestionsQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getBidSuggestions(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Product Analytics ──────────────────────────────────────────────
+
+  // GET /api/v1/advertising/product-analytics/list
+  async getProductList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as ProductAnalyticsQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getProductList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/product-analytics/ads
+  async getProductAds(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as ProductAnalyticsQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getProductAds(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Wave 8: Day-Parting ────────────────────────────────────────────────────
+
+  // GET /api/v1/advertising/day-parting
+  async listDayparting(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as DaypartingQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.listDayparting(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/day-parting
+  async createDayparting(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as DaypartingScheduleInput;
+      if (!body.marketplace_id || !body.campaign_id || !body.timezone) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and timezone are required' });
+        return;
+      }
+      const data = await advertisingService.createDayparting(req.user!.id, body);
+      res.status(201).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/day-parting/:id
+  async updateDayparting(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      if (!id) { res.status(400).json({ success: false, message: 'id is required' }); return; }
+      const data = await advertisingService.updateDayparting(req.user!.id, id, req.body as Partial<DaypartingScheduleInput>);
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404 : 500;
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/day-parting/:id/toggle
+  async toggleDayparting(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      const { status } = req.body as { status?: string };
+      if (!id || !status) {
+        res.status(400).json({ success: false, message: 'id and status are required' });
+        return;
+      }
+      const data = await advertisingService.toggleDaypartingStatus(req.user!.id, id, status);
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404 : 500;
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // DELETE /api/v1/advertising/day-parting/:id
+  async deleteDayparting(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      if (!id) { res.status(400).json({ success: false, message: 'id is required' }); return; }
+      const data = await advertisingService.deleteDayparting(req.user!.id, id);
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404 : 500;
+      res.status(status).json({ success: false, message: msg });
     }
   },
 };

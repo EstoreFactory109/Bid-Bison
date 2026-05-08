@@ -6,12 +6,22 @@ import marketplaceRoutes from '../routes/marketplace.routes.js';
 import systemLogRoutes from '../routes/system-log.routes.js';
 import userSettingRoutes from '../routes/user-setting.routes.js';
 import advertisingRoutes from '../routes/advertising.routes.js';
+import ruleRoutes from '../routes/rule.routes.js';
+import recommendationRoutes from '../routes/recommendation.routes.js';
+import subscriptionRoutes from '../routes/subscription.routes.js';
+import adminRoutes from '../routes/admin.routes.js';
+import healthRoutes from '../routes/health.routes.js';
+import aiRoutes from '../routes/ai.routes.js';
+import { correlationMiddleware } from '../utils/trace.util.js';
 
 const app = express();
 
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+// Attach correlation ID to every request/response
+app.use(correlationMiddleware);
 
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);
@@ -23,7 +33,6 @@ app.use('/api/v1/user', userRoutes);
 app.use('/api/v1/marketplaces', marketplaceRoutes);
 
 // ── System logs + data scheduler ─────────────────────────────────────────
-// Mounted at /api/v1 so paths inside the router match PHP exactly
 app.use('/api/v1', systemLogRoutes);
 
 // ── User credentials / settings ───────────────────────────────────────────
@@ -32,9 +41,22 @@ app.use('/api/v1', userSettingRoutes);
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', advertisingRoutes);
 
-// ── Health check ──────────────────────────────────────────────────────────
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok' });
-});
+// ── Rule management ───────────────────────────────────────────────────────
+app.use('/api/v1', ruleRoutes);
+
+// ── Recommendation alerts ─────────────────────────────────────────────────
+app.use('/api/v1', recommendationRoutes);
+
+// ── Subscription & billing ────────────────────────────────────────────────
+app.use('/api/v1', subscriptionRoutes);
+
+// ── Admin operations (Wave 9) ─────────────────────────────────────────────
+app.use('/api/v1', adminRoutes);
+
+// ── AI optimization (Wave 10) ─────────────────────────────────────────────
+app.use('/api/v1', aiRoutes);
+
+// ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
+app.use('/', healthRoutes);
 
 export default app;

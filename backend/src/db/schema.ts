@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, boolean, int, text } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, boolean, int, text, decimal } from 'drizzle-orm/mysql-core';
 
 export const users = mysqlTable('users', {
   id:                  varchar('id', { length: 36 }).primaryKey(),
@@ -33,6 +33,29 @@ export const users = mysqlTable('users', {
   amazon_advertising_refresh_token:   varchar('amazon_advertising_refresh_token', { length: 500 }),
   amazon_advertising_token_type:      varchar('amazon_advertising_token_type', { length: 50 }),
   amazon_advertising_access_token_expiry: int('amazon_advertising_access_token_expiry'),
+  // Stripe billing fields
+  stripe_id:     varchar('stripe_id', { length: 100 }),
+  stripe_status: varchar('stripe_status', { length: 50 }),
+});
+
+export const subscriptionPlans = mysqlTable('subscription_plans', {
+  id:               int('id').primaryKey().autoincrement(),
+  name:             varchar('name', { length: 255 }).notNull(),
+  stripe_price_id:  varchar('stripe_price_id', { length: 100 }),
+  stripe_product_id: varchar('stripe_product_id', { length: 100 }),
+  description:      text('description'),
+  price_monthly:    decimal('price_monthly', { precision: 10, scale: 2 }),
+  price_yearly:     decimal('price_yearly', { precision: 10, scale: 2 }),
+  currency:         varchar('currency', { length: 3 }).default('USD'),
+  billing_interval: varchar('billing_interval', { length: 20 }),
+  trial_period_days: int('trial_period_days').default(0),
+  features:         text('features'),
+  max_users:        int('max_users').default(1),
+  max_projects:     int('max_projects').default(10),
+  is_active:        boolean('is_active').notNull().default(true),
+  sort_order:       int('sort_order').default(0),
+  created_at:       int('created_at').notNull(),
+  updated_at:       int('updated_at').notNull(),
 });
 
 export const agencySellerMapping = mysqlTable('agency_seller_mapping', {

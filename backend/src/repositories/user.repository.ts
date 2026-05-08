@@ -170,6 +170,14 @@ export const userRepository = {
       .where(eq(users.id, id));
   },
 
+  async findActiveWithDb(): Promise<Array<{ id: string; db_name: string }>> {
+    const rows = await db
+      .select({ id: users.id, db_name: users.db_name })
+      .from(users)
+      .where(eq(users.migration_status, 1));
+    return rows.filter((r): r is { id: string; db_name: string } => Boolean(r.db_name));
+  },
+
   async updateAdvertisingFields(id: string, fields: {
     amazon_advertising_client_id?: string;
     amazon_advertising_client_secret?: string;

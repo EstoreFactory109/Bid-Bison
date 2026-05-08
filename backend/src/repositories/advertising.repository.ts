@@ -1294,4 +1294,579 @@ export const advertisingRepository = {
       sd: sd as RowDataPacket[],
     };
   },
+
+  // ── Wave 6: Execution Logging ───────────────────────────────────────────────
+
+  async createEventProcess(
+    dbName: string,
+    marketplaceId: string,
+    eventName: string,
+    eventType: string,
+    priority: 'LOW' | 'MEDIUM' | 'HIGH' = 'MEDIUM',
+    detail?: string,
+  ): Promise<number | null> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO system_event_processes
+         (event_name, event_type, event_status, priority, marketplace_id, event_details, created_at, updated_at)
+       VALUES (?, ?, 'PENDING', ?, ?, ?, NOW(), NOW())`,
+      [eventName, eventType, priority, marketplaceId, detail ?? null],
+    ).catch(() => null as unknown as [ResultSetHeader, unknown]);
+    return result?.insertId ?? null;
+  },
+
+  async updateEventStatus(
+    dbName: string,
+    eventId: number,
+    status: 'PENDING' | 'SCHEDULED' | 'IN_PROGRESS' | 'DONE' | 'FAILED' | 'UNAUTHORIZED' | 'NOT_PROCESS',
+    detail?: string,
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE system_event_processes
+       SET event_status = ?, event_details = COALESCE(?, event_details), updated_at = NOW()
+       WHERE id = ?`,
+      [status, detail ?? null, eventId],
+    ).catch(() => null);
+  },
+
+  async getPendingEvents(
+    dbName: string,
+    marketplaceId: string,
+    eventType?: string,
+    limit = 50,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds = ['event_status IN (\'PENDING\', \'SCHEDULED\')', 'marketplace_id = ?'];
+    const params: unknown[] = [marketplaceId];
+    if (eventType) { conds.push('event_type = ?'); params.push(eventType); }
+    params.push(limit);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM system_event_processes WHERE ${conds.join(' AND ')} ORDER BY created_at ASC LIMIT ?`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  async getFailedEvents(
+    dbName: string,
+    marketplaceId: string,
+    maxRetries = 3,
+    limit = 50,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM system_event_processes
+       WHERE marketplace_id = ? AND (event_status = 'FAILED' OR retry_count >= ?)
+       ORDER BY updated_at ASC LIMIT ?`,
+      [marketplaceId, maxRetries, limit],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  async incrementEventRetry(dbName: string, eventId: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE system_event_processes SET retry_count = retry_count + 1, updated_at = NOW() WHERE id = ?`,
+      [eventId],
+    ).catch(() => null);
+  },
+
+  // ── Wave 8: Keyword Targeting ──────────────────────────────────────────────
+
+  async listKeywords(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; ad_group_id?: string; keyword?: string; match_type?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
+    if (q.ad_group_id) { conds.push('ad_group_id = ?'); params.push(q.ad_group_id); }
+    if (q.keyword)     { conds.push('keyword LIKE ?');  params.push(`%${q.keyword}%`); }
+    if (q.match_type)  { conds.push('match_type = ?');  params.push(q.match_type); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sp_targeting_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT keyword_id, keyword, keyword_type, match_type, targeting, ad_keyword_status,
+              campaign_id, campaign_name, ad_group_id,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+       FROM sp_targeting_report ${where}
+       GROUP BY keyword_id ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async listSearchTerms(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; keyword?: string; search_term?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['search_term', 'clicks', 'spend', 'sales', 'orders', 'ACoS', 'CTR']);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id)  { conds.push('campaign_id = ?');   params.push(q.campaign_id); }
+    if (q.keyword)      { conds.push('keyword LIKE ?');     params.push(`%${q.keyword}%`); }
+    if (q.search_term)  { conds.push('search_term LIKE ?'); params.push(`%${q.search_term}%`); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT search_term) AS total FROM sp_search_term_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT search_term, keyword, match_type, campaign_id, campaign_name, ad_group_id,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+       FROM sp_search_term_report ${where}
+       GROUP BY search_term ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Wave 8: Product Targeting ──────────────────────────────────────────────
+
+  async listProductTargeting(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; ad_group_id?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
+    if (q.ad_group_id) { conds.push('ad_group_id = ?'); params.push(q.ad_group_id); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')} AND match_type IN ('TARGETING_EXPRESSION','TARGETING_EXPRESSION_PREDEFINED')`;
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT targeting) AS total FROM sp_targeting_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT targeting, match_type, ad_keyword_status, campaign_id, campaign_name, ad_group_id,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+       FROM sp_targeting_report ${where}
+       GROUP BY targeting ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async listProductSearchTerms(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
+    if (q.asin)        { conds.push('asin LIKE ?');     params.push(`%${q.asin}%`); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sp_search_term_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT asin, search_term, keyword, match_type, campaign_id, campaign_name,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases7d),0) AS orders
+       FROM sp_search_term_report ${where}
+       GROUP BY asin, search_term ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Wave 8: Product Analytics ──────────────────────────────────────────────
+
+  async listProductList(
+    dbName: string,
+    q: { marketplace_id: string; asin?: string; sku?: string; state?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['asin', 'spend', 'sales', 'orders', 'clicks', 'impressions', 'ACoS']);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.asin)        { conds.push('asin LIKE ?');        params.push(`%${q.asin}%`); }
+    if (q.sku)         { conds.push('sku LIKE ?');         params.push(`%${q.sku}%`); }
+    if (q.state)       { conds.push('ad_state = ?');       params.push(q.state); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT asin) AS total FROM sp_product_ads_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT asin, sku, ad_state, ad_id, campaign_id, campaign_name, ad_group_id, ad_group_name,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
+       FROM sp_product_ads_report ${where}
+       GROUP BY asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  async listProductAds(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
+    if (q.asin)        { conds.push('asin LIKE ?');     params.push(`%${q.asin}%`); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sp_product_ads_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT ad_id, asin, sku, ad_state, campaign_id, campaign_name, ad_group_id, ad_group_name,
+              report_date,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders
+       FROM sp_product_ads_report ${where}
+       GROUP BY ad_id ORDER BY report_date DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Wave 8: Day-Parting ─────────────────────────────────────────────────────
+
+  async listDayparting(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; status?: string },
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?', 'deleted_at IS NULL'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
+    if (q.status)      { conds.push('status = ?');      params.push(q.status); }
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, marketplace_id, campaign_id, campaign_name, timezone, status,
+              schedule_data, created_at, updated_at
+       FROM adv_day_parting WHERE ${conds.join(' AND ')} ORDER BY id DESC`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  async getDaypartingById(dbName: string, id: number): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, marketplace_id, campaign_id, campaign_name, timezone, status,
+              schedule_data, created_at, updated_at
+       FROM adv_day_parting WHERE id = ? AND deleted_at IS NULL`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return (rows as RowDataPacket[])[0] ?? null;
+  },
+
+  async createDayparting(
+    dbName: string,
+    data: {
+      marketplace_id: string; campaign_id: string; campaign_name?: string;
+      timezone: string; status: string; schedule_data: string;
+    },
+  ): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO adv_day_parting
+         (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [
+        data.marketplace_id, data.campaign_id, data.campaign_name ?? null,
+        data.timezone, data.status, data.schedule_data,
+      ],
+    );
+    return result.insertId;
+  },
+
+  async updateDayparting(
+    dbName: string,
+    id: number,
+    data: { campaign_name?: string; timezone?: string; status?: string; schedule_data?: string },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: unknown[] = [];
+
+    if (data.campaign_name !== undefined) { sets.push('campaign_name = ?'); params.push(data.campaign_name); }
+    if (data.timezone      !== undefined) { sets.push('timezone = ?');      params.push(data.timezone); }
+    if (data.status        !== undefined) { sets.push('status = ?');        params.push(data.status); }
+    if (data.schedule_data !== undefined) { sets.push('schedule_data = ?'); params.push(data.schedule_data); }
+
+    await pool.query(
+      `UPDATE adv_day_parting SET ${sets.join(', ')} WHERE id = ?`,
+      [...params, id],
+    ).catch(() => null);
+  },
+
+  async toggleDaypartingStatus(dbName: string, id: number, status: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE adv_day_parting SET status = ?, updated_at = NOW() WHERE id = ?`,
+      [status, id],
+    ).catch(() => null);
+  },
+
+  async deleteDayparting(dbName: string, id: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE adv_day_parting SET deleted_at = NOW(), updated_at = NOW() WHERE id = ?`,
+      [id],
+    ).catch(() => null);
+  },
+
+  // ── Wave 8: Portfolio campaign listing ────────────────────────────────────
+
+  async listPortfolioCampaigns(
+    dbName: string,
+    q: { marketplace_id: string; portfolio_id?: string },
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.portfolio_id) { conds.push('portfolio_id = ?'); params.push(q.portfolio_id); }
+    else                { conds.push('portfolio_id IS NOT NULL'); }
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy,
+              budget_type, budget_amount, portfolio_id, targeting_settings,
+              start_date, end_date, marketplace_id, profile_id
+       FROM all_campaign_list WHERE ${conds.join(' AND ')} ORDER BY campaign_name`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // ── Wave 10: AI Optimization ────────────────────────────────────────────────
+
+  // Daily KPI history for a campaign (or all campaigns) used for trend analysis
+  async getKpiHistory(
+    dbName: string,
+    marketplaceId: string,
+    days: number,
+    campaignId?: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [
+      'marketplace_id = ?',
+      `report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)`,
+    ];
+    const params: unknown[] = [marketplaceId, days];
+
+    if (campaignId) { conds.push('campaign_id = ?'); params.push(campaignId); }
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, report_date,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
+              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+       FROM sp_targeting_report
+       WHERE ${conds.join(' AND ')}
+       GROUP BY campaign_id, report_date
+       ORDER BY report_date ASC`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // Top campaigns by spend — used to build AI optimization context
+  async getTopCampaignsBySpend(
+    dbName: string,
+    marketplaceId: string,
+    startDate: string,
+    endDate: string,
+    limit = 20,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT t.campaign_id, t.campaign_name,
+              c.ad_type,
+              IFNULL(SUM(t.impressions),0) AS impressions,
+              IFNULL(SUM(t.clicks),0) AS clicks,
+              IFNULL(SUM(t.purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
+              ROUND(IFNULL(SUM(t.cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
+              ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
+              ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos
+       FROM sp_targeting_report t
+       LEFT JOIN all_campaign_list c ON c.campaign_id = t.campaign_id AND c.marketplace_id = t.marketplace_id
+       WHERE t.marketplace_id = ? AND t.report_date BETWEEN ? AND ?
+       GROUP BY t.campaign_id
+       ORDER BY SUM(t.cost) DESC
+       LIMIT ?`,
+      [marketplaceId, startDate, endDate, limit],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
+  // Save AI-generated recommendation / optimization record
+  async saveAiRecord(
+    dbName: string,
+    data: {
+      alertType:     string;
+      marketplaceId: string;
+      message:       string;
+      metaData:      string;
+    },
+  ): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO recommendation_alerts_history
+         (alert_type, marketplace_id, message, meta_data, is_read, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, NOW(), NOW())`,
+      [data.alertType, data.marketplaceId, data.message, data.metaData],
+    ).catch(() => [{ insertId: 0 } as ResultSetHeader]);
+    return (result as ResultSetHeader).insertId;
+  },
+
+  // Retrieve AI-generated records (optimization history)
+  async getAiHistory(
+    dbName: string,
+    marketplaceId: string,
+    alertTypePrefix: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [
+      'marketplace_id = ?',
+      'alert_type LIKE ?',
+    ];
+    const params: unknown[] = [marketplaceId, `${alertTypePrefix}%`];
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM recommendation_alerts_history WHERE ${conds.join(' AND ')}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, alert_type, marketplace_id, message, meta_data, is_read, created_at
+       FROM recommendation_alerts_history
+       WHERE ${conds.join(' AND ')}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
 };

@@ -1,99 +1,172 @@
-import { Router } from 'express';
-import { authMiddleware } from '../middleware/auth.middleware.js';
-import { advertisingController } from '../controllers/advertising.controller.js';
+import { Router } from "express";
+import { authMiddleware } from "../middleware/auth.middleware.js";
+import { advertisingController } from "../controllers/advertising.controller.js";
 
 const router = Router();
 
 // Campaign endpoints
-router.get(
-  '/advertising/get-campaigns',
-  authMiddleware,
-  (req, res) => advertisingController.getCampaigns(req, res),
+router.get("/advertising/get-campaigns", authMiddleware, (req, res) =>
+  advertisingController.getCampaigns(req, res),
 );
-router.get(
-  '/advertising/get-all-campaigns',
-  authMiddleware,
-  (req, res) => advertisingController.getAllCampaigns(req, res),
+router.get("/advertising/get-all-campaigns", authMiddleware, (req, res) =>
+  advertisingController.getAllCampaigns(req, res),
 );
 
 // Portfolio endpoints
-router.post(
-  '/advertising/get-all-portfolios',
-  authMiddleware,
-  (req, res) => advertisingController.getPortfolios(req, res),
+router.post("/advertising/get-all-portfolios", authMiddleware, (req, res) =>
+  advertisingController.getPortfolios(req, res),
 );
-router.get(
-  '/advertising/all-portfolios',
-  authMiddleware,
-  (req, res) => advertisingController.getAllPortfolios(req, res),
+router.get("/advertising/all-portfolios", authMiddleware, (req, res) =>
+  advertisingController.getAllPortfolios(req, res),
 );
 
 // Ad group endpoint
-router.get(
-  '/advertising/ad-group-list',
-  authMiddleware,
-  (req, res) => advertisingController.getAdGroups(req, res),
+router.get("/advertising/ad-group-list", authMiddleware, (req, res) =>
+  advertisingController.getAdGroups(req, res),
 );
 
 // Dashboard filter endpoint
-router.get(
-  '/advertising/dashboard/filters',
-  authMiddleware,
-  (req, res) => advertisingController.getDashboardFilters(req, res),
+router.get("/advertising/dashboard/filters", authMiddleware, (req, res) =>
+  advertisingController.getDashboardFilters(req, res),
 );
 
 // Dashboard analytics endpoints
-router.get(
-  '/advertising/dashboard/cards',
-  authMiddleware,
-  (req, res) => advertisingController.getDashboardCards(req, res),
+router.get("/advertising/dashboard/cards", authMiddleware, (req, res) =>
+  advertisingController.getDashboardCards(req, res),
 );
 router.get(
-  '/advertising/dashboard/performance-metrics',
+  "/advertising/dashboard/performance-metrics",
   authMiddleware,
   (req, res) => advertisingController.getPerformanceMetrics(req, res),
 );
-router.get(
-  '/advertising/dashboard/daily-trend',
-  authMiddleware,
-  (req, res) => advertisingController.getDailyTrend(req, res),
+router.get("/advertising/dashboard/daily-trend", authMiddleware, (req, res) =>
+  advertisingController.getDailyTrend(req, res),
 );
 router.get(
-  '/advertising/dashboard/active-campaigns',
+  "/advertising/dashboard/active-campaigns",
   authMiddleware,
   (req, res) => advertisingController.getActiveCampaigns(req, res),
 );
-router.get(
-  '/advertising/dashboard/targeting',
-  authMiddleware,
-  (req, res) => advertisingController.getTargetingData(req, res),
+router.get("/advertising/dashboard/targeting", authMiddleware, (req, res) =>
+  advertisingController.getTargetingData(req, res),
 );
 router.get(
-  '/advertising/dashboard/top-search-term',
+  "/advertising/dashboard/top-search-term",
   authMiddleware,
   (req, res) => advertisingController.getTopSearchTerms(req, res),
 );
 router.get(
-  '/advertising/dashboard/active-keywords',
+  "/advertising/dashboard/active-keywords",
   authMiddleware,
   (req, res) => advertisingController.getActiveKeywords(req, res),
 );
 
 // Campaign analytics endpoints
-router.get(
-  '/advertising/campaigns/analytics',
-  authMiddleware,
-  (req, res) => advertisingController.getCampaignAnalytics(req, res),
+router.get("/advertising/campaigns/analytics", authMiddleware, (req, res) =>
+  advertisingController.getCampaignAnalytics(req, res),
+);
+router.get("/advertising/campaigns/list", authMiddleware, (req, res) =>
+  advertisingController.getCampaignsList(req, res),
+);
+router.get("/advertising/campaigns/export", authMiddleware, (req, res) =>
+  advertisingController.exportCampaigns(req, res),
+);
+
+// Campaign health & KPI evaluation
+router.get("/advertising/campaigns/health", authMiddleware, (req, res) =>
+  advertisingController.getCampaignHealth(req, res),
 );
 router.get(
-  '/advertising/campaigns/list',
+  "/advertising/campaigns/kpi-evaluation",
   authMiddleware,
-  (req, res) => advertisingController.getCampaignsList(req, res),
+  (req, res) => advertisingController.evaluateKpis(req, res),
 );
-router.get(
-  '/advertising/campaigns/export',
-  authMiddleware,
-  (req, res) => advertisingController.exportCampaigns(req, res),
+
+// ── Wave 8: Campaign Mutations ─────────────────────────────────────────────
+router.post("/advertising/create-campaign", authMiddleware, (req, res) =>
+  advertisingController.createCampaign(req, res),
+);
+router.put("/advertising/update-campaign", authMiddleware, (req, res) =>
+  advertisingController.updateCampaign(req, res),
+);
+router.put("/advertising/update-bulk-campaign", authMiddleware, (req, res) =>
+  advertisingController.bulkUpdateCampaigns(req, res),
+);
+
+// ── Wave 8: Placements ─────────────────────────────────────────────────────
+router.get("/advertising/campaign-placements", authMiddleware, (req, res) =>
+  advertisingController.getCampaignPlacements(req, res),
+);
+router.put("/advertising/update-placement", authMiddleware, (req, res) =>
+  advertisingController.updateCampaignPlacement(req, res),
+);
+
+// ── Wave 8: Ad Group ───────────────────────────────────────────────────────
+router.put("/advertising/update-ad-group", authMiddleware, (req, res) =>
+  advertisingController.updateAdGroup(req, res),
+);
+
+// ── Wave 8: Keyword Targeting ──────────────────────────────────────────────
+router.get("/advertising/keyword-targeting", authMiddleware, (req, res) =>
+  advertisingController.listKeywordTargeting(req, res),
+);
+router.get("/advertising/keyword-targeting/search-term", authMiddleware, (req, res) =>
+  advertisingController.getSearchTermData(req, res),
+);
+router.post("/advertising/keyword-targeting/create-keywords", authMiddleware, (req, res) =>
+  advertisingController.createKeywords(req, res),
+);
+router.post("/advertising/keyword-targeting/create-negative-keywords", authMiddleware, (req, res) =>
+  advertisingController.createNegativeKeywords(req, res),
+);
+router.put("/advertising/keyword-targeting/update-bid", authMiddleware, (req, res) =>
+  advertisingController.updateKeywordBids(req, res),
+);
+
+// ── Wave 8: Product & Category Targeting ───────────────────────────────────
+router.get("/advertising/product-targeting", authMiddleware, (req, res) =>
+  advertisingController.listProductTargeting(req, res),
+);
+router.post("/advertising/product-targeting", authMiddleware, (req, res) =>
+  advertisingController.createProductTargets(req, res),
+);
+router.post("/advertising/category-targeting", authMiddleware, (req, res) =>
+  advertisingController.createCategoryTargets(req, res),
+);
+
+// ── Wave 8: Portfolio Campaigns ────────────────────────────────────────────
+router.get("/advertising/portfolio-campaigns", authMiddleware, (req, res) =>
+  advertisingController.getPortfolioCampaigns(req, res),
+);
+
+// ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
+router.get("/advertising/bid-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getBidSuggestions(req, res),
+);
+
+// ── Wave 8: Product Analytics ──────────────────────────────────────────────
+router.get("/advertising/product-analytics/list", authMiddleware, (req, res) =>
+  advertisingController.getProductList(req, res),
+);
+router.get("/advertising/product-analytics/ads", authMiddleware, (req, res) =>
+  advertisingController.getProductAds(req, res),
+);
+
+// ── Wave 8: Day-Parting ────────────────────────────────────────────────────
+router.get("/advertising/day-parting", authMiddleware, (req, res) =>
+  advertisingController.listDayparting(req, res),
+);
+router.post("/advertising/day-parting", authMiddleware, (req, res) =>
+  advertisingController.createDayparting(req, res),
+);
+router.put("/advertising/day-parting/:id", authMiddleware, (req, res) =>
+  advertisingController.updateDayparting(req, res),
+);
+router.put("/advertising/day-parting/:id/toggle", authMiddleware, (req, res) =>
+  advertisingController.toggleDayparting(req, res),
+);
+router.delete("/advertising/day-parting/:id", authMiddleware, (req, res) =>
+  advertisingController.deleteDayparting(req, res),
 );
 
 export default router;

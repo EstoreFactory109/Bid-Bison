@@ -1,6 +1,16 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
-import type { AdCredential } from '../types/advertising.types.js';
+import type {
+  AdCredential,
+  CampaignUpdatePayload,
+  KeywordBidUpdatePayload,
+  TargetBidUpdatePayload,
+  AdApiUpdateResponse,
+  CreateKeywordItem,
+  CreateNegativeKeywordItem,
+  ProductTargetItem,
+  CategoryTargetItem,
+} from '../types/advertising.types.js';
 
 const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
 
@@ -126,5 +136,140 @@ export class AmazonAdvertisingClient {
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
     }
     return resp.json() as Promise<T>;
+  }
+
+  // ── Mutation helpers ────────────────────────────────────────────────────────
+
+  async updateCampaign(payload: CampaignUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+  }
+
+  async pauseCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({ campaignId, state: 'PAUSED' });
+  }
+
+  async enableCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({ campaignId, state: 'ENABLED' });
+  }
+
+  async updateKeywordBid(payload: KeywordBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', [payload]);
+  }
+
+  async updateTargetBid(payload: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/targets', [payload]);
+  }
+
+  async updateCampaignBudget(campaignId: string, budget: number, budgetType = 'DAILY'): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({
+      campaignId,
+      budget: { budgetType, budget },
+    });
+  }
+
+  // ── Wave 8: Campaign / Ad-group creation & bulk mutation ───────────────────
+
+  async createCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+  }
+
+  async bulkUpdateCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
+  }
+
+  async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
+  }
+
+  // ── Keyword mutation ────────────────────────────────────────────────────────
+
+  async createKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = keywords.map(k => ({
+      campaignId:  k.campaign_id,
+      adGroupId:   k.ad_group_id,
+      keywordText: k.keyword_text,
+      matchType:   k.match_type,
+      bid:         k.bid ?? 0.02,
+      state:       k.state ?? 'ENABLED',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/keywords', body);
+  }
+
+  async createNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = negKeywords.map(k => ({
+      campaignId:  k.campaign_id,
+      adGroupId:   k.ad_group_id,
+      keywordText: k.keyword_text,
+      matchType:   k.match_type ?? 'NEGATIVE_EXACT',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/negativeKeywords', body);
+  }
+
+  async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', updates);
+  }
+
+  // ── Product / category targeting ────────────────────────────────────────────
+
+  async createProductTargets(targets: ProductTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = targets.map(t => ({
+      campaignId: t.campaign_id,
+      adGroupId:  t.ad_group_id,
+      state:      t.state ?? 'ENABLED',
+      bid:        t.bid ?? 0.02,
+      expression: [{ type: t.expression_type, value: t.value }],
+      expressionType: 'MANUAL',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+  }
+
+  async createCategoryTargets(targets: CategoryTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = targets.map(t => ({
+      campaignId: t.campaign_id,
+      adGroupId:  t.ad_group_id,
+      state:      t.state ?? 'ENABLED',
+      bid:        t.bid ?? 0.02,
+      expression: [{ type: 'asinCategorySameAs', value: t.category_id }],
+      expressionType: 'MANUAL',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+  }
+
+  // ── Placement ───────────────────────────────────────────────────────────────
+
+  async getCampaignBidding(campaignId: string): Promise<Record<string, unknown>> {
+    return this.get<Record<string, unknown>>(`/v2/sp/campaigns/${campaignId}`);
+  }
+
+  async updateCampaignBidding(
+    campaignId: string,
+    adjustments: Array<{ predicate: string; percentage: number }>,
+  ): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [{
+      campaignId,
+      bidding: { adjustments },
+    }]);
+  }
+
+  // ── Bid suggestions ─────────────────────────────────────────────────────────
+
+  async getBidSuggestions(
+    adGroupId: string,
+    targets: Array<{ type: string; value?: string }>,
+  ): Promise<Record<string, unknown>> {
+    return this.post<Record<string, unknown>>('/v2/sp/targets/bidRecommendations', {
+      adGroupId,
+      targetingExpressions: targets,
+    });
+  }
+
+  async getKeywordBidSuggestions(
+    adGroupId: string,
+    keywords: Array<{ keyword: string; matchType: string }>,
+  ): Promise<Record<string, unknown>> {
+    return this.post<Record<string, unknown>>('/v2/sp/keywords/bidRecommendations', {
+      adGroupId,
+      keywords,
+    });
   }
 }

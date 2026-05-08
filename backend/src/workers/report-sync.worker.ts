@@ -1,0 +1,145 @@
+import { Worker } from 'bullmq';
+import { redisConnection } from '../queues/redis.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { QUEUE_NAMES } from '../lib/queue.js';
+import { logger } from '../utils/logger.js';
+import type { RowDataPacket } from 'mysql2/promise';
+import type { ReportSyncJobData, NormalisedReportRow } from '../types/advertising.types.js';
+
+const REPORT_TABLE: Record<string, string> = {
+  SP: 'sp_targeting_report',
+  SB: 'sb_campaigns_report',
+  SD: 'sd_campaigns_report',
+};
+
+// Column maps: normalised field → source column name
+const COLUMN_MAP: Record<string, Record<string, string>> = {
+  SP: {
+    campaign_id:  'campaign_id',
+    ad_group_id:  'ad_group_id',
+    keyword_id:   'keyword_id',
+    impressions:  'impressions',
+    clicks:       'clicks',
+    spend:        'cost',
+    sales:        'sales7d',
+    orders:       'purchases7d',
+  },
+  SB: {
+    campaign_id:  'campaign_id',
+    ad_group_id:  'ad_group_id',
+    impressions:  'impressions',
+    clicks:       'clicks',
+    spend:        'cost',
+    sales:        'sales',
+    orders:       'purchases',
+  },
+  SD: {
+    campaign_id:  'campaign_id',
+    ad_group_id:  'ad_group_id',
+    impressions:  'impressions',
+    clicks:       'clicks',
+    spend:        'cost',
+    sales:        'sales',
+    orders:       'purchases',
+  },
+};
+
+function normaliseRow(r: RowDataPacket, adType: 'SP' | 'SB' | 'SD', reportDate: string): NormalisedReportRow {
+  const m = COLUMN_MAP[adType]!;
+  return {
+    campaign_id:  String(r[m['campaign_id'] ?? 'campaign_id'] ?? ''),
+    ad_group_id:  r[m['ad_group_id'] ?? 'ad_group_id'] ? String(r[m['ad_group_id']!]) : undefined,
+    keyword_id:   r[m['keyword_id'] ?? 'keyword_id']   ? String(r[m['keyword_id']!])   : undefined,
+    impressions:  Number(r[m['impressions']!] ?? 0),
+    clicks:       Number(r[m['clicks']!]      ?? 0),
+    spend:        Number(r[m['spend']!]       ?? 0),
+    sales:        Number(r[m['sales']!]       ?? 0),
+    orders:       Number(r[m['orders']!]      ?? 0),
+    report_date:  reportDate,
+    ad_type:      adType,
+  };
+}
+
+async function syncReport(data: ReportSyncJobData): Promise<void> {
+  const pool = getTenantPool(data.dbName);
+  const table = REPORT_TABLE[data.adType];
+  if (!table) throw new Error(`Unknown adType: ${data.adType}`);
+
+  // Mark event as IN_PROGRESS if an eventId was provided
+  if (data.eventId) {
+    await pool.query(
+      `UPDATE system_event_processes SET event_status = 'IN_PROGRESS', updated_at = NOW() WHERE id = ?`,
+      [data.eventId],
+    ).catch(() => null);
+  }
+
+  // Fetch raw report rows for the given date and marketplace
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?`,
+    [data.marketplaceId, data.reportDate],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const normalised: NormalisedReportRow[] = (rows as RowDataPacket[]).map(
+    (r) => normaliseRow(r, data.adType, data.reportDate),
+  );
+
+  logger.info(
+    `report-sync: ${data.adType} ${data.reportDate} → ${normalised.length} rows ` +
+    `userId=${data.userId} marketplace=${data.marketplaceId}`,
+  );
+
+  // Deduplication: we rely on the source table already being authoritative.
+  // Future extension point: upsert into a unified normalised reporting table.
+
+  // Mark event as DONE
+  if (data.eventId) {
+    await pool.query(
+      `UPDATE system_event_processes SET event_status = 'DONE', updated_at = NOW() WHERE id = ?`,
+      [data.eventId],
+    ).catch(() => null);
+  }
+}
+
+let lastError = '';
+
+const reportSyncWorker = new Worker<ReportSyncJobData>(
+  QUEUE_NAMES.REPORT_SYNC,
+  async (job) => {
+    await syncReport(job.data);
+  },
+  {
+    connection: redisConnection,
+    concurrency: 4,
+    autorun: false,
+  },
+);
+
+reportSyncWorker.on('completed', (job) => {
+  logger.info(`report-sync completed jobId=${job.id} adType=${job.data.adType} date=${job.data.reportDate}`);
+});
+
+reportSyncWorker.on('failed', (job, err) => {
+  const d = job?.data;
+  if (d?.eventId) {
+    getTenantPool(d.dbName)
+      .query(
+        `UPDATE system_event_processes SET event_status = 'FAILED', retry_count = retry_count + 1, updated_at = NOW() WHERE id = ?`,
+        [d.eventId],
+      )
+      .catch(() => null);
+  }
+  logger.error(`report-sync failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${err.message}`);
+});
+
+reportSyncWorker.on('error', (err) => {
+  const text = err.message || String(err);
+  if (text === lastError) return;
+  lastError = text;
+  logger.error(`report-sync worker error: ${text}`);
+});
+
+void reportSyncWorker.run().catch((err) => {
+  logger.error(`report-sync worker failed to start: ${String(err)}`);
+});
+
+export { reportSyncWorker };

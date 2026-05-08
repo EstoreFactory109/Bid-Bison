@@ -417,3 +417,1064 @@ export interface KpiEvaluationQuery extends DateRangeQuery {
   advertising_type?: string;
   conditions?: string;
 }
+
+// ── Wave 6: Automation Runtime & Worker DTOs ───────────────────────────────
+
+export type AdType = 'SP' | 'SB' | 'SD';
+export type CredentialType = 'SP-API' | 'Advertising-API';
+export type EventStatus = 'PENDING' | 'SCHEDULED' | 'IN_PROGRESS' | 'DONE' | 'FAILED' | 'UNAUTHORIZED' | 'NOT_PROCESS';
+export type EventPriority = 'LOW' | 'MEDIUM' | 'HIGH';
+export type ExecutionMode = 'dry_run' | 'live';
+
+// Job data shapes (BullMQ payloads)
+export interface TokenRefreshJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  credentialType: CredentialType;
+}
+
+export interface RecommendationJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  dateRange?: { start: string; end: string };
+}
+
+export interface RuleEvaluationJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  masterRuleId?: number;
+  mode: ExecutionMode;
+}
+
+export interface ReportSyncJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  adType: AdType;
+  reportDate: string;
+  eventId?: number;
+}
+
+export interface CampaignSyncJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+}
+
+export interface CampaignMutationAction {
+  campaignId: string;
+  action: 'UPDATE_BID' | 'UPDATE_BUDGET' | 'PAUSE' | 'ENABLE' | 'UPDATE_STATUS';
+  payload: Record<string, unknown>;
+  sourceRuleId?: number;
+}
+
+export interface CampaignExecutionJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  actions: CampaignMutationAction[];
+  mode: ExecutionMode;
+}
+
+// Execution log entry persisted to system_event_processes (or adv_rule_execution_logs)
+export interface ExecutionLogEntry {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+  jobType: string;
+  status: EventStatus;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  detail?: string;
+  affectedCount?: number;
+  retryCount?: number;
+}
+
+// Report ingestion row (normalised before DB insert)
+export interface NormalisedReportRow {
+  campaign_id: string;
+  ad_group_id?: string;
+  keyword_id?: string;
+  asin?: string;
+  impressions: number;
+  clicks: number;
+  spend: number;
+  sales: number;
+  orders: number;
+  report_date: string;
+  ad_type: AdType;
+}
+
+// Scheduler recurring job config
+export interface ScheduledJobConfig {
+  name: string;
+  queue: string;
+  cronExpression: string;
+  buildJobData: () => Promise<unknown[]>;
+  jobIdPrefix: string;
+}
+
+// Amazon mutation API response shapes
+export interface AdApiUpdateResponse {
+  campaignId?: string;
+  keywordId?: string;
+  targetId?: string;
+  code: string;
+  details?: string;
+}
+
+export interface CampaignUpdatePayload {
+  campaignId: string;
+  state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
+  budget?: { budgetType: string; budget: number };
+  endDate?: string;
+}
+
+export interface KeywordBidUpdatePayload {
+  keywordId: string;
+  bid: number;
+}
+
+export interface TargetBidUpdatePayload {
+  targetId: string;
+  bid: number;
+}
+
+// ── Wave 7: Subscription, Billing & Feature Access DTOs ───────────────────────
+
+export type PlanName = 'basic' | 'pro' | 'enterprise';
+export type BillingInterval = 'month' | 'year';
+export type SubscriptionStatus =
+  | 'active'
+  | 'trialing'
+  | 'canceled'
+  | 'past_due'
+  | 'unpaid'
+  | 'incomplete'
+  | 'incomplete_expired'
+  | 'paused';
+
+export type StripeWebhookEvent =
+  | 'checkout.session.completed'
+  | 'checkout.session.expired'
+  | 'customer.subscription.created'
+  | 'customer.subscription.updated'
+  | 'customer.subscription.deleted'
+  | 'customer.subscription.paused'
+  | 'customer.subscription.resumed'
+  | 'customer.subscription.trial_will_end'
+  | 'invoice.payment_succeeded'
+  | 'invoice.payment_failed'
+  | 'invoice.payment_action_required'
+  | 'invoice.finalized'
+  | 'invoice.upcoming';
+
+export type UsageFeature =
+  | 'api_calls_per_day'
+  | 'campaigns_per_account'
+  | 'ad_groups_per_campaign'
+  | 'keywords_per_ad_group'
+  | 'users_count'
+  | 'automation_runs'
+  | 'worker_executions'
+  | 'reports_processed'
+  | 'recommendations_generated';
+
+export type PlanModule =
+  | 'ADVERTISING'
+  | 'PRODUCT_ANALYTICS'
+  | 'TARGETING'
+  | 'REPORTING'
+  | 'DAY_PARTING'
+  | 'RULE_MANAGEMENT';
+
+export type PlanFeature =
+  | 'BASIC_ANALYTICS'
+  | 'ADVANCED_ANALYTICS'
+  | 'CUSTOM_ANALYTICS'
+  | 'API_ACCESS'
+  | 'WHITE_LABEL'
+  | 'SLA_GUARANTEE'
+  | 'PRIORITY_SUPPORT'
+  | 'DEDICATED_SUPPORT'
+  | 'CUSTOM_INTEGRATIONS';
+
+export interface PlanLimits {
+  max_users: number;
+  max_projects: number;
+  api_calls_per_day: number;
+  data_retention_days: number;
+  campaigns_per_account: number;
+  ad_groups_per_campaign: number;
+  keywords_per_ad_group: number;
+  automation_runs_per_day: number;
+  worker_executions_per_day: number;
+}
+
+export interface SubscriptionPlan {
+  id: number;
+  name: string;
+  stripe_price_id: string | null;
+  stripe_product_id: string | null;
+  description: string | null;
+  price_monthly: string | null;
+  price_yearly: string | null;
+  currency: string;
+  billing_interval: BillingInterval | null;
+  trial_period_days: number;
+  features: string | null;
+  max_users: number;
+  max_projects: number;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export interface UserSubscriptionRecord {
+  id: number;
+  user_id: string;
+  plan_id: number;
+  stripe_subscription_id: string;
+  stripe_customer_id: string;
+  status: SubscriptionStatus;
+  current_period_start: number;
+  current_period_end: number;
+  trial_start: number | null;
+  trial_end: number | null;
+  canceled_at: number | null;
+  cancel_at_period_end: boolean;
+  billing_interval: BillingInterval;
+  amount: string;
+  currency: string;
+  metadata: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SubscriptionInvoiceRecord {
+  id: number;
+  user_id: string;
+  subscription_id: number;
+  stripe_invoice_id: string;
+  stripe_payment_intent_id: string | null;
+  number: string | null;
+  amount_due: number;
+  amount_paid: number;
+  currency: string;
+  status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void';
+  billing_reason: string | null;
+  due_date: number | null;
+  paid_at: number | null;
+  metadata: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UsageRecord {
+  id: number;
+  user_id: string;
+  subscription_id: number;
+  feature: UsageFeature;
+  usage_count: number;
+  limit: number;
+  period_start: number;
+  period_end: number;
+  created_at: number;
+  updated_at: number;
+}
+
+// Request / response shapes
+
+export interface CreateCheckoutSessionRequest {
+  price_id: string;
+  success_url: string;
+  cancel_url: string;
+}
+
+export interface CreateBillingPortalRequest {
+  return_url: string;
+}
+
+export interface CancelSubscriptionRequest {
+  at_period_end?: boolean;
+}
+
+export interface CheckoutSessionResult {
+  url: string;
+  session_id: string;
+}
+
+export interface BillingPortalResult {
+  url: string;
+}
+
+export interface SubscriptionStatusResult {
+  has_subscription: boolean;
+  status: SubscriptionStatus | null;
+  plan_name: PlanName | null;
+  plan_id: number | null;
+  stripe_subscription_id: string | null;
+  current_period_end: number | null;
+  cancel_at_period_end: boolean;
+  trial_end: number | null;
+}
+
+export interface UsageSummaryResult {
+  period_start: number;
+  period_end: number;
+  items: Array<{
+    feature: UsageFeature;
+    usage: number;
+    limit: number;
+    remaining: number;
+    percentage: number;
+    is_unlimited: boolean;
+  }>;
+}
+
+export interface PlanCapabilitiesResult {
+  plan: PlanName;
+  modules: PlanModule[];
+  features: PlanFeature[];
+  limits: PlanLimits;
+}
+
+export interface WebhookHandlerContext {
+  dbName: string;
+  userId: string;
+  stripeCustomerId: string;
+}
+
+// ── Wave 8: Campaign Mutations, Targeting & Day-Parting ────────────────────
+
+// Campaign mutation
+export interface CreateCampaignRequest {
+  marketplace_id: string;
+  campaign_name: string;
+  ad_type?: 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORED_DISPLAY';
+  targeting_type?: 'MANUAL' | 'AUTO';
+  state?: 'ENABLED' | 'PAUSED';
+  budget: number;
+  budget_type?: 'DAILY' | 'MONTHLY_RECAPPING';
+  start_date?: string;
+  end_date?: string;
+  bid_strategy?: string;
+  portfolio_id?: string;
+  dry_run?: boolean | string;
+}
+
+export interface UpdateCampaignRequest {
+  marketplace_id: string;
+  campaign_id: string;
+  campaign_name?: string;
+  state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
+  budget?: number;
+  budget_type?: string;
+  start_date?: string;
+  end_date?: string;
+  bid_strategy?: string;
+  dry_run?: boolean | string;
+}
+
+export interface BulkCampaignUpdateItem {
+  campaign_id: string;
+  state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
+  budget?: number;
+  bid_strategy?: string;
+}
+
+export interface BulkCampaignUpdateRequest {
+  marketplace_id: string;
+  campaigns: BulkCampaignUpdateItem[];
+  dry_run?: boolean | string;
+}
+
+// Ad group mutation
+export interface UpdateAdGroupRequest {
+  marketplace_id: string;
+  ad_group_id: string;
+  campaign_id: string;
+  ad_group_name?: string;
+  state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
+  default_bid?: number;
+  dry_run?: boolean | string;
+}
+
+// Placement
+export interface CampaignPlacementQuery {
+  marketplace_id: string;
+  campaign_id: string;
+}
+
+export interface UpdatePlacementRequest {
+  marketplace_id: string;
+  campaign_id: string;
+  placement: 'PLACEMENT_TOP' | 'PLACEMENT_REST_OF_SEARCH' | 'PLACEMENT_PRODUCT_PAGE';
+  percentage?: number;
+  dry_run?: boolean | string;
+}
+
+// Keyword targeting
+export interface CreateKeywordItem {
+  campaign_id: string;
+  ad_group_id: string;
+  keyword_text: string;
+  match_type: 'EXACT' | 'PHRASE' | 'BROAD';
+  bid?: number;
+  state?: 'ENABLED' | 'PAUSED';
+}
+
+export interface CreateKeywordsRequest {
+  marketplace_id: string;
+  keywords: CreateKeywordItem[];
+  dry_run?: boolean | string;
+}
+
+export interface CreateNegativeKeywordItem {
+  campaign_id: string;
+  ad_group_id?: string;
+  keyword_text: string;
+  match_type?: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+}
+
+export interface CreateNegativeKeywordsRequest {
+  marketplace_id: string;
+  negative_keywords: CreateNegativeKeywordItem[];
+  dry_run?: boolean | string;
+}
+
+export interface KeywordBidUpdateItem {
+  keyword_id: string;
+  bid: number;
+}
+
+export interface KeywordBidUpdateRequest {
+  marketplace_id: string;
+  updates: KeywordBidUpdateItem[];
+  dry_run?: boolean | string;
+}
+
+export interface KeywordTargetingQuery extends PaginationQuery, DateRangeQuery {
+  marketplace_id: string;
+  campaign_id?: string;
+  ad_group_id?: string;
+  keyword?: string;
+  match_type?: string;
+  state?: string;
+}
+
+export interface SearchTermQuery extends DateRangeQuery {
+  marketplace_id: string;
+  campaign_id?: string;
+  keyword?: string;
+  search_term?: string;
+  order_column?: string;
+  order_value?: string;
+}
+
+// Product & category targeting
+export interface ProductTargetItem {
+  campaign_id: string;
+  ad_group_id: string;
+  expression_type: string;
+  value: string;
+  bid?: number;
+  state?: 'ENABLED' | 'PAUSED';
+}
+
+export interface CreateProductTargetsRequest {
+  marketplace_id: string;
+  targets: ProductTargetItem[];
+  dry_run?: boolean | string;
+}
+
+export interface CategoryTargetItem {
+  campaign_id: string;
+  ad_group_id: string;
+  category_id: string;
+  bid?: number;
+  state?: 'ENABLED' | 'PAUSED';
+}
+
+export interface CreateCategoryTargetsRequest {
+  marketplace_id: string;
+  targets: CategoryTargetItem[];
+  dry_run?: boolean | string;
+}
+
+export interface ProductTargetingQuery extends PaginationQuery, DateRangeQuery {
+  marketplace_id: string;
+  campaign_id?: string;
+  ad_group_id?: string;
+  target_type?: string;
+}
+
+// Portfolio campaigns
+export interface PortfolioCampaignsQuery {
+  marketplace_id: string;
+  portfolio_id?: string;
+}
+
+// Bid suggestions
+export interface BidSuggestionsQuery {
+  marketplace_id: string;
+  ad_group_id?: string;
+  targeting_expression_type?: string;
+  targets?: string;
+}
+
+// Product analytics
+export interface ProductAnalyticsQuery extends PaginationQuery, DateRangeQuery {
+  marketplace_id: string;
+  asin?: string;
+  sku?: string;
+  state?: string;
+  order_column?: string;
+  order_value?: string;
+}
+
+// Day-parting
+export type DaypartingStatus = 'ACTIVE' | 'INACTIVE';
+
+export interface DaypartingWindowInput {
+  day_of_week:    number;
+  start_hour:     number;
+  end_hour:       number;
+  bid_multiplier: number;
+  is_active:      boolean;
+}
+
+export interface DaypartingScheduleInput {
+  marketplace_id: string;
+  campaign_id:    string;
+  campaign_name?: string;
+  timezone:       string;
+  status?:        DaypartingStatus;
+  windows:        DaypartingWindowInput[];
+}
+
+export interface DaypartingScheduleRecord extends DaypartingScheduleInput {
+  id:         number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DaypartingQuery {
+  marketplace_id: string;
+  campaign_id?:   string;
+  status?:        DaypartingStatus;
+}
+
+// Mutation response
+export interface MutationResult {
+  success:       boolean;
+  dry_run:       boolean;
+  mode:          ExecutionMode;
+  affected_count: number;
+  failed_count:  number;
+  mutation_id:   string;
+  duration_ms:   number | null;
+  results: Array<{
+    entity_id:   string;
+    entity_type: string;
+    action:      string;
+    status:      'preview' | 'applied' | 'failed';
+    error?:      string;
+  }>;
+}
+
+// ── Wave 9: Observability + Admin DTOs ──────────────────────────────────────
+
+export type HealthState = 'healthy' | 'degraded' | 'unhealthy';
+
+export interface ComponentHealth {
+  name:       string;
+  state:      HealthState;
+  latencyMs?: number;
+  message?:   string;
+  checkedAt:  string;
+}
+
+export interface SystemHealth {
+  status:     HealthState;
+  uptime:     number;
+  components: ComponentHealth[];
+  checkedAt:  string;
+}
+
+export interface QueueStats {
+  name:      string;
+  waiting:   number;
+  active:    number;
+  completed: number;
+  failed:    number;
+  delayed:   number;
+  paused:    number;
+}
+
+export interface QueueHealth {
+  queues:      QueueStats[];
+  stalledJobs: number;
+  checkedAt:   string;
+}
+
+export interface TraceContext {
+  correlationId: string;
+  operation:     string;
+  startedAt:     number;
+  meta:          Record<string, unknown>;
+}
+
+export interface TraceResult<T = unknown> {
+  correlationId: string;
+  operation:     string;
+  durationMs:    number;
+  success:       boolean;
+  result?:       T;
+  error?:        string;
+}
+
+export type MetricLabel = Record<string, string>;
+
+export interface CounterMetric {
+  value:  number;
+  labels: MetricLabel;
+}
+
+export interface HistogramMetric {
+  count:  number;
+  sum:    number;
+  min:    number;
+  max:    number;
+  avg:    number;
+  labels: MetricLabel;
+}
+
+export interface MetricsSnapshot {
+  counters:    Record<string, CounterMetric>;
+  histograms:  Record<string, HistogramMetric>;
+  collectedAt: string;
+}
+
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export interface CircuitBreakerStatus {
+  name:         string;
+  state:        CircuitState;
+  failures:     number;
+  successes:    number;
+  lastFailure?: string;
+  nextRetry?:   string;
+}
+
+export interface AdminJobReplayRequest {
+  queueName:      string;
+  jobId:          string;
+}
+
+export interface AdminSyncTriggerRequest {
+  userId:        number;
+  marketplaceId: string;
+  dbName:        string;
+  syncType:      'campaign' | 'token' | 'report' | 'recommendation' | 'rule';
+}
+
+export interface AdminTenantHealth {
+  userId:       number;
+  dbName:       string;
+  dbReachable:  boolean;
+  latencyMs?:   number;
+  error?:       string;
+}
+
+export interface ExecutionDiagnostic {
+  jobId:         string;
+  queue:         string;
+  userId?:       number;
+  marketplaceId?: string;
+  state:         string;
+  attempts:      number;
+  durationMs?:   number;
+  failReason?:   string;
+  createdAt?:    number;
+  processedAt?:  number;
+  finishedAt?:   number;
+}
+
+// ── Wave 10: AI Optimization + Autonomous Recommendation DTOs ────────────────
+
+// Campaign health scoring
+export interface CampaignHealthScore {
+  campaignId:      string;
+  campaignName:    string;
+  adType?:         string;
+  score:           number;          // 0–100
+  status:          HealthStatus;    // excellent / good / warning / critical
+  metrics:         KpiSnapshot;
+  breakdown: {
+    acosScore:     number;
+    roasScore:     number;
+    ctrScore:      number;
+    cvrScore:      number;
+    activityScore: number;
+  };
+  recommendations: GeneratedRecommendation[];
+  scoredAt:        string;
+}
+
+// Anomaly detection
+export type AnomalyType =
+  | 'spend_spike'
+  | 'roas_drop'
+  | 'ctr_anomaly'
+  | 'conversion_drop'
+  | 'traffic_collapse'
+  | 'impression_spike';
+
+export interface Anomaly {
+  type:           AnomalyType;
+  severity:       RecommendationSeverity;
+  confidence:     number;           // 0–1
+  campaignId:     string;
+  campaignName:   string;
+  metric:         string;
+  currentValue:   number;
+  baselineValue:  number;
+  changePercent:  number;
+  message:        string;
+  detectedAt:     string;
+}
+
+export interface AnomalyDetectionResult {
+  anomalies:   Anomaly[];
+  analyzed:    number;
+  period: {
+    current:  { start: string; end: string };
+    baseline: { start: string; end: string };
+  };
+  detectedAt: string;
+}
+
+// Simulation
+export type SimulationType = 'bid_adjustment' | 'budget_change' | 'spend_reallocation';
+
+export interface SimulationInput {
+  campaignId:       string;
+  campaignName:     string;
+  simulationType:   SimulationType;
+  currentMetrics:   KpiSnapshot;
+  currentBudget?:   number;
+  adjustment: {
+    bidChangePercent?:    number;
+    budgetChangePercent?: number;
+    newBudget?:           number;
+  };
+}
+
+export interface SimulationResult {
+  campaignId:          string;
+  campaignName:        string;
+  simulationType:      SimulationType;
+  projectedSpend:      number;
+  projectedSales:      number;
+  projectedRoas:       number;
+  projectedAcos:       number;
+  projectedClicks:     number;
+  projectedOrders:     number;
+  spendDeltaPercent:   number;
+  salesDeltaPercent:   number;
+  roasDeltaPercent:    number;
+  confidence:          number;
+  explanation:         string;
+  simulatedAt:         string;
+}
+
+// ── Wave 9: Campaign Creation Helpers ─────────────────────────────────────────
+
+export interface KeywordTargetingSuggestionsRequest {
+  marketplace_id: string;
+  ad_group_id?: string;
+  asins?: string[];
+  recommendation_type?: string;
+}
+
+export interface ProductTargetingSuggestionsRequest {
+  marketplace_id: string;
+  asins?: string[];
+  page?: number | string;
+  'per-page'?: number | string;
+  limit?: number | string;
+}
+
+export interface CategoryTargetingSuggestionsRequest {
+  marketplace_id: string;
+  asins?: string[];
+}
+
+export interface BrandListRequest {
+  marketplace_id: string;
+  keyword?: string;
+  page?: number | string;
+  pageSize?: number | string;
+}
+
+export interface AdGroupListRequest {
+  marketplace_id: string;
+  campaign_list?: Array<{ campaign_type: string; campaign_id: string }>;
+  listing_type?: string;
+}
+
+export interface CheckProductByAsinRequest {
+  marketplace_id: string;
+  asins?: string[];
+  product_asins?: string[];
+}
+
+export interface NegativeTargetingBrandRequest {
+  marketplace_id: string;
+  keyword?: string;
+  page?: number | string;
+  pageSize?: number | string;
+}
+
+export interface ProductTargetingByAsinRequest {
+  marketplace_id: string;
+  asins?: string[];
+}
+
+export interface TargetingCategoriesRequest {
+  marketplace_id: string;
+  asins?: string[];
+}
+
+export interface UpdateCampaignFilterRequest {
+  campaign_filter: Record<string, unknown>;
+}
+
+// ── Wave 9: Portfolio Management ──────────────────────────────────────────────
+
+export interface CreatePortfolioRequest {
+  marketplace_id: string;
+  name: string;
+  state?: string;
+  amount?: number;
+  start_date?: string;
+  end_date?: string;
+  currency_code?: string;
+  policy?: string;
+}
+
+export interface UpdatePortfolioRequest extends CreatePortfolioRequest {
+  portfolio_id: string;
+}
+
+// ── Wave 9: Report types ──────────────────────────────────────────────────────
+
+export interface ProductReportQuery extends PaginationQuery {
+  marketplace_id?: string;
+  item_name?: string;
+  asin1?: string;
+  seller_sku?: string;
+  no_pagination?: boolean | string;
+}
+
+// ── Wave 9: Day-Parting legacy paths ──────────────────────────────────────────
+
+export interface DaypartingKeywordQuery {
+  marketplace_id?: string;
+  campaign_type?: string;
+  campaign_ids?: string;
+  ad_group_ids?: string;
+  keyword_type?: string;
+  keyword?: string;
+  type?: string;
+  search?: string;
+}
+
+export interface DaypartingActionLogsQuery extends PaginationQuery {
+  marketplace_id?: string;
+  campaign_name?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+// ── Wave 9: Targeting module ──────────────────────────────────────────────────
+
+export interface TargetingKeywordListQuery extends PaginationQuery {
+  marketplace_id?: string;
+  campaign_name?: string;
+  campaign_type?: string;
+  keyword?: string;
+  match_type?: string;
+  ad_keyword_status?: string;
+  targeting_type?: string;
+  order_column?: string;
+  order_value?: string;
+}
+
+export interface TargetingSearchTermQuery extends PaginationQuery {
+  marketplace_id?: string;
+  campaign_name?: string;
+  campaign_type?: string;
+  keyword?: string;
+  search_term?: string;
+  portfolio_id?: string;
+  order_column?: string;
+  order_value?: string;
+}
+
+export interface TargetingProductSearchTermQuery extends PaginationQuery {
+  marketplace_id?: string;
+  campaign_id?: string;
+  asin?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+// ── Wave 9: Budget recommended events ────────────────────────────────────────
+
+export interface BudgetRecommendedEventsRequest {
+  marketplace_id: string;
+  campaign_id: string;
+}
+
+// ── Wave 9: Subscription extras ──────────────────────────────────────────────
+
+export interface SubscriptionDetailsResult {
+  subscription_id: string | null;
+  customer_id: string | null;
+  status: SubscriptionStatus | null;
+  plan_name: PlanName | null;
+  current_period_start: number | null;
+  current_period_end: number | null;
+  trial_start: number | null;
+  trial_end: number | null;
+  cancel_at_period_end: boolean;
+  amount: number | null;
+  currency: string | null;
+}
+
+export interface ChangePlanRequest {
+  price_id: string;
+}
+
+export interface SelectPlanRequest {
+  price_id: string;
+  success_url: string;
+  cancel_url: string;
+}
+
+// AI recommendations
+export type AiRecommendationType =
+  | 'bid_optimization'
+  | 'budget_optimization'
+  | 'targeting_expansion'
+  | 'keyword_harvest'
+  | 'negative_keyword'
+  | 'campaign_structure'
+  | 'bid_strategy_change'
+  | 'dayparting_suggestion';
+
+export interface AiRecommendation {
+  id:                  string;
+  type:                AiRecommendationType;
+  title:               string;
+  description:         string;
+  reasoning:           string;
+  confidence:          number;       // 0–1
+  priority:            number;       // 1=highest
+  severity:            RecommendationSeverity;
+  campaignId?:         string;
+  campaignName?:       string;
+  affectedCampaigns?:  string[];
+  projectedImpact: {
+    spendChange?:  number;
+    roasChange?:   number;
+    salesChange?:  number;
+    acosChange?:   number;
+  };
+  suggestedAction:     string;
+  supportingMetrics?:  Partial<KpiSnapshot>;
+  source:              'ai' | 'rule_based';
+  generatedAt:         string;
+}
+
+// Strategic insight
+export interface StrategicInsight {
+  type:               string;
+  title:              string;
+  summary:            string;
+  details:            string;
+  recommendations:    string[];
+  affectedCampaigns:  string[];
+  priority:           number;
+  generatedAt:        string;
+}
+
+// Trend prediction
+export interface KpiTrendPoint {
+  date:        string;
+  value:       number;
+  isProjected: boolean;
+}
+
+export interface KpiTrendPrediction {
+  campaignId:    string;
+  metric:        string;
+  history:       KpiTrendPoint[];
+  prediction:    KpiTrendPoint[];
+  trend:         'improving' | 'stable' | 'declining';
+  confidence:    number;
+  generatedAt:   string;
+}
+
+// AI provider types
+export interface AiMessage {
+  role:    'user' | 'assistant';
+  content: string;
+}
+
+export interface AiCompletionOptions {
+  maxTokens?:   number;
+  temperature?: number;
+  systemPrompt?: string;
+}
+
+export interface AiCompletionResult {
+  content:   string;
+  model:     string;
+  usage?: {
+    inputTokens:  number;
+    outputTokens: number;
+  };
+  durationMs: number;
+}
+
+// Optimization history record (stored in recommendation_alerts_history)
+export interface OptimizationRecord {
+  id:            number;
+  campaignId?:   string;
+  campaignName?: string;
+  marketplaceId: string;
+  type:          string;
+  message:       string;
+  meta?:         Record<string, unknown>;
+  createdAt:     string;
+}
+
+// AI optimization context passed to prompt builder
+export interface OptimizationContext {
+  dateRange: { start: string; end: string };
+  campaigns: Array<{
+    campaignId:   string;
+    campaignName: string;
+    adType?:      string;
+    metrics:      KpiSnapshot;
+    score?:       number;
+    anomalies?:   Anomaly[];
+  }>;
+  accountMetrics?: KpiSnapshot;
+}

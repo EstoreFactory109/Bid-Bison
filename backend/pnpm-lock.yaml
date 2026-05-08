@@ -44,6 +44,9 @@ importers:
       nodemailer:
         specifier: ^8.0.7
         version: 8.0.7
+      stripe:
+        specifier: ^22.1.1
+        version: 22.1.1(@types/node@25.6.0)
     devDependencies:
       '@types/bcrypt':
         specifier: ^6.0.0
@@ -1145,6 +1148,15 @@ packages:
     resolution: {integrity: sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw==}
     engines: {node: '>= 0.8'}
 
+  stripe@22.1.1:
+    resolution: {integrity: sha512-cmodIYP27tBkJ8G7DuGgWw0PFuemlFZbuF3Wwr1TrjFjUa3T7NIgCe6TVwX8BO2ynu+xtTuDGfHafNDCPt9lXA==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      '@types/node': '>=18'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
   toidentifier@1.0.1:
     resolution: {integrity: sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA==}
     engines: {node: '>=0.6'}
@@ -2058,6 +2070,10 @@ snapshots:
   standard-as-callback@2.1.0: {}
 
   statuses@2.0.2: {}
+
+  stripe@22.1.1(@types/node@25.6.0):
+    optionalDependencies:
+      '@types/node': 25.6.0
 
   toidentifier@1.0.1: {}
 
