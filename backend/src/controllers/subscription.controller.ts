@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
 import { subscriptionService } from '../services/subscription.service.js';
+import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
+import { logger } from '../utils/logger.js';
 import type {
   CreateCheckoutSessionRequest,
   CreateBillingPortalRequest,
@@ -331,5 +333,120 @@ export const subscriptionController = {
         paused: 'paused',
       },
     });
+  },
+
+  async devTestWebhook(req: Request, res: Response): Promise<void> {
+    const eventType = (req.query as { type?: string }).type ?? 'test.event';
+    logger.info(`dev webhook test: event=${eventType}`);
+    res.json({ received: true, event_type: eventType, note: 'dev endpoint for webhook diagnostics' });
+  },
+
+  async devCheckWebhookLogs(_req: Request, res: Response): Promise<void> {
+    res.json({ logs: [], note: 'Webhook logs are not persisted in memory. Check server logs.' });
+  },
+
+  async devTestStripeStatusUpdate(req: Request, res: Response): Promise<void> {
+    try {
+      const { user_id, status } = req.query as { user_id?: string; status?: string };
+      if (!user_id || !status) {
+        res.status(400).json({ message: 'user_id and status are required' });
+        return;
+      }
+      await subscriptionRepository.updateUserStripeStatus(user_id, status);
+      res.json({ message: `Status updated to ${status} for user ${user_id}` });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devViewWebhookLogs(_req: Request, res: Response): Promise<void> {
+    res.json({ logs: [], note: 'Webhook logs are not persisted in memory. Check server logs.' });
+  },
+
+  async devTestLogging(_req: Request, res: Response): Promise<void> {
+    logger.info('dev test-logging: endpoint hit');
+    res.json({ message: 'Logger test complete. Check server logs.' });
+  },
+
+  async devTestWebhookNoSig(req: Request, res: Response): Promise<void> {
+    const event = req.body as { type?: string; id?: string };
+    logger.info(`dev test-webhook-no-sig: type=${event.type ?? 'unknown'} id=${event.id ?? 'none'}`);
+    res.json({ received: true, event_type: event.type ?? 'unknown', note: 'dev endpoint - no signature required' });
+  },
+
+  async devCheckDbEntries(req: Request, res: Response): Promise<void> {
+    try {
+      const stripeInfo = await subscriptionRepository.getUserStripeInfo(req.user!.id);
+      res.json({ stripe_info: stripeInfo });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devCreateStripeTable(_req: Request, res: Response): Promise<void> {
+    res.json({ message: 'Stripe-related tables are managed by migrations. No action required.' });
+  },
+
+  async devCheckUserDb(req: Request, res: Response): Promise<void> {
+    try {
+      const dbName = await getUserDbName(req.user!.id);
+      res.json({ user_id: req.user!.id, db_name: dbName, configured: !!dbName });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devTestStripeConnection(_req: Request, res: Response): Promise<void> {
+    try {
+      const plans = await subscriptionService.getPlans();
+      res.json({ connected: true, plan_count: plans.length });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devTestGetUserActiveSubscription(req: Request, res: Response): Promise<void> {
+    try {
+      const dbName = await getUserDbName(req.user!.id);
+      if (!dbName) {
+        res.status(404).json({ message: 'User database not provisioned' });
+        return;
+      }
+      const result = await subscriptionService.getSubscriptionStatus(req.user!.id, dbName);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devCurrentSubscription(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) {
+        res.status(404).json({ message: 'User database not provisioned' });
+        return;
+      }
+      const result = await subscriptionService.getSubscriptionStatus(userId, dbName);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async devWebhooks(req: Request, res: Response): Promise<void> {
+    const signature = req.headers['stripe-signature'] as string;
+    if (!signature) {
+      res.status(400).json({ message: 'Missing Stripe-Signature header' });
+      return;
+    }
+    try {
+      await subscriptionService.handleWebhook(req.body as Buffer, signature);
+      res.json({ received: true });
+    } catch (err) {
+      const e = err as { statusCode?: number; message?: string };
+      const status = e.statusCode ?? 500;
+      res.status(status).json({ message: e.message ?? 'Webhook handling failed' });
+    }
   },
 };

@@ -9,6 +9,7 @@ import advertisingRoutes from '../routes/advertising.routes.js';
 import ruleRoutes from '../routes/rule.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
+import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
 import adminRoutes from '../routes/admin.routes.js';
 import healthRoutes from '../routes/health.routes.js';
 import aiRoutes from '../routes/ai.routes.js';
@@ -52,6 +53,7 @@ app.use('/api/v1', recommendationRoutes);
 
 // ── Subscription & billing ────────────────────────────────────────────────
 app.use('/api/v1', subscriptionRoutes);
+app.use('/api/v1', subscriptionDevRoutes);
 
 // ── Admin operations (Wave 9) ─────────────────────────────────────────────
 app.use('/api/v1', adminRoutes);

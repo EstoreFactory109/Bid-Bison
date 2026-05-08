@@ -1,15 +1,33 @@
 import Stripe from 'stripe';
 
-const stripe = new Stripe(process.env['STRIPE_SECRET_KEY'] ?? '', {
-  apiVersion: '2026-04-22.dahlia',
-});
+let stripeInstance: Stripe | null = null;
+
+function getStripe(): Stripe {
+  if (stripeInstance) return stripeInstance;
+
+  const secretKey = process.env['STRIPE_SECRET_KEY'];
+  if (!secretKey) {
+    throw Object.assign(
+      new Error('Stripe is not configured. Set STRIPE_SECRET_KEY in environment variables.'),
+      { statusCode: 500 },
+    );
+  }
+
+  stripeInstance = new Stripe(secretKey, {
+    apiVersion: '2026-04-22.dahlia',
+  });
+
+  return stripeInstance;
+}
 
 export class StripeClient {
   async createCustomer(email: string, name: string): Promise<Stripe.Customer> {
+    const stripe = getStripe();
     return stripe.customers.create({ email, name });
   }
 
   async getCustomer(customerId: string): Promise<Stripe.Customer | Stripe.DeletedCustomer> {
+    const stripe = getStripe();
     return stripe.customers.retrieve(customerId);
   }
 
@@ -20,6 +38,7 @@ export class StripeClient {
     cancelUrl: string;
     trialPeriodDays?: number;
   }): Promise<Stripe.Checkout.Session> {
+    const stripe = getStripe();
     return stripe.checkout.sessions.create({
       customer: params.customerId,
       mode: 'subscription',
@@ -33,6 +52,7 @@ export class StripeClient {
   }
 
   async getCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session> {
+    const stripe = getStripe();
     return stripe.checkout.sessions.retrieve(sessionId);
   }
 
@@ -40,10 +60,12 @@ export class StripeClient {
     customerId: string,
     returnUrl: string,
   ): Promise<Stripe.BillingPortal.Session> {
+    const stripe = getStripe();
     return stripe.billingPortal.sessions.create({ customer: customerId, return_url: returnUrl });
   }
 
   async getSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
     return stripe.subscriptions.retrieve(subscriptionId);
   }
 
@@ -51,6 +73,7 @@ export class StripeClient {
     subscriptionId: string,
     atPeriodEnd: boolean,
   ): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
     if (atPeriodEnd) {
       return stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true });
     }
@@ -58,6 +81,7 @@ export class StripeClient {
   }
 
   async reactivateSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
     return stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: false });
   }
 
@@ -65,6 +89,7 @@ export class StripeClient {
     subscriptionId: string,
     priceId: string,
   ): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
     const sub = await stripe.subscriptions.retrieve(subscriptionId);
     const itemId = sub.items.data[0]?.id;
     if (!itemId) throw new Error('No subscription item found');
@@ -75,10 +100,12 @@ export class StripeClient {
   }
 
   async getInvoice(invoiceId: string): Promise<Stripe.Invoice> {
+    const stripe = getStripe();
     return stripe.invoices.retrieve(invoiceId);
   }
 
   async listPrices(productId?: string): Promise<Stripe.Price[]> {
+    const stripe = getStripe();
     const params: Stripe.PriceListParams = { active: true, limit: 100 };
     if (productId) params.product = productId;
     const result = await stripe.prices.list(params);
@@ -86,6 +113,7 @@ export class StripeClient {
   }
 
   verifyWebhook(payload: string | Buffer, signature: string): Stripe.Event {
+    const stripe = getStripe();
     const secret = process.env['STRIPE_WEBHOOK_SECRET'] ?? '';
     return stripe.webhooks.constructEvent(payload, signature, secret);
   }
@@ -104,11 +132,13 @@ export class StripeClient {
   }
 
   async listInvoices(customerId: string, limit = 10): Promise<Stripe.Invoice[]> {
+    const stripe = getStripe();
     const result = await stripe.invoices.list({ customer: customerId, limit });
     return result.data;
   }
 
   async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
+    const stripe = getStripe();
     await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
     await stripe.customers.update(customerId, {
       invoice_settings: { default_payment_method: paymentMethodId },
