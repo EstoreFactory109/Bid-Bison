@@ -34,8 +34,10 @@ export const users = mysqlTable('users', {
   amazon_advertising_token_type:      varchar('amazon_advertising_token_type', { length: 50 }),
   amazon_advertising_access_token_expiry: int('amazon_advertising_access_token_expiry'),
   // Stripe billing fields
-  stripe_id:     varchar('stripe_id', { length: 100 }),
-  stripe_status: varchar('stripe_status', { length: 50 }),
+  stripe_id:       varchar('stripe_id', { length: 100 }),
+  stripe_status:   varchar('stripe_status', { length: 50 }),
+  // User preference fields
+  campaign_filter: text('campaign_filter'),
 });
 
 export const subscriptionPlans = mysqlTable('subscription_plans', {
