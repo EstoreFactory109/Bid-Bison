@@ -80,13 +80,19 @@ export class AmazonAdvertisingClient {
   }
 
   private async headers(cred: AdCredential, contentType = 'application/json'): Promise<Record<string, string>> {
-    const token = await this.resolveToken(cred);
+    const raw = await this.resolveToken(cred);
+    const token = typeof raw === 'string' ? raw.trim().replace(/^Bearer\s+/i, '') : '';
+    if (!token) {
+      throw new Error('Advertising access token is empty after refresh. Check user_credentials JSON.');
+    }
+    // v3 vendor types expect the same Accept as Content-Type; plain Accept: application/json can cause 403s.
+    const accept = contentType.includes('vnd.') ? contentType : 'application/json';
     return {
       Authorization: `Bearer ${token}`,
-      'Amazon-Advertising-API-ClientId': cred.client_id,
-      'Amazon-Advertising-API-Scope': cred.profile_id,
+      'Amazon-Advertising-API-ClientId': String(cred.client_id ?? '').trim(),
+      'Amazon-Advertising-API-Scope': String(cred.profile_id ?? '').trim(),
       'Content-Type': contentType,
-      Accept: 'application/json',
+      Accept: accept,
     };
   }
 
@@ -314,7 +320,7 @@ export class AmazonAdvertisingClient {
     fileName: string,
   ): Promise<unknown> {
     const cred = await this.getCredential();
-    const token = await this.resolveToken(cred);
+    const token = (await this.resolveToken(cred)).trim().replace(/^Bearer\s+/i, '');
     const base = this.baseUrl(cred.region ?? 'na');
     const url = new URL('/v2/stores/assets', base).toString();
     const boundary = `FormBoundary${Date.now()}`;

@@ -2,6 +2,13 @@ import mysql from 'mysql2/promise';
 
 const poolCache = new Map<string, mysql.Pool>();
 
+/** Parsed `TENANT_DB_POOL_LIMIT` (default 5). Caps at 100 to avoid misconfiguration. */
+function tenantDbPoolLimit(): number {
+  const d = 5;
+  const n = Number.parseInt(process.env['TENANT_DB_POOL_LIMIT'] ?? String(d), 10);
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : d;
+}
+
 function assertSafeDbName(name: string): void {
   if (!/^[a-z0-9_]+$/.test(name)) {
     throw new Error(`Unsafe tenant database name: ${name}`);
@@ -23,7 +30,7 @@ export function getTenantPool(dbName: string): mysql.Pool {
       password:           process.env['DB_PASSWORD'] ?? '',
       database:           dbName,
       waitForConnections: true,
-      connectionLimit:    5,
+      connectionLimit:    tenantDbPoolLimit(),
     });
     poolCache.set(dbName, pool);
   }
