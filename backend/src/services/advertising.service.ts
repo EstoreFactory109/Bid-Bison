@@ -176,9 +176,9 @@ export const advertisingService = {
     // Fetch fresh portfolios from Amazon API
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
     const apiResp = await client.post<{ portfolios?: AmazonPortfolio[] }>(
-      '/sp/portfolios/list',
+      '/portfolios/list',
       {},
-      'application/vnd.spPortfolio.v3+json',
+      'application/vnd.portfolios.v3+json',
     );
     const amazonPortfolios: AmazonPortfolio[] = apiResp?.portfolios ?? [];
 
@@ -280,8 +280,12 @@ export const advertisingService = {
   async getAllPortfolios(userId: string, marketplaceId: string) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, marketplaceId);
-    const data = await client.get<AmazonPortfolio[]>('/sp/portfolios');
-    return data ?? [];
+    const resp = await client.post<{ portfolios?: AmazonPortfolio[] }>(
+      '/portfolios/list',
+      {},
+      'application/vnd.portfolios.v3+json',
+    );
+    return resp?.portfolios ?? [];
   },
 
   async getAdGroups(userId: string, q: AdGroupListQuery) {

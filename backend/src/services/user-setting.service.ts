@@ -211,7 +211,7 @@ export const userSettingService = {
       amazon_advertising_access_token:    tokenResp.access_token,
       amazon_advertising_refresh_token:   tokenResp.refresh_token,
       amazon_advertising_token_type:      tokenResp.token_type,
-      amazon_advertising_access_token_expiry: String(tokenResp.expires_in),
+      amazon_advertising_access_token_expiry: String(Math.floor(Date.now() / 1000) + (tokenResp.expires_in ?? 3600)),
     });
 
     return profiles;
