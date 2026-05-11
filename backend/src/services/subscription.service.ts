@@ -265,7 +265,7 @@ async function resolveUserByCustomer(
 
   const row = rows[0];
   if (!row?.db_name) return null;
-  return { userId: row.id, dbName: row.db_name };
+  return { userId: String(row.id), dbName: row.db_name };
 }
 
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promise<void> {

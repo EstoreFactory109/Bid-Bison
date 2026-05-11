@@ -4,6 +4,7 @@ import { userManagementRepository } from '../repositories/user-management.reposi
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { sendOtpEmail } from './mail.service.js';
 import type { User } from '../models/user.model.js';
+import { isAgencyUserType } from '../constants/user-types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -12,14 +13,10 @@ function sanitize(user: User): Record<string, unknown> {
   const {
     password,
     db_name,
-    otp_hash,
-    otp_expiry,
-    reset_token,
-    reset_token_expiry,
+    verification_code,
     ...rest
   } = user;
-  void password; void db_name; void otp_hash;
-  void otp_expiry; void reset_token; void reset_token_expiry;
+  void password; void db_name; void verification_code;
 
   return {
     ...rest,
@@ -52,8 +49,9 @@ export const userManagementService = {
     const { data, total } = await userManagementRepository.findAll(opts);
 
     const mappings = await userManagementRepository.getAllMappings();
-    const sellerMap = new Map<string, string[]>();
+    const sellerMap = new Map<number, number[]>();
     for (const m of mappings) {
+      if (m.agency_id == null || m.seller_id == null) continue;
       const arr = sellerMap.get(m.agency_id) ?? [];
       arr.push(m.seller_id);
       sellerMap.set(m.agency_id, arr);
@@ -64,7 +62,7 @@ export const userManagementService = {
 
     const records = data.map(u => ({
       ...sanitize(u),
-      seller_ids: sellerMap.get(u.id) ?? [],
+      seller_ids: (sellerMap.get(u.id) ?? []).map(String),
       serverCredential: null,
       rdsCredential:    null,
     }));
@@ -107,7 +105,7 @@ export const userManagementService = {
       email:         input.email,
       hashedPassword,
       contact_no:    input.contact_no,
-      user_type:     input.user_type   ?? 'user',
+      user_type:     input.user_type,
       seller_name:   input.seller_name ?? input.name,
       company_name:  input.company_name,
     });
@@ -174,11 +172,11 @@ export const userManagementService = {
     const token = generateUserToken({ id: user.id, email: user.email });
     const userData = { ...sanitize(user), login_source: 'switch_user', campaign_filter: null, is_user_credential: 0 };
 
-    // If the user is an agency type, include sub_user data
-    if (user.user_type === 'user') {
+    // Agency (`ROLE_USER` / 2): include first linked seller as sub_user when present
+    if (isAgencyUserType(user.user_type)) {
       const sellerIds = await userManagementRepository.getSellerIdsForAgency(user.id);
       if (sellerIds.length > 0) {
-        const subUsers = await userManagementRepository.findSellersByIds([sellerIds[0]]);
+        const subUsers = await userManagementRepository.findSellersByIds(sellerIds);
         if (subUsers[0]) {
           const sub = subUsers[0];
           const subToken = generateUserToken({ id: sub.id, email: sub.email });
@@ -276,10 +274,8 @@ export const userManagementService = {
     const user = await userManagementRepository.findById(targetUserId);
     if (!user) throw new Error('User not found');
 
-    // Send a simple invitation email using the existing OTP mail infrastructure
     const appUrl = process.env['APP_URL'] ?? 'http://localhost:3000';
-    // Create a simple base64 encoded token (not AES — PHP dependency removed)
-    const token = Buffer.from(user.id).toString('base64url');
+    const token = Buffer.from(String(user.id), 'utf8').toString('base64url');
     const invitationUrl = `${appUrl}/callback-ads?token=${token}`;
 
     await sendOtpEmail(user.email, invitationUrl);

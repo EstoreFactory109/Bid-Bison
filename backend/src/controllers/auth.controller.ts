@@ -144,23 +144,25 @@ export const authController = {
   },
 
   async resetPassword(req: Request, res: Response): Promise<void> {
-    const { email, reset_token, new_password } = req.body as {
+    const body = req.body as {
       email?: string;
-      reset_token?: string;
+      otp?: string;
+      verification_code?: string;
       new_password?: string;
     };
+    const otp = body.otp ?? body.verification_code;
 
-    if (!email || !reset_token || !new_password) {
-      res.status(400).json({ message: 'email, reset_token, and new_password are required' });
+    if (!body.email || !otp || !body.new_password) {
+      res.status(400).json({ message: 'email, otp (or verification_code), and new_password are required' });
       return;
     }
-    if (new_password.length < MIN_PASSWORD_LEN) {
+    if (body.new_password.length < MIN_PASSWORD_LEN) {
       res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LEN} characters` });
       return;
     }
 
     try {
-      const result = await authService.resetPassword(email, reset_token, new_password);
+      const result = await authService.resetPassword(body.email, otp, body.new_password);
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Password reset failed';

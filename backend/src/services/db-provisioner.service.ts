@@ -23,7 +23,7 @@ function assertSafeDbName(name: string): void {
 }
 
 export const dbProvisionerService = {
-  async provisionUserDb(userId: string, userName: string): Promise<void> {
+  async provisionUserDb(userId: string | number, userName: string): Promise<void> {
     const user = await userRepository.findById(userId);
     if (!user) throw new Error('User not found');
 
@@ -57,9 +57,9 @@ export const dbProvisionerService = {
     try {
       await userDbMigrationQueue.add(
         'provision-user-db-migration',
-        { userId, dbName },
+        { userId: String(userId), dbName },
         {
-          jobId: `user-db-migration-${userId}`,
+          jobId: `user-db-migration-${String(userId)}`,
           attempts: 5,
           backoff: { type: 'exponential', delay: 5_000 },
         }

@@ -26,16 +26,17 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
   const users = await userRepository.findActiveWithDb().catch(() => []);
 
   for (const user of users) {
-    const marketplaces = await getActiveMarketplaces(user.id, user.db_name);
+    const uid = String(user.id);
+    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
 
     for (const { marketplace_id } of marketplaces) {
-      const baseData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+      const baseData = { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id };
 
       await tokenRefreshQueue.add(
         'refresh-sp-api',
         { ...baseData, credentialType: 'SP-API' as const },
         {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'sp-api'),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'sp-api'),
           repeat: { pattern: '0 * * * *' }, // every hour
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh SP-API job: ${err.message}`));
@@ -44,7 +45,7 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
         'refresh-ad-api',
         { ...baseData, credentialType: 'Advertising-API' as const },
         {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'ad-api'),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'ad-api'),
           repeat: { pattern: '30 * * * *' }, // every hour at :30
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh AD-API job: ${err.message}`));
@@ -56,14 +57,15 @@ async function scheduleRecommendationGeneration(): Promise<void> {
   const users = await userRepository.findActiveWithDb().catch(() => []);
 
   for (const user of users) {
-    const marketplaces = await getActiveMarketplaces(user.id, user.db_name);
+    const uid = String(user.id);
+    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
 
     for (const { marketplace_id } of marketplaces) {
       await recommendationQueue.add(
         'generate-recommendations',
-        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
+        { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, uid, marketplace_id),
           repeat: { pattern: '0 4 * * *' }, // daily at 4 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
@@ -75,19 +77,20 @@ async function scheduleRuleEvaluation(): Promise<void> {
   const users = await userRepository.findActiveWithDb().catch(() => []);
 
   for (const user of users) {
-    const marketplaces = await getActiveMarketplaces(user.id, user.db_name);
+    const uid = String(user.id);
+    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
 
     for (const { marketplace_id } of marketplaces) {
       await ruleEvaluationQueue.add(
         'evaluate-rules',
         {
-          userId: user.id,
+          userId: uid,
           dbName: user.db_name,
           marketplaceId: marketplace_id,
           mode: 'dry_run' as const,
         },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, uid, marketplace_id),
           repeat: { pattern: '0 5 * * *' }, // daily at 5 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
@@ -99,14 +102,15 @@ async function scheduleCampaignSync(): Promise<void> {
   const users = await userRepository.findActiveWithDb().catch(() => []);
 
   for (const user of users) {
-    const marketplaces = await getActiveMarketplaces(user.id, user.db_name);
+    const uid = String(user.id);
+    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
 
     for (const { marketplace_id } of marketplaces) {
       await campaignSyncQueue.add(
         'sync-campaigns',
-        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
+        { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, uid, marketplace_id),
           repeat: { pattern: '0 9 * * *' }, // daily at 9 AM (matches PHP schedule)
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));

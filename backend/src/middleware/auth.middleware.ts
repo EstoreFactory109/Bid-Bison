@@ -24,9 +24,13 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     const decoded = jwt.verify(token, jwtConfig.secret, {
       issuer:   jwtConfig.issuer,
       audience: jwtConfig.audience,
-    }) as { id: string; email: string };
+    }) as { id: unknown; email: string };
 
-    req.user = { id: decoded.id, email: decoded.email };
+    const idRaw = decoded.id;
+    req.user = {
+      id:   idRaw === undefined || idRaw === null ? '' : String(idRaw),
+      email: decoded.email,
+    };
     next();
   } catch {
     res.status(401).json({ message: 'Invalid or expired token' });

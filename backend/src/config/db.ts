@@ -10,7 +10,6 @@ export const pool = mysql.createPool({
   database:           process.env['DB_NAME'] ?? 'bidbison',
   waitForConnections: true,
   connectionLimit:    10,
-  // Explicitly cast tinyint(1) → JS boolean so is_verified reads back as true/false
   typeCast(field, next) {
     if (field.type === 'TINY' && field.length === 1) {
       return field.string() === '1';

@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
+import { parseUserId } from '../lib/user-id.js';
+import { USER_TYPE } from '../constants/user-types.js';
 
 function isDuplicateKeyError(err: unknown): boolean {
   return (
@@ -19,59 +20,37 @@ export const userRepository = {
     return rows[0];
   },
 
-  async findById(id: string): Promise<User | undefined> {
-    const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  async findById(id: string | number): Promise<User | undefined> {
+    const n = parseUserId(id);
+    if (n === null) return undefined;
+    const rows = await db.select().from(users).where(eq(users.id, n)).limit(1);
     return rows[0];
   },
 
-  async create(data: {
-    name: string;
-    email: string;
-    password: string;
-    contact_no?: string | undefined;
-  }): Promise<User> {
-    const id = randomUUID();
+  /** Set numeric OTP and bump `updated_at` (used as OTP issue time for TTL). */
+  async setVerificationCode(id: string | number, code: number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
     const now = Math.floor(Date.now() / 1000);
-
-    try {
-      await db.insert(users).values({
-        id,
-        name:              data.name,
-        email:             data.email,
-        password:          data.password,
-        contact_no:        data.contact_no ?? null,
-        is_verified:       true,
-        created_at:        now,
+    await db
+      .update(users)
+      .set({
+        verification_code: code,
         updated_at:        now,
-      });
-    } catch (err) {
-      if (isDuplicateKeyError(err)) throw new Error('Email already exists');
-      throw err;
-    }
-
-    const user = await this.findById(id);
-    if (!user) throw new Error('Failed to create user');
-    return user;
+      })
+      .where(eq(users.id, n));
   },
 
-  async updateOtp(id: string, otpHash: string, otpExpiry: number): Promise<void> {
-    await db.update(users)
+  async clearVerificationCode(id: string | number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
       .set({
-        otp_hash:   otpHash,
-        otp_expiry: otpExpiry,
-        updated_at: Math.floor(Date.now() / 1000),
+        verification_code: null,
+        updated_at:         Math.floor(Date.now() / 1000),
       })
-      .where(eq(users.id, id));
-  },
-
-  async clearOtp(id: string): Promise<void> {
-    await db.update(users)
-      .set({
-        otp_hash:   null,
-        otp_expiry: null,
-        updated_at: Math.floor(Date.now() / 1000),
-      })
-      .where(eq(users.id, id));
+      .where(eq(users.id, n));
   },
 
   async upsertPendingSignup(data: {
@@ -79,21 +58,20 @@ export const userRepository = {
     email: string;
     password: string;
     contact_no?: string | undefined;
-    otpHash: string;
-    otpExpiry: number;
+    otpCode: number;
   }): Promise<User> {
     const existing = await this.findByEmail(data.email);
     const now = Math.floor(Date.now() / 1000);
 
     if (existing) {
-      await db.update(users)
+      await db
+        .update(users)
         .set({
           name:              data.name,
           password:          data.password,
           contact_no:        data.contact_no ?? null,
-          is_verified:       false,
-          otp_hash:          data.otpHash,
-          otp_expiry:        data.otpExpiry,
+          email_verify:      0,
+          verification_code: data.otpCode,
           updated_at:        now,
         })
         .where(eq(users.id, existing.id));
@@ -103,82 +81,91 @@ export const userRepository = {
       return updated;
     }
 
-    const id = randomUUID();
-    await db.insert(users).values({
-      id,
-      name:              data.name,
-      email:             data.email,
-      password:          data.password,
-      contact_no:        data.contact_no ?? null,
-      is_verified:       false,
-      otp_hash:          data.otpHash,
-      otp_expiry:        data.otpExpiry,
-      created_at:        now,
-      updated_at:        now,
-    });
-    const created = await this.findById(id);
+    try {
+      await db.insert(users).values({
+        name:              data.name,
+        email:             data.email,
+        password:          data.password,
+        contact_no:        data.contact_no ?? null,
+        user_type:         USER_TYPE.ROLE_SELLER,
+        seller_name:       data.name,
+        email_verify:      0,
+        verification_code: data.otpCode,
+        migration_status:  1,
+        created_at:        now,
+        updated_at:        now,
+      });
+    } catch (err) {
+      if (isDuplicateKeyError(err)) throw new Error('Email already exists');
+      throw err;
+    }
+
+    const created = await this.findByEmail(data.email);
     if (!created) throw new Error('Failed to create pending signup');
     return created;
   },
 
-  async verifyUser(id: string): Promise<void> {
-    await db.update(users)
+  /** Mark email verified and clear OTP; does not change `migration_status`. */
+  async verifyUserEmail(id: string | number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
       .set({
-        is_verified: true,
-        otp_hash:    null,
-        otp_expiry:  null,
-        updated_at:  Math.floor(Date.now() / 1000),
+        email_verify:      1,
+        verification_code: null,
+        updated_at:        Math.floor(Date.now() / 1000),
       })
-      .where(eq(users.id, id));
+      .where(eq(users.id, n));
   },
 
-  async updateResetToken(id: string, hashedToken: string, expiry: number): Promise<void> {
-    await db.update(users)
-      .set({ reset_token: hashedToken, reset_token_expiry: expiry, updated_at: Math.floor(Date.now() / 1000) })
-      .where(eq(users.id, id));
-  },
-
-  async updatePassword(id: string, hashedPassword: string): Promise<void> {
-    await db.update(users)
+  async updatePassword(id: string | number, hashedPassword: string): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
       .set({
-        password:           hashedPassword,
-        otp_hash:           null,
-        otp_expiry:         null,
-        reset_token:        null,
-        reset_token_expiry: null,
-        updated_at:         Math.floor(Date.now() / 1000),
+        password:          hashedPassword,
+        verification_code: null,
+        updated_at:        Math.floor(Date.now() / 1000),
       })
-      .where(eq(users.id, id));
+      .where(eq(users.id, n));
   },
 
-  async saveUserDb(id: string, dbName: string): Promise<void> {
-    await db.update(users)
+  async saveUserDb(id: string | number, dbName: string): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
       .set({
-        db_name:          dbName,
-        migration_status: 0,
-        updated_at:       Math.floor(Date.now() / 1000),
+        db_name:           dbName,
+        migration_status:  0,
+        updated_at:        Math.floor(Date.now() / 1000),
       })
-      .where(eq(users.id, id));
+      .where(eq(users.id, n));
   },
 
-  async updateMigrationStatus(id: string, migrationStatus: 0 | 1 | 2): Promise<void> {
-    await db.update(users)
+  async updateMigrationStatus(id: string | number, migrationStatus: 0 | 1 | 2): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
       .set({
         migration_status: migrationStatus,
         updated_at:       Math.floor(Date.now() / 1000),
       })
-      .where(eq(users.id, id));
+      .where(eq(users.id, n));
   },
 
-  async findActiveWithDb(): Promise<Array<{ id: string; db_name: string }>> {
+  async findActiveWithDb(): Promise<Array<{ id: number; db_name: string }>> {
     const rows = await db
       .select({ id: users.id, db_name: users.db_name })
       .from(users)
       .where(eq(users.migration_status, 1));
-    return rows.filter((r): r is { id: string; db_name: string } => Boolean(r.db_name));
+    return rows.filter((r): r is { id: number; db_name: string } => Boolean(r.db_name));
   },
 
-  async updateAdvertisingFields(id: string, fields: {
+  async updateAdvertisingFields(id: string | number, fields: {
     amazon_advertising_client_id?: string;
     amazon_advertising_client_secret?: string;
     amazon_advertising_return_url?: string;
@@ -186,10 +173,25 @@ export const userRepository = {
     amazon_advertising_access_token?: string;
     amazon_advertising_refresh_token?: string;
     amazon_advertising_token_type?: string;
-    amazon_advertising_access_token_expiry?: number;
+    amazon_advertising_access_token_expiry?: string | number | null;
   }): Promise<void> {
-    await db.update(users)
-      .set({ ...fields, updated_at: Math.floor(Date.now() / 1000) })
-      .where(eq(users.id, id));
+    const n = parseUserId(id);
+    if (n === null) return;
+    const now = Math.floor(Date.now() / 1000);
+    const row: Partial<typeof users.$inferInsert> & { updated_at: number } = { updated_at: now };
+    if (fields.amazon_advertising_client_id !== undefined) row.amazon_advertising_client_id = fields.amazon_advertising_client_id;
+    if (fields.amazon_advertising_client_secret !== undefined) row.amazon_advertising_client_secret = fields.amazon_advertising_client_secret;
+    if (fields.amazon_advertising_return_url !== undefined) row.amazon_advertising_return_url = fields.amazon_advertising_return_url;
+    if (fields.amazon_advertising_response !== undefined) row.amazon_advertising_response = fields.amazon_advertising_response;
+    if (fields.amazon_advertising_access_token !== undefined) row.amazon_advertising_access_token = fields.amazon_advertising_access_token;
+    if (fields.amazon_advertising_refresh_token !== undefined) row.amazon_advertising_refresh_token = fields.amazon_advertising_refresh_token;
+    if (fields.amazon_advertising_token_type !== undefined) row.amazon_advertising_token_type = fields.amazon_advertising_token_type;
+    if (fields.amazon_advertising_access_token_expiry !== undefined) {
+      row.amazon_advertising_access_token_expiry =
+        fields.amazon_advertising_access_token_expiry === null || fields.amazon_advertising_access_token_expiry === undefined
+          ? null
+          : String(fields.amazon_advertising_access_token_expiry);
+    }
+    await db.update(users).set(row).where(eq(users.id, n));
   },
 };

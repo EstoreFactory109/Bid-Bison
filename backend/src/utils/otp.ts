@@ -1,5 +1,4 @@
 import { randomInt } from 'node:crypto';
-import { comparePassword, hashPassword } from './hash.js';
 
 export const OTP_TTL_SECONDS = 10 * 60;
 
@@ -7,10 +6,15 @@ export function generateOtp(): string {
   return String(randomInt(100000, 1000000));
 }
 
-export async function hashOtp(otp: string): Promise<string> {
-  return hashPassword(otp);
+/** Parse user-entered OTP to integer for comparison with `users.verification_code`. */
+export function parseOtpToInt(otp: string): number | null {
+  const trimmed = otp.replace(/\s/g, '');
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isFinite(n) ? n : null;
 }
 
-export async function verifyOtp(otp: string, otpHash: string): Promise<boolean> {
-  return comparePassword(otp, otpHash);
+export function otpMatchesStored(otp: string, stored: number | null | undefined): boolean {
+  if (stored === null || stored === undefined) return false;
+  const n = parseOtpToInt(otp);
+  return n !== null && n === stored;
 }

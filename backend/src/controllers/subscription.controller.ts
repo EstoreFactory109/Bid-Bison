@@ -5,6 +5,7 @@ import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../utils/logger.js';
+import { parseUserId } from '../lib/user-id.js';
 import type {
   CreateCheckoutSessionRequest,
   CreateBillingPortalRequest,
@@ -13,11 +14,13 @@ import type {
   SelectPlanRequest,
 } from '../types/advertising.types.js';
 
-async function getUserDbName(userId: string): Promise<string | null> {
+async function getUserDbName(userId: string | number): Promise<string | null> {
+  const id = parseUserId(userId);
+  if (id === null) return null;
   const rows = await db
     .select({ db_name: users.db_name })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(eq(users.id, id))
     .limit(1);
   return rows[0]?.db_name ?? null;
 }
@@ -50,11 +53,16 @@ export const subscriptionController = {
         return;
       }
 
+      const id = parseUserId(userId);
+      if (!id) {
+        res.status(401).json({ message: 'Invalid user' });
+        return;
+      }
       // Fetch name from DB for Stripe customer
       const rows = await db
         .select({ name: users.name })
         .from(users)
-        .where(eq(users.id, userId))
+        .where(eq(users.id, id))
         .limit(1);
       const name = rows[0]?.name ?? email;
 
@@ -228,7 +236,12 @@ export const subscriptionController = {
       if (!body.price_id || !body.success_url || !body.cancel_url) {
         res.status(400).json({ message: 'price_id, success_url, cancel_url are required' }); return;
       }
-      const rows = await db.select({ name: users.name }).from(users).where(eq(users.id, userId)).limit(1);
+      const id = parseUserId(userId);
+      if (!id) {
+        res.status(401).json({ message: 'Invalid user' });
+        return;
+      }
+      const rows = await db.select({ name: users.name }).from(users).where(eq(users.id, id)).limit(1);
       const name = rows[0]?.name ?? email;
       const result = await subscriptionService.selectPlan(userId, email, name, body);
       res.json({ data: result });

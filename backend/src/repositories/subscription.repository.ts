@@ -2,6 +2,7 @@ import { db } from '../config/db.js';
 import { users, subscriptionPlans } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { parseUserId } from '../lib/user-id.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
   SubscriptionPlan,
@@ -41,29 +42,35 @@ async function getPlanById(id: number): Promise<SubscriptionPlan | null> {
 }
 
 async function getUserStripeInfo(
-  userId: string,
+  userId: string | number,
 ): Promise<{ stripe_id: string | null; stripe_status: string | null } | null> {
+  const id = parseUserId(userId);
+  if (id === null) return null;
   const rows = await db
     .select({ stripe_id: users.stripe_id, stripe_status: users.stripe_status })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(eq(users.id, id))
     .limit(1);
   return rows[0] ?? null;
 }
 
 async function updateUserStripeInfo(
-  userId: string,
+  userId: string | number,
   stripeId: string,
   stripeStatus: string,
 ): Promise<void> {
+  const id = parseUserId(userId);
+  if (id === null) return;
   await db
     .update(users)
     .set({ stripe_id: stripeId, stripe_status: stripeStatus })
-    .where(eq(users.id, userId));
+    .where(eq(users.id, id));
 }
 
-async function updateUserStripeStatus(userId: string, stripeStatus: string): Promise<void> {
-  await db.update(users).set({ stripe_status: stripeStatus }).where(eq(users.id, userId));
+async function updateUserStripeStatus(userId: string | number, stripeStatus: string): Promise<void> {
+  const id = parseUserId(userId);
+  if (id === null) return;
+  await db.update(users).set({ stripe_status: stripeStatus }).where(eq(users.id, id));
 }
 
 // ── Tenant DB (pool queries) ──────────────────────────────────────────────────
