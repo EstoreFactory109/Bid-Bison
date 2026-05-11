@@ -162,7 +162,7 @@ export const schedulerService = {
         }),
       ]);
 
-      logger.info(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
+      logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
     }
   },
 };

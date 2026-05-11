@@ -2,29 +2,30 @@ import { Input } from "antd";
 import React, { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
-import { ConvertParams, DisplayNotification, urlDecode } from "../../../config";
+import { DisplayNotification, urlDecode } from "../../../config";
 
 function Resetpassword() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [otp, set_otp] = useState("");
   const [password, set_password] = useState("");
   const [confirm_password, set_confirm_password] = useState("");
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
+    if (password !== confirm_password) {
+      DisplayNotification("error", "Error", "Passwords do not match");
+      return;
+    }
     const state = urlDecode(location);
-    console.log("my reset password", state.email);
     setLoading(true);
-    const response = await MakeApiCall(
-      `reset-password`,
-      "put",
-      {
-        password: password,
-        email_token: state.email,
-      }
-    );
+    const response = await MakeApiCall("reset-password", "put", {
+      email: state.email,
+      otp: otp.trim(),
+      new_password: password,
+    });
     if (response?.status) {
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.data?.message);
       setLoading(false);
       navigate("/sign-in");
     } else {
@@ -81,6 +82,18 @@ function Resetpassword() {
               </div>
 
               <div className="fv-row mb-8">
+                <Input
+                  className="ant_common_input"
+                  size="large"
+                  placeholder="OTP from your email"
+                  autoComplete="one-time-code"
+                  value={otp}
+                  onChange={(e) => {
+                    set_otp(e.target.value);
+                  }}
+                />
+              </div>
+              <div className="fv-row mb-8">
                 <Input.Password
                   className="ant_common_input"
                   size="large"
@@ -107,7 +120,7 @@ function Resetpassword() {
 
               <div className="d-grid mb-10">
                 <button
-                  disabled={!password || !confirm_password}
+                  disabled={!otp || !password || !confirm_password}
                   className="btn btn-primary h-50px"
                   onClick={() => {
                     submit();

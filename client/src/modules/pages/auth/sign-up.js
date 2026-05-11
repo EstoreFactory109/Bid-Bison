@@ -37,11 +37,9 @@ function SignUp() {
       ...userInfo,
       password: password,
     });
-    console.log("response of sign up", response);
     if (response?.status) {
       setIsShowOTP(true);
-      setUserID(response?.data?.user_data?.id);
-      setVerifyUserData(response?.data?.user_data);
+      setVerifyUserData({ email: userInfo.email });
       setLoading(false);
     } else {
       setLoading(false);
@@ -51,14 +49,14 @@ function SignUp() {
 
   const VerifyUserOTP = async () => {
     setLoading(true);
-    const response = await MakeApiCall("check-verification-code", "post", {
-      user_id: userID,
-      verification_code: optValue,
+    const response = await MakeApiCall("verify-otp", "post", {
+      email: userInfo.email || verifyUserData?.email,
+      otp: optValue.trim(),
+      purpose: "signup",
     });
-    console.log("response of sign up", response);
     if (response?.status) {
       localStorage.clear();
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.data?.message);
       setLoading(false);
       navigate("/sign-in");
     } else {
@@ -67,10 +65,8 @@ function SignUp() {
     }
   };
 
-  console.log("otp value are their", optValue);
   const onChange = (text) => {
-    console.log("onChange:", text);
-    setOtpValue(" " + text);
+    setOtpValue(text);
   };
 
   const sharedProps = {

@@ -14,11 +14,9 @@ function Forgotpassword() {
       email: email,
     });
     if (response?.status) {
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.data?.message);
       setLoading(false);
-      console.log("Forgot password:-",response);
-      
-      navigate("/reset-password");
+      navigate(`/reset-password?email=${encodeURIComponent(email)}`);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);

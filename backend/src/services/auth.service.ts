@@ -33,10 +33,17 @@ function toPublic(user: User): UserPublic {
     verification_code: _vc,
     db_name: _dn,
     migration_status: _ms,
+    amazon_advertising_client_secret: _cs,
+    amazon_advertising_access_token: _at,
+    amazon_advertising_refresh_token: _rt,
+    amazon_advertising_response: _ar,
+    amazon_advertising_token_type: _tt,
+    amazon_advertising_access_token_expiry: _ae,
     ...pub
   } = user;
   void _p; void _vc; void _dn; void _ms;
-  return pub;
+  void _cs; void _at; void _rt; void _ar; void _tt; void _ae;
+  return pub as UserPublic;
 }
 
 function isEmailVerified(user: User): boolean {

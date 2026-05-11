@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -11,7 +11,7 @@ function Login() {
   const [redirect, setRedirect] = useState(false);
   const [loading, setLoading] = useState(false);
   const [userInfo, setUserInfo] = useState({
-    username: "",
+    email: "",
     password: "",
   });
 
@@ -39,10 +39,9 @@ function Login() {
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
-      console.log("responce are ", response?.data?.user_data)
-      if(response?.data?.user_data){
-        localStorage.setItem("verify_user", JSON.stringify(response?.data?.user_data))
-        navigate("/sign-up")
+      if (response?.message === "Email is not verified") {
+        localStorage.setItem("verify_user", JSON.stringify({ email: userInfo.email }));
+        navigate("/sign-up");
       }
     }
   };
@@ -162,7 +161,7 @@ function Login() {
                     autoComplete="off"
                     className="form-control  h-60px bg-transparent"
                     onChange={(e) => {
-                      setUserInfo({ ...userInfo, username: e.target.value });
+                      setUserInfo({ ...userInfo, email: e.target.value });
                     }}
                   />
                 </div>
@@ -189,7 +188,7 @@ function Login() {
 
                 <div className="d-grid mb-10">
                   <button
-                    disabled={!userInfo?.username || !userInfo?.password}
+                    disabled={!userInfo?.email || !userInfo?.password}
                     className="btn btn-light h-50px"
                     onClick={() => {
                       submit();

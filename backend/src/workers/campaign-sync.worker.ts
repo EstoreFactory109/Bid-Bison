@@ -18,9 +18,45 @@ interface AmazonCampaign {
   targetingType?: string;
 }
 
+function parseCampaignListPayload(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object' && Array.isArray((raw as { campaigns?: unknown }).campaigns)) {
+    return (raw as { campaigns: unknown[] }).campaigns;
+  }
+  return [];
+}
+
+/** Normalize v2 list item (budget may be a nested object). */
+function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null {
+  const campaignId = String(row['campaignId'] ?? row['campaign_id'] ?? '');
+  if (!campaignId) return null;
+  let budget: number | undefined;
+  let budgetType: string | undefined;
+  const b = row['budget'];
+  if (b !== null && b !== undefined && typeof b === 'object') {
+    const o = b as { budget?: number; budgetType?: string };
+    budget = o.budget !== undefined ? Number(o.budget) : undefined;
+    budgetType = o.budgetType;
+  } else if (typeof b === 'number') {
+    budget = b;
+  }
+  return {
+    campaignId,
+    name:           row['name'] as string | undefined,
+    state:          row['state'] as string | undefined,
+    budget,
+    budgetType:     budgetType ?? (row['budgetType'] as string | undefined),
+    portfolioId:  row['portfolioId'] as string | undefined,
+    startDate:      row['startDate'] as string | undefined,
+    endDate:        row['endDate'] as string | undefined,
+    targetingType:  row['targetingType'] as string | undefined,
+  };
+}
+
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   const pool = getTenantPool(data.dbName);
+  const nowSec = Math.floor(Date.now() / 1000);
 
   // Request SP campaign list export event
   await pool.query(
@@ -30,36 +66,56 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
     [data.marketplaceId],
   ).catch(() => null);
 
-  // Fetch SP campaigns from Amazon Ads API
-  const spCampaigns = await client.get<AmazonCampaign[]>('/v2/sp/campaigns', {
+  // Fetch SP campaigns from Amazon Ads API (response is usually { campaigns: [...] }, not a bare array)
+  const raw = await client.get<unknown>('/v2/sp/campaigns', {
     stateFilter: 'enabled,paused,archived',
     count:       '100',
   }).catch((err: Error) => {
     logger.warn(`campaign-sync: SP campaigns fetch failed for userId=${data.userId}: ${err.message}`);
-    return [] as AmazonCampaign[];
+    return null;
   });
 
+  const rawRows = parseCampaignListPayload(raw);
+
   let upserted = 0;
-  for (const c of spCampaigns) {
-    await pool.query(
-      `INSERT INTO all_campaign_list
-         (campaign_id, campaign_name, state, budget, budget_type, portfolio_id, start_date, end_date,
-          targeting_type, marketplace_id, ad_type, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPONSORED_PRODUCTS', NOW(), NOW())
-       ON DUPLICATE KEY UPDATE
-         campaign_name = VALUES(campaign_name), state = VALUES(state),
-         budget = VALUES(budget), portfolio_id = VALUES(portfolio_id),
-         updated_at = NOW()`,
-      [
-        c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
-        c.budgetType ?? null, c.portfolioId ?? null,
-        c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
-        data.marketplaceId,
-      ],
-    ).catch(() => null);
-    upserted++;
+  let insertErrors = 0;
+  let firstErr: string | undefined;
+
+  for (const item of rawRows) {
+    const c = normalizeListItem(item as Record<string, unknown>);
+    if (!c) continue;
+    try {
+      await pool.query(
+        `INSERT INTO all_campaign_list
+           (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id, start_date, end_date,
+            targeting_settings, marketplace_id, ad_type, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPONSORED_PRODUCTS', ?, ?)
+         ON DUPLICATE KEY UPDATE
+           campaign_name = VALUES(campaign_name), state = VALUES(state),
+           budget_amount = VALUES(budget_amount), portfolio_id = VALUES(portfolio_id),
+           updated_at = VALUES(updated_at)`,
+        [
+          c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
+          c.budgetType ?? null, c.portfolioId ?? null,
+          c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
+          data.marketplaceId,
+          nowSec,
+          nowSec,
+        ],
+      );
+      upserted++;
+    } catch (e) {
+      insertErrors++;
+      if (!firstErr) firstErr = e instanceof Error ? e.message : String(e);
+    }
   }
 
+  if (insertErrors > 0) {
+    logger.warn(
+      `campaign-sync: ${insertErrors} row insert(s) failed userId=${data.userId} marketplace=${data.marketplaceId}` +
+        (firstErr ? ` (first: ${firstErr})` : ''),
+    );
+  }
   logger.info(`campaign-sync: upserted ${upserted} campaigns userId=${data.userId} marketplace=${data.marketplaceId}`);
 }
 

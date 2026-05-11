@@ -19,7 +19,9 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   );
 
   if (!rows.length) {
-    logger.warn(`token-refresh: no ${data.credentialType} credential for userId=${data.userId} marketplace=${data.marketplaceId}`);
+    logger.debug(
+      `token-refresh: no ${data.credentialType} credential for userId=${data.userId} marketplace=${data.marketplaceId}`,
+    );
     return;
   }
 
@@ -61,10 +63,19 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
     [updated, row['id'] as number],
   );
 
-  logger.info(`token-refresh: refreshed ${data.credentialType} for userId=${data.userId} marketplace=${data.marketplaceId}`);
+  logger.debug(`token-refresh: refreshed ${data.credentialType} for userId=${data.userId} marketplace=${data.marketplaceId}`);
 }
 
 let lastError = '';
+
+function isBenignTokenRefreshFailure(message: string): boolean {
+  return (
+    message.includes('invalid_client')
+    || message.includes('Client authentication failed')
+    || message.includes('invalid_grant')
+    || /Token refresh HTTP 401/.test(message)
+  );
+}
 
 const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
@@ -79,15 +90,20 @@ const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
 );
 
 tokenRefreshWorker.on('completed', (job) => {
-  logger.info(`token-refresh completed jobId=${job.id} userId=${job.data.userId}`);
+  logger.debug(`token-refresh completed jobId=${job.id} userId=${job.data.userId}`);
 });
 
 tokenRefreshWorker.on('failed', (job, err) => {
+  const msg = err.message;
   if (!isRetryable(err)) {
-    logger.error(`token-refresh non-retryable failure userId=${job?.data.userId}: ${err.message}`);
+    if (isBenignTokenRefreshFailure(msg)) {
+      logger.debug(`token-refresh skipped userId=${job?.data.userId}: ${msg}`);
+      return;
+    }
+    logger.error(`token-refresh non-retryable failure userId=${job?.data.userId}: ${msg}`);
     return;
   }
-  logger.error(`token-refresh failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${err.message}`);
+  logger.error(`token-refresh failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${msg}`);
 });
 
 tokenRefreshWorker.on('error', (err) => {
