@@ -30,6 +30,12 @@ app.use(correlationMiddleware);
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);
 
+// ── Subscription (public endpoints first) ─────────────────────────────────
+// Must register before any `app.use('/api/v1', router)` that calls `router.use(authMiddleware)`
+// for the whole router (e.g. system-log), or public paths like GET /subscription/plans never reach here.
+app.use('/api/v1', subscriptionRoutes);
+app.use('/api/v1', subscriptionDevRoutes);
+
 // ── User management ───────────────────────────────────────────────────────
 app.use('/api/v1/user', userRoutes);
 
@@ -50,10 +56,6 @@ app.use('/api/v1', ruleRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
 app.use('/api/v1', recommendationRoutes);
-
-// ── Subscription & billing ────────────────────────────────────────────────
-app.use('/api/v1', subscriptionRoutes);
-app.use('/api/v1', subscriptionDevRoutes);
 
 // ── Admin operations (Wave 9) ─────────────────────────────────────────────
 app.use('/api/v1', adminRoutes);
