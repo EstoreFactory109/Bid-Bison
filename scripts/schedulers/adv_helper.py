@@ -303,7 +303,7 @@ def check_refresh_token_validity(adv_client, user_engine, cred_details, cred_id)
             Nothing
     """
     try:
-        time_difference = datetime.now() - datetime.fromtimestamp(cred_details['access_token_exprity'])
+        time_difference = datetime.now() - datetime.fromtimestamp(cred_details['access_token_expiry'])
         minutes = time_difference.total_seconds() / 60
 
         if minutes >= 45:
@@ -311,7 +311,7 @@ def check_refresh_token_validity(adv_client, user_engine, cred_details, cred_id)
             access_token_response = adv_client.do_refresh_token()
             if access_token_response['success']:
                 cred_details['access_token'] = access_token_response['response']
-                cred_details['access_token_exprity'] = datetime.now().timestamp()
+                cred_details['access_token_expiry'] = datetime.now().timestamp()
                 user_engine.execute(f"""UPDATE user_credentials SET credential_details='{json.dumps(cred_details)}', 
                 updated_at={datetime.now().timestamp()} WHERE id={cred_id}""")
 

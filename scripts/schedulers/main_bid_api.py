@@ -152,7 +152,7 @@ def start_process():
         print(str(datetime.now()))
     except Exception as e:
         traceback.print_exc()
-        logging.info(f"{log_prefix} Exception occurred in start_process function: ", e)
+        logging.info(f"{log_prefix} Exception occurred in start_process function: {e}")
         print("Exception occurred in start_process function: ", e)
         with suppress(Exception):
             update_user(master_engine, user_record_id, 0)

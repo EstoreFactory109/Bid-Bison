@@ -14,10 +14,16 @@ const transporter = nodemailer.createTransport({
 });
 
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
-  await transporter.sendMail({
-    from: fromEmail,
-    to: email,
-    subject: 'Your BidBison verification code',
-    text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
-  });
+  try {
+    const info = await transporter.sendMail({
+      from: fromEmail,
+      to: email,
+      subject: 'Your BidBison verification code',
+      text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
+    });
+    console.log(`[mail] OTP email accepted by SMTP for ${email} — messageId: ${info.messageId}, response: ${info.response}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send OTP email to ${email}:`, err);
+    throw err;
+  }
 }

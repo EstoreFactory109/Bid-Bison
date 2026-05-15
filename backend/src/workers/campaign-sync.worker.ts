@@ -67,10 +67,10 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   ).catch(() => null);
 
   // Fetch SP campaigns from Amazon Ads API (response is usually { campaigns: [...] }, not a bare array)
-  const raw = await client.get<unknown>('/v2/sp/campaigns', {
+  const raw = await client.get<unknown>('/sp/campaigns', {
     stateFilter: 'enabled,paused,archived',
     count:       '100',
-  }).catch((err: Error) => {
+  }, 'application/vnd.spCampaign.v3+json').catch((err: Error) => {
     logger.warn(`campaign-sync: SP campaigns fetch failed for userId=${data.userId}: ${err.message}`);
     return null;
   });

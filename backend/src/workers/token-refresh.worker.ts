@@ -1,3 +1,4 @@
+import https from 'node:https';
 import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -7,7 +8,53 @@ import { logger } from '../utils/logger.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { TokenRefreshJobData } from '../types/advertising.types.js';
 
-const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
+const LWA_HOST = 'api.amazon.com';
+const LWA_PATH = '/auth/o2/token';
+
+// Uses node:https with agent:false so each request gets a fresh TCP connection.
+// The global fetch() pools connections via undici; after ~60s idle Amazon's server (or
+// any NAT in between) closes the connection silently. When the next hourly refresh fires
+// Node.js reuses the dead connection and surfaces it as ECONNRESET. agent:false disables
+// that pooling entirely.
+function lwaPost(body: URLSearchParams): Promise<{ access_token: string; expires_in?: number }> {
+  return new Promise((resolve, reject) => {
+    const postData = body.toString();
+    const req = https.request(
+      {
+        hostname: LWA_HOST,
+        path: LWA_PATH,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(postData),
+        },
+        agent: false,   // new TCP connection each time — no stale-connection pool
+        timeout: 15_000,
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => { text += chunk; });
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          if (status < 200 || status >= 300) {
+            reject(new Error(`Token refresh HTTP ${status}: ${text}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(text) as { access_token: string; expires_in?: number });
+          } catch {
+            reject(new Error('Token refresh: invalid JSON in LWA response'));
+          }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('Token refresh request timed out')));
+    req.on('error', reject);
+    req.write(postData);
+    req.end();
+  });
+}
 
 async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
@@ -42,18 +89,7 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
     client_secret: String(cred['client_secret'] ?? ''),
   });
 
-  const resp = await fetch(LWA_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`Token refresh HTTP ${resp.status}: ${text}`);
-  }
-
-  const token = await resp.json() as { access_token: string; expires_in?: number };
+  const token = await lwaPost(body);
   const newExpiry = now + (token.expires_in ?? 3600);
 
   const updated = JSON.stringify({ ...cred, access_token: token.access_token, access_token_expiry: newExpiry });
@@ -77,6 +113,11 @@ function isBenignTokenRefreshFailure(message: string): boolean {
   );
 }
 
+function isInfraFailure(message: string): boolean {
+  // DB or network host unreachable — infra problem, not an app bug
+  return message.includes('ENOTFOUND');
+}
+
 const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
   async (job) => {
@@ -84,7 +125,7 @@ const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
   },
   {
     connection: redisConnection,
-    concurrency: 8,
+    concurrency: 3,
     autorun: false,
   },
 );
@@ -94,16 +135,30 @@ tokenRefreshWorker.on('completed', (job) => {
 });
 
 tokenRefreshWorker.on('failed', (job, err) => {
-  const msg = err.message;
+  const msg  = err.message;
+  const maxAttempts = job?.opts.attempts ?? 1;
+
   if (!isRetryable(err)) {
     if (isBenignTokenRefreshFailure(msg)) {
       logger.debug(`token-refresh skipped userId=${job?.data.userId}: ${msg}`);
       return;
     }
+    if (isInfraFailure(msg)) {
+      logger.debug(`token-refresh skipped (DB unreachable) userId=${job?.data.userId}: ${msg}`);
+      return;
+    }
     logger.error(`token-refresh non-retryable failure userId=${job?.data.userId}: ${msg}`);
     return;
   }
-  logger.error(`token-refresh failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${msg}`);
+
+  const attempts = job?.attemptsMade ?? 0;
+  if (attempts < maxAttempts) {
+    // Still has retries left — transient error, log at WARN so it doesn't look fatal
+    logger.warn(`token-refresh transient error jobId=${job?.id} attempt=${attempts}/${maxAttempts}: ${msg}`);
+  } else {
+    // Final attempt also failed — now it's worth an ERROR
+    logger.error(`token-refresh exhausted retries jobId=${job?.id} userId=${job?.data.userId}: ${msg}`);
+  }
 });
 
 tokenRefreshWorker.on('error', (err) => {

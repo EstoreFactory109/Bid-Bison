@@ -65,7 +65,7 @@ export class AdminService {
   // ── Manual Sync Triggers ────────────────────────────────────────────────────
 
   async triggerSync(req: AdminSyncTriggerRequest): Promise<{ jobId: string }> {
-    const jobId = `admin:${req.syncType}:${req.userId}:${req.marketplaceId}:${Date.now()}`;
+    const jobId = `admin_${req.syncType}_${req.userId}_${req.marketplaceId}_${Date.now()}`;
 
     switch (req.syncType) {
       case 'campaign':

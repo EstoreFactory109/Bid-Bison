@@ -14,14 +14,16 @@ export function withJitter(delayMs: number, maxJitterMs = 5_000): number {
   return delayMs + Math.floor(Math.random() * maxJitterMs);
 }
 
-// Non-retryable: auth/token failures that won't resolve with retries
+// Non-retryable: failures that won't resolve within the retry window
 export function isRetryable(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   return (
     !msg.includes('UNAUTHORIZED') &&
     !msg.includes('invalid_grant') &&
     !msg.includes('invalid_client') &&
-    !msg.includes('credential not found')
+    !msg.includes('credential not found') &&
+    // DNS failures (ENOTFOUND) won't resolve in seconds — skip retries
+    !msg.includes('ENOTFOUND')
   );
 }
 

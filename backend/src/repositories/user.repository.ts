@@ -91,7 +91,7 @@ export const userRepository = {
         seller_name:       data.name,
         email_verify:      0,
         verification_code: data.otpCode,
-        migration_status:  1,
+        migration_status:  0,
         created_at:        now,
         updated_at:        now,
       });

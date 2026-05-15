@@ -1,5 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
+import { logger } from '../utils/logger.js';
 import type {
   AdCredential,
   CampaignUpdatePayload,
@@ -46,6 +47,8 @@ export class AmazonAdvertisingClient {
       return cred.access_token;
     }
 
+    logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
+
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: cred.refresh_token,
@@ -59,7 +62,8 @@ export class AmazonAdvertisingClient {
       body: body.toString(),
     });
     if (!resp.ok) {
-      throw new Error(`Advertising token refresh failed: HTTP ${resp.status}`);
+      const errText = await resp.text();
+      throw new Error(`Advertising token refresh failed: HTTP ${resp.status}: ${errText}`);
     }
     const data = await resp.json() as { access_token: string; expires_in?: number };
     const newExpiry = now + (data.expires_in ?? 3600);
@@ -100,13 +104,15 @@ export class AmazonAdvertisingClient {
     return AD_API_BASE[region] ?? AD_API_BASE['na']!;
   }
 
-  async get<T = unknown>(path: string, queryParams?: Record<string, string>): Promise<T> {
+  async get<T = unknown>(path: string, queryParams?: Record<string, string>, acceptType?: string): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
     if (queryParams) {
       for (const [k, v] of Object.entries(queryParams)) url.searchParams.set(k, v);
     }
-    const resp = await fetch(url.toString(), { method: 'GET', headers: await this.headers(cred) });
+    const hdrs = await this.headers(cred);
+    if (acceptType) hdrs['Accept'] = acceptType;
+    const resp = await fetch(url.toString(), { method: 'GET', headers: hdrs });
     if (!resp.ok) {
       const text = await resp.text();
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
@@ -294,7 +300,7 @@ export class AmazonAdvertisingClient {
   }
 
   async getBrandsList(params?: Record<string, string>): Promise<unknown> {
-    return this.get<unknown>('/v1/hsa/brands', params);
+    return this.get<unknown>('/v2/hsa/brands', params);
   }
 
   async getAdGroupList(params?: Record<string, string>): Promise<unknown> {

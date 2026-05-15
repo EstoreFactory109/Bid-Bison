@@ -7,7 +7,7 @@ import {
 } from '../lib/queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { makeDailyJobId, makeHourlyJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
+import { makeDailyJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket } from 'mysql2/promise';
 
@@ -22,7 +22,21 @@ async function getActiveMarketplaces(
   return (rows as RowDataPacket[]).map((r) => ({ marketplace_id: String(r['marketplace_id'] ?? '') }));
 }
 
+// Deterministic jitter: spreads jobs across [0,59] minutes based on userId+marketplaceId hash
+function jitterMinute(seed: string, offset = 0): number {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
+  return ((Math.abs(h) + offset) % 60);
+}
+
 async function scheduleTokenRefreshForAll(): Promise<void> {
+  // Purge every repeat entry that already exists in Redis for this queue.
+  // Without this, old hourly entries (added before the jitter change) keep firing
+  // indefinitely alongside the new ones, causing burst errors on every server restart.
+  const stale = await tokenRefreshQueue.getJobSchedulers().catch(() => []);
+  await Promise.all(stale.filter(j => j.id != null).map(j => tokenRefreshQueue.removeJobScheduler(j.id!).catch(() => {})));
+  if (stale.length) logger.info(`scheduler: removed ${stale.length} stale token-refresh repeat jobs`);
+
   const users = await userRepository.findActiveWithDb().catch(() => []);
 
   for (const user of users) {
@@ -31,13 +45,16 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
 
     for (const { marketplace_id } of marketplaces) {
       const baseData = { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id };
+      const seed = `${uid}:${marketplace_id}`;
+      const spMinute  = jitterMinute(seed, 0);
+      const adMinute  = jitterMinute(seed, 30);  // offset so SP and AD don't collide
 
       await tokenRefreshQueue.add(
         'refresh-sp-api',
         { ...baseData, credentialType: 'SP-API' as const },
         {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'sp-api'),
-          repeat: { pattern: '0 * * * *' }, // every hour
+          repeat: { pattern: `${spMinute} * * * *` },
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh SP-API job: ${err.message}`));
 
@@ -46,7 +63,7 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
         { ...baseData, credentialType: 'Advertising-API' as const },
         {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'ad-api'),
-          repeat: { pattern: '30 * * * *' }, // every hour at :30
+          repeat: { pattern: `${adMinute} * * * *` },
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh AD-API job: ${err.message}`));
     }
@@ -139,14 +156,18 @@ export const schedulerService = {
     for (const { marketplace_id } of marketplaces) {
       const base = { userId, dbName, marketplaceId: marketplace_id };
 
+      const seed = `${userId}:${marketplace_id}`;
+      const spMinute = jitterMinute(seed, 0);
+      const adMinute = jitterMinute(seed, 30);
+
       await Promise.allSettled([
         tokenRefreshQueue.add('refresh-sp-api', { ...base, credentialType: 'SP-API' as const }, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'sp-api'),
-          repeat: { pattern: '0 * * * *' },
+          repeat: { pattern: `${spMinute} * * * *` },
         }),
         tokenRefreshQueue.add('refresh-ad-api', { ...base, credentialType: 'Advertising-API' as const }, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'ad-api'),
-          repeat: { pattern: '30 * * * *' },
+          repeat: { pattern: `${adMinute} * * * *` },
         }),
         recommendationQueue.add('generate-recommendations', base, {
           jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, userId, marketplace_id),
