@@ -265,7 +265,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_BRANDS', 'sbCampaigns'): {
         'groupBy': ['campaign'], 'reportTypeId': 'sbCampaigns',
         'columns': [
-            'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
             'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks',
             'sales', 'salesClicks', 'topOfSearchImpressionShare',
@@ -277,7 +277,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_BRANDS', 'sbAdGroup'): {
         'groupBy': ['adGroup'], 'reportTypeId': 'sbAdGroup',
         'columns': [
-            'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName', 'adStatus',
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName', 'adStatus',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
             'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold',
         ],
@@ -285,7 +285,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_BRANDS', 'sbPurchasedProduct'): {
         'groupBy': ['purchasedProduct'], 'reportTypeId': 'sbPurchasedProduct',
         'columns': [
-            'campaignName', 'adGroupName', 'purchasedAsin', 'attributionType',
+            'date', 'campaignName', 'adGroupName', 'purchasedAsin', 'attributionType',
             'orders14d', 'sales14d', 'newToBrandOrders14d', 'newToBrandSales14d',
             'newToBrandUnitsSold14d', 'newToBrandPurchases14d',
             'newToBrandSalesPercentage14d', 'newToBrandOrdersPercentage14d', 'newToBrandPurchasesPercentage14d',
@@ -294,7 +294,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_BRANDS', 'sbTargeting'): {
         'groupBy': ['targeting'], 'reportTypeId': 'sbTargeting',
         'columns': [
-            'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName',
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName',
             'keywordId', 'keywordText', 'keywordBid', 'adKeywordStatus', 'matchType',
             'targetingExpression', 'targetingId', 'targetingType',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
@@ -304,29 +304,36 @@ _REPORT_CONFIGS = {
     ('SPONSORED_BRANDS', 'sbCampaignPlacement'): {
         'groupBy': ['campaign', 'placement'], 'reportTypeId': 'sbCampaignPlacement',
         'columns': [
-            'campaignId', 'campaignName', 'campaignStatus', 'clicks', 'impressions',
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'clicks', 'impressions',
             'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks', 'placementClassification',
         ],
     },
     ('SPONSORED_BRANDS', 'keywords'): {
         'groupBy': ['keyword'], 'reportTypeId': 'sbKeyword',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
             'keywordText', 'keywordBid', 'matchType', 'impressions', 'clicks', 'cost', 'purchases', 'sales',
         ],
     },
     ('SPONSORED_BRANDS', 'sbSearchTerm'): {
         'groupBy': ['searchTerm'], 'reportTypeId': 'sbSearchTerm',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
             'keywordText', 'matchType', 'searchTerm', 'impressions', 'clicks', 'cost',
             'purchases', 'purchasesClicks', 'sales', 'salesClicks', 'unitsSold', 'adKeywordStatus',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sbvCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'clicks', 'impressions', 'cost',
         ],
     },
     ('SPONSORED_DISPLAY', 'sdCampaigns'): {
         'groupBy': ['campaign'], 'reportTypeId': 'sdCampaigns',
         'columns': [
-            'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
             'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
             'detailPageViews', 'detailPageViewsClicks',
@@ -337,7 +344,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_DISPLAY', 'sdAdGroup'): {
         'groupBy': ['adGroup'], 'reportTypeId': 'sdAdGroup',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'bidOptimization',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'bidOptimization',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
             'detailPageViews', 'detailPageViewsClicks',
             'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold', 'unitsSold', 'unitsSoldClicks',
@@ -346,7 +353,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_DISPLAY', 'sdAdvertisedProduct'): {
         'groupBy': ['advertiser'], 'reportTypeId': 'sdAdvertisedProduct',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'adId',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'adId',
             'promotedAsin', 'promotedSku', 'bidOptimization',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
             'detailPageViews', 'detailPageViewsClicks',
@@ -356,7 +363,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_DISPLAY', 'sdPurchasedProduct'): {
         'groupBy': ['purchasedProduct'], 'reportTypeId': 'sdPurchasedProduct',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
             'promotedAsin', 'promotedSku', 'asinBrandHalo',
             'conversionsBrandHalo', 'conversionsBrandHaloClicks',
             'salesBrandHalo', 'salesBrandHaloClicks',
@@ -366,7 +373,7 @@ _REPORT_CONFIGS = {
     ('SPONSORED_DISPLAY', 'sdTargeting'): {
         'groupBy': ['targeting'], 'reportTypeId': 'sdTargeting',
         'columns': [
-            'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
             'targetingExpression', 'targetingId', 'targetingText', 'adKeywordStatus',
             'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
             'detailPageViews', 'detailPageViewsClicks',
@@ -376,13 +383,44 @@ _REPORT_CONFIGS = {
     ('SPONSORED_DISPLAY', 'targets'): {
         'groupBy': ['targeting'], 'reportTypeId': 'sdTargeting',
         'columns': [
-            'campaignId', 'campaignName', 'targetId', 'targetingExpression', 'targetingText', 'targetingType',
+            'date', 'campaignId', 'campaignName', 'targetId', 'targetingExpression', 'targetingText', 'targetingType',
             'impressions', 'clicks', 'cost',
         ],
     },
     ('SPONSORED_DISPLAY', 'asins'): {
         'groupBy': ['advertiser'], 'reportTypeId': 'sdAdvertisedProduct',
-        'columns': ['campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'promotedAsin', 'promotedSku'],
+        'columns': ['date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'promotedAsin', 'promotedSku'],
+    },
+    ('SPONSORED_TELEVISION', 'stCampaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'stCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'clicks', 'cost', 'impressions',
+            'addToCart', 'addToCartClicks', 'addToCartViews', 'brandedSearches', 'brandedSearchesClicks',
+            'brandedSearchesViews', 'clickThroughRate', 'costPerThousandImpressions', 'detailPageViews',
+            'detailPageViewsClicks', 'detailPageViewsViews', 'newToBrandDetailPageViewsClicks',
+            'newToBrandDetailPageViews', 'newToBrandDetailPageViewViews', 'newToBrandPurchases',
+            'newToBrandPurchasesClicks', 'newToBrandPurchasesViews', 'newToBrandSales', 'newToBrandSalesClicks',
+            'newToBrandSalesViews', 'portfolioId', 'purchases', 'purchasesClicks', 'purchasesViews',
+            'roas', 'sales', 'salesClicks', 'salesViews', 'unitsSold', 'unitsSoldClicks', 'unitsSoldViews',
+            'videoCompleteViews', 'videoFirstQuartileViews', 'videoMidpointViews', 'videoThirdQuartileViews',
+        ],
+    },
+    ('SPONSORED_TELEVISION', 'stTargeting'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'stTargeting',
+        'columns': [
+            'date', 'campaignId', 'adGroupId', 'keyword', 'keywordBid', 'keywordId', 'keywordType',
+            'matchType', 'targetingText', 'adKeywordStatus',
+            'addToCart', 'addToCartClicks', 'addToCartViews', 'brandedSearches', 'brandedSearchesClicks',
+            'brandedSearchesViews', 'clicks', 'clickThroughRate', 'cost', 'costPerThousandImpressions',
+            'detailPageViews', 'detailPageViewsClicks', 'detailPageViewsViews', 'impressions',
+            'newToBrandDetailPageViewsClicks', 'newToBrandDetailPageViews', 'newToBrandDetailPageViewViews',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks', 'newToBrandPurchasesViews',
+            'newToBrandSales', 'newToBrandSalesClicks', 'newToBrandSalesViews', 'portfolioId',
+            'purchases', 'purchasesClicks', 'purchasesViews', 'roas', 'sales', 'salesClicks', 'salesViews',
+            'unitsSold', 'unitsSoldClicks', 'unitsSoldViews', 'videoCompleteViews', 'videoFirstQuartileViews',
+            'videoMidpointViews', 'videoThirdQuartileViews',
+        ],
     },
 }
 
@@ -532,7 +570,7 @@ def add_data_into_db(
                                 key_mapping.get(k, camel_to_snake(k)): res.get(k, "")
                                 for k in [
                                     'date', 'brandId', 'campaignName', 'campaignId', 'campaignStatus', 'campaignBudgetAmount',
-                                    'campaignBudgetType', 'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
+                                    'campaignBudgetType', 'campaignApplicableBudgetRuleId',
                                     'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'adGroupName',
                                     'adGroupId', 'adStatus', 'clicks', 'cost', 'purchases1d', 'purchases7d', 'purchases14d',
                                     'purchases30d', 'purchasesSameSku1d', 'purchasesSameSku7d', 'purchasesSameSku14d',
@@ -584,8 +622,7 @@ def add_data_into_db(
                                 key_mapping.get(k, camel_to_snake(k)): res.get(k, "")
                                 for k in [
                                     'date', 'campaignName', 'campaignId', 'campaignStatus', 'campaignBudgetAmount',
-                                    'campaignBudgetType', 'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
-                                    'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'clicks',
+                                    'campaignBudgetType', 'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'clicks',
                                     'cost', 'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d', 'purchasesSameSku1d',
                                     'purchasesSameSku7d', 'purchasesSameSku14d', 'purchasesSameSku30d', 'unitsSoldClicks1d',
                                     'unitsSoldClicks7d', 'unitsSoldClicks14d', 'unitsSoldClicks30d', 'sales1d', 'sales7d',
@@ -987,7 +1024,7 @@ def add_data_into_db(
                 for index, field in enumerate(data):
                     res = defaultdict(str, field)
 
-                    if res['purchased_asin']:
+                    if res['purchasedAsin']:
                         no_data = False
 
                         values_list.append({
@@ -1657,6 +1694,7 @@ def add_data_into_db(
 
                 batch_delete_ids = set()
                 values_list = []
+                ad_list_data = get_ad_list_data(user_session)
 
                 for index, field in enumerate(data):
                     res = defaultdict(str, field)
