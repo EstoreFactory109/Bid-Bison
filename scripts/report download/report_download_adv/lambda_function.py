@@ -204,10 +204,15 @@ _SP_METRICS = [
     'kindleEditionNormalizedPagesRead14d', 'kindleEditionNormalizedPagesRoyalties14d',
 ]
 
-_SP_CAMP_DIMS = [
-    'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
-    'campaignBudgetType', 'campaignBudgetCurrencyCode', 'campaignRuleBasedBudgetAmount',
-    'campaignApplicableBudgetRuleId', 'campaignApplicableBudgetRuleName', 'campaignBiddingStrategy',
+# Base campaign dims valid for ALL SP report types
+_SP_CAMP_DIMS_BASIC = [
+    'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+    'campaignBudgetType', 'campaignBudgetCurrencyCode',
+]
+# Extended dims only valid for spCampaigns (campaign-level groupBy)
+_SP_CAMP_DIMS = _SP_CAMP_DIMS_BASIC + [
+    'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
+    'campaignApplicableBudgetRuleName', 'campaignBiddingStrategy',
 ]
 
 _REPORT_CONFIGS = {
@@ -217,26 +222,26 @@ _REPORT_CONFIGS = {
     },
     ('SPONSORED_PRODUCTS', 'adGroups'): {
         'groupBy': ['adGroup'], 'reportTypeId': 'spAdGroups',
-        'columns': _SP_CAMP_DIMS + ['adGroupName', 'adGroupId', 'adStatus'] + _SP_METRICS,
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adStatus'] + _SP_METRICS,
     },
     ('SPONSORED_PRODUCTS', 'campaignPlacement'): {
         'groupBy': ['campaign', 'placement'], 'reportTypeId': 'spCampaignPlacement',
-        'columns': _SP_CAMP_DIMS + ['topOfSearchImpressionShare'] + _SP_METRICS,
+        'columns': _SP_CAMP_DIMS_BASIC + ['topOfSearchImpressionShare'] + _SP_METRICS,
     },
     ('SPONSORED_PRODUCTS', 'spAdvertisedProduct'): {
         'groupBy': ['advertiser'], 'reportTypeId': 'spAdvertisedProduct',
-        'columns': _SP_CAMP_DIMS + ['adGroupName', 'adGroupId', 'adId', 'advertisedAsin', 'advertisedSku'] + _SP_METRICS,
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adId', 'advertisedAsin', 'advertisedSku'] + _SP_METRICS,
     },
     ('SPONSORED_PRODUCTS', 'spTargeting'): {
         'groupBy': ['targeting'], 'reportTypeId': 'spTargeting',
-        'columns': _SP_CAMP_DIMS + [
+        'columns': _SP_CAMP_DIMS_BASIC + [
             'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid',
             'keywordType', 'matchType', 'targeting', 'topOfSearchImpressionShare', 'adKeywordStatus',
         ] + _SP_METRICS,
     },
     ('SPONSORED_PRODUCTS', 'spPurchasedProduct'): {
         'groupBy': ['purchasedProduct'], 'reportTypeId': 'spPurchasedProduct',
-        'columns': _SP_CAMP_DIMS + [
+        'columns': _SP_CAMP_DIMS_BASIC + [
             'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordType', 'matchType',
             'advertisedAsin', 'purchasedAsin', 'advertisedSku',
             'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d',
@@ -248,11 +253,11 @@ _REPORT_CONFIGS = {
     },
     ('SPONSORED_PRODUCTS', 'keywords'): {
         'groupBy': ['keyword'], 'reportTypeId': 'spKeywords',
-        'columns': _SP_CAMP_DIMS + ['adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid', 'matchType', 'targeting'] + _SP_METRICS,
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid', 'matchType', 'targeting'] + _SP_METRICS,
     },
     ('SPONSORED_PRODUCTS', 'spSearchTerm'): {
         'groupBy': ['searchTerm'], 'reportTypeId': 'spSearchTerm',
-        'columns': _SP_CAMP_DIMS + [
+        'columns': _SP_CAMP_DIMS_BASIC + [
             'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid',
             'keywordType', 'matchType', 'searchTerm', 'adKeywordStatus',
         ] + _SP_METRICS,
@@ -1970,10 +1975,14 @@ def lambda_handler(event, context):
                     },
                     {'id': event_id}
                 )
-                with connect_to_db() as admin_engine:
-                    with create_session(admin_engine) as admin_session:
-                        update_count = get_pending_reports(user_session)
-                        update_pending_reports_count(admin_session, user_id, update_count)
+                try:
+                    admin_engine = connect_to_db()
+                    if admin_engine:
+                        with create_session(admin_engine) as admin_session:
+                            update_count = get_pending_reports(user_session)
+                            update_pending_reports_count(admin_session, user_id, update_count)
+                except Exception as count_err:
+                    print(f"Non-critical: failed to update pending reports count: {count_err}")
 
             except Exception as error:
                 traceback.print_exc()

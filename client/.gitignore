@@ -24,3 +24,4 @@ yarn-error.log*
 
 # Lock files (keep yarn.lock tracked for reproducible Docker builds)
 package-lock.json
+dist/

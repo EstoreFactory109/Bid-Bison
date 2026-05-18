@@ -4,14 +4,13 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [
     {
-      name: "treat-js-files-as-jsx",
+      name: "treat-tsx-files-as-jsx",
       async transform(code, id) {
-        if (!/\/src\/.*\.js$/.test(id)) {
+        if (!/\/src\/.*\.(tsx|ts)$/.test(id)) {
           return null;
         }
-
         return transformWithEsbuild(code, id, {
-          loader: "jsx",
+          loader: "tsx",
           jsx: "automatic",
         });
       },
@@ -21,7 +20,8 @@ export default defineConfig({
   optimizeDeps: {
     esbuildOptions: {
       loader: {
-        ".js": "jsx",
+        ".ts": "tsx",
+        ".tsx": "tsx",
       },
     },
   },

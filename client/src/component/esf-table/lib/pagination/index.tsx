@@ -1,0 +1,98 @@
+import { Pagination, Select } from "antd";
+import React, { useCallback, useEffect, useState } from "react";
+import Wrapper from "./style";
+import { pageDropdown } from "../../../../config";
+
+const DefaultPerPage = 10;
+
+export default function (props) {
+  const {
+    pageSize = 10,
+    onPerPage,
+    page = 1,
+    totalPage = 10,
+    onPageNo,
+    loading,
+    ...rest
+  } = props;
+
+  const [size, setSize] = useState(false);
+
+  const handleResize = useCallback(() => {
+    const el = document?.getElementsByClassName(
+      "paginationSize"
+    )?.[0] as HTMLElement;
+    setSize((el?.offsetWidth ?? Infinity) <= 650);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [handleResize]);
+
+  useEffect(() => {
+    if (!loading) handleResize();
+  }, [loading, handleResize]);
+
+  const numberWithCommas = (x) => {
+    if (!x) return x;
+    return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  };
+
+  if (loading) return null;
+
+  return (
+    <Wrapper>
+      {" "}
+      <div
+        id="paginationSize"
+        className={`paginationSize d-flex flex-stack flex-${
+          !size ? "nowrap" : "wrap"
+        } pt-0 mt-5 gap-3`}
+        {...rest}
+      >
+        <div
+          style={{ width: !size ? "50%" : "100%" }}
+          className={`gap-3 fs-6 fw-bold text-gray-700 d-flex align-items-center ${
+            !size ? "justify-content-start" : "justify-content-between"
+          }`}
+        >
+          <Select
+            id="paginationSelect"
+            className=" w-75px me-3"
+            defaultValue={DefaultPerPage}
+            value={pageSize}
+            placement="topLeft"
+            getPopupContainer={(triggerNode) => triggerNode.parentNode}
+            onChange={(e) => {
+              onPerPage(e);
+            }}
+            options={pageDropdown?.map((d) => {
+              return { label: d, value: d };
+            })}
+          />
+          {`Showing Rows ${numberWithCommas(
+            (page - 1) * pageSize + 1
+          )} to  ${numberWithCommas(
+            page * pageSize > totalPage ? totalPage : page * pageSize
+          )}  of ${numberWithCommas(totalPage)}`}
+        </div>
+        {totalPage > 0 && (
+          <ul
+            className={`pagination justify-content-${!size ? "end" : "center"}`}
+            style={{ width: !size ? "50%" : "100%" }}
+          >
+            <Pagination
+              current={page}
+              total={totalPage}
+              size={`${!size ? "default" : "small"}`}
+              pageSize={pageSize}
+              showSizeChanger={false}
+              onChange={(e) => onPageNo(e)}
+            />
+          </ul>
+        )}
+      </div>
+    </Wrapper>
+  );
+}
