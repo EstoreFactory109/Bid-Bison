@@ -23,7 +23,10 @@ export function isRetryable(error: unknown): boolean {
     !msg.includes('invalid_client') &&
     !msg.includes('credential not found') &&
     // DNS failures (ENOTFOUND) won't resolve in seconds — skip retries
-    !msg.includes('ENOTFOUND')
+    !msg.includes('ENOTFOUND') &&
+    // Tenant DB doesn't exist — retrying cascades into MySQL max_connections exhaustion
+    !msg.includes('Unknown database') &&
+    !msg.includes('ER_BAD_DB_ERROR')
   );
 }
 

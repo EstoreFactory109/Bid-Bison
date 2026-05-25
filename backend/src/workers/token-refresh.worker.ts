@@ -1,7 +1,7 @@
 import https from 'node:https';
-import { Worker } from 'bullmq';
+import { Worker, UnrecoverableError } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
-import { getTenantPool } from '../lib/tenant-db.js';
+import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { isRetryable } from '../utils/retry.util.js';
 import { logger } from '../utils/logger.js';
@@ -58,6 +58,7 @@ function lwaPost(body: URLSearchParams): Promise<{ access_token: string; expires
 
 async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
+
 
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT id, credential_details FROM user_credentials
@@ -118,10 +119,30 @@ function isInfraFailure(message: string): boolean {
   return message.includes('ENOTFOUND');
 }
 
+function isUnknownDatabase(message: string): boolean {
+  // Tenant DB doesn't exist on this MySQL server (deleted, wrong server, never provisioned).
+  // Not retryable — retrying burns 3× connection attempts and can cascade into
+  // MySQL max_connections exhaustion for other tenants.
+  return message.includes('Unknown database') || message.includes('ER_BAD_DB_ERROR');
+}
+
 const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
   async (job) => {
-    await refreshToken(job.data);
+    try {
+      await refreshToken(job.data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isUnknownDatabase(msg)) {
+        // Evict the broken pool so stale connections are released immediately.
+        // Throw UnrecoverableError so BullMQ moves this job straight to failed
+        // without retrying — the DB won't suddenly appear, and 3 retries would
+        // cascade into MySQL max_connections exhaustion for all other tenants.
+        await evictTenantPool(job.data.dbName);
+        throw new UnrecoverableError(msg);
+      }
+      throw err;
+    }
   },
   {
     connection: redisConnection,
@@ -145,6 +166,12 @@ tokenRefreshWorker.on('failed', (job, err) => {
     }
     if (isInfraFailure(msg)) {
       logger.debug(`token-refresh skipped (DB unreachable) userId=${job?.data.userId}: ${msg}`);
+      return;
+    }
+    if (isUnknownDatabase(msg)) {
+      // Log at WARN not ERROR — this is a data/provisioning issue, not a code bug.
+      // The tenant DB needs to be created or the user record needs db_name corrected.
+      logger.warn(`token-refresh skipped (DB not found) userId=${job?.data.userId} dbName=${job?.data.dbName}: ${msg}`);
       return;
     }
     logger.error(`token-refresh non-retryable failure userId=${job?.data.userId}: ${msg}`);

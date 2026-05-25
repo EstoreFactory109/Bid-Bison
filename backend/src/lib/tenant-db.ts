@@ -35,10 +35,30 @@ export function getTenantPool(dbName: string): mysql.Pool {
       database:           dbName,
       waitForConnections: true,
       connectionLimit:    tenantDbPoolLimit(),
-      queueLimit:         0,   // unlimited queue — requests wait rather than throw
+      // Cap at 50 to prevent unbounded queuing against a broken/missing DB.
+      // If all connections are in-use, the 51st request throws immediately
+      // instead of waiting forever (which cascades into MySQL max_connections).
+      queueLimit:         50,
     });
     poolCache.set(dbName, pool);
   }
 
   return poolCache.get(dbName)!;
+}
+
+/**
+ * Destroy and evict a tenant pool from cache.
+ * Call this when a query fails with "Unknown database" so stale connections
+ * are released and the bad pool is not reused on the next job attempt.
+ */
+export async function evictTenantPool(dbName: string): Promise<void> {
+  const pool = poolCache.get(dbName);
+  if (pool) {
+    poolCache.delete(dbName);
+    try {
+      await pool.end();
+    } catch {
+      // Pool may already be in a bad state — ignore close errors
+    }
+  }
 }
