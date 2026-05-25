@@ -1,0 +1,430 @@
+/**
+ * event-seeder.service.ts
+ *
+ * Node.js replacement for the PHP "scheduler seeder" that used to populate
+ * `system_event_processes` from `user_data_scheduler` config rows.
+ *
+ * ┌─────────────────────────────────────────────────────────────────────────┐
+ * │  Flow this service implements                                           │
+ * │                                                                         │
+ * │  user_data_scheduler (config)                                           │
+ * │       ↓  for each active row                                            │
+ * │  Build date range  (previous_days + update_daily_days)                  │
+ * │       ↓  skip dates already covered (idempotent)                        │
+ * │  INSERT PENDING rows → system_event_processes (status=1)               │
+ * │       ↓                                                                 │
+ * │  Sync users.pending_reports on master DB                                │
+ * │       ↓                                                                 │
+ * │  Python schedulers pick up events → Lambda downloads Amazon data        │
+ * └─────────────────────────────────────────────────────────────────────────┘
+ *
+ * Public API
+ * ──────────
+ * • seedAll()            – daily 01:00 AM cron via BullMQ
+ * • seedForUser(id, db)  – called at onboarding (registerForUser)
+ *
+ * event_details format (consumed by Lambda functions)
+ * ────────────────────────────────────────────────────
+ * Advertising Report:  { campaign_type, record_type, data_start_time, data_end_time [, is_search_term] }
+ * SP / Financial / Catalog: { report_name, data_start_time, data_end_time }
+ * Other:               { report_name, data_start_time, data_end_time }
+ */
+
+import { userRepository } from '../repositories/user.repository.js';
+import {
+  eventSeederRepository,
+  type SchedulerConfig,
+  type SeedEventRow,
+  type DefaultSchedulerConfigRow,
+} from '../repositories/event-seeder.repository.js';
+import { logger } from '../utils/logger.js';
+
+// ── Event-type string constants (mirror scripts/schedulers/constants.py) ──────
+
+const ADV_REPORT       = 'Advertising Report';
+const SP_REPORT        = 'SP API Report';
+const FINANCIAL_REPORT = 'Financial API';
+const CATALOG_REPORT   = 'Catalog API';
+
+// ── Default user_data_scheduler rows created on first Amazon credential connect ─
+//
+// SP-API creds → SP API Report + Financial API rows (one set per marketplace).
+// Advertising-API creds → Advertising Report rows (one set per profile/marketplace).
+//
+// update_daily_days=3 / update_daily_status='active' is the rolling default so
+// the Python scheduler always has at least yesterday-3 days of events to drain.
+// previous_status='inactive' keeps historical backfill off until user opts in.
+
+const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
+  { event_type: SP_REPORT,        event_name: 'get_flat_file_all_orders_data_by_order_date_general' },
+  { event_type: SP_REPORT,        event_name: 'get_fba_myi_all_inventory_data' },
+  { event_type: SP_REPORT,        event_name: 'get_merchant_listings_all_data' },
+  { event_type: SP_REPORT,        event_name: 'get_sales_and_traffic_report' },
+  { event_type: SP_REPORT,        event_name: 'get_afn_inventory_data' },
+  { event_type: FINANCIAL_REPORT, event_name: 'get_date_range_financial_transaction_data' },
+];
+
+const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
+  { event_type: ADV_REPORT, event_name: 'SP Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'SP Keywords' },
+  { event_type: ADV_REPORT, event_name: 'SP Search Term' },
+  { event_type: ADV_REPORT, event_name: 'SP Targets' },
+  { event_type: ADV_REPORT, event_name: 'SP Product Ads' },
+  { event_type: ADV_REPORT, event_name: 'SP Advertised ASINs' },
+  { event_type: ADV_REPORT, event_name: 'SB Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'SB Keywords' },
+  { event_type: ADV_REPORT, event_name: 'SB Search Term' },
+  { event_type: ADV_REPORT, event_name: 'SB Advertised ASINs' },
+  { event_type: ADV_REPORT, event_name: 'SBV Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'SD Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'SD Targets' },
+  { event_type: ADV_REPORT, event_name: 'SD Advertised ASINs' },
+];
+
+// ── ADV event_name → { campaign_type, record_type } lookup table ───────────────
+//
+// Each entry's `match` regexp is tested case-insensitively against the
+// user_data_scheduler.event_name value.  Add rows if your DB has additional
+// naming patterns not covered here.
+//
+interface AdvEntry {
+  match:          RegExp;
+  campaign_type:  string;
+  record_type:    string;
+  is_search_term?: true;
+}
+
+const ADV_MAP: AdvEntry[] = [
+  // ── Sponsored Products ─────────────────────────────────────────────────────
+  {
+    match: /\bsp\b.*(campaigns?)|sponsored_products.*(campaigns?)/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'campaigns',
+  },
+  {
+    match: /\bsp\b.*(keywords?)|sponsored_products.*(keywords?)/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'keywords',
+  },
+  {
+    match: /\bsp\b.*search.?term|sponsored_products.*search.?term/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'keywords',
+    is_search_term: true,
+  },
+  {
+    match: /\bsp\b.*(targets?|targeting)|sponsored_products.*(targets?|targeting)/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'targets',
+  },
+  {
+    match: /\bsp\b.*product.?ad|sponsored_products.*product.?ad/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'product_ads',
+  },
+  {
+    match: /\bsp\b.*(asins?|advertised)|sponsored_products.*(asins?|advertised)/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'asins',
+  },
+
+  // ── Sponsored Brands ───────────────────────────────────────────────────────
+  {
+    match: /\bsb\b.*(campaigns?)|sponsored_brands.*(campaigns?)/i,
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'campaigns',
+  },
+  {
+    match: /\bsb\b.*(keywords?)|sponsored_brands.*(keywords?)/i,
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'keywords',
+  },
+  {
+    match: /\bsb\b.*search.?term|sponsored_brands.*search.?term/i,
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'keywords',
+    is_search_term: true,
+  },
+  {
+    match: /\bsb\b.*(asins?|advertised)|sponsored_brands.*(asins?|advertised)/i,
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'asins',
+  },
+  {
+    match: /\bsbv\b.*(campaigns?)|sponsoredbrandsvideo.*(campaigns?)/i,
+    campaign_type: 'sponsoredBrandsVideo', record_type: 'campaigns',
+  },
+
+  // ── Sponsored Display ──────────────────────────────────────────────────────
+  {
+    match: /\bsd\b.*(campaigns?)|sponsored_display.*(campaigns?)/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'campaigns',
+  },
+  {
+    match: /\bsd\b.*(targets?|targeting)|sponsored_display.*(targets?|targeting)/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'targets',
+  },
+  {
+    match: /\bsd\b.*(asins?|advertised)|sponsored_display.*(asins?|advertised)/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'asins',
+  },
+
+  // ── All Campaign List (SP Exports API) ────────────────────────────────────
+  {
+    match: /all.?campaign.?list/i,
+    campaign_type: 'All Campaign List', record_type: 'All Campaign List',
+  },
+];
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+/**
+ * Resolve ADV event_details from an event_name string.
+ * Falls back gracefully if no mapping is found — passes event_name as
+ * record_type so the Lambda can still attempt processing.
+ */
+function resolveAdvDetails(
+  eventName: string,
+  startDate: string,
+  endDate: string,
+): Record<string, unknown> {
+  for (const entry of ADV_MAP) {
+    if (entry.match.test(eventName)) {
+      const d: Record<string, unknown> = {
+        campaign_type:   entry.campaign_type,
+        record_type:     entry.record_type,
+        data_start_time: startDate,
+        data_end_time:   endDate,
+      };
+      if (entry.is_search_term) d['is_search_term'] = true;
+      return d;
+    }
+  }
+
+  logger.warn(`eventSeeder: no ADV mapping for event_name "${eventName}" — using raw fallback`);
+  return {
+    campaign_type:   '',
+    record_type:     eventName,
+    data_start_time: startDate,
+    data_end_time:   endDate,
+  };
+}
+
+/**
+ * Build the event_details JSON string for a config row + a specific date.
+ * The format must match exactly what the Lambda functions expect.
+ */
+function buildEventDetails(cfg: SchedulerConfig, date: string): string {
+  const et = (cfg.event_type ?? '').trim();
+  const en = (cfg.event_name ?? '').trim();
+
+  let details: Record<string, unknown>;
+
+  if (et === ADV_REPORT) {
+    details = resolveAdvDetails(en, date, date);
+  } else if (et === SP_REPORT || et === FINANCIAL_REPORT || et === CATALOG_REPORT) {
+    // For SP/Financial/Catalog the event_name IS the report_name the SP-API uses
+    details = { report_name: en, data_start_time: date, data_end_time: date };
+  } else {
+    // Generic fallback for any other event type
+    details = { report_name: en, data_start_time: date, data_end_time: date };
+  }
+
+  return JSON.stringify(details);
+}
+
+/** Returns 'YYYY-MM-DD' for a date `daysAgo` days before today (UTC). */
+function isoDateDaysAgo(daysAgo: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - daysAgo);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Build the list of event_date strings a config row should cover.
+ *
+ * user_data_scheduler semantics:
+ *   previous_days  + previous_status  = 'active' → historical backfill window
+ *   update_daily_days + update_daily_status = 'active' → rolling daily window
+ *
+ * Caps:
+ *   previous_days    capped at 90 to prevent accidental 365-day backfills.
+ *   update_daily_days capped at 30.
+ *
+ * If neither feature is active the seeder still seeds yesterday so
+ * there is always at least one event row for the scheduler to drain.
+ */
+function buildDateRange(cfg: SchedulerConfig): string[] {
+  const dates = new Set<string>();
+
+  const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';
+  const dailyActive = (cfg.update_daily_status ?? '').toLowerCase() === 'active';
+
+  if (prevActive && cfg.previous_days > 0) {
+    const cap = Math.min(cfg.previous_days, 90);
+    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i));
+  }
+
+  if (dailyActive && cfg.update_daily_days > 0) {
+    const cap = Math.min(cfg.update_daily_days, 30);
+    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i));
+  }
+
+  // Always include at least yesterday
+  if (dates.size === 0) dates.add(isoDateDaysAgo(1));
+
+  return [...dates].sort();
+}
+
+// ── Public service ─────────────────────────────────────────────────────────────
+
+export const eventSeederService = {
+
+  /**
+   * Seed default `user_data_scheduler` config rows the first time a user
+   * connects an Amazon credential for a marketplace, then immediately seed
+   * `system_event_processes` events so the Python scheduler doesn't have to
+   * wait until the 01:00 AM daily job.
+   *
+   * Idempotent — `insertDefaultSchedulerConfigs` skips rows that already exist,
+   * so reconnecting or re-saving credentials never duplicates config rows.
+   *
+   * @param credentialType  'SP-API' → SP + Financial defaults;
+   *                        'Advertising-API' → ADV report defaults.
+   * @param marketplaceId   Amazon marketplace string ID.
+   * @param marketplace     Human-readable marketplace name (e.g. 'usa').
+   * @param region          AWS region string (e.g. 'us-east-1').
+   * @param profileId       Advertising profile ID — required for Advertising-API,
+   *                        ignored for SP-API.
+   */
+  async seedDefaultConfigs(
+    userId:         string,
+    dbName:         string,
+    credentialType: 'SP-API' | 'Advertising-API',
+    marketplaceId:  string,
+    marketplace:    string | null,
+    region:         string | null,
+    profileId?:     string | null,
+  ): Promise<void> {
+    const templates = credentialType === 'SP-API' ? SP_DEFAULT_CONFIGS : ADV_DEFAULT_CONFIGS;
+
+    const configs: DefaultSchedulerConfigRow[] = templates.map((t) => ({
+      event_type:          t.event_type,
+      event_name:          t.event_name,
+      marketplace_id:      marketplaceId,
+      marketplace,
+      region,
+      profile_id:          credentialType === 'Advertising-API' ? (profileId ?? null) : null,
+      update_daily_days:   3,
+      update_daily_status: 'active',
+      previous_days:       0,
+      previous_status:     'inactive',
+    }));
+
+    const inserted = await eventSeederRepository
+      .insertDefaultSchedulerConfigs(dbName, configs)
+      .catch((err: Error) => {
+        logger.warn(`eventSeeder: insertDefaultSchedulerConfigs failed userId=${userId}: ${err.message}`);
+        return 0;
+      });
+
+    if (inserted > 0) {
+      logger.info(
+        `eventSeeder: userId=${userId} +${inserted} default scheduler configs ` +
+        `(${credentialType} marketplace=${marketplaceId})`,
+      );
+    }
+
+    // Seed events immediately — don't wait for the 01:00 AM cron
+    await this.seedForUser(userId, dbName).catch((err: Error) =>
+      logger.warn(`eventSeeder: seedForUser after defaults failed userId=${userId}: ${err.message}`),
+    );
+  },
+
+  /**
+   * Seed `system_event_processes` rows for ALL active provisioned users.
+   *
+   * Runs at 01:00 AM daily via the BullMQ event-seeder repeat job.
+   * Safe to call multiple times — completely idempotent.
+   *
+   * @returns Total new event rows created across all users.
+   */
+  async seedAll(): Promise<number> {
+    const users = await userRepository.findActiveWithDb().catch(() => []);
+    logger.info(`eventSeeder: seedAll starting for ${users.length} active users`);
+
+    let totalCreated = 0;
+
+    for (const user of users) {
+      try {
+        const n = await this.seedForUser(String(user.id), user.db_name);
+        totalCreated += n;
+      } catch (err) {
+        // Log and continue — one bad user must not block all others
+        logger.warn(`eventSeeder: seedAll skipped userId=${user.id}`, { err: String(err) });
+      }
+    }
+
+    logger.info(
+      `eventSeeder: seedAll complete — ${totalCreated} new events across ${users.length} users`,
+    );
+    return totalCreated;
+  },
+
+  /**
+   * Seed `system_event_processes` for a single user.
+   *
+   * Called by:
+   *  1. seedAll() (daily cron)
+   *  2. schedulerService.registerForUser() (immediately after onboarding so
+   *     the Python scheduler doesn't have to wait until 01:00 AM)
+   *
+   * Steps per config row:
+   *  a. Compute date range (previous_days + update_daily_days).
+   *  b. Query which dates already have a valid event (idempotency guard).
+   *  c. Build event rows for missing dates.
+   *  d. Bulk-insert.
+   *  e. After all configs: re-sync users.pending_reports on master DB.
+   *
+   * @returns Number of new event rows created for this user.
+   */
+  async seedForUser(userId: string, dbName: string): Promise<number> {
+    const configs = await eventSeederRepository.getActiveConfigs(dbName);
+    if (!configs.length) return 0;
+
+    let inserted = 0;
+
+    for (const cfg of configs) {
+      // Skip incomplete / misconfigured rows
+      if (!cfg.event_type || !cfg.event_name || !cfg.marketplace_id) continue;
+
+      const dates    = buildDateRange(cfg);
+      const existing = await eventSeederRepository.getExistingEventDates(dbName, cfg.id, dates);
+      const missing  = dates.filter((d) => !existing.has(d));
+
+      if (!missing.length) continue;
+
+      const rows: SeedEventRow[] = missing.map((date) => ({
+        user_data_scheduler_id: cfg.id,
+        event_date:             date,
+        event_name:             cfg.event_name!,
+        event_type:             cfg.event_type!,
+        event_details:          buildEventDetails(cfg, date),
+        priority:               1,
+        marketplace:            cfg.marketplace    ?? '',
+        marketplace_id:         cfg.marketplace_id!,
+        region:                 cfg.region         ?? '',
+        profile_id:             cfg.profile_id     ?? '',
+        status:                 1,  // status=1 is required for Python scheduler to pick up
+      }));
+
+      const count = await eventSeederRepository.bulkInsertEvents(dbName, rows);
+      inserted += count;
+
+      if (count > 0) {
+        logger.debug(
+          `eventSeeder: userId=${userId} cfgId=${cfg.id} "${cfg.event_name}" +${count}/${rows.length}`,
+        );
+      }
+    }
+
+    if (inserted > 0) {
+      // Re-sync the authoritative pending_reports count so the Python scheduler
+      // gate opens on the very next cycle (instead of waiting for Lambda callback).
+      await eventSeederRepository.syncPendingReportsCount(userId, dbName);
+      logger.info(`eventSeeder: userId=${userId} +${inserted} events → pending_reports synced`);
+    }
+
+    return inserted;
+  },
+};

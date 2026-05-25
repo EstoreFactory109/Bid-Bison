@@ -60,10 +60,22 @@ function normaliseRow(r: RowDataPacket, adType: 'SP' | 'SB' | 'SD', reportDate: 
   };
 }
 
+/** Returns 'YYYY-MM-DD' for yesterday in the server's local timezone. */
+function yesterday(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
 async function syncReport(data: ReportSyncJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
   const table = REPORT_TABLE[data.adType];
   if (!table) throw new Error(`Unknown adType: ${data.adType}`);
+
+  // If no date was baked into the job (scheduled jobs pass ''), resolve to
+  // yesterday — the Lambda pipeline downloads the previous day's data and
+  // typically finishes by 9 AM; this worker runs at 11 AM.
+  const effectiveDate = data.reportDate || yesterday();
 
   // Mark event as IN_PROGRESS if an eventId was provided
   if (data.eventId) {
@@ -76,15 +88,15 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
   // Fetch raw report rows for the given date and marketplace
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?`,
-    [data.marketplaceId, data.reportDate],
+    [data.marketplaceId, effectiveDate],
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const normalised: NormalisedReportRow[] = (rows as RowDataPacket[]).map(
-    (r) => normaliseRow(r, data.adType, data.reportDate),
+    (r) => normaliseRow(r, data.adType, effectiveDate),
   );
 
   logger.info(
-    `report-sync: ${data.adType} ${data.reportDate} → ${normalised.length} rows ` +
+    `report-sync: ${data.adType} ${effectiveDate} → ${normalised.length} rows ` +
     `userId=${data.userId} marketplace=${data.marketplaceId}`,
   );
 

@@ -9,6 +9,7 @@ import './workers/rule-evaluation.worker.js';
 import './workers/report-sync.worker.js';
 import './workers/campaign-sync.worker.js';
 import './workers/campaign-execution.worker.js';
+import './workers/event-seeder.worker.js';     // seeds system_event_processes from user_data_scheduler
 const PORT = Number(process.env['PORT'] ?? '3000');
 
 const server = app.listen(PORT, () => {

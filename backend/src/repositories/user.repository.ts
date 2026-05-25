@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -193,5 +193,29 @@ export const userRepository = {
           : String(fields.amazon_advertising_access_token_expiry);
     }
     await db.update(users).set(row).where(eq(users.id, n));
+  },
+
+  /**
+   * Atomically increment (positive delta) or decrement (negative delta)
+   * `pending_reports` on the master `users` row.
+   *
+   * - Uses `GREATEST(0, ...)` so the column never goes negative even if
+   *   a Lambda sync and a scheduler sync race each other.
+   * - Called by the event-creation path so the scheduler immediately sees
+   *   the new work without waiting for a Lambda completion cycle.
+   *
+   * @param id    User ID (string or number).
+   * @param delta Amount to add — use a negative number to decrement.
+   */
+  async incrementPendingReports(id: string | number, delta = 1): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    const now = Math.floor(Date.now() / 1000);
+    await db.execute(
+      sql`UPDATE users
+          SET pending_reports = GREATEST(0, COALESCE(pending_reports, 0) + ${delta}),
+              updated_at       = ${now}
+          WHERE id = ${n}`,
+    ).catch(() => null);   // non-critical — Lambda sync is the authoritative fallback
   },
 };

@@ -2,6 +2,7 @@ import {
   tokenRefreshQueue,
   recommendationQueue,
   ruleEvaluationQueue,
+  reportSyncQueue,
   campaignSyncQueue,
 } from '../lib/queue.js';
 import {
@@ -101,6 +102,28 @@ export class AdminService {
           mode:          'dry_run',
         }, { jobId });
         break;
+
+      case 'report': {
+        // Enqueue an immediate report-sync job for every ad type so the
+        // report-sync worker normalises yesterday's downloaded data right away.
+        const adTypes = ['SP', 'SB', 'SD'] as const;
+        await Promise.all(
+          adTypes.map((adType) =>
+            reportSyncQueue.add(
+              'admin-trigger',
+              {
+                userId:        String(req.userId),
+                dbName:        req.dbName,
+                marketplaceId: req.marketplaceId,
+                adType,
+                reportDate:    '', // resolved to yesterday at execution time
+              },
+              { jobId: `${jobId}_${adType}` },
+            ),
+          ),
+        );
+        break;
+      }
 
       default:
         throw new Error(`Unknown sync type: ${req.syncType}`);

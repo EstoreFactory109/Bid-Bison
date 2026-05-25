@@ -2,6 +2,7 @@ import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery } from '../types/advertising.types.js';
+import { userRepository } from './user.repository.js';
 
 const CAMPAIGN_ORDER_COLS = new Set([
   'id', 'campaign_name', 'ad_type', 'state', 'budget_amount',
@@ -1297,8 +1298,21 @@ export const advertisingRepository = {
 
   // ── Wave 6: Execution Logging ───────────────────────────────────────────────
 
+  /**
+   * Insert a new PENDING event into the tenant DB and atomically increment
+   * `pending_reports` on the master `users` row so the Python schedulers
+   * immediately pick this user up in the next cycle.
+   *
+   * Previously `createEventProcess` had no callers and never incremented
+   * `pending_reports`, which meant users with freshly-created events were
+   * permanently skipped by the scheduler (`pending_reports > 0` guard).
+   *
+   * @param userId  Master DB user ID — required so we can bump pending_reports.
+   *                Pass the numeric or string user ID from the JWT / session.
+   */
   async createEventProcess(
     dbName: string,
+    userId: string | number,
     marketplaceId: string,
     eventName: string,
     eventType: string,
@@ -1308,11 +1322,20 @@ export const advertisingRepository = {
     const pool = getTenantPool(dbName);
     const [result] = await pool.query<ResultSetHeader>(
       `INSERT INTO system_event_processes
-         (event_name, event_type, event_status, priority, marketplace_id, event_details, created_at, updated_at)
-       VALUES (?, ?, 'PENDING', ?, ?, ?, NOW(), NOW())`,
+         (event_name, event_type, event_status, priority, marketplace_id, event_details, status, created_at, updated_at)
+       VALUES (?, ?, 'PENDING', ?, ?, ?, 1, NOW(), NOW())`,
       [eventName, eventType, priority, marketplaceId, detail ?? null],
     ).catch(() => null as unknown as [ResultSetHeader, unknown]);
-    return result?.insertId ?? null;
+
+    const insertId = result?.insertId ?? null;
+
+    // Increment pending_reports on master DB so the Python scheduler's
+    // `pending_reports > 0` gate lets this user through on the next cycle.
+    if (insertId !== null) {
+      await userRepository.incrementPendingReports(userId, 1);
+    }
+
+    return insertId;
   },
 
   async updateEventStatus(

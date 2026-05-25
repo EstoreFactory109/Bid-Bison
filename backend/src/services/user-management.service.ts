@@ -2,6 +2,7 @@ import { hashPassword } from '../utils/hash.js';
 import { generateUserToken } from '../utils/auth-token.js';
 import { userManagementRepository } from '../repositories/user-management.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
+import { schedulerService } from './scheduler.service.js';
 import { sendOtpEmail } from './mail.service.js';
 import type { User } from '../models/user.model.js';
 import { isAgencyUserType } from '../constants/user-types.js';
@@ -110,9 +111,14 @@ export const userManagementService = {
       company_name:  input.company_name,
     });
 
-    // Provision per-user DB
+    // Provision per-user DB, then wire BullMQ recurring jobs.
+    // Both are non-fatal — a server restart rescans all provisioned users.
     try {
       await dbProvisionerService.provisionUserDb(user.id, user.name);
+      const provisioned = await userManagementRepository.findById(String(user.id));
+      if (provisioned?.db_name) {
+        schedulerService.registerForUser(String(user.id), provisioned.db_name).catch(() => {});
+      }
     } catch {
       // Non-fatal: DB will be provisioned on next login or by retry
     }

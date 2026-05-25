@@ -4,6 +4,7 @@ import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
 import { sendOtpEmail } from './mail.service.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
+import { schedulerService } from './scheduler.service.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
   SignupInput,
@@ -113,6 +114,12 @@ export const authService = {
     await dbProvisionerService.provisionUserDb(user.id, user.name);
     const verifiedUser = await userRepository.findById(user.id);
     if (!verifiedUser) throw new Error('User not found');
+
+    // Wire BullMQ recurring jobs for the new user (token refresh, recommendations,
+    // rules, campaign sync, report sync). Non-fatal — server restart rescans all users.
+    if (verifiedUser.db_name) {
+      schedulerService.registerForUser(String(verifiedUser.id), verifiedUser.db_name).catch(() => {});
+    }
 
     return {
       auth_token: generateToken(verifiedUser),

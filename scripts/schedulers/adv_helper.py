@@ -494,3 +494,61 @@ def remove_dots(string:str):
         return ''
 
 
+def reset_stuck_events(engine, event_type=None, event_name=None, stuck_minutes=30):
+    """
+    Watchdog: any event that has been IN_PROGRESS longer than `stuck_minutes`
+    (default 30 min — safely beyond the max Lambda timeout of ~15 min) is
+    reset to PENDING and its retry_count is incremented.
+
+    This unblocks the IN_PROGRESS guard in the advertising and day-parting
+    schedulers so a single crashed/timed-out Lambda cannot permanently freeze
+    a user's event queue.
+
+    Args:
+        engine:        SQLAlchemy engine for the *tenant* database.
+        event_type:    Optional – restrict reset to a specific event_type
+                       (e.g. constants.ADVERTISING_REPORT).
+        event_name:    Optional – restrict reset to a specific event_name
+                       (e.g. 'Day Parting Execution').
+        stuck_minutes: How long IN_PROGRESS must last before being reset.
+
+    Returns:
+        Number of rows reset (0 if none).
+    """
+    try:
+        extra = ""
+        if event_type:
+            safe_type = str(event_type).replace("'", "")
+            extra += f" AND event_type = '{safe_type}'"
+        if event_name:
+            safe_name = str(event_name).replace("'", "")
+            extra += f" AND event_name = '{safe_name}'"
+
+        result = engine.execute(text(f"""
+            UPDATE system_event_processes
+            SET event_status  = 'PENDING',
+                retry_count   = retry_count + 1,
+                note          = CONCAT(
+                                    COALESCE(note, ''),
+                                    ' | auto-reset from IN_PROGRESS at ',
+                                    NOW()
+                                ),
+                updated_at    = UNIX_TIMESTAMP()
+            WHERE event_status = 'IN_PROGRESS'
+              AND updated_at   < UNIX_TIMESTAMP() - {int(stuck_minutes) * 60}
+              AND retry_count  < 3
+              {extra}
+        """))
+        count = result.rowcount if result else 0
+        if count:
+            logging.warning(
+                "reset_stuck_events: reset %d stuck IN_PROGRESS event(s) "
+                "(type=%s name=%s threshold=%dm)",
+                count, event_type, event_name, stuck_minutes
+            )
+        return count
+    except Exception as e:
+        logging.error("reset_stuck_events failed: %s", e)
+        return 0
+
+
