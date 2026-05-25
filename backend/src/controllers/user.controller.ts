@@ -1,5 +1,11 @@
 import type { Request, Response } from 'express';
 import { userManagementService } from '../services/user-management.service.js';
+import {
+  badRequest,
+  conflict,
+  notFound,
+  serverError,
+} from '../utils/response.util.js';
 
 export const userController = {
   // GET /api/v1/user
@@ -12,8 +18,8 @@ export const userController = {
         search,
       });
       res.status(200).json(data);
-    } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on get user list' });
+    } catch {
+      serverError(res, 'Something went wrong on get user list');
     }
   },
 
@@ -22,13 +28,13 @@ export const userController = {
     try {
       const { email } = req.body as { email?: string };
       if (!email) {
-        res.status(400).json({ message: 'email is required' });
+        badRequest(res, 'email is required');
         return;
       }
       const result = await userManagementService.checkEmail(email);
       res.status(200).json(result);
-    } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on user email check' });
+    } catch {
+      serverError(res, 'Something went wrong on user email check');
     }
   },
 
@@ -47,7 +53,7 @@ export const userController = {
       };
 
       if (!body.name || !body.email || !body.password) {
-        res.status(400).json({ message: 'name, email, and password are required' });
+        badRequest(res, 'name, email, and password are required');
         return;
       }
 
@@ -66,9 +72,9 @@ export const userController = {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on add user';
       if (message === 'Email address already exists.') {
-        res.status(409).json({ message });
+        conflict(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -91,9 +97,9 @@ export const userController = {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
       if (message === 'User not found') {
-        res.status(404).json({ message });
+        notFound(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -103,13 +109,13 @@ export const userController = {
     try {
       const { id } = req.params as { id: string };
       await userManagementService.deleteUser(id);
-      res.status(200).json({ message: 'User Deleted.' });
+      res.status(200).json({ success: true, message: 'User Deleted.' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on delete user';
       if (message === 'User not found') {
-        res.status(404).json({ message });
+        notFound(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -121,14 +127,14 @@ export const userController = {
       const { marketplace_id } = req.body as { marketplace_id?: string };
 
       if (!marketplace_id) {
-        res.status(400).json({ message: 'marketplace_id is required' });
+        badRequest(res, 'marketplace_id is required');
         return;
       }
 
       const result = await userManagementService.setDefaultMarketplace(userId, marketplace_id);
       res.status(200).json(result);
-    } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on user default marketplace' });
+    } catch {
+      serverError(res, 'Something went wrong on user default marketplace');
     }
   },
 
@@ -141,9 +147,9 @@ export const userController = {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on switch user';
       if (message === 'User not found') {
-        res.status(404).json({ message });
+        notFound(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -155,8 +161,8 @@ export const userController = {
       const { search } = req.query as { search?: string };
       const data = await userManagementService.getAllSubUsers(userId, search);
       res.status(200).json(data);
-    } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on get sub user list' });
+    } catch {
+      serverError(res, 'Something went wrong on get sub user list');
     }
   },
 
@@ -167,7 +173,7 @@ export const userController = {
       const { parent_user_id } = req.query as { parent_user_id?: string };
 
       if (!parent_user_id) {
-        res.status(400).json({ message: 'parent_user_id is required' });
+        badRequest(res, 'parent_user_id is required');
         return;
       }
 
@@ -175,10 +181,14 @@ export const userController = {
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on switch sub user';
-      if (message === 'User not found' || message === 'Sub-user not found' || message === 'Parent user not found') {
-        res.status(404).json({ message });
+      if (
+        message === 'User not found' ||
+        message === 'Sub-user not found' ||
+        message === 'Parent user not found'
+      ) {
+        notFound(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -188,13 +198,13 @@ export const userController = {
     try {
       const { id } = req.params as { id: string };
       await userManagementService.sendClientInvitationMail(id);
-      res.status(200).json({ message: 'Client invitation mail send successfully.' });
+      res.status(200).json({ success: true, message: 'Client invitation mail send successfully.' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on client invitation';
       if (message === 'User not found') {
-        res.status(404).json({ message });
+        notFound(res, message);
       } else {
-        res.status(500).json({ message });
+        serverError(res, message);
       }
     }
   },
@@ -204,8 +214,8 @@ export const userController = {
     try {
       const data = await userManagementService.getAllSellers();
       res.status(200).json(data);
-    } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on get all seller list' });
+    } catch {
+      serverError(res, 'Something went wrong on get all seller list');
     }
   },
 };

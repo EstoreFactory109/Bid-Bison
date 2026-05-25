@@ -234,7 +234,7 @@ function ClientInvitation() {
                           options.response_type = "code";
                           window.amazon.Login.authorize(
                             options,
-                            `${"https://members.bidbison.com/callback-ads"}?marketplace_id=${
+                            `${import.meta.env.VITE_APP_URL ?? "https://members.bidbison.com"}/callback-ads?marketplace_id=${
                               account_info?.marketplace_id
                             }&seller_name=${account_info?.seller_name || ""}`
                           );

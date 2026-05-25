@@ -2,6 +2,14 @@ import type { Request, Response } from 'express';
 import { authService } from '../services/auth.service.js';
 import { countries } from '../utils/countries.js';
 import type { LoginInput, OtpPurpose } from '../models/user.model.js';
+import {
+  ok,
+  badRequest,
+  unauthorized,
+  conflict,
+  notFound,
+  serverError,
+} from '../utils/response.util.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LEN = 6;
@@ -16,27 +24,27 @@ export const authController = {
     };
 
     if (!name || !email || !password) {
-      res.status(400).json({ message: 'name, email, and password are required' });
+      badRequest(res, 'name, email, and password are required');
       return;
     }
     if (!EMAIL_RE.test(email)) {
-      res.status(400).json({ message: 'Invalid email format' });
+      badRequest(res, 'Invalid email format');
       return;
     }
     if (password.length < MIN_PASSWORD_LEN) {
-      res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LEN} characters` });
+      badRequest(res, `Password must be at least ${MIN_PASSWORD_LEN} characters`);
       return;
     }
 
     try {
       const result = await authService.signup({ name, email, password, contact_no });
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send signup OTP';
       if (message === 'Email already exists') {
-        res.status(409).json({ message });
+        conflict(res, message);
       } else {
-        res.status(500).json({ message: 'Failed to send signup OTP' });
+        serverError(res, 'Failed to send signup OTP');
       }
     }
   },
@@ -47,20 +55,20 @@ export const authController = {
     };
 
     if (!email) {
-      res.status(400).json({ message: 'email is required' });
+      badRequest(res, 'email is required');
       return;
     }
     if (!EMAIL_RE.test(email)) {
-      res.status(400).json({ message: 'Invalid email format' });
+      badRequest(res, 'Invalid email format');
       return;
     }
 
     try {
       const result = await authService.sendOtp({ email });
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send OTP';
-      res.status(500).json({ message });
+      serverError(res, message);
     }
   },
 
@@ -68,20 +76,20 @@ export const authController = {
     const { email } = req.body as { email?: string };
 
     if (!email) {
-      res.status(400).json({ message: 'email is required' });
+      badRequest(res, 'email is required');
       return;
     }
     if (!EMAIL_RE.test(email)) {
-      res.status(400).json({ message: 'Invalid email format' });
+      badRequest(res, 'Invalid email format');
       return;
     }
 
     try {
       const result = await authService.forgotPassword({ email });
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send OTP';
-      res.status(500).json({ message });
+      serverError(res, message);
     }
   },
 
@@ -89,36 +97,36 @@ export const authController = {
     const { email, password } = req.body as LoginInput;
 
     if (!email || !password) {
-      res.status(400).json({ message: 'email and password are required' });
+      badRequest(res, 'email and password are required');
       return;
     }
     if (!EMAIL_RE.test(email)) {
-      res.status(400).json({ message: 'Invalid email format' });
+      badRequest(res, 'Invalid email format');
       return;
     }
 
     try {
       const result = await authService.login({ email, password });
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Login failed';
-      res.status(401).json({ message });
+      unauthorized(res, message);
     }
   },
 
   async userToken(req: Request, res: Response): Promise<void> {
     const userId = req.user?.id;
     if (!userId) {
-      res.status(401).json({ message: 'Unauthorized' });
+      unauthorized(res, 'Unauthorized');
       return;
     }
 
     try {
       const result = await authService.refreshToken(userId);
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Token refresh failed';
-      res.status(401).json({ message });
+      unauthorized(res, message);
     }
   },
 
@@ -126,21 +134,21 @@ export const authController = {
     const { email, otp, purpose } = req.body as { email?: string; otp?: string; purpose?: OtpPurpose };
 
     if (!email || !otp || !purpose) {
-      res.status(400).json({ message: 'email, otp, and purpose are required' });
+      badRequest(res, 'email, otp, and purpose are required');
       return;
     }
 
     try {
       const result = await authService.verifyOtp(email, otp, purpose);
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Verification failed';
-      res.status(400).json({ message });
+      badRequest(res, message);
     }
   },
 
   checkMigrationStatus(_req: Request, res: Response): void {
-    res.status(200).json({ migrated: true });
+    res.status(200).json({ success: true, migrated: true });
   },
 
   async resetPassword(req: Request, res: Response): Promise<void> {
@@ -153,30 +161,31 @@ export const authController = {
     const otp = body.otp ?? body.verification_code;
 
     if (!body.email || !otp || !body.new_password) {
-      res.status(400).json({ message: 'email, otp (or verification_code), and new_password are required' });
+      badRequest(res, 'email, otp (or verification_code), and new_password are required');
       return;
     }
     if (body.new_password.length < MIN_PASSWORD_LEN) {
-      res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LEN} characters` });
+      badRequest(res, `Password must be at least ${MIN_PASSWORD_LEN} characters`);
       return;
     }
 
     try {
       const result = await authService.resetPassword(body.email, otp, body.new_password);
-      res.status(200).json(result);
+      res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Password reset failed';
-      res.status(400).json({ message });
+      badRequest(res, message);
     }
   },
 
   getCountries(_req: Request, res: Response): void {
-    res.status(200).json({ countries });
+    res.status(200).json({ success: true, countries });
   },
 
   // GET /api/v1/filter-data — static enum data used for dropdown filters
   filterData(_req: Request, res: Response): void {
     res.status(200).json({
+      success: true,
       campaign_type: {
         SPONSORED_PRODUCTS: 'Sponsored Products',
         SPONSORED_BRANDS:   'Sponsored Brands',
@@ -244,14 +253,14 @@ export const authController = {
   async checkMigrationStatusById(req: Request, res: Response): Promise<void> {
     const { user_id } = req.body as { user_id?: string };
     if (!user_id) {
-      res.status(400).json({ message: 'user_id is required' });
+      badRequest(res, 'user_id is required');
       return;
     }
     try {
       const { userRepository: repo } = await import('../repositories/user.repository.js');
       const user = await repo.findById(user_id);
       if (!user) {
-        res.status(404).json({ message: 'User not found.' });
+        notFound(res, 'User not found.');
         return;
       }
       const status  = user.migration_status as number;
@@ -260,9 +269,9 @@ export const authController = {
         : status === 2
           ? 'Account setup failed. Please contact support.'
           : 'Account setup in progress.';
-      res.status(200).json({ migration_status: status, message });
+      res.status(200).json({ success: true, migration_status: status, message });
     } catch {
-      res.status(500).json({ message: 'Something went wrong.' });
+      serverError(res, 'Something went wrong.');
     }
   },
 };

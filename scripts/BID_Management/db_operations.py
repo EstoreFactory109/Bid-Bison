@@ -191,65 +191,59 @@ def retry_get_adgroup_data(data, user_db_details):
 
 @retry(Exception, tries=3, delay=3)
 def retry_insert_execution_logs(data, user_db_details):
-    
-    res = None
-
-    conn = get_connection(user_db_details)
-
-    cur = conn.cursor(buffered=True)
-    
-    if isinstance(data, list):
-        cur.executemany(INSERT_EXECUTION_LOGS, data)
-    else:
-        cur.execute(INSERT_EXECUTION_LOGS, data)
-
-    conn.commit()
-
-    if conn:
-        conn.close()
-    
-    return res
+    conn = None
+    try:
+        conn = get_connection(user_db_details)
+        cur = conn.cursor(buffered=True)
+        if isinstance(data, list):
+            cur.executemany(INSERT_EXECUTION_LOGS, data)
+        else:
+            cur.execute(INSERT_EXECUTION_LOGS, data)
+        conn.commit()
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
+    finally:
+        if conn:
+            conn.close()
 
 
 @retry(Exception, tries=3, delay=3)
 def retry_insert_applied_logs(data, user_db_details):
-    
-    res = None
-
-    conn = get_connection(user_db_details)
-
-    cur = conn.cursor(buffered=True)
-
-    if isinstance(data, list):
-        cur.executemany(INSERT_APPLIED_LOGS, data)
-    else:
-        cur.execute(INSERT_APPLIED_LOGS, data)
-        
-    conn.commit()
-
-    if conn:
-        conn.close()
-    
-    return res
+    conn = None
+    try:
+        conn = get_connection(user_db_details)
+        cur = conn.cursor(buffered=True)
+        if isinstance(data, list):
+            cur.executemany(INSERT_APPLIED_LOGS, data)
+        else:
+            cur.execute(INSERT_APPLIED_LOGS, data)
+        conn.commit()
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
+    finally:
+        if conn:
+            conn.close()
 
 
 @retry(Exception, tries=3, delay=3)
 def retry_update_system_event_process(data, user_db_details):
-    
-    res = None
-
-    conn = get_connection(user_db_details)
-
-    cur = conn.cursor(buffered=True)
-
-    cur.execute(UPDATE_SYSTEM_EVENT_PROCESS, data)
-        
-    conn.commit()
-
-    if conn:
-        conn.close()
-    
-    return res
+    conn = None
+    try:
+        conn = get_connection(user_db_details)
+        cur = conn.cursor(buffered=True)
+        cur.execute(UPDATE_SYSTEM_EVENT_PROCESS, data)
+        conn.commit()
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
+    finally:
+        if conn:
+            conn.close()
 
 
 #############################################################################################

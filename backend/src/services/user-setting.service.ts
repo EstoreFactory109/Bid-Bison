@@ -9,6 +9,7 @@ import {
   listAdvertisingProfiles,
   getAdvertisingRegion,
 } from '../utils/amazon-oauth.js';
+import { eventSeederService } from './event-seeder.service.js';
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {
   return {
@@ -144,6 +145,12 @@ export const userSettingService = {
       input.marketplace_id, input.seller_name ?? null, input.selling_partner_id ?? null,
       appCfg, 1,
     );
+    // Seed default scheduler configs + events for this marketplace immediately
+    const _mktPrimary = getMarketplaceById(input.marketplace_id);
+    await eventSeederService.seedDefaultConfigs(
+      userId, dbName, 'SP-API',
+      input.marketplace_id, _mktPrimary?.name ?? null, _mktPrimary?.region_name ?? null,
+    ).catch(() => {});
 
     for (const otherId of (input.other_marketplace_ids ?? [])) {
       await saveSpCredential(
@@ -151,6 +158,11 @@ export const userSettingService = {
         otherId, input.seller_name ?? null, input.selling_partner_id ?? null,
         appCfg, 0,
       );
+      const _mktOther = getMarketplaceById(otherId);
+      await eventSeederService.seedDefaultConfigs(
+        userId, dbName, 'SP-API',
+        otherId, _mktOther?.name ?? null, _mktOther?.region_name ?? null,
+      ).catch(() => {});
     }
   },
 
@@ -180,6 +192,11 @@ export const userSettingService = {
         marketplaceId, sellerName, sellingPartnerId,
         appCfg, 0,
       );
+      const _mkt = getMarketplaceById(marketplaceId);
+      await eventSeederService.seedDefaultConfigs(
+        userId, dbName, 'SP-API',
+        marketplaceId, _mkt?.name ?? null, _mkt?.region_name ?? null,
+      ).catch(() => {});
     }
   },
 
@@ -283,6 +300,15 @@ export const userSettingService = {
           status:             1,
           is_cogs_consider:   0,
         });
+      }
+
+      // Seed default ADV scheduler configs + events for this profile immediately.
+      // Idempotent — safe to call on re-connect or profile update.
+      if (marketplaceId) {
+        await eventSeederService.seedDefaultConfigs(
+          userId, user.db_name, 'Advertising-API',
+          marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null, profileId,
+        ).catch(() => {});
       }
 
       if (marketplaceId) {

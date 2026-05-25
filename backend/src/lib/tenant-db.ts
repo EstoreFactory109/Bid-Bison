@@ -2,13 +2,15 @@ import mysql from 'mysql2/promise';
 
 const poolCache = new Map<string, mysql.Pool>();
 
-// Default 2: keeps total MySQL connections low when many tenants are active.
-// 50 tenants × 2 = 100 connections, safely under MySQL's default max_connections (151).
-// Set TENANT_DB_POOL_LIMIT in env to override.
+// Default 5: a single dashboard page fires 5-10 concurrent queries, so 2 was a bottleneck.
+// Math at default: 30 active tenants × 5 = 150 connections.
+// Production MySQL max_connections is typically set to 500+, so 5/tenant is safe.
+// Absolute cap of 50 prevents any single env-var misconfiguration from exhausting the server.
+// Set TENANT_DB_POOL_LIMIT in env to override (e.g. TENANT_DB_POOL_LIMIT=10 for power users).
 function tenantDbPoolLimit(): number {
-  const d = 2;
+  const d = 5;
   const n = Number.parseInt(process.env['TENANT_DB_POOL_LIMIT'] ?? String(d), 10);
-  return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : d;
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : d;
 }
 
 function assertSafeDbName(name: string): void {

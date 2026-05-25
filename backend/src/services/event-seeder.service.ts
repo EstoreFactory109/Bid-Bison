@@ -55,13 +55,16 @@ const CATALOG_REPORT   = 'Catalog API';
 // the Python scheduler always has at least yesterday-3 days of events to drain.
 // previous_status='inactive' keeps historical backfill off until user opts in.
 
+// NOTE: Financial API events are intentionally excluded from defaults.
+// The `report_download_financial` Lambda does not exist yet — seeding those
+// events would create rows the scheduler picks up but cannot process.
+// Add the Financial API entry back once the Lambda is deployed.
 const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
-  { event_type: SP_REPORT,        event_name: 'get_flat_file_all_orders_data_by_order_date_general' },
-  { event_type: SP_REPORT,        event_name: 'get_fba_myi_all_inventory_data' },
-  { event_type: SP_REPORT,        event_name: 'get_merchant_listings_all_data' },
-  { event_type: SP_REPORT,        event_name: 'get_sales_and_traffic_report' },
-  { event_type: SP_REPORT,        event_name: 'get_afn_inventory_data' },
-  { event_type: FINANCIAL_REPORT, event_name: 'get_date_range_financial_transaction_data' },
+  { event_type: SP_REPORT, event_name: 'get_flat_file_all_orders_data_by_order_date_general' },
+  { event_type: SP_REPORT, event_name: 'get_fba_myi_all_inventory_data' },
+  { event_type: SP_REPORT, event_name: 'get_merchant_listings_all_data' },
+  { event_type: SP_REPORT, event_name: 'get_sales_and_traffic_report' },
+  { event_type: SP_REPORT, event_name: 'get_afn_inventory_data' },
 ];
 
 const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [

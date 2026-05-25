@@ -18,15 +18,55 @@ import targetingRoutes from '../routes/targeting.routes.js';
 import dayPartingRoutes from '../routes/day-parting.routes.js';
 import reportExportRoutes from '../routes/report-export.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
+import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
+import { errorMiddleware } from '../middleware/error.middleware.js';
 
 const app = express();
 
-app.use(cors());
+// ── CORS ──────────────────────────────────────────────────────────────────────
+// Read extra origins from CORS_ALLOWED_ORIGINS (comma-separated) so new domains
+// can be whitelisted via env without a code deploy.
+const _envOrigins = (process.env['CORS_ALLOWED_ORIGINS'] ?? '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const _prodOrigins = ['https://members.bidbison.com', 'https://api.bidbison.com'];
+const _devOrigins  = ['http://localhost:3000', 'http://localhost:5173', 'http://localhost:4173'];
+
+const _allowedOrigins = new Set([
+  ..._prodOrigins,
+  ..._envOrigins,
+  ...(process.env['NODE_ENV'] !== 'production' ? _devOrigins : []),
+]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow no-origin requests (curl, server-to-server, Postman)
+      if (!origin) return callback(null, true);
+      if (_allowedOrigins.has(origin)) return callback(null, true);
+      callback(new Error(`CORS: origin "${origin}" is not allowed`));
+    },
+    credentials:          true,
+    methods:              ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders:       ['Content-Type', 'Authorization', 'X-Correlation-ID'],
+    exposedHeaders:       ['X-Correlation-ID'],
+    optionsSuccessStatus: 200,  // IE11 / older browser compatibility
+  }),
+);
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // Attach correlation ID to every request/response
 app.use(correlationMiddleware);
+
+// ── General API rate limiter (300 req / 1 min per IP) ────────────────────
+// Applied once before all /api/v1 route groups.
+// Auth-sensitive endpoints have an additional stricter limiter in auth.routes.ts.
+// Export endpoints have an additional stricter limiter on their router below.
+app.use('/api/v1', apiLimiter);
 
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);
@@ -77,10 +117,14 @@ app.use('/api/v1', targetingRoutes);
 // ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
 app.use('/api/v1', dayPartingRoutes);
 
-// ── Report export endpoints — JWT auth required (authMiddleware applied inside router) ─
-app.use('/api/v1', reportExportRoutes);
+// ── Report export endpoints — JWT auth + export rate limit (20 req / 5 min) ─
+app.use('/api/v1', exportLimiter, reportExportRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);
+
+// ── Global error handler — MUST be last middleware ────────────────────────
+// Catches any error forwarded via next(err); returns { success, message } envelope.
+app.use(errorMiddleware);
 
 export default app;

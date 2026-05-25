@@ -540,8 +540,8 @@ def add_data_into_db(
                         tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -593,8 +593,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -645,8 +645,8 @@ def add_data_into_db(
                         tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -698,8 +698,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -754,8 +754,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -802,8 +802,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
                     
@@ -852,8 +852,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -904,8 +904,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -956,8 +956,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1009,8 +1009,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id, table_name.ad_group_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1055,8 +1055,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_name, table_name.ad_group_name).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1107,8 +1107,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1159,8 +1159,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1209,8 +1209,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1256,8 +1256,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1301,8 +1301,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1357,8 +1357,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1406,8 +1406,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1446,8 +1446,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1496,8 +1496,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1540,8 +1540,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1588,8 +1588,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1640,8 +1640,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1683,8 +1683,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1749,8 +1749,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1821,6 +1821,12 @@ def add_data_into_db(
         traceback.print_exc()
         error_str = traceback.format_exc()
         no_data = "FAILED"
+        # Rollback any uncommitted changes so the session is clean for
+        # subsequent operations and status updates don't see a broken state.
+        try:
+            user_session.rollback()
+        except Exception:
+            pass
 
     return no_data, error_str
 

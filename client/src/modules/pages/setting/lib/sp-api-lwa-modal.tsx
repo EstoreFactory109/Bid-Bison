@@ -130,7 +130,7 @@ export default function (props) {
                 const appId = cred?.lwa_application_id;
                 const returnUrl =
                   cred?.lwa_return_url ||
-                  "https://members.bidbison.com/callbacksp";
+                  `${import.meta.env.VITE_APP_URL ?? "https://members.bidbison.com"}/callbacksp`;
                 if (!appId) {
                   DisplayNotification(
                     "error",
