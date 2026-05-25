@@ -439,67 +439,78 @@ export const advertisingService = {
     return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
   },
 
-  async getDailyTrend(userId: string, q: DashboardQuery): Promise<DailyTrendPoint[]> {
+  async getDailyTrend(userId: string, q: DashboardQuery): Promise<{
+    advertising_all_data: DailyTrendPoint[];
+    advertising_all_prev_data: DailyTrendPoint[];
+  }> {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
 
-    const [metrics, orderRows] = await Promise.all([
+    const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
       advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
       advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, true),
     ]);
 
-    // Order sales by date lookup
-    const orderByDate = new Map<string, number>();
-    for (const r of orderRows as Record<string,unknown>[]) {
-      orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
-    }
-
-    // Merge SP+SB+SD rows by date
-    const allRows = [
-      ...metrics.sp as Record<string,unknown>[],
-      ...metrics.sb as Record<string,unknown>[],
-      ...metrics.sd as Record<string,unknown>[],
-    ];
-
-    const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
-    const byDate = new Map<string, Record<string,unknown>>();
-    for (const row of allRows) {
-      const d = String(row['report_date'] ?? '');
-      if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
-      const entry = byDate.get(d)!;
-      for (const k of sumKeys) {
-        (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+    const buildTrend = (m: typeof metrics, orders: typeof orderRows): DailyTrendPoint[] => {
+      const orderByDate = new Map<string, number>();
+      for (const r of orders as Record<string,unknown>[]) {
+        orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
       }
-    }
 
-    return Array.from(byDate.values())
-      .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
-      .map(row => {
-        const d = String(row['report_date']);
-        const spend      = Number(row['spend'] ?? 0);
-        const adSales    = Number(row['sales'] ?? 0);
-        const orderSales = orderByDate.get(d) ?? 0;
-        const totalSales = adSales + orderSales;
-        const tacos      = totalSales > 0 ? Math.round((spend / totalSales) * 10000) / 100 : 0;
-        return {
-          report_date:        d,
-          impressions:        Number(row['impressions'] ?? 0),
-          clicks:             Number(row['clicks'] ?? 0),
-          unit_ordered:       Number(row['unit_ordered'] ?? 0),
-          sales:              adSales,
-          spend,
-          CPC:                Number(row['CPC'] ?? 0),
-          SPC:                Number(row['SPC'] ?? 0),
-          CTR:                Number(row['CTR'] ?? 0),
-          CVR:                Number(row['CVR'] ?? 0),
-          ROAS:               Number(row['ROAS'] ?? 0),
-          ACoS:               Number(row['ACoS'] ?? 0),
-          ACoS_percentage:    Number(row['ACoS_percentage'] ?? 0),
-          TACoS:              tacos,
-          ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
-        } satisfies DailyTrendPoint;
-      });
+      const allRows = [
+        ...m.sp as Record<string,unknown>[],
+        ...m.sb as Record<string,unknown>[],
+        ...m.sd as Record<string,unknown>[],
+      ];
+
+      const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
+      const byDate = new Map<string, Record<string,unknown>>();
+      for (const row of allRows) {
+        const d = String(row['report_date'] ?? '');
+        if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
+        const entry = byDate.get(d)!;
+        for (const k of sumKeys) {
+          (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+        }
+      }
+
+      return Array.from(byDate.values())
+        .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
+        .map(row => {
+          const d = String(row['report_date']);
+          const spend      = Number(row['spend'] ?? 0);
+          const adSales    = Number(row['sales'] ?? 0);
+          const orderSales = orderByDate.get(d) ?? 0;
+          const totalSales = adSales + orderSales;
+          const tacos      = totalSales > 0 ? Math.round((spend / totalSales) * 10000) / 100 : 0;
+          return {
+            report_date:        d,
+            impressions:        Number(row['impressions'] ?? 0),
+            clicks:             Number(row['clicks'] ?? 0),
+            unit_ordered:       Number(row['unit_ordered'] ?? 0),
+            sales:              adSales,
+            spend,
+            CPC:                Number(row['CPC'] ?? 0),
+            SPC:                Number(row['SPC'] ?? 0),
+            CTR:                Number(row['CTR'] ?? 0),
+            CVR:                Number(row['CVR'] ?? 0),
+            ROAS:               Number(row['ROAS'] ?? 0),
+            ACoS:               Number(row['ACoS'] ?? 0),
+            ACoS_percentage:    Number(row['ACoS_percentage'] ?? 0),
+            TACoS:              tacos,
+            ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
+          } satisfies DailyTrendPoint;
+        });
+    };
+
+    return {
+      advertising_all_data:      buildTrend(metrics, orderRows),
+      advertising_all_prev_data: buildTrend(prevMetrics, prevOrderRows),
+    };
   },
 
   async getActiveCampaigns(userId: string, q: DashboardQuery): Promise<Record<string, ActiveCampaignType>> {
@@ -529,22 +540,18 @@ export const advertisingService = {
   },
 
   async getTargetingData(userId: string, q: DashboardQuery): Promise<{
-    keyword_targeting: TargetingDataItem[];
-    pat_targeting: TargetingDataItem[];
-    auto_targeting: TargetingDataItem[];
+    targeting_data: Record<string, Record<string, { current: number; prev: number; change_percentage: number }>>;
   }> {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
-    const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
 
     const [curRows, prevRows] = await Promise.all([
-      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, matchTypes),
-      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, matchTypes),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined),
     ]);
 
-    // match_type → status → count
     type CountMap = Map<string, Map<string, number>>;
     const toMap = (rows: Record<string,unknown>[]): CountMap => {
       const m: CountMap = new Map();
@@ -561,31 +568,34 @@ export const advertisingService = {
     const curMap  = toMap(curRows  as Record<string,unknown>[]);
     const prevMap = toMap(prevRows as Record<string,unknown>[]);
 
-    const getCount = (map: CountMap, mt: string, status?: string) => {
-      const inner = map.get(mt);
-      if (!inner) return 0;
-      if (status) return inner.get(status) ?? 0;
-      return Array.from(inner.values()).reduce((a, b) => a + b, 0);
+    const sumByStatus = (map: CountMap, matchTypes: string[], activeOnly: boolean): number => {
+      let total = 0;
+      for (const mt of matchTypes) {
+        const inner = map.get(mt);
+        if (!inner) continue;
+        for (const [st, cnt] of inner.entries()) {
+          if (activeOnly ? st === 'ENABLED' : st !== 'ENABLED') total += cnt;
+        }
+      }
+      return total;
     };
 
-    const buildItem = (label: string, mt: string, status?: string): TargetingDataItem => {
-      const cur  = getCount(curMap, mt, status);
-      const prev = getCount(prevMap, mt, status);
-      return { label, current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
+    const buildKpi = (matchTypes: string[], activeOnly: boolean) => {
+      const cur  = sumByStatus(curMap,  matchTypes, activeOnly);
+      const prev = sumByStatus(prevMap, matchTypes, activeOnly);
+      return { current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
     };
+
+    const KEYWORD = ['EXACT', 'PHRASE', 'BROAD'];
+    const PAT     = ['TARGETING_EXPRESSION'];
+    const AUTO    = ['TARGETING_EXPRESSION_PREDEFINED'];
 
     return {
-      keyword_targeting: [
-        buildItem('Exact',  'EXACT',  'ENABLED'),
-        buildItem('Phrase', 'PHRASE', 'ENABLED'),
-        buildItem('Broad',  'BROAD',  'ENABLED'),
-      ],
-      pat_targeting: [
-        buildItem('PAT',  'TARGETING_EXPRESSION', 'ENABLED'),
-      ],
-      auto_targeting: [
-        buildItem('Auto', 'TARGETING_EXPRESSION_PREDEFINED', 'ENABLED'),
-      ],
+      targeting_data: {
+        Keyword: { Active: buildKpi(KEYWORD, true), InActive: buildKpi(KEYWORD, false) },
+        PAT:     { Active: buildKpi(PAT,     true), InActive: buildKpi(PAT,     false) },
+        Auto:    { Active: buildKpi(AUTO,    true), InActive: buildKpi(AUTO,    false) },
+      },
     };
   },
 
@@ -1834,19 +1844,31 @@ export const advertisingService = {
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
 
-  getAdvertisementReportTypes() {
-    return [
-      { key: 'sp_campaign_report',    label: 'SP Campaign Report' },
-      { key: 'sp_keyword_report',     label: 'SP Keyword Report' },
-      { key: 'sp_targeting_report',   label: 'SP Targeting Report' },
-      { key: 'sp_search_term_report', label: 'SP Search Term Report' },
-      { key: 'sp_product_ads_report', label: 'SP Product Ads Report' },
-      { key: 'sb_campaign_report',    label: 'SB Campaign Report' },
-      { key: 'sb_keyword_report',     label: 'SB Keyword Report' },
-      { key: 'sb_search_term_report', label: 'SB Search Term Report' },
-      { key: 'sd_campaign_report',    label: 'SD Campaign Report' },
-      { key: 'sd_targeting_report',   label: 'SD Targeting Report' },
+  getAdvertisementReportTypes(marketplaceId: string) {
+    const types = [
+      // Sponsored Products
+      { event_type: 'Sponsored Products', event_name: 'spCampaigns' },
+      { event_type: 'Sponsored Products', event_name: 'spAdvertisedProduct' },
+      { event_type: 'Sponsored Products', event_name: 'adGroups' },
+      { event_type: 'Sponsored Products', event_name: 'keywords' },
+      { event_type: 'Sponsored Products', event_name: 'spSearchTerm' },
+      { event_type: 'Sponsored Products', event_name: 'spTargeting' },
+      { event_type: 'Sponsored Products', event_name: 'campaignPlacement' },
+      { event_type: 'Sponsored Products', event_name: 'spPurchasedProduct' },
+      // Sponsored Brands
+      { event_type: 'Sponsored Brands', event_name: 'sbCampaigns' },
+      { event_type: 'Sponsored Brands', event_name: 'sbAdGroup' },
+      { event_type: 'Sponsored Brands', event_name: 'sbKeywords' },
+      { event_type: 'Sponsored Brands', event_name: 'sbPurchasedProduct' },
+      // Sponsored Display
+      { event_type: 'Sponsored Display', event_name: 'sdCampaigns' },
+      { event_type: 'Sponsored Display', event_name: 'sdAdGroup' },
+      { event_type: 'Sponsored Display', event_name: 'sdTargeting' },
+      { event_type: 'Sponsored Display', event_name: 'sdAdvertisedProduct' },
+      // Inventory
+      { event_type: 'Inventory Reports', event_name: 'GET_MERCHANT_LISTINGS_ALL_DATA' },
     ];
+    return types.map(t => ({ ...t, marketplace_id: marketplaceId }));
   },
 
   // ── Wave 9: Targeting module ──────────────────────────────────────────────

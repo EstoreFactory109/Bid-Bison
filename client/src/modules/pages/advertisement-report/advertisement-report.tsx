@@ -9,6 +9,7 @@ import {
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
+  ENDPOINT,
   GetMarketplaceDropdown,
   GetMarketplaceList,
 } from "../../../config";
@@ -119,80 +120,54 @@ const AdvertisementReport = () => {
 
   const GenerateReport = () => {
     setIsFileDownload(true);
-    const defaultUrl = "https://api.bidbison.com/advertising/advertising/";
+    // Derive export base URL from ENDPOINT so it works in both local dev and production
+    const exportBaseUrl = ENDPOINT.replace(/\/api\/v1\/?$/, "/advertising/advertising/");
     const userId = JSON.parse(user_data)?.id;
-    console.log(userId, "-userId");
     const data = {
       userId: btoa(userId),
       marketplace_id: selectedMarketplace,
-      isExport: 1,
       start_date: dayjs(dateRange?.start_date).format("YYYY-MM-DD"),
       end_date: dayjs(dateRange?.end_date).format("YYYY-MM-DD"),
     };
 
     const urlPayload = `id=${data?.userId}&start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}`;
 
-    const selectedUrl =
-      selectedReport === "spCampaigns"
-        ? "sp-campaigns-report-export"
-        : selectedReport === "spAdvertisedProduct"
-        ? "sp-advertised-product-report-export"
-        : selectedReport === "adGroups"
-        ? "sp-ad-group-report-export"
-        : selectedReport === "keywords"
-        ? "sp-keywords-report-export"
-        : selectedReport === "spSearchTerm"
-        ? "sp-search-term-report-export"
-        : selectedReport === "spTargeting"
-        ? "sp-targeting-report-export"
-        : selectedReport === "campaignPlacement"
-        ? "sp-campaign-placement-report-export"
-        : selectedReport === "spPurchasedProduct"
-        ? "sp-purchased-product-report-export"
-        : selectedReport === "sbCampaigns"
-        ? "sb-campaigns-report-export"
-        : selectedReport === "sbAdGroup"
-        ? "sb-ad-group-report-export"
-        : selectedReport === "keywords"
-        ? "sb-keywords-report-export"
-        : selectedReport === "sbPurchasedProduct"
-        ? "sb-purchased-product-report-export"
-        : selectedReport === "sbCampaignPlacement"
-        ? "sb-campaign-placement-report-export"
-        : selectedReport === "sbTargeting"
-        ? "sb-targeting-report-export"
-        : selectedReport === "GET_MERCHANT_LISTINGS_ALL_DATA"
-        ? "product-report-export"
-        : selectedReport === "sdAdGroup"
-        ? "sd-ad-group-report-export"
-        : selectedReport === "sdCampaigns"
-        ? "sd-campaigns-report-export"
-        : selectedReport === "sdTargeting"
-        ? "sd-targeting-report-export"
-        : selectedReport === "sdAdvertisedProduct"
-        ? "sd-advertised-product-report-export"
-        : selectedReport === "sdPurchasedProduct"
-        ? "sd-purchased-product-report-export"
-        : selectedReport === "stCampaigns"
-        ? "st-campaigns-report-export"
-        : selectedReport === "stTargeting"
-        ? "st-targeting-report-export"
-        : false;
+    const REPORT_URL_MAP: Record<string, string> = {
+      spCampaigns:                    "sp-campaigns-report-export",
+      spAdvertisedProduct:            "sp-advertised-product-report-export",
+      adGroups:                       "sp-ad-group-report-export",
+      keywords:                       "sp-keywords-report-export",
+      spSearchTerm:                   "sp-search-term-report-export",
+      spTargeting:                    "sp-targeting-report-export",
+      campaignPlacement:              "sp-campaign-placement-report-export",
+      spPurchasedProduct:             "sp-purchased-product-report-export",
+      sbCampaigns:                    "sb-campaigns-report-export",
+      sbAdGroup:                      "sb-ad-group-report-export",
+      sbKeywords:                     "sb-keywords-report-export",
+      sbPurchasedProduct:             "sb-purchased-product-report-export",
+      sdCampaigns:                    "sd-campaigns-report-export",
+      sdAdGroup:                      "sd-ad-group-report-export",
+      sdTargeting:                    "sd-targeting-report-export",
+      sdAdvertisedProduct:            "sd-advertised-product-report-export",
+      GET_MERCHANT_LISTINGS_ALL_DATA: "product-report-export",
+    };
+
+    const selectedUrl = selectedReport ? REPORT_URL_MAP[selectedReport] : undefined;
 
     if (!selectedUrl) {
-      return false;
+      setIsFileDownload(false);
+      message.error("Please select a valid report type");
+      return;
     }
-    if (selectedUrl === "product-report-export") {
-      var apiUrl = `https://api.bidbison.com/report/report/product-report-export?id=${data?.userId}&marketplace_id=${data?.marketplace_id}`;
-      message.destroy();
-      message.loading("Loading...", 0);
-      downloadFile(apiUrl);
-    } else {
-      var apiUrl = `${defaultUrl}${selectedUrl}?${urlPayload}`;
-      message.destroy();
-      message.loading("Loading...", 0);
-      downloadFile(apiUrl);
-    }
+
+    const apiUrl =
+      selectedUrl === "product-report-export"
+        ? `${exportBaseUrl}${selectedUrl}?id=${data?.userId}&marketplace_id=${data?.marketplace_id}`
+        : `${exportBaseUrl}${selectedUrl}?${urlPayload}`;
+
+    message.destroy();
+    message.loading("Loading...", 0);
+    downloadFile(apiUrl);
   };
 
   function downloadFile(url) {

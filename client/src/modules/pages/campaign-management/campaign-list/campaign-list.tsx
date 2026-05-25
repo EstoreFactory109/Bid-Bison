@@ -200,11 +200,15 @@ const CampaignList = (props) => {
     );
     if (response?.status) {
       setLoading(false);
-      setSelectedFilterCheckbox(response?.data?.campaign_filter);
-      setList(response?.data?.table_data);
-      set_all_campaign_list(response?.data?.table_data);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_sum_on_campaign(response?.data?.sum_on_campaign);
+      const payload = response?.data?.data ?? response?.data;
+      if (payload?.campaign_filter) {
+        setSelectedFilterCheckbox(payload.campaign_filter);
+      }
+      const tableData = payload?.records ?? payload?.table_data ?? [];
+      setList(tableData);
+      set_all_campaign_list(tableData);
+      setTotalPage(payload?.pagination?.totalCount ?? 0);
+      set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);

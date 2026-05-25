@@ -1994,10 +1994,10 @@ def lambda_handler(event, context):
                             )
 
                     else:
-                        print("Report status is False")
+                        print("Report status is False — setting back to PENDING for retry")
                         update_system_event_table(
-                            user_session, 
-                            {'event_status': response.get('status'), 'retry_count': retry_count + 1, 'updated_at': int(datetime.now().timestamp())},
+                            user_session,
+                            {'event_status': 'PENDING', 'retry_count': retry_count + 1, 'updated_at': int(datetime.now().timestamp())},
                             {'id': event_id}
                         )
 

@@ -204,7 +204,7 @@ const Dashboard = () => {
   };
   const GetTargetingCardGraphData = async (filters) => {
     const response = await MakeApiCall(
-      `advertising/dashboard/dashboard-cards-data${ConvertParams(filters)}`,
+      `advertising/dashboard/cards${ConvertParams(filters)}`,
       `get`,
       null,
       true
@@ -223,7 +223,7 @@ const Dashboard = () => {
   };
   const GetTargetingCardData = async (filters) => {
     const response = await MakeApiCall(
-      `advertising/dashboard/targeting-card-data${ConvertParams(filters)}`,
+      `advertising/dashboard/targeting${ConvertParams(filters)}`,
       `get`,
       null,
       true
@@ -271,7 +271,7 @@ const Dashboard = () => {
   };
   const GetDailyPerformanceTrendGraph = async (filters) => {
     const response = await MakeApiCall(
-      `advertising/dashboard/daily-performance-trend${ConvertParams(filters)}`,
+      `advertising/dashboard/daily-trend${ConvertParams(filters)}`,
       `get`,
       null,
       true

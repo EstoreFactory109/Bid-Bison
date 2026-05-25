@@ -56,11 +56,11 @@ def start_process():
                     if user_engine.execute(f"""SELECT id from system_event_processes WHERE event_type = 
                     '{constants.ADVERTISING_REPORT}' AND event_status = 'IN_PROGRESS' """).fetchone() is None:
                         event_sql = f"""
-                            SELECT id, event_date, event_name, event_type, event_details, retry_count, marketplace, marketplace_id 
-                            FROM system_event_processes 
+                            SELECT id, event_date, event_name, event_type, event_details, retry_count, marketplace, marketplace_id
+                            FROM system_event_processes
                             WHERE event_status='PENDING' AND event_type='{constants.ADVERTISING_REPORT}' AND retry_count<3 AND status=1
-                            ORDER BY priority, id ASC 
-                            LIMIT 1
+                            ORDER BY priority, id ASC
+                            LIMIT 5
                         """
                 else:
                     event_sql = f"""
@@ -157,7 +157,6 @@ def start_process():
                 else:
                     logging.info("No pending user events found")
                     print("No pending user events found")
-                    time.sleep(2)
 
                 temp['record_id'] = user_record_id
                 temp['pending_events'] = get_pending_reports(user_engine)
@@ -166,7 +165,7 @@ def start_process():
                 update_user(master_engine, user_record_id, 0)
 
                 user_engine.dispose()
-                time.sleep(5)
+                time.sleep(2)
 
             if update_count:
                 logging.info("Updating pending report count: %s", user_pending_events_list)

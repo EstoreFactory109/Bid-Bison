@@ -1,0 +1,61 @@
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { reportExportService } from '../services/report-export.service.js';
+
+const router = Router();
+
+// Generic handler: GET /:slug?id=base64UserId&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&marketplace_id=...
+async function handleExport(req: Request, res: Response, slug: string) {
+  const { id, start_date, end_date, marketplace_id } = req.query as Record<string, string>;
+
+  if (!id || !marketplace_id) {
+    res.status(400).json({ message: 'Missing required parameters: id, marketplace_id' });
+    return;
+  }
+
+  const buffer = await reportExportService.exportReport(
+    id,
+    slug,
+    start_date ?? '',
+    end_date ?? '',
+    marketplace_id,
+  );
+
+  if (!buffer) {
+    res.status(404).json({ message: 'No data found for the selected filters.' });
+    return;
+  }
+
+  const filename = `${slug.replace('-export', '')}_${start_date ?? 'all'}_to_${end_date ?? 'all'}.xlsx`;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.send(buffer);
+}
+
+// Sponsored Products
+router.get('/sp-campaigns-report-export',          (req, res) => handleExport(req, res, 'sp-campaigns-report-export'));
+router.get('/sp-advertised-product-report-export', (req, res) => handleExport(req, res, 'sp-advertised-product-report-export'));
+router.get('/sp-ad-group-report-export',           (req, res) => handleExport(req, res, 'sp-ad-group-report-export'));
+router.get('/sp-keywords-report-export',           (req, res) => handleExport(req, res, 'sp-keywords-report-export'));
+router.get('/sp-search-term-report-export',        (req, res) => handleExport(req, res, 'sp-search-term-report-export'));
+router.get('/sp-targeting-report-export',          (req, res) => handleExport(req, res, 'sp-targeting-report-export'));
+router.get('/sp-campaign-placement-report-export', (req, res) => handleExport(req, res, 'sp-campaign-placement-report-export'));
+router.get('/sp-purchased-product-report-export',  (req, res) => handleExport(req, res, 'sp-purchased-product-report-export'));
+
+// Sponsored Brands
+router.get('/sb-campaigns-report-export',          (req, res) => handleExport(req, res, 'sb-campaigns-report-export'));
+router.get('/sb-ad-group-report-export',           (req, res) => handleExport(req, res, 'sb-ad-group-report-export'));
+router.get('/sb-keywords-report-export',           (req, res) => handleExport(req, res, 'sb-keywords-report-export'));
+router.get('/sb-purchased-product-report-export',  (req, res) => handleExport(req, res, 'sb-purchased-product-report-export'));
+
+// Sponsored Display
+router.get('/sd-campaigns-report-export',          (req, res) => handleExport(req, res, 'sd-campaigns-report-export'));
+router.get('/sd-ad-group-report-export',           (req, res) => handleExport(req, res, 'sd-ad-group-report-export'));
+router.get('/sd-targeting-report-export',          (req, res) => handleExport(req, res, 'sd-targeting-report-export'));
+router.get('/sd-advertised-product-report-export', (req, res) => handleExport(req, res, 'sd-advertised-product-report-export'));
+
+// Inventory
+router.get('/product-report-export',               (req, res) => handleExport(req, res, 'product-report-export'));
+
+export default router;

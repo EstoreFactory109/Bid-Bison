@@ -32,7 +32,7 @@ function toPublic(user: User): UserPublic {
     password: _p,
     verification_code: _vc,
     db_name: _dn,
-    migration_status: _ms,
+    // migration_status intentionally kept — login page uses it to redirect to /account-setup
     amazon_advertising_client_secret: _cs,
     amazon_advertising_access_token: _at,
     amazon_advertising_refresh_token: _rt,
@@ -41,7 +41,7 @@ function toPublic(user: User): UserPublic {
     amazon_advertising_access_token_expiry: _ae,
     ...pub
   } = user;
-  void _p; void _vc; void _dn; void _ms;
+  void _p; void _vc; void _dn;
   void _cs; void _at; void _rt; void _ar; void _tt; void _ae;
   return pub as UserPublic;
 }

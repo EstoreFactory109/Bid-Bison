@@ -16,7 +16,9 @@ export const marketplaceController = {
       const data = await marketplaceService.getByCredential(user.db_name, credential_type);
       res.status(200).json(data);
     } catch (err) {
-      res.status(500).json({ message: 'Something went wrong on get marketplaces by user credentials' });
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[marketplace] getByCredential failed:', msg);
+      res.status(500).json({ message: `Failed to load marketplace credentials: ${msg}` });
     }
   },
 

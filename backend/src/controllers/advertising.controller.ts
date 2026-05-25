@@ -107,11 +107,7 @@ export const advertisingController = {
     try {
       const staticData = advertisingService.getDashboardFilters();
       const profile_data = await advertisingService.getDashboardProfileData(req.user!.id);
-      res.status(200).json({
-        success: true,
-        message: 'Data Found.',
-        data: { ...staticData, profile_data },
-      });
+      res.status(200).json({ ...staticData, profile_data });
     } catch (err) {
       res.status(500).json({ success: false, message: 'Something went wrong on get filter data' });
     }
@@ -122,7 +118,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DashboardQuery;
       const data = await advertisingService.getDashboardCards(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -134,7 +130,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DashboardQuery;
       const data = await advertisingService.getPerformanceMetrics(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -146,7 +142,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DashboardQuery;
       const data = await advertisingService.getDailyTrend(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -158,7 +154,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DashboardQuery;
       const data = await advertisingService.getActiveCampaigns(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -170,7 +166,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DashboardQuery;
       const data = await advertisingService.getTargetingData(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -1029,9 +1025,10 @@ export const advertisingController = {
     }
   },
 
-  async getAdvertisementReportType(_req: Request, res: Response): Promise<void> {
+  async getAdvertisementReportType(req: Request, res: Response): Promise<void> {
     try {
-      const data = advertisingService.getAdvertisementReportTypes();
+      const marketplaceId = (req.query['marketplace_id'] as string) ?? '';
+      const data = advertisingService.getAdvertisementReportTypes(marketplaceId);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });

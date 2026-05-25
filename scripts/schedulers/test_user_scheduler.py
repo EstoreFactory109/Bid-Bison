@@ -13,6 +13,12 @@ import traceback
 TARGET_USER_ID = 181
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Seconds to wait after Phase 1 (report created) before re-dispatching for Phase 2.
+# Amazon typically prepares reports within 1-5 minutes.
+PHASE2_DELAY = 180
+
+TERMINAL_STATUSES = {'DONE', 'FAILED', 'CANCELLED', 'NO_DATA'}
+
 config = Config(read_timeout=900)
 
 lambda_client = boto3.client('lambda',
@@ -20,6 +26,20 @@ lambda_client = boto3.client('lambda',
                              aws_secret_access_key=os.environ['AWS_SECRET_KEY'],
                              region_name=os.environ['REGION_NAME'],
                              config=config)
+
+
+def wait_for_event(user_engine, event_id):
+    """Poll until event leaves IN_PROGRESS. Returns final status string."""
+    for _ in range(120):  # up to 20 min
+        row = user_engine.execute(text(
+            f"SELECT event_status FROM system_event_processes WHERE id = {event_id}"
+        )).fetchone()
+        status = row[0] if row else 'N/A'
+        if status != 'IN_PROGRESS':
+            return status
+        print(f"  event_id={event_id} still IN_PROGRESS, waiting 10s...")
+        time.sleep(10)
+    return 'IN_PROGRESS'  # timed out
 
 
 def start_process():
@@ -49,18 +69,22 @@ def start_process():
             user_engine = connect_to_db(username, password, host, '3306', db_name)
             print("User DB connected")
 
-            while True:
-                # Only dispatch if no IN_PROGRESS advertising report
-                in_progress = user_engine.execute(text(f"""
-                    SELECT id FROM system_event_processes
-                    WHERE event_type = '{constants.ADVERTISING_REPORT}'
-                    AND event_status = 'IN_PROGRESS'
-                """)).fetchone()
+            # completed_events: truly done — never re-dispatch
+            # dispatched_at: event_id -> timestamp of last dispatch (for Phase 1 → Phase 2 delay)
+            completed_events = set()
+            dispatched_at = {}
 
-                if in_progress:
-                    print(f"Event {in_progress[0]} still IN_PROGRESS, waiting 10s...")
-                    time.sleep(10)
-                    continue
+            while True:
+                now = time.time()
+
+                # Events dispatched less than PHASE2_DELAY seconds ago — still waiting for Amazon
+                waiting_ids = {
+                    eid for eid, ts in dispatched_at.items()
+                    if now - ts < PHASE2_DELAY
+                } - completed_events
+
+                skip_ids = completed_events | waiting_ids
+                exclude_sql = f"AND id NOT IN ({','.join(str(e) for e in skip_ids)})" if skip_ids else ""
 
                 event = user_engine.execute(text(f"""
                     SELECT id, event_date, event_name, event_type, event_details,
@@ -70,11 +94,19 @@ def start_process():
                     AND event_type = '{constants.ADVERTISING_REPORT}'
                     AND retry_count < 3
                     AND status = 1
+                    {exclude_sql}
                     ORDER BY priority, id ASC
                     LIMIT 1
                 """)).fetchone()
 
                 if not event:
+                    if waiting_ids:
+                        # Still have events waiting for Amazon to prepare reports — sleep until soonest one is ready
+                        min_wait = int(PHASE2_DELAY - min(now - dispatched_at[eid] for eid in waiting_ids))
+                        min_wait = max(10, min_wait)
+                        print(f"{len(waiting_ids)} event(s) waiting for Amazon report — sleeping {min_wait}s...")
+                        time.sleep(min_wait)
+                        continue
                     print("No more PENDING advertising events for this user.")
                     break
 
@@ -85,44 +117,44 @@ def start_process():
                     event_details = json.loads(event_details)
 
                 update_record_event_status(user_engine, 'IN_PROGRESS', event_id)
-                print(f"event_id={event_id}, event_name={event_name}, marketplace={marketplace_name}")
-
-                lambda_payload = {
-                    "event_date": str(event_date),
-                    "user_id": user_record_id,
-                    "system_event_id": event_id,
-                    "username": os.environ.get("user"),
-                    "password": os.environ.get("password"),
-                    "host": os.environ.get("host"),
-                    "port": 3306,
-                    "db_name": db_name,
-                    "marketplace_id": marketplace_id,
-                    "marketplace_name": marketplace_name,
-                    "event_details": event_details,
-                    "event_name": event_name,
-                    "retry_count": retry_count
-                }
+                report_id = event_details.get('report_id', '') if isinstance(event_details, dict) else ''
+                phase = "Phase 2 (download)" if report_id else "Phase 1 (create report)"
+                print(f"event_id={event_id}, {phase}, event_name={event_name}, marketplace={marketplace_name}")
 
                 credentials = get_user_credentials(user_engine, event_type, marketplace_id)
 
                 if credentials:
                     cred_id, refresh_token, client_id, client_secret, profile_id, access_token, region = credentials
 
-                    campaign_type = event_details.get('campaign_type', "")
-                    report_name = event_details.get('record_type', "")
-                    report_id = event_details.get('report_id', "")
-                    is_search_term = event_details.get('is_search_term')
+                    campaign_type = event_details.get('campaign_type', '') if isinstance(event_details, dict) else ''
+                    report_name = event_details.get('record_type', '') if isinstance(event_details, dict) else ''
+                    is_search_term = event_details.get('is_search_term') if isinstance(event_details, dict) else None
 
                     if is_search_term:
                         report_name = 'search_term'
 
-                    lambda_payload['client_id'] = client_id
-                    lambda_payload['client_secret'] = client_secret
-                    lambda_payload['profile_id'] = profile_id
-                    lambda_payload['refresh_token'] = refresh_token
-                    lambda_payload['campaign_type'] = campaign_type
-                    lambda_payload['report_name'] = report_name
-                    lambda_payload['report_id'] = report_id
+                    lambda_payload = {
+                        "event_date":       str(event_date),
+                        "user_id":          user_record_id,
+                        "system_event_id":  event_id,
+                        "username":         os.environ.get("user"),
+                        "password":         os.environ.get("password"),
+                        "host":             os.environ.get("host"),
+                        "port":             3306,
+                        "db_name":          db_name,
+                        "marketplace_id":   marketplace_id,
+                        "marketplace_name": marketplace_name,
+                        "event_details":    event_details,
+                        "event_name":       event_name,
+                        "retry_count":      retry_count,
+                        "client_id":        client_id,
+                        "client_secret":    client_secret,
+                        "profile_id":       profile_id,
+                        "refresh_token":    refresh_token,
+                        "campaign_type":    campaign_type,
+                        "report_name":      report_name,
+                        "report_id":        report_id,
+                    }
 
                     print(f"Invoking Lambda for event_id={event_id}, report={report_name}, campaign={campaign_type}")
                     lambda_client.invoke(
@@ -130,10 +162,19 @@ def start_process():
                         InvocationType='Event',
                         Payload=json.dumps(lambda_payload)
                     )
-                    print(f"Lambda invoked. Sleeping 5s before next event...")
-                    time.sleep(5)
+                    dispatched_at[event_id] = time.time()
+
+                    print(f"Lambda invoked. Waiting for event_id={event_id} to finish...")
+                    time.sleep(10)
+                    final_status = wait_for_event(user_engine, event_id)
+                    print(f"  event_id={event_id} done, status={final_status}")
+
+                    if final_status in TERMINAL_STATUSES:
+                        completed_events.add(event_id)
+                    # If PENDING → Phase 1 just completed; dispatched_at tracks the delay for Phase 2
                 else:
                     print(f"No credentials found for event_id={event_id}, skipping.")
+                    completed_events.add(event_id)
                     update_record_event_status(user_engine, 'FAILED', event_id)
 
             pending_left = get_pending_reports(user_engine)

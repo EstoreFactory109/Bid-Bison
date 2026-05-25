@@ -16,6 +16,7 @@ import aiRoutes from '../routes/ai.routes.js';
 import reportRoutes from '../routes/report.routes.js';
 import targetingRoutes from '../routes/targeting.routes.js';
 import dayPartingRoutes from '../routes/day-parting.routes.js';
+import reportExportRoutes from '../routes/report-export.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 
 const app = express();
@@ -71,6 +72,9 @@ app.use('/api/v1', targetingRoutes);
 
 // ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
 app.use('/api/v1', dayPartingRoutes);
+
+// ── Report export endpoints — no JWT auth, uses base64 userId param ──────
+app.use('/advertising/advertising', reportExportRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

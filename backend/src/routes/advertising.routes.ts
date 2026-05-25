@@ -69,6 +69,10 @@ router.get("/advertising/campaigns/analytics", authMiddleware, (req, res) =>
 router.get("/advertising/campaigns/list", authMiddleware, (req, res) =>
   advertisingController.getCampaignsList(req, res),
 );
+// Legacy alias used by campaign-list UI
+router.get("/advertising/get-all-campaigns-list", authMiddleware, (req, res) =>
+  advertisingController.getCampaignsList(req, res),
+);
 router.get("/advertising/campaigns/export", authMiddleware, (req, res) =>
   advertisingController.exportCampaigns(req, res),
 );
