@@ -9,7 +9,6 @@ import masterTable from "./master-table";
 import productAnalytics from "./product-analytics";
 import productDetails from "./product-details";
 import recommendationAlerts from "./recommendation-alerts";
-import ruleBook from "./rule-book";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
@@ -29,7 +28,6 @@ const getSidebarPayload = () => {
     users: [
       ...dashboard,
       ...campaignManagement,
-      // ...ruleBook,
       ...ruleManagement,
       // ...masterTable,
       // ...productAnalytics,

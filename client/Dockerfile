@@ -9,6 +9,7 @@ COPY . .
 
 ARG VITE_API_URL
 ARG VITE_PHOTO_URL
+ARG VITE_APP_URL=https://members.bidbison.com
 ARG VITE_APP_ENV=PRODUCTION
 
 RUN yarn build

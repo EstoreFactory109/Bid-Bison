@@ -33,12 +33,14 @@ module.exports = {
       min_uptime:     '10s',
       restart_delay:  3000,
 
+      // env is the DEFAULT environment — production so `pm2 start` works without --env flag.
+      // Use `pm2 start ecosystem.config.cjs --env development` for local development.
       env: {
-        NODE_ENV: 'development',
+        NODE_ENV: 'production',
         PORT:     '3000',
       },
-      env_production: {
-        NODE_ENV: 'production',
+      env_development: {
+        NODE_ENV: 'development',
         PORT:     '3000',
       },
     },

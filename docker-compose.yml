@@ -6,6 +6,7 @@ services:
       args:
         VITE_API_URL:    ${VITE_API_URL:-https://api.bidbison.com/api/v1/}
         VITE_PHOTO_URL:  ${VITE_PHOTO_URL:-https://api.bidbison.com}
+        VITE_APP_URL:    ${VITE_APP_URL:-https://members.bidbison.com}
         VITE_APP_ENV:    ${VITE_APP_ENV:-PRODUCTION}
     ports:
       - "${CLIENT_PORT:-3000}:80"

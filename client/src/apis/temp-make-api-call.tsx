@@ -1,56 +1,51 @@
+/**
+ * temp-make-api-call.tsx
+ *
+ * API helper that authenticates with the temporary user token instead of
+ * the main session token.  Used exclusively in client-invitation flows
+ * where the invitee authenticates with a short-lived temp token.
+ *
+ * New code should use httpClient.  This shim is kept only while
+ * client-invitation flows still rely on it.
+ */
+
 import axios from "axios";
 import { ENDPOINT } from "../config";
-import { message } from "antd";
+import { getTempToken } from "../core/auth/tokenStorage";
 
-// admin = 1
-// user = 2
-// seller = 3
-// sub user = 4  (sub user)
-
-// const getToken = () => localStorage.getItem("token");
-
-// Common function for making API calls
 export const TempMakeApiCall = async (
-  url,
+  url: string,
   method = "get",
-  data = null,
+  data: unknown = null,
   withBearer = false,
   isFormData = false
 ) => {
   try {
-    const headers = {
+    const headers: Record<string, string> = {
       "Content-Type": isFormData ? "multipart/form-data" : "application/json",
     };
 
     if (withBearer) {
-      // Assuming you have a way to retrieve the authentication token
-
-      headers["Authorization"] = `Bearer ${localStorage.getItem(
-        "temp_user_token"
-      )}`;
+      const token = getTempToken();
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
     }
-    let url_ = ENDPOINT + url;
+
     const response = await axios({
       method,
-      url: url_,
+      url: ENDPOINT + url,
       data: data || null,
-      // data: data ? JSON.stringify(data) : null,
       headers,
     });
 
     return response.data;
-  } catch (error) {
-    // Handle errors here (e.g., log them or throw a custom error)
-    const newData = JSON.stringify(error);
-    const finalData = JSON.parse(newData);
-    if (finalData?.status == 401) {
-    } else {
-      const errorData = {
-        status: false,
-        message: "Something went wrong",
-      };
-      return errorData;
+  } catch (error: unknown) {
+    const axiosError = error as { response?: { status?: number } };
+    if (axiosError?.response?.status === 401) {
+      // Temp-token expired — caller is responsible for redirecting
+      console.warn("[TempMakeApiCall] 401 Unauthorized — temp token may have expired");
     }
-    // throw { message: error?.message };
+    return { status: false, message: "Something went wrong" };
   }
 };
