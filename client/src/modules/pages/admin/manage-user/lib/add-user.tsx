@@ -33,7 +33,6 @@ export default function ({ show, onHide, data }) {
     // address: "",
     user_type: 3,
   });
-  console.log(data, userData, "-00000");
   useEffect(() => {
     if (data?.id) {
       setUserId(data?.id);
@@ -99,7 +98,6 @@ export default function ({ show, onHide, data }) {
       })
       ?.join(",");
 
-    console.log(userData, body, "-------userData");
     let formData = new FormData();
     // formData.append("address", body?.address);
     formData.append("contact_no", body?.contact_no);
@@ -142,7 +140,6 @@ export default function ({ show, onHide, data }) {
   };
 
   const handleChange = ({ fileList: newFileList }) => setFileList(newFileList);
-  console.log(`Setting`, selectedAgencyList);
   return (
     <>
       <Modal show={show} onHide={onHide} size="lg" centered backdrop="static">

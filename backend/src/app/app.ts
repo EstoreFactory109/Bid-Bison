@@ -35,7 +35,11 @@ app.use('/api/v1', authRoutes);
 // Must register before any `app.use('/api/v1', router)` that calls `router.use(authMiddleware)`
 // for the whole router (e.g. system-log), or public paths like GET /subscription/plans never reach here.
 app.use('/api/v1', subscriptionRoutes);
-app.use('/api/v1', subscriptionDevRoutes);
+
+// Dev/debug subscription endpoints — only mounted in non-production environments
+if (process.env['NODE_ENV'] !== 'production') {
+  app.use('/api/v1', subscriptionDevRoutes);
+}
 
 // ── User management ───────────────────────────────────────────────────────
 app.use('/api/v1/user', userRoutes);

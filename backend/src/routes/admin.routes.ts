@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { adminController } from '../controllers/admin.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
+import { adminMiddleware } from '../middleware/admin.middleware.js';
 
 const router = Router();
 
-// All admin routes require authentication
+// All admin routes require authentication AND ROLE_SUPER_ADMIN
 router.use(authMiddleware);
+router.use(adminMiddleware);
 
 // ── Queue health & diagnostics ────────────────────────────────────────────────
 router.get('/admin/queues',                                      (req, res) => adminController.getQueueHealth(req, res));

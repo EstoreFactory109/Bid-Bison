@@ -64,8 +64,8 @@ const CampaignList = (props) => {
   const [isAllCampaign, setIsAllCampaign] = useState(false);
   const [isOpenEditCampaign, setIsOpenEditCampaign] = useState(false);
   const [edit_campaign_data, set_edit_campaign_data] = useState({});
-  const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState();
-  const [bulkOperationType, setbulkOperationType] = useState();
+  const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState<boolean>(false);
+  const [bulkOperationType, setbulkOperationType] = useState<string | undefined>(undefined);
   const [updatingCampaignStatus, setUpdatingCampaignStatus] = useState(false);
   const [portfolioList, setPortfolioList] = useState([]);
   const [columnConfigLoading, setColumnConfigLoading] = useState(false);
@@ -102,7 +102,7 @@ const CampaignList = (props) => {
 
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
-  const [sum_on_campaign, set_sum_on_campaign] = useState({});
+  const [sum_on_campaign, set_sum_on_campaign] = useState<Record<string, any>>({});
   const [metrics_filter_obj, set_metrics_filter_obj] = useState([
     {
       attribute: null,
@@ -146,7 +146,7 @@ const CampaignList = (props) => {
       return; // Do not call any API on this page
     }
     if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
+      if ((contextValue as any)?.data?.user_type == 2) {
         if (localStorage.getItem("sub_user_list")) {
           GetMarketplace();
         } else {
@@ -157,7 +157,7 @@ const CampaignList = (props) => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [(contextValue as any)?.data?.selected_sub_user]);
 
   const handleTableChange = (pagination, filters, sorter) => {
     setPagination(pagination);
@@ -182,8 +182,8 @@ const CampaignList = (props) => {
       GetCampaignList({
         ...all_filters,
         marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
-        start_date: moment(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
       GetPortfolioList(marketplace?.marketplace_list[0]?.marketplace_id);
     } else {
@@ -200,7 +200,7 @@ const CampaignList = (props) => {
     );
     if (response?.status) {
       setLoading(false);
-      const payload = response?.data?.data ?? response?.data;
+      const payload = (response?.data as any)?.data ?? response?.data;
       if (payload?.campaign_filter) {
         setSelectedFilterCheckbox(payload.campaign_filter);
       }
@@ -243,16 +243,16 @@ const CampaignList = (props) => {
         ...all_filters,
         order_column: sortOrderColumns,
         order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: moment(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
     } else {
       GetCampaignList({
         ...all_filters,
         order_column: sortOrderColumns,
         order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: moment(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
       DisplayNotification("error", "Error", response?.message);
     }
@@ -340,7 +340,6 @@ const CampaignList = (props) => {
               selectedCampaign.length > 0 &&
               selectedCampaign.length < (list?.length || 0)
             }
-            size="large"
             onChange={(e) => {
               if (e.target.checked) {
                 const allCamp = list?.map((d) => d?.campaign_id);
@@ -367,7 +366,6 @@ const CampaignList = (props) => {
                   ? true
                   : false
               }
-              size="large"
               onChange={(e) => {
                 const checkboxId = text?.campaign_id;
                 setSelectedCampaign((prev) => {
@@ -457,13 +455,13 @@ const CampaignList = (props) => {
           <div className="d-flex justify-content-between">
             <div className="mx-1">
               <button
-                class="btn btn-icon btn-bg-light btn-active-color-success btn-sm"
+                className="btn btn-icon btn-bg-light btn-active-color-success btn-sm"
                 onClick={() => {
                   set_edit_campaign_data(text);
                   setIsOpenEditCampaign(true);
                 }}
               >
-                <i class="ki-outline ki-pencil fs-2 text-success"></i>
+                <i className="ki-outline ki-pencil fs-2 text-success"></i>
               </button>
             </div>
 
@@ -1121,8 +1119,8 @@ const CampaignList = (props) => {
         ...all_filters,
         order_column: sortOrderColumns,
         order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: moment(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
       setIsOpenColumnConfig(false);
       message.destroy();
@@ -1191,7 +1189,7 @@ const CampaignList = (props) => {
                   <Input
                     style={{ width: "300px" }}
                     prefix={
-                      <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                      <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                     }
                     className="form-control d-flex"
                     placeholder="Search by Campaign Name"
@@ -1200,20 +1198,16 @@ const CampaignList = (props) => {
                     onChange={(e) => {
                       const apiObj = {
                         ...all_filters,
-                        campaign_name: e.target.value,
+                        campaign_name: (e.target as HTMLInputElement).value,
                       };
                       set_all_filters(apiObj);
                     }}
                     onPressEnter={(e) => {
                       const apiObj = {
                         ...all_filters,
-                        start_date: moment(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: moment(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        campaign_name: e.target.value,
+                        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+                        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
+                        campaign_name: (e.target as HTMLInputElement).value,
                         order_column: sortOrderColumns,
                         order_value: sortFilters?.startsWith("-")
                           ? "SORT_ASC"
@@ -1242,7 +1236,7 @@ const CampaignList = (props) => {
                 </div>
                 <div className="position-relative me-2">
                   <Dropdown
-                    disabled={list === 0 || loading || columnConfigLoading}
+                    disabled={list?.length === 0 || loading || columnConfigLoading}
                     trigger={["click"]}
                     open={isOpenColumConfig}
                     onOpenChange={(flag) => {
@@ -1322,7 +1316,7 @@ const CampaignList = (props) => {
                   }}
                 >
                   <button className="btn btn-primary btn-sm">
-                    Filters <i class="ki-outline ki-filter fs-2 ms-1"></i>
+                    Filters <i className="ki-outline ki-filter fs-2 ms-1"></i>
                   </button>
                 </div>
                 <div className="position-relative me-2">
@@ -1331,17 +1325,13 @@ const CampaignList = (props) => {
                     onClick={() => {
                       const data = {
                         ...all_filters,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
+                        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+                        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
                         marketplace_id: selected_marketplace,
                       };
                       message.loading("Loading...", 0);
                       DownloadFileUsingApi(
-                        `${ENDPOINT}campaigns-analytics/export-campaigns${ConvertParams(
+                        `${ENDPOINT}advertising/campaigns/export${ConvertParams(
                           data
                         )}`,
                         "campaign_list"
@@ -1380,7 +1370,7 @@ const CampaignList = (props) => {
               <div className="table-responsive">
                 {loading ? (
                   <Table
-                    columns={[
+                    columns={([
                       ...defaultColumns,
                       ...columns?.filter((d) =>
                         selectedFilterCheckbox?.includes(d?.dataIndex)
@@ -1391,22 +1381,22 @@ const CampaignList = (props) => {
                         ...d,
                         width: d?.width || d?.title?.length * 13,
                       };
-                    })}
+                    })) as any}
                     pagination={false}
                     loading={loading}
                   />
                 ) : list?.length > 0 ? (
                   <>
                     <Table
-                      columns={[
+                      columns={([
                         ...defaultColumns,
                         ...columns?.filter((d) =>
                           selectedFilterCheckbox?.includes(d?.dataIndex)
                         ),
                         ...actionColumns,
-                      ]}
+                      ]) as any}
                       sticky={{
-                        offsetHeader: "10px",
+                        offsetHeader: 10,
                       }}
                       scroll={{
                         x: "max-content",
@@ -1425,7 +1415,7 @@ const CampaignList = (props) => {
                           // setPageSize(f);
                           // setCurrentPage(e);
                         },
-                      })}
+                      }) as any}
                       onChange={handleTableChange}
                       summary={() => (
                         <Table.Summary fixed>
@@ -1629,10 +1619,8 @@ const CampaignList = (props) => {
               order_value: sortFilters?.startsWith("-")
                 ? "SORT_ASC"
                 : "SORT_DESC",
-              start_date: moment(all_filters?.start_date?.$d).format(
-                "YYYY-MM-DD"
-              ),
-              end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
             });
             setbulkOperationType("");
             setSelectedCampaign([]);
@@ -1661,12 +1649,6 @@ const CampaignList = (props) => {
                     item.operator !== null &&
                     item.value !== ""
                 );
-                console.log(
-                  filteredMetrics,
-                  metrics_filter_obj,
-                  "-filteredMetrics"
-                );
-
                 // set_metrics_filter_obj(filteredMetrics);
 
                 set_metrics_filter_obj([...metrics_filter_obj]);
@@ -1674,12 +1656,8 @@ const CampaignList = (props) => {
                   ...all_filters,
                   page: 1,
                   "per-page": DefaultPerPage,
-                  start_date: moment(all_filters?.start_date?.$d).format(
-                    "YYYY-MM-DD"
-                  ),
-                  end_date: moment(all_filters?.end_date?.$d).format(
-                    "YYYY-MM-DD"
-                  ),
+                  start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+                  end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
                   order_column: sortOrderColumns,
                   order_value: sortFilters?.startsWith("-")
                     ? "SORT_ASC"
@@ -1711,7 +1689,7 @@ const CampaignList = (props) => {
                 set_metrics_filter_obj([
                   {
                     attribute: null,
-                    condition: null,
+                    operator: null,
                     value: "",
                   },
                 ]);
@@ -1719,12 +1697,8 @@ const CampaignList = (props) => {
                 setLoading(true);
                 GetCampaignList({
                   ...apiObj,
-                  start_date: moment(all_filters?.start_date?.$d).format(
-                    "YYYY-MM-DD"
-                  ),
-                  end_date: moment(all_filters?.end_date?.$d).format(
-                    "YYYY-MM-DD"
-                  ),
+                  start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+                  end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
                 });
               }}
             >
@@ -1759,10 +1733,8 @@ const CampaignList = (props) => {
               order_value: sortFilters?.startsWith("-")
                 ? "SORT_ASC"
                 : "SORT_DESC",
-              start_date: moment(all_filters?.start_date?.$d).format(
-                "YYYY-MM-DD"
-              ),
-              end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
               marketplace_id: selected_marketplace,
             });
           }}

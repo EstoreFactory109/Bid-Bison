@@ -72,7 +72,7 @@ export const userManagementService = {
       pagination: {
         current_page: currentPage,
         per_page:     size,
-        total,
+        totalCount:   total,          // field name matches the rest of the app
         total_pages:  Math.ceil(total / size),
       },
     };

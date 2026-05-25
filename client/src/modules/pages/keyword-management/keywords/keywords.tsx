@@ -27,7 +27,7 @@ const Keywords = (props) => {
 
   const GetKeywordList = async (filters) => {
     const response = await MakeApiCall(
-      `keyword/get-keyword-list${ConvertParams(filters)}`,
+      `advertising/keyword-targeting${ConvertParams(filters)}`,
       `get`,
       null,
       true
@@ -484,7 +484,7 @@ const Keywords = (props) => {
                       }}
                       fixed="top"
                       dataSource={list}
-                      rowKey="key"
+                      rowKey="keyword_id"
                       loading={loading}
                       pagination={false}
                     />

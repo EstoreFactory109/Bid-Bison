@@ -141,7 +141,7 @@ const ProductAnalytics = (props) => {
   const GetProductsList = async (data) => {
     setLoading(true);
     const response = await MakeApiCall(
-      `product-analytics/get-product-list${ConvertParams(data)}`,
+      `advertising/product-analytics/list${ConvertParams(data)}`,
       `get`,
       null,
       true

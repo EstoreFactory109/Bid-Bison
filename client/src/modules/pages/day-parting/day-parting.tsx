@@ -100,15 +100,17 @@ const Dayparting = () => {
 
   const GetDaypartingList = async (filters) => {
     const response = await MakeApiCall(
-      `day-parting/get-day-parting-list${ConvertParams(filters)}`,
+      `advertising/day-parting${ConvertParams(filters)}`,
       `GET`,
       null,
       true
     );
     if (response?.status) {
       setLoading(false);
-      setList(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      // Backend returns { success, message, data: [...] } — not { records, pagination }
+      const rows = response?.data?.data ?? response?.data?.records ?? [];
+      setList(rows);
+      setTotalPage(rows.length);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -131,7 +133,7 @@ const Dayparting = () => {
 
   const UpdateDaypartingStatus = async (dayStatus, id) => {
     const response = await MakeApiCall(
-      `day-parting/update-status/${id}`,
+      `advertising/day-parting/${id}`,
       `PUT`,
       { status: dayStatus },
       true

@@ -54,12 +54,12 @@ export const NumberWithCommas = (n) => {
   const num_ = parseFloat(n || 0);
   if (num_) {
     if (Number(num_) === num_ && num_ % 1 !== 0) {
-      return parseFloat(num_)
+      return parseFloat(String(num_))
         .toFixed(2)
         .toString()
         .replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     }
-    return parseInt(num_)
+    return parseInt(String(num_))
       .toString()
       .replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   }
@@ -71,7 +71,7 @@ export const ConvertParams = (values) => {
     Object.entries(values)
       .filter(([_, value]) => value)
       .reduce((acc, [key, value]) => {
-        acc[key] = encodeURIComponent(value);
+        acc[key] = encodeURIComponent(value as string | number | boolean);
         return acc;
       }, {})
   )
@@ -85,8 +85,8 @@ export const DisplayNotification = (
   type,
   title,
   message,
-  placement,
-  closeIcon
+  placement = undefined,
+  closeIcon = undefined
 ) => {
   notification.destroy();
   setTimeout(() => {
@@ -168,7 +168,7 @@ export const timeSince = (date) => {
     { label: "second", seconds: 1 },
   ];
 
-  const seconds = Math.floor((new Date() - date * 1000) / 1000);
+  const seconds = Math.floor((new Date().getTime() - date * 1000) / 1000);
 
   for (let i = 0; i < units.length; i++) {
     const interval = seconds / units[i].seconds;
@@ -228,8 +228,8 @@ export const GetMarketplaceDropdown = async () => {
 
     if (response?.status) {
       return {
-        marketplace_list: response?.data?.marketplace_list,
-        currency_list: response?.data?.currency_symbols,
+        marketplace_list: (response?.data as any)?.marketplace_list,
+        currency_list: (response?.data as any)?.currency_symbols,
       };
     } else {
       DisplayNotification(
@@ -260,7 +260,7 @@ export const GetMarketplaceList = (marketplaceList) =>
             loading="lazy"
             className="me-3"
             onError={(e) => {
-              e.target.src = "/assets/media/domainImage/red-flag.png";
+              (e.target as HTMLImageElement).src = "/assets/media/domainImage/red-flag.png";
             }}
           />
           {d?.marketplace}({d?.sales_channel})
