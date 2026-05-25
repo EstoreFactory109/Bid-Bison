@@ -16,13 +16,12 @@ const Sidebar = (props) => {
   const navigate = useNavigate();
   const { mode } = useTheme();
   const {
-    token: { colorBgContainer },
+    token: { colorBgContainer, colorBgElevated, borderRadiusLG, boxShadowSecondary },
   } = theme.useToken();
-  const token = useToken();
   const contentStyle = {
-    backgroundColor: token.colorBgElevated,
-    borderRadius: token.borderRadiusLG,
-    boxShadow: token.boxShadowSecondary,
+    backgroundColor: colorBgElevated,
+    borderRadius: borderRadiusLG,
+    boxShadow: boxShadowSecondary,
     minWidth: "150px",
   };
   const payload = getSidebarPayload();
@@ -121,7 +120,7 @@ const Sidebar = (props) => {
               data-kt-menu="true"
             >
               <Menu
-                selectedKeys={selectedMenu()}
+                selectedKeys={[selectedMenu()]}
                 mode="inline"
                 items={getMenuItems()}
                 onClick={() => {
@@ -198,7 +197,7 @@ const Sidebar = (props) => {
                                 </div>
                               }
                               getPopupContainer={(triggerNode) =>
-                                triggerNode.parentNode
+                                (triggerNode.parentElement ?? triggerNode) as HTMLElement
                               }
                               placement="bottomLeft"
                             >
@@ -235,7 +234,7 @@ const Sidebar = (props) => {
                         <span
                           onClick={() => {
                             localStorage.clear();
-                            navigate("/sign-in", { replace: "true" });
+                            navigate("/sign-in", { replace: true });
                           }}
                           className={signOutClassName}
                           style={signOutStyle}

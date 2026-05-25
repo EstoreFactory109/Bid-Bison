@@ -99,7 +99,7 @@ const RangePickerESF = (props) => {
       if (pastSelected?.length !== 0) {
         pastSelected?.[0]?.classList.remove("antd_selected_presets_date");
       }
-      rangeList?.classList.add("antd_selected_presets_date");
+      (rangeList as HTMLElement | undefined)?.classList.add("antd_selected_presets_date");
     }
   }, [isOpen]);
 

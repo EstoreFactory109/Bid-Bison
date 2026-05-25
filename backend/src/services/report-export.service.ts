@@ -28,22 +28,13 @@ const SLUG_TO_TABLE: Record<string, string> = {
 const EXCLUDE_COLS = new Set(['id', 'system_event_process_id', 'brand_id', 'created_at', 'updated_at', 'created_by', 'updated_by']);
 
 export const reportExportService = {
-  resolveUserId(encodedId: string): string {
-    try {
-      return Buffer.from(encodedId, 'base64').toString('utf8');
-    } catch {
-      return encodedId;
-    }
-  },
-
   async exportReport(
-    encodedId: string,
+    userId: string,
     slug: string,
     startDate: string,
     endDate: string,
     marketplaceId: string,
   ): Promise<Buffer | null> {
-    const userId = this.resolveUserId(encodedId);
     const user = await userRepository.findById(userId);
     if (!user?.db_name) return null;
 

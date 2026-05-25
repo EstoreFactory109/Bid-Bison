@@ -1,12 +1,12 @@
-// import Icons from "../../../../components/icons";
+﻿// import Icons from "../../../../components/icons";
 import { GetLinks } from "../../../../core";
 
 export default [
   {
     key: "/setting",
     icon: (
-      <span class="menu-icon">
-        <i class="ki-outline ki-gear  fs-1"></i>
+      <span className="menu-icon">
+        <i className="ki-outline ki-gear  fs-1"></i>
       </span>
     ),
     label: GetLinks("/setting", "Setting"),
@@ -14,8 +14,8 @@ export default [
   // {
   //   key: "/setting",
   //   icon: (
-  //     <span class="menu-icon">
-  //       <i class="ki-outline ki-gear  fs-1"></i>
+  //     <span className="menu-icon">
+  //       <i className="ki-outline ki-gear  fs-1"></i>
   //     </span>
   //   ),
   //   label: "Setting",

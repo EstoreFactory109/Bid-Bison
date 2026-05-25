@@ -22,8 +22,8 @@ const axiosInstance = axios.create({ baseURL: API_BASE_URL });
 axiosInstance.interceptors.request.use((config) => {
   const { token } = getAuthToken();
   if (token) {
-    config.headers = config.headers ?? {};
-    config.headers["Authorization"] = `Bearer ${token}`;
+    // config.headers is guaranteed to be AxiosHeaders inside a request interceptor
+    config.headers.set("Authorization", `Bearer ${token}`);
   }
   return config;
 });
@@ -39,47 +39,50 @@ axiosInstance.interceptors.response.use(
   }
 );
 
-export const httpClient = {
-  async request<T = unknown>(
-    url: string,
-    config: AxiosRequestConfig & { withBearer?: boolean } = {}
-  ): Promise<ApiResponse<T>> {
-    try {
-      const { withBearer = false, ...axiosConfig } = config;
+// Standalone function so generic type arguments are always resolved correctly
+async function request<T = unknown>(
+  url: string,
+  config: AxiosRequestConfig & { withBearer?: boolean } = {}
+): Promise<ApiResponse<T>> {
+  try {
+    const { withBearer = false, ...axiosConfig } = config;
 
-      const requestConfig: AxiosRequestConfig = {
-        url,
-        ...axiosConfig,
+    const requestConfig: AxiosRequestConfig = {
+      url,
+      ...axiosConfig,
+    };
+
+    if (!withBearer) {
+      requestConfig.headers = {
+        ...requestConfig.headers,
+        Authorization: undefined,
       };
-
-      if (!withBearer) {
-        requestConfig.headers = {
-          ...requestConfig.headers,
-          Authorization: undefined,
-        };
-      }
-
-      const response: AxiosResponse<T> = await axiosInstance(requestConfig);
-      return { status: true, data: response.data };
-    } catch (error) {
-      const normalized = normalizeError(error);
-      return normalized;
     }
-  },
+
+    const response: AxiosResponse<T> = await axiosInstance(requestConfig);
+    return { status: true, data: response.data };
+  } catch (error) {
+    const normalized = normalizeError(error);
+    return normalized;
+  }
+}
+
+export const httpClient = {
+  request,
 
   get<T = unknown>(url: string, params?: Record<string, unknown>, withBearer = true): Promise<ApiResponse<T>> {
-    return this.request<T>(url, { method: "get", params, withBearer });
+    return request<T>(url, { method: "get", params, withBearer });
   },
 
   post<T = unknown>(url: string, data?: unknown, withBearer = true): Promise<ApiResponse<T>> {
-    return this.request<T>(url, { method: "post", data, withBearer });
+    return request<T>(url, { method: "post", data, withBearer });
   },
 
   put<T = unknown>(url: string, data?: unknown, withBearer = true): Promise<ApiResponse<T>> {
-    return this.request<T>(url, { method: "put", data, withBearer });
+    return request<T>(url, { method: "put", data, withBearer });
   },
 
   delete<T = unknown>(url: string, withBearer = true): Promise<ApiResponse<T>> {
-    return this.request<T>(url, { method: "delete", withBearer });
+    return request<T>(url, { method: "delete", withBearer });
   },
 };

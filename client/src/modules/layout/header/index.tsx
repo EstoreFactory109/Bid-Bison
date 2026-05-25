@@ -27,7 +27,7 @@ const Header = (props) => {
   }, []);
 
   const getUserList = () =>
-    contextValue?.sub_user_list?.user_list ||
+    contextValue?.user_list?.user_list ||
     localStorage.getItem("sub_user_list");
 
   const GetSubUserList = async () => {
@@ -39,7 +39,7 @@ const Header = (props) => {
       true
     );
     if (response?.status) {
-      if (response?.data?.length > 0) {
+      if ((response?.data as any[])?.length > 0) {
         localStorage.setItem("token_type", "");
         localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
         contextValue?.updateCommonUserListVal({
@@ -49,7 +49,7 @@ const Header = (props) => {
         localStorage.removeItem("sub_user_list");
       }
     } else {
-      localStorage.setItem("token_type", "");
+      // Preserve "main_token" on error so retry attempts keep authentication
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -65,10 +65,9 @@ const Header = (props) => {
       isAdmin: 0,
       user_data: JSON.stringify(newRes?.user_data),
       user_type: newRes?.user_data?.user_type,
-      sub_user_list: null,
       selected_sub_user: null,
     });
-    localStorage.setItem("isAdmin", 0);
+    localStorage.setItem("isAdmin", "0");
     localStorage.setItem("user_data", JSON.stringify(newRes?.user_data));
     localStorage.setItem("token", newRes?.auth_token);
     localStorage.setItem("user_type", newRes?.user_data?.user_type);
@@ -91,7 +90,7 @@ const Header = (props) => {
     if (response?.status) {
       localStorage.setItem(
         "sub_user_token",
-        response?.data?.user_data?.sub_user?.auth_token
+        (response?.data as any)?.user_data?.sub_user?.auth_token
       );
       localStorage.setItem("selected_sub_user", id || null);
       localStorage.setItem("token_type", "");
@@ -190,7 +189,7 @@ const Header = (props) => {
                   })}
                   value={contextValue?.data?.selected_sub_user || null}
                   onChange={(e) => {
-                    localStorage.setItem("user_type", 2);
+                    localStorage.setItem("user_type", "2");
                     setUpdatingSelectedUser(true);
                     UpdateSelectedSubUser(e);
                   }}

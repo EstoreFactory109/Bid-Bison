@@ -120,17 +120,16 @@ const AdvertisementReport = () => {
 
   const GenerateReport = () => {
     setIsFileDownload(true);
-    // Derive export base URL from ENDPOINT so it works in both local dev and production
-    const exportBaseUrl = ENDPOINT.replace(/\/api\/v1\/?$/, "/advertising/advertising/");
-    const userId = JSON.parse(user_data)?.id;
+    // Routes are now under /api/v1 and require JWT auth — ENDPOINT already ends with /api/v1/
+    const exportBaseUrl = ENDPOINT;
     const data = {
-      userId: btoa(userId),
       marketplace_id: selectedMarketplace,
       start_date: dayjs(dateRange?.start_date).format("YYYY-MM-DD"),
       end_date: dayjs(dateRange?.end_date).format("YYYY-MM-DD"),
     };
 
-    const urlPayload = `id=${data?.userId}&start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}`;
+    // No user id in the URL — identity comes from the JWT token in the Authorization header
+    const urlPayload = `start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}`;
 
     const REPORT_URL_MAP: Record<string, string> = {
       spCampaigns:                    "sp-campaigns-report-export",
@@ -162,7 +161,7 @@ const AdvertisementReport = () => {
 
     const apiUrl =
       selectedUrl === "product-report-export"
-        ? `${exportBaseUrl}${selectedUrl}?id=${data?.userId}&marketplace_id=${data?.marketplace_id}`
+        ? `${exportBaseUrl}${selectedUrl}?marketplace_id=${data?.marketplace_id}`
         : `${exportBaseUrl}${selectedUrl}?${urlPayload}`;
 
     message.destroy();
@@ -171,17 +170,21 @@ const AdvertisementReport = () => {
   };
 
   function downloadFile(url) {
-    fetch(url)
+    // Include the JWT Bearer token so the backend can identify the user securely.
+    // For agency users (type 2) the token in storage is already the sub-user token,
+    // so the backend will export that sub-user's tenant data.
+    const token = localStorage.getItem("token");
+    fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
       .then((response) => {
         return response.blob();
       })
       .then((blob) => {
         setIsFileDownload(false);
-        console.log(blob, "-----------------");
         if (validateBlobFile(blob)) {
           // Create a temporary URL for the blob
           const fileURL = URL.createObjectURL(blob);
-          console.log(fileURL, "blob");
 
           // Create a link element
           const link = document.createElement("a");
@@ -190,7 +193,7 @@ const AdvertisementReport = () => {
             dateRange?.start_date
           ).format("MMM-DD-YYYY")}_To_${dayjs(dateRange?.end_date).format(
             "MMM-DD-YYYY"
-          )}.xlsx`; // Specify the desired filename
+          )}.xlsx`;
 
           // Simulate a click on the link to initiate the download
           message.destroy();
@@ -203,7 +206,7 @@ const AdvertisementReport = () => {
           handleBlobError(blob);
         }
       })
-      .catch((error) => {
+      .catch(() => {
         setIsFileDownload(false);
         message.destroy();
         message.error("Error in file");

@@ -12,9 +12,16 @@ export const getAuthToken = (): { userType: string | null; tokenType: string | n
     userType === "4" ||
     (userType === "2" && tokenType === "main_token");
 
-  const token = isMainToken
-    ? safeLocal.get(STORAGE_KEYS.TOKEN)
-    : safeLocal.get(STORAGE_KEYS.SUB_USER_TOKEN);
+  let token: string | null;
+  if (isMainToken) {
+    token = safeLocal.get(STORAGE_KEYS.TOKEN);
+  } else {
+    // Agency users (type 2) normally call APIs using the sub-user token.
+    // If sub_user_token is absent (e.g. type-2 account with no linked sub-users),
+    // fall back to the main token so API calls never go out unauthenticated.
+    const subToken = safeLocal.get(STORAGE_KEYS.SUB_USER_TOKEN);
+    token = subToken || safeLocal.get(STORAGE_KEYS.TOKEN);
+  }
 
   return { userType, tokenType, token };
 };

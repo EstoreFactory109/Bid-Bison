@@ -32,7 +32,7 @@ export const ConvertParams = (values) => {
     Object.entries(values)
       .filter(([_, value]) => value !== null)
       .reduce((acc, [key, value]) => {
-        acc[key] = encodeURIComponent(value);
+        acc[key] = encodeURIComponent(value as string | number | boolean);
         return acc;
       }, {})
   )

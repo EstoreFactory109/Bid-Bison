@@ -1,20 +1,32 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { reportExportService } from '../services/report-export.service.js';
+import { authMiddleware } from '../middleware/auth.middleware.js';
 
 const router = Router();
 
-// Generic handler: GET /:slug?id=base64UserId&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&marketplace_id=...
-async function handleExport(req: Request, res: Response, slug: string) {
-  const { id, start_date, end_date, marketplace_id } = req.query as Record<string, string>;
+// All report-export routes require a valid JWT — user identity comes from the token,
+// not from a guessable query parameter.
+router.use(authMiddleware);
 
-  if (!id || !marketplace_id) {
-    res.status(400).json({ message: 'Missing required parameters: id, marketplace_id' });
+// Generic handler: GET /:slug?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&marketplace_id=...
+// User ID is taken from req.user (populated by authMiddleware), never from a query param.
+async function handleExport(req: Request, res: Response, slug: string) {
+  const userId = req.user?.id;
+  if (!userId) {
+    res.status(401).json({ message: 'Unauthorized' });
+    return;
+  }
+
+  const { start_date, end_date, marketplace_id } = req.query as Record<string, string>;
+
+  if (!marketplace_id) {
+    res.status(400).json({ message: 'Missing required parameter: marketplace_id' });
     return;
   }
 
   const buffer = await reportExportService.exportReport(
-    id,
+    userId,
     slug,
     start_date ?? '',
     end_date ?? '',

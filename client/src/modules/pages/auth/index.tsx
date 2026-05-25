@@ -47,10 +47,8 @@ function Login() {
   };
 
   const GetSubUserList = async () => {
-    //  const data = {
-    //    user_type: 2,
-    //    parent: 2,
-    //  };
+    // Temporarily set token_type to "main_token" so this fetch uses the agency's
+    // own token (not a potentially absent sub_user_token).
     localStorage.setItem("token_type", "main_token");
     const response = await MakeApiCall(
       `user/get-all-sub-user`,
@@ -60,17 +58,21 @@ function Login() {
     );
     if (response?.status) {
       if (response?.data?.length > 0) {
+        // Agency has sub-users: switch to sub_user_token for subsequent data calls.
         localStorage.setItem("token_type", "");
         localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
         contextValue?.updateCommonUserListVal({
           user_list: JSON.stringify(response?.data),
         });
       } else {
+        // Agency has no sub-users: keep token_type as "main_token" so the main
+        // token is used for all subsequent API calls instead of a missing sub token.
         localStorage.removeItem("sub_user_list");
       }
       setRedirect(true);
     } else {
-      localStorage.setItem("token_type", "");
+      // On error, preserve "main_token" so retry attempts don't lose authentication.
+      // (token_type was set to "main_token" above and we intentionally leave it there)
       DisplayNotification("error", "Error", response?.message);
     }
   };

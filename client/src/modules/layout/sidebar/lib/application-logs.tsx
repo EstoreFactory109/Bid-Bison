@@ -1,4 +1,4 @@
-// import Icons from "../../../../components/icons";
+﻿// import Icons from "../../../../components/icons";
 
 import { GetLinks } from "../../../../core";
 
@@ -6,8 +6,8 @@ export default [
   {
     key: "/application-logs",
     icon: (
-      <span class="menu-icon">
-        <i class="ki-outline ki-chart-simple-2 fs-1"></i>
+      <span className="menu-icon">
+        <i className="ki-outline ki-chart-simple-2 fs-1"></i>
       </span>
     ),
     label: "Application Logs",

@@ -77,8 +77,8 @@ app.use('/api/v1', targetingRoutes);
 // ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
 app.use('/api/v1', dayPartingRoutes);
 
-// ── Report export endpoints — no JWT auth, uses base64 userId param ──────
-app.use('/advertising/advertising', reportExportRoutes);
+// ── Report export endpoints — JWT auth required (authMiddleware applied inside router) ─
+app.use('/api/v1', reportExportRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

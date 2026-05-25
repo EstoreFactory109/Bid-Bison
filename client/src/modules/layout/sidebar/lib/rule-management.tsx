@@ -1,12 +1,12 @@
-// import Icons from "../../../../components/icons";
+﻿// import Icons from "../../../../components/icons";
 import { GetLinks } from "../../../../core";
 
 export default [
   {
     key: "/automation",
     icon: (
-      <span class="menu-icon">
-        <i class="ki-outline ki-notification-circle fs-1"></i>
+      <span className="menu-icon">
+        <i className="ki-outline ki-notification-circle fs-1"></i>
       </span>
     ),
     label: "Automation",
@@ -55,8 +55,8 @@ export default [
 //   {
 //     key: "/automation",
 //     icon: (
-//       <span class="menu-icon">
-//         <i class="ki-outline ki-cheque fs-1"></i>
+//       <span className="menu-icon">
+//         <i className="ki-outline ki-cheque fs-1"></i>
 //       </span>
 //     ),
 //     label: GetLinks("/automation", "Rule Management"),

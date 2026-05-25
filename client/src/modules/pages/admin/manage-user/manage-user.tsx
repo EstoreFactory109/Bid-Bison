@@ -46,8 +46,8 @@ const ManageUser = () => {
     );
     if (response?.status) {
       setLoading(false);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_user_list(response?.data?.records);
+      setTotalPage((response?.data as any)?.pagination?.totalCount);
+      set_user_list((response?.data as any)?.records);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -64,8 +64,8 @@ const ManageUser = () => {
     if (response?.status) {
       message.destroy();
       setIsSwitching(false);
-      SetUserInformation(contextValue, response?.data, "switch_user");
-      if (response?.data?.user_data?.user_type == 2) {
+      SetUserInformation(contextValue, response?.data);
+      if ((response?.data as any)?.user_data?.user_type == 2) {
         GetSubUserList();
       } else {
         navigate("/dashboard");
@@ -90,7 +90,7 @@ const ManageUser = () => {
       true
     );
     if (response?.status) {
-      if (response?.data?.length > 0) {
+      if ((response?.data as any[])?.length > 0) {
         localStorage.setItem("token_type", "");
         localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
         contextValue?.updateCommonUserListVal({
@@ -102,7 +102,7 @@ const ManageUser = () => {
         navigate("/dashboard");
       }
     } else {
-      localStorage.setItem("token_type", "");
+      // Preserve "main_token" on error so retry calls keep authentication
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -136,7 +136,7 @@ const ManageUser = () => {
       selected_sub_user: response?.user_data?.sub_user?.name || null,
     });
     localStorage.setItem("admin_data", JSON.stringify(data));
-    localStorage.setItem("isAdmin", 1);
+    localStorage.setItem("isAdmin", "1");
     localStorage.setItem(
       "primary_marketplace",
       response?.user_data?.default_marketplace || null
@@ -186,22 +186,22 @@ const ManageUser = () => {
                 <Input
                   style={{ width: "250px" }}
                   prefix={
-                    <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                    <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                   }
                   className="form-control form-control-solid"
                   placeholder="Search by name"
                   size="large"
-                  value={all_filters?.search}
+                  value={all_filters?.search_key}
                   onChange={(e) => {
                     set_all_filters({
                       ...all_filters,
-                      search: e.target.value,
+                      search_key: e.target.value,
                     });
                   }}
                   onPressEnter={(e) => {
                     const apiObj = {
                       ...all_filters,
-                      search: e.target.value,
+                      search_key: (e.target as HTMLInputElement).value,
                     };
                     setLoading(true);
                     GetUserList(apiObj);
@@ -278,7 +278,7 @@ const ManageUser = () => {
                                       {d?.photo ? (
                                         <img
                                           src={`${PhotoUrl}${d?.photo}`}
-                                          alt
+                                          alt=""
                                         />
                                       ) : (
                                         <div
@@ -327,9 +327,9 @@ const ManageUser = () => {
                                       SwitchUser(d?.id);
                                     }}
                                     className="d-flex align-items-center py-2  text-gray-100 cursor-pointer"
-                                    disabled={isSwitching}
                                     style={{
-                                      pointerEvents: isSwitching && "none",
+                                      pointerEvents: isSwitching ? "none" : "auto",
+                                      opacity: isSwitching ? 0.5 : 1,
                                     }}
                                   >
                                     <i className="ki-duotone ki-fasten fs-1 text-primary">
