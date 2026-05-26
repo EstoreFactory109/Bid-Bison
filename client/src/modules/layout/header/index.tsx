@@ -71,9 +71,8 @@ const Header = (props) => {
     localStorage.setItem("user_data", JSON.stringify(newRes?.user_data));
     localStorage.setItem("token", newRes?.auth_token);
     localStorage.setItem("user_type", newRes?.user_data?.user_type);
-    localStorage.setItem("sub_user_list", null);
-    localStorage.setItem("selected_sub_user", null);
     localStorage.removeItem("sub_user_list");
+    localStorage.removeItem("selected_sub_user");
     navigate("/manage-user");
   };
 

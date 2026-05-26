@@ -69,6 +69,9 @@ function yesterday(): string {
 
 async function syncReport(data: ReportSyncJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
+  // Table name is resolved from a static hardcoded map keyed by adType ('SP'|'SB'|'SD').
+  // adType comes from the BullMQ job payload written by the server scheduler — never from
+  // user input — so no SQL injection risk. Throw on unknown adType as a safety net.
   const table = REPORT_TABLE[data.adType];
   if (!table) throw new Error(`Unknown adType: ${data.adType}`);
 
@@ -82,14 +85,17 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
     await pool.query(
       `UPDATE system_event_processes SET event_status = 'IN_PROGRESS', updated_at = NOW() WHERE id = ?`,
       [data.eventId],
-    ).catch(() => null);
+    ).catch((err: Error) => logger.warn(`report-sync: failed to mark IN_PROGRESS eventId=${data.eventId}: ${err.message}`));
   }
 
   // Fetch raw report rows for the given date and marketplace
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?`,
     [data.marketplaceId, effectiveDate],
-  ).catch(() => [[] as RowDataPacket[], null]);
+  ).catch((err: Error) => {
+    logger.warn(`report-sync: failed to fetch rows for ${data.adType} userId=${data.userId}: ${err.message}`);
+    return [[] as RowDataPacket[], null] as const;
+  });
 
   const normalised: NormalisedReportRow[] = (rows as RowDataPacket[]).map(
     (r) => normaliseRow(r, data.adType, effectiveDate),
@@ -108,7 +114,7 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
     await pool.query(
       `UPDATE system_event_processes SET event_status = 'DONE', updated_at = NOW() WHERE id = ?`,
       [data.eventId],
-    ).catch(() => null);
+    ).catch((err: Error) => logger.warn(`report-sync: failed to mark DONE eventId=${data.eventId}: ${err.message}`));
   }
 }
 

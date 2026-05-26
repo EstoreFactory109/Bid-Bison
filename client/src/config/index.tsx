@@ -1,5 +1,6 @@
 import { Skeleton, message, notification } from "antd";
 import { MakeApiCall } from "../apis/make-api-call";
+import { getAuthToken } from "../core/auth/tokenStorage";
 import axios from "axios";
 
 export const ENDPOINT = import.meta.env.VITE_API_URL ?? "https://api.bidbison.com/api/v1/";
@@ -270,13 +271,14 @@ export const GetMarketplaceList = (marketplaceList) =>
     };
   });
 
-export const DownloadFileUsingApi = (url, filename) => {
+export const DownloadFileUsingApi = (url: string, filename: string) => {
+  const { token } = getAuthToken();
   axios({
     url,
     method: "GET",
     responseType: "blob",
     headers: {
-      Authorization: `Bearer ${localStorage.getItem("token")}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   })
     .then((response) => {

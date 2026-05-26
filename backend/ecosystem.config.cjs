@@ -22,7 +22,8 @@ module.exports = {
       watch:            false,
       max_memory_restart: '768M',
 
-      // Log files — rotate via pm2-logrotate if needed
+      // Log files — rotated daily by pm2-logrotate (install once: pm2 install pm2-logrotate)
+      // pm2-logrotate defaults: rotate at 10MB, keep 30 files, rotate daily at midnight
       error_file:  'logs/pm2-err.log',
       out_file:    'logs/pm2-out.log',
       merge_logs:  true,

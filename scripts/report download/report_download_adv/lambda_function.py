@@ -1001,7 +1001,7 @@ def add_data_into_db(
                             }
                         })
                 for entry in values_list:
-                    batch_delete_ids.add((entry['report_date'], entry['campaign_id'], res['ad_group_id']))
+                    batch_delete_ids.add((entry['report_date'], entry['campaign_id'], entry['ad_group_id']))
                 
                 batch_delete_ids = list(batch_delete_ids)
 
@@ -1047,7 +1047,7 @@ def add_data_into_db(
                             }
                         })
                 for entry in values_list:
-                    batch_delete_ids.add((entry['report_date'], entry['campaign_name'], res['ad_group_name']))
+                    batch_delete_ids.add((entry['report_date'], entry['campaign_name'], entry['ad_group_name']))
                 
                 batch_delete_ids = list(batch_delete_ids)
 

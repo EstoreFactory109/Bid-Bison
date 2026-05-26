@@ -265,7 +265,6 @@ class process_adv_logs:
 
 
 def lambda_handler(event, context):
-    exit()
     start_time1 = datetime.now()
     print(f"Colud Watch id for current runnning : {context.log_stream_name}")
     print(f"Lambda handler | Start extracting event data")

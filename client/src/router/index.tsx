@@ -29,7 +29,7 @@ const PageRouter = () => {
   //       ];
 
   const Routes_ =
-    localStorage.getItem("user_type") == 1 ? [...manageUser] : [...userRoute];
+    localStorage.getItem("user_type") === "1" ? [...manageUser] : [...userRoute];
 
   // const Routes_ = [...manageUser, ...dashboard];
 

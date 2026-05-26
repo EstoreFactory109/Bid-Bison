@@ -311,8 +311,10 @@ def check_refresh_token_validity(adv_client, user_engine, cred_details, cred_id)
             if access_token_response['success']:
                 cred_details['access_token'] = access_token_response['response']
                 cred_details['access_token_exprity'] = datetime.now().timestamp()
-                user_engine.execute(f"""UPDATE user_credentials SET credential_details='{json.dumps(cred_details)}', 
-                updated_at={datetime.now().timestamp()} WHERE id={cred_id}""")
+                user_engine.execute(
+                    text("UPDATE user_credentials SET credential_details = :details, updated_at = :ts WHERE id = :id"),
+                    {"details": json.dumps(cred_details), "ts": datetime.now().timestamp(), "id": cred_id},
+                )
 
     except Exception as e:
         logging.info("Exception happened in check_refresh_token_validity: %s", e)

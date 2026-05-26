@@ -32,7 +32,36 @@ function jitterMinute(seed: string, offset = 0): number {
   return ((Math.abs(h) + offset) % 60);
 }
 
-async function scheduleTokenRefreshForAll(): Promise<void> {
+// ---------------------------------------------------------------------------
+// Shared startup data — fetched ONCE per server start, reused by all
+// scheduling functions below. This prevents N×5 tenant-DB connections
+// during startup (5 parallel functions × N users each calling
+// getActiveMarketplaces) that would exhaust MySQL max_connections.
+// ---------------------------------------------------------------------------
+type UserWithMarketplaces = {
+  id: string;
+  db_name: string;
+  marketplaces: Array<{ marketplace_id: string }>;
+};
+
+async function fetchAllUsersWithMarketplaces(): Promise<UserWithMarketplaces[]> {
+  const users = await userRepository.findActiveWithDb().catch(() => []);
+
+  // One DB query per tenant — sequential to avoid burst-opening many connections
+  // simultaneously.  This is startup work (runs once); a small sequential delay
+  // is acceptable and keeps total open connections to ≤ N (one per tenant).
+  const result: UserWithMarketplaces[] = [];
+  for (const user of users) {
+    const uid = String(user.id);
+    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
+    result.push({ id: uid, db_name: user.db_name, marketplaces });
+  }
+  return result;
+}
+
+async function scheduleTokenRefreshForAll(
+  users: UserWithMarketplaces[],
+): Promise<void> {
   // Purge every repeat entry that already exists in Redis for this queue.
   // Without this, old hourly entries (added before the jitter change) keep firing
   // indefinitely alongside the new ones, causing burst errors on every server restart.
@@ -40,15 +69,10 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
   await Promise.all(stale.filter(j => j.id != null).map(j => tokenRefreshQueue.removeJobScheduler(j.id!).catch(() => {})));
   if (stale.length) logger.info(`scheduler: removed ${stale.length} stale token-refresh repeat jobs`);
 
-  const users = await userRepository.findActiveWithDb().catch(() => []);
-
   for (const user of users) {
-    const uid = String(user.id);
-    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-
-    for (const { marketplace_id } of marketplaces) {
-      const baseData = { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id };
-      const seed = `${uid}:${marketplace_id}`;
+    for (const { marketplace_id } of user.marketplaces) {
+      const baseData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+      const seed = `${user.id}:${marketplace_id}`;
       const spMinute  = jitterMinute(seed, 0);
       const adMinute  = jitterMinute(seed, 30);  // offset so SP and AD don't collide
 
@@ -56,7 +80,7 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
         'refresh-sp-api',
         { ...baseData, credentialType: 'SP-API' as const },
         {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'sp-api'),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'sp-api'),
           repeat: { pattern: `${spMinute} * * * *` },
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh SP-API job: ${err.message}`));
@@ -65,7 +89,7 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
         'refresh-ad-api',
         { ...baseData, credentialType: 'Advertising-API' as const },
         {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, uid, marketplace_id, 'ad-api'),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'ad-api'),
           repeat: { pattern: `${adMinute} * * * *` },
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh AD-API job: ${err.message}`));
@@ -73,19 +97,16 @@ async function scheduleTokenRefreshForAll(): Promise<void> {
   }
 }
 
-async function scheduleRecommendationGeneration(): Promise<void> {
-  const users = await userRepository.findActiveWithDb().catch(() => []);
-
+async function scheduleRecommendationGeneration(
+  users: UserWithMarketplaces[],
+): Promise<void> {
   for (const user of users) {
-    const uid = String(user.id);
-    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-
-    for (const { marketplace_id } of marketplaces) {
+    for (const { marketplace_id } of user.marketplaces) {
       await recommendationQueue.add(
         'generate-recommendations',
-        { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id },
+        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, uid, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id),
           repeat: { pattern: '0 4 * * *' }, // daily at 4 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
@@ -93,24 +114,21 @@ async function scheduleRecommendationGeneration(): Promise<void> {
   }
 }
 
-async function scheduleRuleEvaluation(): Promise<void> {
-  const users = await userRepository.findActiveWithDb().catch(() => []);
-
+async function scheduleRuleEvaluation(
+  users: UserWithMarketplaces[],
+): Promise<void> {
   for (const user of users) {
-    const uid = String(user.id);
-    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-
-    for (const { marketplace_id } of marketplaces) {
+    for (const { marketplace_id } of user.marketplaces) {
       await ruleEvaluationQueue.add(
         'evaluate-rules',
         {
-          userId: uid,
+          userId: user.id,
           dbName: user.db_name,
           marketplaceId: marketplace_id,
           mode: 'dry_run' as const,
         },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, uid, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
           repeat: { pattern: '0 5 * * *' }, // daily at 5 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
@@ -118,19 +136,16 @@ async function scheduleRuleEvaluation(): Promise<void> {
   }
 }
 
-async function scheduleCampaignSync(): Promise<void> {
-  const users = await userRepository.findActiveWithDb().catch(() => []);
-
+async function scheduleCampaignSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
   for (const user of users) {
-    const uid = String(user.id);
-    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-
-    for (const { marketplace_id } of marketplaces) {
+    for (const { marketplace_id } of user.marketplaces) {
       await campaignSyncQueue.add(
         'sync-campaigns',
-        { userId: uid, dbName: user.db_name, marketplaceId: marketplace_id },
+        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, uid, marketplace_id),
+          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
           repeat: { pattern: '0 9 * * *' }, // daily at 9 AM (matches PHP schedule)
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
@@ -151,20 +166,18 @@ async function scheduleCampaignSync(): Promise<void> {
  * Jobs are idempotent — BullMQ deduplicates by `jobId` so re-registering on
  * server restart never double-queues.
  */
-async function scheduleReportSync(): Promise<void> {
-  const users = await userRepository.findActiveWithDb().catch(() => []);
+async function scheduleReportSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
   const adTypes = ['SP', 'SB', 'SD'] as const;
 
   for (const user of users) {
-    const uid = String(user.id);
-    const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-
-    for (const { marketplace_id } of marketplaces) {
+    for (const { marketplace_id } of user.marketplaces) {
       for (const adType of adTypes) {
         await reportSyncQueue.add(
           'sync-report',
           {
-            userId:        uid,
+            userId:        user.id,
             dbName:        user.db_name,
             marketplaceId: marketplace_id,
             adType,
@@ -172,7 +185,7 @@ async function scheduleReportSync(): Promise<void> {
             reportDate:    '',
           },
           {
-            jobId: makeDailyJobId(QUEUE_NAMES.REPORT_SYNC, uid, `${marketplace_id}-${adType}`),
+            jobId: makeDailyJobId(QUEUE_NAMES.REPORT_SYNC, user.id, `${marketplace_id}-${adType}`),
             repeat: { pattern: '0 11 * * *' }, // daily at 11 AM — after Lambda pipeline
           },
         ).catch((err: Error) =>
@@ -222,13 +235,20 @@ export const schedulerService = {
   async start(): Promise<void> {
     logger.info('scheduler: initialising recurring jobs...');
 
+    // Fetch every user's marketplaces ONCE — sequentially, one tenant-DB
+    // connection at a time — then reuse the result in all scheduling functions
+    // below.  Previously each of the 5 parallel functions queried every tenant
+    // DB independently, opening up to 5×N connections simultaneously and
+    // exhausting MySQL max_connections before the first token-refresh fired.
+    const users = await fetchAllUsersWithMarketplaces();
+
     await Promise.allSettled([
-      scheduleTokenRefreshForAll(),
-      scheduleRecommendationGeneration(),
-      scheduleRuleEvaluation(),
-      scheduleCampaignSync(),
-      scheduleReportSync(),    // wire report-sync normalisation worker
-      scheduleEventSeeding(),  // seed system_event_processes from user_data_scheduler
+      scheduleTokenRefreshForAll(users),
+      scheduleRecommendationGeneration(users),
+      scheduleRuleEvaluation(users),
+      scheduleCampaignSync(users),
+      scheduleReportSync(users),   // wire report-sync normalisation worker
+      scheduleEventSeeding(),      // seed system_event_processes from user_data_scheduler
     ]);
 
     logger.info('scheduler: all recurring jobs registered');

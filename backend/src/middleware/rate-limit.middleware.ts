@@ -15,9 +15,15 @@
  *                   Applied to: report-export endpoints (CPU + DB heavy)
  *                   Prevents export abuse that could overload MySQL.
  *
- * All limiters use the default MemoryStore (per-process).
- * For multi-instance deployments, swap the store for a Redis-backed one
- * (e.g. `rate-limit-redis`) without changing any call sites.
+ * ── Store ──────────────────────────────────────────────────────────────────
+ * Current: MemoryStore (per-process). Correct for PM2 fork mode (1 process).
+ *
+ * To upgrade to Redis-backed limiting (required if you ever run 2+ instances):
+ *   1. pnpm add rate-limit-redis
+ *   2. Replace all three `rateLimit({...})` calls with:
+ *        rateLimit({ ..., store: new RedisStore({ sendCommand: (...args) => redisConnection.call(...args) }) })
+ *      where `redisConnection` is imported from '../queues/redis.js'.
+ *   3. Import: import RedisStore from 'rate-limit-redis';
  */
 
 import rateLimit from 'express-rate-limit';

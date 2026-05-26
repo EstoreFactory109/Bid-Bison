@@ -16,7 +16,7 @@ def rule_execution_process(c_tz, rule_details, marketplace_id, marketplace_name,
 
     if not campaign_list:
         print("Rule Execution Process | Campaign List not found")
-        exit()
+        return
 
     ad_keyword_list = filtered_by.get("keyword_list", [])
     target_list = filtered_by.get("targets_list", [])
@@ -53,7 +53,7 @@ def rule_execution_process(c_tz, rule_details, marketplace_id, marketplace_name,
 
     if not criteria:
         print("Rule Execution Process | Criteria not found")
-        exit()
+        return
 
     bid_change_type = rule_details.get("bid_change_type", "")
     print(f"Rule Execution Process | Bid Change Type: {bid_change_type}")

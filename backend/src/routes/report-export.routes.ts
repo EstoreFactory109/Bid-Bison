@@ -11,38 +11,44 @@ router.use(authMiddleware);
 
 // Generic handler: GET /:slug?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&marketplace_id=...
 // User ID is taken from req.user (populated by authMiddleware), never from a query param.
-async function handleExport(req: Request, res: Response, slug: string) {
-  const userId = req.user?.id;
-  if (!userId) {
-    res.status(401).json({ message: 'Unauthorized' });
-    return;
+async function handleExport(req: Request, res: Response, slug: string): Promise<void> {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Unauthorized' });
+      return;
+    }
+
+    const { start_date, end_date, marketplace_id } = req.query as Record<string, string>;
+
+    if (!marketplace_id) {
+      res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' });
+      return;
+    }
+
+    const buffer = await reportExportService.exportReport(
+      userId,
+      slug,
+      start_date ?? '',
+      end_date ?? '',
+      marketplace_id,
+    );
+
+    if (!buffer) {
+      res.status(404).json({ success: false, message: 'No data found for the selected filters.' });
+      return;
+    }
+
+    const filename = `${slug.replace('-export', '')}_${start_date ?? 'all'}_to_${end_date ?? 'all'}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error(`[report-export] Error exporting ${slug}:`, err instanceof Error ? err.message : err);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: 'Export failed. Please try again.' });
+    }
   }
-
-  const { start_date, end_date, marketplace_id } = req.query as Record<string, string>;
-
-  if (!marketplace_id) {
-    res.status(400).json({ message: 'Missing required parameter: marketplace_id' });
-    return;
-  }
-
-  const buffer = await reportExportService.exportReport(
-    userId,
-    slug,
-    start_date ?? '',
-    end_date ?? '',
-    marketplace_id,
-  );
-
-  if (!buffer) {
-    res.status(404).json({ message: 'No data found for the selected filters.' });
-    return;
-  }
-
-  const filename = `${slug.replace('-export', '')}_${start_date ?? 'all'}_to_${end_date ?? 'all'}.xlsx`;
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.send(buffer);
 }
 
 // Sponsored Products

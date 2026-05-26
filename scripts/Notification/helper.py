@@ -58,8 +58,9 @@ def get_all_user(engine):
 def get_credentials(engine, marketplace_id):
     try:
         result = engine.execute(
-            text(
-                f"""SELECT credential_details, marketplace, marketplace_id, region FROM user_credentials WHERE credential_type='SP-API' AND marketplace_id='{marketplace_id}'"""))
+            text("SELECT credential_details, marketplace, marketplace_id, region FROM user_credentials WHERE credential_type='SP-API' AND marketplace_id=:mid"),
+            {"mid": marketplace_id},
+        )
         return result.fetchall()
     except Exception as e:
         print("Exception happened in get_credentials function: ", e)
@@ -68,8 +69,9 @@ def get_credentials(engine, marketplace_id):
 def get_ads_credentials(engine, marketplace_id):
     try:
         result = engine.execute(
-            text(
-                f"""SELECT credential_details, marketplace, marketplace_id, region FROM user_credentials WHERE credential_type='Advertising-API' AND marketplace_id='{marketplace_id}'"""))
+            text("SELECT credential_details, marketplace, marketplace_id, region FROM user_credentials WHERE credential_type='Advertising-API' AND marketplace_id=:mid"),
+            {"mid": marketplace_id},
+        )
         return result.fetchall()
     except Exception as e:
         print("Exception happened in get_ads_credentials function: ", e)
@@ -78,8 +80,9 @@ def get_ads_credentials(engine, marketplace_id):
 def get_asin(engine, marketplace_id):
     try:
         result = engine.execute(
-            text(
-                f"""SELECT asin1, seller_sku,marketplace_id FROM product_report_data WHERE marketplace_id='{marketplace_id}'"""))
+            text("SELECT asin1, seller_sku, marketplace_id FROM product_report_data WHERE marketplace_id=:mid"),
+            {"mid": marketplace_id},
+        )
         return result.fetchall()
     except Exception as e:
         print("Exception happened in get_asin function: ", e)
@@ -87,58 +90,46 @@ def get_asin(engine, marketplace_id):
 
 def update_quantity(engine, quantity, seller_sku, stock_availability, marketplace_id):
     try:
-        try:
-            engine.execute(text(
-                f"UPDATE product_report_data SET updated_at = {datetime.now().timestamp()}, stock_quantity  = '{quantity}', stock_availability = '{stock_availability}' WHERE seller_sku = '{seller_sku}' AND marketplace_id = '{marketplace_id}'"))
-            # engine.commit()
-        except Exception as e:
-            print(e)
+        engine.execute(
+            text("UPDATE product_report_data SET updated_at = :ts, stock_quantity = :qty, stock_availability = :avail WHERE seller_sku = :sku AND marketplace_id = :mid"),
+            {"ts": datetime.now().timestamp(), "qty": quantity, "avail": stock_availability, "sku": seller_sku, "mid": marketplace_id},
+        )
         return True
-
     except Exception as e:
         print("Exception happened in update_quantity function: ", e)
 
 
 def update_ineligible_status(engine, ineligible_status, asin, sku):
     try:
-        try:
-            engine.execute(text(
-                f"UPDATE product_report_data SET updated_at = {datetime.now().timestamp()}, ineligible_status  = '{ineligible_status}' WHERE asin1 = '{asin}' and seller_sku = '{sku}'"))
-            # engine.commit()
-        except Exception as e:
-            print(e)
+        engine.execute(
+            text("UPDATE product_report_data SET updated_at = :ts, ineligible_status = :status WHERE asin1 = :asin AND seller_sku = :sku"),
+            {"ts": datetime.now().timestamp(), "status": ineligible_status, "asin": asin, "sku": sku},
+        )
         return True
-
     except Exception as e:
         print("Exception happened in update_ineligible_status function: ", e)
 
 
 def update_sales_price(engine, price, asin, seller_sku, marketplace_id):
     try:
-        try:
-            engine.execute(text(
-                f"UPDATE product_report_data SET updated_at = {datetime.now().timestamp()}, new_price  = '{price}' WHERE asin1 = '{asin}' and seller_sku = '{seller_sku}' AND marketplace_id= '{marketplace_id}'"))
-            # engine.commit()
-        except Exception as e:
-            print(e)
+        engine.execute(
+            text("UPDATE product_report_data SET updated_at = :ts, new_price = :price WHERE asin1 = :asin AND seller_sku = :sku AND marketplace_id = :mid"),
+            {"ts": datetime.now().timestamp(), "price": price, "asin": asin, "sku": seller_sku, "mid": marketplace_id},
+        )
         return True
-
     except Exception as e:
-        print("Exception happened in update_quantity function: ", e)
+        print("Exception happened in update_sales_price function: ", e)
 
 
 def non_ad_update(engine, asin, sku, no_ad):
     try:
-        try:
-            engine.execute(text(
-                f"UPDATE product_report_data SET updated_at = {datetime.now().timestamp()}, is_non_advertised  = '{no_ad}' WHERE asin1 = '{asin}' and seller_sku = '{sku}'"))
-            # engine.commit()
-        except Exception as e:
-            print(e)
+        engine.execute(
+            text("UPDATE product_report_data SET updated_at = :ts, is_non_advertised = :no_ad WHERE asin1 = :asin AND seller_sku = :sku"),
+            {"ts": datetime.now().timestamp(), "no_ad": no_ad, "asin": asin, "sku": sku},
+        )
         return True
-
     except Exception as e:
-        print("Exception happened in update_quantity function: ", e)
+        print("Exception happened in non_ad_update function: ", e)
 
 
 def details(data):
@@ -255,11 +246,12 @@ def data_insert_history(engine, data):
 
 
 def mail_code(subject, body, mail_id):
-    SMTP_SERVER = 'email-smtp.us-west-2.amazonaws.com'
-    SMTP_PORT = 587
-    EMAIL_USERNAME = 'AKIA2FN7DZKE3HMGADQK'
-    SENDER_EMAIL = 'support@bidbison.com'
-    SENDER_PASSWORD = 'BGKy4qx/zEOrMRkCTssLenSLLuRaQVu2M2D+sDsX3+2E'
+    # Credentials must be set as Lambda environment variables — never hardcoded
+    SMTP_SERVER   = os.environ.get('SMTP_HOST',     'email-smtp.us-east-1.amazonaws.com')
+    SMTP_PORT     = int(os.environ.get('SMTP_PORT', '587'))
+    EMAIL_USERNAME = os.environ.get('SMTP_USER_NAME', '')
+    SENDER_EMAIL  = os.environ.get('SUPPORT_EMAIL',  'support@bidbison.com')
+    SENDER_PASSWORD = os.environ.get('SMTP_PASSWORD', '')
 
     # SMTP_SERVER = 'smtp.gmail.com'
     # SMTP_PORT = 587

@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import authRoutes from '../routes/auth.routes.js';
 import userRoutes from '../routes/user.routes.js';
 import marketplaceRoutes from '../routes/marketplace.routes.js';
@@ -22,6 +23,16 @@ import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.j
 import { errorMiddleware } from '../middleware/error.middleware.js';
 
 const app = express();
+
+// ── Security headers (helmet) ─────────────────────────────────────────────────
+// Sets X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, HSTS, etc.
+// Content-Security-Policy is disabled here because the API serves JSON only
+// (no HTML); the React SPA's own Nginx handles CSP for the frontend.
+app.use(helmet({ contentSecurityPolicy: false }));
+
+// Trust the first proxy hop (Nginx/load-balancer) so that
+// req.ip / rate-limit keys and secure cookies work correctly in production.
+app.set('trust proxy', 1);
 
 // ── CORS ──────────────────────────────────────────────────────────────────────
 // Read extra origins from CORS_ALLOWED_ORIGINS (comma-separated) so new domains
@@ -56,8 +67,9 @@ app.use(
   }),
 );
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// 16 MB body limit guards against oversized payloads that could spike memory or cause OOM.
+app.use(express.json({ limit: '16mb' }));
+app.use(express.urlencoded({ extended: true, limit: '16mb' }));
 
 // Attach correlation ID to every request/response
 app.use(correlationMiddleware);

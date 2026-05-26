@@ -1488,7 +1488,6 @@ def get_sp_report_data(user_engine, credentials_dict, event_id, event_name, even
                     no_data = False
                     res = defaultdict(str, column)
                     print(res)
-                    exit()
 
                     user_engine.execute(f"""
                         DELETE FROM get_ledger_detail_view_data
@@ -1528,7 +1527,7 @@ def get_sp_report_data(user_engine, credentials_dict, event_id, event_name, even
 
             if update_sku_data and sku_data_dict:
                 for sku, price in sku_data_dict.items():
-                    user_engine.execute(f"""UPDATE TABLE sku_data SET item_price={price} WHERE sku='{sku}' """)
+                    user_engine.execute(f"""UPDATE sku_data SET item_price={price} WHERE sku='{sku}' """)
 
             if query_success:
                 if values:
