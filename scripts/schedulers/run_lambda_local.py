@@ -147,8 +147,8 @@ def main():
         print(f"\n── User {user_record_id} (db={db_name}, pending={pending_reports}) ──")
 
         user_engine = connect_to_db(
-            os.environ.get('user'), os.environ.get('password'),
-            os.environ.get('host'), '3306', db_name
+            os.environ.get('DB_USER'), os.environ.get('DB_PASSWORD'),
+            os.environ.get('DB_HOST'), '3306', db_name
         )
         if not user_engine:
             print("  FAIL: could not connect to tenant DB, skipping")
@@ -194,9 +194,9 @@ def main():
                         "event_date":      str(event_date),
                         "user_id":         user_record_id,
                         "system_event_id": event_id,
-                        "username":        os.environ.get('user'),
-                        "password":        os.environ.get('password'),
-                        "host":            os.environ.get('host'),
+                        "username":        os.environ.get('DB_USER'),
+                        "password":        os.environ.get('DB_PASSWORD'),
+                        "host":            os.environ.get('DB_HOST'),
                         "port":            3306,
                         "db_name":         db_name,
                         "marketplace_id":  marketplace_id,
@@ -229,8 +229,8 @@ def main():
                         except Exception:
                             pass
                         user_engine = connect_to_db(
-                            os.environ.get('user'), os.environ.get('password'),
-                            os.environ.get('host'), '3306', db_name
+                            os.environ.get('DB_USER'), os.environ.get('DB_PASSWORD'),
+                            os.environ.get('DB_HOST'), '3306', db_name
                         )
                         if not user_engine:
                             print("  FAIL: could not reconnect to tenant DB, stopping user")

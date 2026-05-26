@@ -86,9 +86,9 @@ def start_process():
                                 "system_event_id": event_id,
                                 "user_id": str(user_record_id),
                                 "user_db_details": {
-                                    "host": os.environ.get("host"),
-                                    "user": os.environ.get("user"),
-                                    "password": os.environ.get("password"),
+                                    "host": os.environ.get("DB_HOST"),
+                                    "user": os.environ.get("DB_USER"),
+                                    "password": os.environ.get("DB_PASSWORD"),
                                     "database": db_name
                                 },
                                 "event_id": event_id,

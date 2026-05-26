@@ -9,11 +9,11 @@ import traceback
 
 load_dotenv()
 
-db_user = os.environ['user']
-db_passw = os.environ['password']
-db_host = os.environ['host']
-db_port = os.environ['port']
-database = os.environ['database']
+db_user = os.environ['DB_USER']
+db_passw = os.environ['DB_PASSWORD']
+db_host = os.environ['DB_HOST']
+db_port = os.environ['DB_PORT']
+database = os.environ['DB_NAME']
 
 db_string = "mysql+mysqlconnector://{}:{}@{}:{}/{}"
 

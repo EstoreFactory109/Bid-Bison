@@ -129,8 +129,8 @@ def main():
     # Step 2: tenant DB + event
     print("\n[2/5] Connecting to tenant DB and fetching a PENDING event...")
     user_engine = connect_to_db(
-        os.environ.get('user'), os.environ.get('password'),
-        os.environ.get('host'), '3306', db_name
+        os.environ.get('DB_USER'), os.environ.get('DB_PASSWORD'),
+        os.environ.get('DB_HOST'), '3306', db_name
     )
     if not user_engine:
         print("  FAIL: could not connect to tenant DB")
