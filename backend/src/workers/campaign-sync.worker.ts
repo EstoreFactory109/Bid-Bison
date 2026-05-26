@@ -121,6 +121,11 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
 
 let lastError = '';
 
+function isInfraFailure(message: string): boolean {
+  // DB or network host unreachable — infra problem, not an app bug
+  return message.includes('ENOTFOUND') || message.includes('ECONNREFUSED');
+}
+
 const campaignSyncWorker = new Worker<CampaignSyncJobData>(
   QUEUE_NAMES.CAMPAIGN_SYNC,
   async (job) => {
@@ -138,6 +143,11 @@ campaignSyncWorker.on('completed', (job) => {
 });
 
 campaignSyncWorker.on('failed', (job, err) => {
+  if (isInfraFailure(err.message)) {
+    // DB / network unreachable — infra issue, not a code bug; log at WARN not ERROR
+    logger.warn(`campaign-sync skipped (DB unreachable) jobId=${job?.id} userId=${job?.data.userId}: ${err.message}`);
+    return;
+  }
   logger.error(`campaign-sync failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${err.message}`);
 });
 

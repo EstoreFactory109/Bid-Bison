@@ -83,8 +83,10 @@ def start_process():
                             print("event_id: %s", event_id)
 
                             lambda_payload = {
+                                "system_event_id": event_id,
+                                "user_id": str(user_record_id),
                                 "user_db_details": {
-                                    "host": "esf-ppc-tool-db.cfgaq6ieszc7.us-west-2.rds.amazonaws.com",
+                                    "host": os.environ.get("host"),
                                     "user": os.environ.get("user"),
                                     "password": os.environ.get("password"),
                                     "database": db_name

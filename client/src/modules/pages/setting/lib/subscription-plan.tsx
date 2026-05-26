@@ -60,7 +60,7 @@ const SubscriptionPlan = () => {
   const CheckCurrentSubscription = async () => {
     try {
       const response = await MakeApiCall(
-        "subscription/current-subscription",
+        "subscription/details",
         "get",
         null,
         true

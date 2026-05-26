@@ -225,4 +225,13 @@ router.post("/advertising/create-stores-assets", authMiddleware, upload.single("
   advertisingController.createStoresAssets(req, res),
 );
 
+// ── Legacy POST aliases — client historically sent POST for these GET endpoints ─
+// These allow the old POST calls from React while keeping the GET routes intact.
+router.post("/advertising/keyword-targeting/search-term", authMiddleware, (req, res) =>
+  advertisingController.getSearchTermData(req, res),
+);
+router.post("/advertising/bid-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getBidSuggestions(req, res),
+);
+
 export default router;

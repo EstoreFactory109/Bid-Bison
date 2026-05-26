@@ -79,7 +79,7 @@ const NegativeKeywordTargeting = (props) => {
   const GetSearchtermlist = async (data) => {
     setLoading(true);
     const response = await MakeApiCall(
-      `keyword-targeting/get-search-term`,
+      `advertising/keyword-targeting/search-term`,
       `post`,
       { ...data, is_negative: 1 },
       true

@@ -60,7 +60,7 @@ const SPStep3 = (props) => {
 
   const GetSuggestedBid = async (data) => {
     const response = await MakeApiCall(
-      `advertising/get-bid-suggestions`,
+      `advertising/bid-suggestions`,
       `POST`,
       data,
       true

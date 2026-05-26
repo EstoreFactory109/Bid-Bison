@@ -584,7 +584,7 @@ export const advertisingController = {
   // GET /api/v1/advertising/keyword-targeting/search-term
   async getSearchTermData(req: Request, res: Response): Promise<void> {
     try {
-      const q = req.query as unknown as SearchTermQuery;
+      const q = { ...req.query, ...(req.method === 'POST' ? req.body as object : {}) } as unknown as SearchTermQuery;
       if (!q.marketplace_id) {
         res.status(400).json({ success: false, message: 'marketplace_id is required' });
         return;
@@ -718,7 +718,7 @@ export const advertisingController = {
   // GET /api/v1/advertising/bid-suggestions
   async getBidSuggestions(req: Request, res: Response): Promise<void> {
     try {
-      const q = req.query as unknown as BidSuggestionsQuery;
+      const q = { ...req.query, ...(req.method === 'POST' ? req.body as object : {}) } as unknown as BidSuggestionsQuery;
       if (!q.marketplace_id) {
         res.status(400).json({ success: false, message: 'marketplace_id is required' });
         return;

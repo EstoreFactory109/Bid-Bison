@@ -71,10 +71,13 @@ router.post('/subscription/cancel-subscription', authMiddleware, subscriptionCon
 // POST /api/v1/subscription/add-plan
 router.post('/subscription/add-plan', authMiddleware, subscriptionController.addPlan);
 
-// GET /api/v1/subscription/test
-router.get('/subscription/test', subscriptionController.test);
+// GET /api/v1/subscription/current-subscription — alias for /details (legacy React path)
+router.get('/subscription/current-subscription', authMiddleware, subscriptionController.getDetails);
 
-// GET /api/v1/subscription/test-status-mapping
-router.get('/subscription/test-status-mapping', subscriptionController.testStatusMapping);
+// GET /api/v1/subscription/test — development only
+if (process.env['NODE_ENV'] !== 'production') {
+  router.get('/subscription/test', subscriptionController.test);
+  router.get('/subscription/test-status-mapping', subscriptionController.testStatusMapping);
+}
 
 export default router;

@@ -114,7 +114,7 @@ const SPStep5 = (props) => {
 
   const GetSuggestedKeyword = async (data) => {
     const response = await MakeApiCall(
-      `advertising/get-keyword-targeting-suggestions`,
+      `advertising/new-campaign-creation/keyword-targeting-suggestions`,
       `POST`,
       data,
       true

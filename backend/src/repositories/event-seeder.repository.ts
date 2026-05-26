@@ -14,9 +14,14 @@
 
 import { sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
-import { getTenantPool } from '../lib/tenant-db.js';
+import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+
+/** Returns true for errors that indicate the DB host is unreachable (not a code bug). */
+function isInfraError(err: Error): boolean {
+  return err.message.includes('ENOTFOUND') || err.message.includes('ECONNREFUSED');
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -178,7 +183,15 @@ export const eventSeederRepository = {
          VALUES ${ph}`,
         flat,
       )
-      .catch((err: Error) => {
+      .catch(async (err: Error) => {
+        if (isInfraError(err)) {
+          // Evict the dead pool so stale connections are released, then re-throw
+          // so seedForUser()'s for-loop exits immediately instead of repeating
+          // this error once per config row (which would produce 20+ ERROR logs
+          // for a single unreachable tenant DB).
+          await evictTenantPool(dbName);
+          throw err;
+        }
         logger.error('eventSeederRepository.bulkInsertEvents failed', {
           dbName,
           error: err.message,

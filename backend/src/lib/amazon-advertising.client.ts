@@ -1,3 +1,4 @@
+import https from 'node:https';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { logger } from '../utils/logger.js';
@@ -43,29 +44,64 @@ export class AmazonAdvertisingClient {
 
   private async resolveToken(cred: AdCredential): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
-    if (cred.access_token_expiry && now < cred.access_token_expiry) {
+
+    // Python Lambda historically stored expiry as 'access_token_exprity' (typo).
+    // Fall back to the typo key so already-valid tokens are not needlessly refreshed.
+    const rawCred = cred as unknown as Record<string, unknown>;
+    const expiry = Number(rawCred['access_token_expiry'] ?? rawCred['access_token_exprity'] ?? 0);
+    if (expiry && now < expiry) {
       return cred.access_token;
     }
 
     logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
 
-    const body = new URLSearchParams({
+    // Use node:https with agent:false (new TCP connection per request) to avoid the
+    // ECONNRESET that occurs when the shared undici/fetch pool reuses a connection that
+    // Amazon's server (or a NAT) silently closed during a long idle period between jobs.
+    const postData = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: cred.refresh_token,
       client_id: cred.client_id,
       client_secret: cred.client_secret,
-    });
+    }).toString();
 
-    const resp = await fetch(LWA_TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
+    const data = await new Promise<{ access_token: string; expires_in?: number }>((resolve, reject) => {
+      const [lwaHost, lwaPath] = [new URL(LWA_TOKEN_URL).hostname, new URL(LWA_TOKEN_URL).pathname];
+      const req = https.request(
+        {
+          hostname: lwaHost,
+          path: lwaPath,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': Buffer.byteLength(postData),
+          },
+          agent: false,   // new TCP connection — avoids ECONNRESET on long-idle pools
+          timeout: 15_000,
+        },
+        (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => { text += chunk; });
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              reject(new Error(`Advertising token refresh failed: HTTP ${status}: ${text}`));
+              return;
+            }
+            try {
+              resolve(JSON.parse(text) as { access_token: string; expires_in?: number });
+            } catch {
+              reject(new Error('Advertising token refresh: invalid JSON in LWA response'));
+            }
+          });
+        },
+      );
+      req.on('timeout', () => req.destroy(new Error('Advertising token refresh request timed out')));
+      req.on('error', reject);
+      req.write(postData);
+      req.end();
     });
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Advertising token refresh failed: HTTP ${resp.status}: ${errText}`);
-    }
-    const data = await resp.json() as { access_token: string; expires_in?: number };
     const newExpiry = now + (data.expires_in ?? 3600);
 
     const updatedDetails = JSON.stringify({

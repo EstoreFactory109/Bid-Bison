@@ -113,7 +113,7 @@ const RuleManagement = () => {
   const GetCampaignList = async () => {
     setLoading(true);
     const response = await MakeApiCall(
-      `campaigns-analytics/all-campaigns-table-data?marketplace_id=ATVPDKIKX0DER`,
+      `advertising/campaigns/list?marketplace_id=ATVPDKIKX0DER`,
       `get`,
       null,
       true

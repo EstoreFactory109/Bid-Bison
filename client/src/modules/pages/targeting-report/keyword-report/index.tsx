@@ -220,7 +220,7 @@ const Keyword = () => {
     message.destroy();
     message.loading("Loading", 0);
     const response = await MakeApiCall(
-      "targeting/update-keyword-bid",
+      "advertising/keyword-targeting/update-bid",
       "put",
       body,
       true,

@@ -75,7 +75,7 @@ const KeywordSearchTerm = (props) => {
   const GetSearchtermlist = async (data) => {
     setLoading(true);
     const response = await MakeApiCall(
-      `keyword-targeting/get-search-term`,
+      `advertising/keyword-targeting/search-term`,
       `post`,
       { ...data, is_negative: 0 },
       true
@@ -133,7 +133,7 @@ const KeywordSearchTerm = (props) => {
 
   const SaveSearchTermAsKeyword = async (finalJson) => {
     const response = await MakeApiCall(
-      `keyword-targeting/create-keywords`,
+      `advertising/keyword-targeting/create-keywords`,
       `post`,
       finalJson,
       true

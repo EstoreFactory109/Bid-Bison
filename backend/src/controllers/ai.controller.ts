@@ -3,6 +3,7 @@ import { aiOptimizationService } from '../services/ai-optimization.service.js';
 import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
 import type { SimulationInput, SimulationType } from '../types/advertising.types.js';
+import { userRepository } from '../repositories/user.repository.js';
 
 function getDateRange(req: Request): { startDate: string; endDate: string } {
   const defaults = getDefaultDateRange();
@@ -21,6 +22,11 @@ function requireMarketplace(req: Request, res: Response): string | null {
   return id;
 }
 
+async function resolveDbName(userId: string): Promise<string | null> {
+  const user = await userRepository.findById(userId);
+  return user?.db_name ?? null;
+}
+
 export class AiController {
 
   // GET /api/v1/ai/campaigns/health
@@ -31,7 +37,8 @@ export class AiController {
 
       const { startDate, endDate } = getDateRange(req);
       const campaignId = req.query['campaign_id'] ? String(req.query['campaign_id']) : undefined;
-      const dbName     = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
 
       const { scores, portfolioScore } = await aiOptimizationService.scoreCampaigns(
         dbName, marketplaceId, startDate, endDate, campaignId,
@@ -67,8 +74,9 @@ export class AiController {
       const defaults   = getDefaultDateRange();
       const startDate  = body.start_date ?? defaults.start_date;
       const endDate    = body.end_date   ?? defaults.end_date;
-      const dbName     = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
-      const userId     = String((req as unknown as Record<string, unknown>)['userId'] ?? 'unknown');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
+      const userId = req.user!.id;
 
       const recommendations = await aiOptimizationService.generateRecommendations(
         dbName, userId, marketplaceId, startDate, endDate,
@@ -94,7 +102,8 @@ export class AiController {
       const { startDate, endDate } = getDateRange(req);
       const baselineStart = req.query['baseline_start'] ? String(req.query['baseline_start']) : undefined;
       const baselineEnd   = req.query['baseline_end']   ? String(req.query['baseline_end'])   : undefined;
-      const dbName        = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
 
       const result = await aiOptimizationService.detectAnomalies(
         dbName, marketplaceId, startDate, endDate, baselineStart, baselineEnd,
@@ -136,7 +145,8 @@ export class AiController {
         return;
       }
 
-      const dbName     = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
       const defaults   = getDefaultDateRange();
       const startDate  = body.start_date ?? defaults.start_date;
       const endDate    = body.end_date   ?? defaults.end_date;
@@ -182,8 +192,9 @@ export class AiController {
       if (!marketplaceId) return;
 
       const { startDate, endDate } = getDateRange(req);
-      const dbName = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
-      const userId = String((req as unknown as Record<string, unknown>)['userId'] ?? 'unknown');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
+      const userId = req.user!.id;
 
       const insights = await aiOptimizationService.getStrategicInsights(
         dbName, userId, marketplaceId, startDate, endDate,
@@ -204,7 +215,8 @@ export class AiController {
 
       const limit  = Math.min(Number(req.query['limit']  ?? 50), 200);
       const offset = Number(req.query['offset'] ?? 0);
-      const dbName = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
 
       const { records, total } = await aiOptimizationService.getOptimizationHistory(
         dbName, marketplaceId, limit, offset,
@@ -254,7 +266,8 @@ export class AiController {
 
       const { campaignId, metric } = req.params as { campaignId: string; metric: string };
       const forecastDays = Math.min(Number(req.query['days'] ?? 7), 30);
-      const dbName       = String((req as unknown as Record<string, unknown>)['dbName'] ?? '');
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
 
       const prediction = await aiOptimizationService.predictKpiTrend(
         dbName, marketplaceId, campaignId, metric, forecastDays,

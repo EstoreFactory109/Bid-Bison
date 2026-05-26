@@ -650,11 +650,11 @@ const DaypartingConfiguration = (props) => {
     console?.log(finalJson, "-myJson");
 
     if (flag === "create" || flag === "clone") {
-      SaveDayPartingData("day-parting/create-configuration", "post", finalJson);
+      SaveDayPartingData("advertising/day-parting", "post", finalJson);
       console.log("create");
     } else {
       SaveDayPartingData(
-        `day-parting/update-configuration/${updateData?.id}`,
+        `advertising/day-parting/${updateData?.id}`,
         "put",
         finalJson
       );

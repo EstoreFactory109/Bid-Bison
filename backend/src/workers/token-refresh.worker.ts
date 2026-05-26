@@ -77,7 +77,10 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   const cred = JSON.parse(row['credential_details'] as string) as Record<string, unknown>;
 
   const now = Math.floor(Date.now() / 1000);
-  const expiry = Number(cred['access_token_expiry'] ?? 0);
+  // Python Lambda historically stored the expiry as 'access_token_exprity' (typo).
+  // Fall back to the typo key so we don't needlessly refresh tokens that are still
+  // valid — avoids an extra LWA round-trip on every campaign-sync / rule-evaluation.
+  const expiry = Number(cred['access_token_expiry'] ?? cred['access_token_exprity'] ?? 0);
   if (expiry > now + 1800) {
     // Token still valid for > 30 min — nothing to do
     return;
