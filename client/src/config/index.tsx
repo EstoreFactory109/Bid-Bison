@@ -3,8 +3,8 @@ import { MakeApiCall } from "../apis/make-api-call";
 import { getAuthToken } from "../core/auth/tokenStorage";
 import axios from "axios";
 
-export const ENDPOINT = import.meta.env.VITE_API_URL ?? "https://api.bidbison.com/api/v1/";
-export const PhotoUrl = import.meta.env.VITE_PHOTO_URL ?? "https://api.bidbison.com";
+export const ENDPOINT = import.meta.env.VITE_API_URL || "https://api.bidbison.com/api/v1/";
+export const PhotoUrl = import.meta.env.VITE_PHOTO_URL || "https://api.bidbison.com";
 export const DateFormat = "MMM DD, YYYY";
 export const DefaultPerPage = 10;
 export const pageDropdown = [10, 25, 50, 75, 100];
