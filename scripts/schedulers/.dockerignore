@@ -1,0 +1,12 @@
+# Never bake real credentials into the image — pass via docker-compose env_file
+.env
+
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.log
+logs/
+venv/
+.venv/
+*.md

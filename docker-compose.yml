@@ -68,6 +68,20 @@ services:
       retries:  5
     restart: unless-stopped
 
+  # ─── Python Schedulers (supervisord → 4 background workers) ─────────────────
+  # These connect directly to AWS RDS and invoke AWS Lambda — they do NOT use
+  # the local `db` container.  Credentials are injected via env_file at runtime
+  # and are never baked into the image.
+  schedulers:
+    build:
+      context: ./scripts/schedulers
+    env_file:
+      - ./scripts/schedulers/.env
+    restart: unless-stopped
+    # No ports exposed — this container never receives HTTP traffic
+    # Logs are written inside the container; tail with:
+    #   docker compose logs -f schedulers
+
   # ─── MySQL Database ───────────────────────────────────────────────────────────
   db:
     image: mysql:8.0
