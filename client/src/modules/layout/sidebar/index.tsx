@@ -138,7 +138,7 @@ const Sidebar = (props) => {
           <Dropdown
             trigger={["click"]}
             placement="bottom"
-            dropdownRender={() => (
+            popupRender={() => (
               <div style={contentStyle}>
                 <div>
                   <div

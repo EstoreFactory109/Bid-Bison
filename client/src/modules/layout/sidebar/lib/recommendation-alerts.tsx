@@ -10,6 +10,5 @@ export default [
       </span>
     ),
     label: GetLinks("/recommendation-alerts", "Recommendation & Alerts"),
-    admin: true,
   },
 ];

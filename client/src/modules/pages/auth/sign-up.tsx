@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 import { Alert, Input } from "antd";
+import { hasAuthToken } from "../../../core/auth/tokenStorage";
 
 function SignUp() {
   const navigate = useNavigate();
@@ -73,7 +74,7 @@ function SignUp() {
     onChange,
   };
 
-  if (localStorage.getItem("token")) {
+  if (hasAuthToken()) {
     return (
       <Navigate
         to={
@@ -111,7 +112,7 @@ function SignUp() {
                 src="/assets/media/bidbison_logo.png"
                 // className="h-40px"
                 style={{ height: "150px" }}
-                alt
+                alt=""
               />
             </div>
             <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">

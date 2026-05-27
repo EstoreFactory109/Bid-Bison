@@ -10,6 +10,5 @@ export default [
       </span>
     ),
     label: GetLinks("/manage-user", "Manage User"),
-    admin: true,
   },
 ];

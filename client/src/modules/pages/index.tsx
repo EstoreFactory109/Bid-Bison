@@ -7,6 +7,7 @@ import Footer from "../layout/footer";
 import { PageJsWrapper } from "./style";
 import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
+import { hasAuthToken } from "../../core/auth/tokenStorage";
 
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
@@ -16,7 +17,7 @@ const PageIndex = () => {
   const [showPlanAlert, setShowPlanAlert] = useState(false);
 
   useEffect(() => {
-    if (localStorage.getItem("token")) {
+    if (hasAuthToken()) {
       const userData = safeJsonParse(localStorage.getItem("user_data"));
       const migrationStatus = Number(userData?.migration_status);
       if (migrationStatus === 0 || migrationStatus === 2) {
@@ -196,6 +197,41 @@ const PageIndex = () => {
                       .feature-item:nth-child(3) { animation-delay: 0.3s; }
                       .feature-item:nth-child(4) { animation-delay: 0.4s; }
                     `}</style>
+
+                    {/* Close button */}
+                    <button
+                      onClick={() => setShowPlanAlert(false)}
+                      style={{
+                        position: "absolute",
+                        top: "14px",
+                        right: "14px",
+                        zIndex: 10,
+                        background: "rgba(255,255,255,0.2)",
+                        border: "none",
+                        borderRadius: "50%",
+                        width: "32px",
+                        height: "32px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        color: "white",
+                        fontSize: "16px",
+                        lineHeight: 1,
+                        transition: "background 0.2s",
+                      }}
+                      onMouseEnter={(e) =>
+                        ((e.currentTarget as HTMLButtonElement).style.background =
+                          "rgba(255,255,255,0.35)")
+                      }
+                      onMouseLeave={(e) =>
+                        ((e.currentTarget as HTMLButtonElement).style.background =
+                          "rgba(255,255,255,0.2)")
+                      }
+                      aria-label="Close"
+                    >
+                      ✕
+                    </button>
 
                     <div className="modal-content-inner p-6 text-center">
                       <div className="mb-4">

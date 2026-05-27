@@ -4,6 +4,7 @@ import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 import { Input } from "antd";
+import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 
 function Login() {
    const navigate = useNavigate();
@@ -77,7 +78,7 @@ function Login() {
     }
   };
 
-  if (localStorage.getItem("token") || redirect) {
+  if (hasAuthToken() || redirect) {
     return (
       <Navigate
         to={
@@ -100,11 +101,8 @@ function Login() {
       response?.user_data?.default_marketplace || null
     );
     localStorage.setItem("user_data", JSON.stringify(response?.user_data));
-    localStorage.setItem("token", response?.auth_token);
-    localStorage.setItem(
-      "sub_user_token",
-      response?.user_data?.sub_user?.auth_token
-    );
+    setAuthToken(response?.auth_token);                          // → cookie
+    setSubUserToken(response?.user_data?.sub_user?.auth_token);  // → cookie
     localStorage.setItem("user_type", response?.user_data?.user_type);
     localStorage.setItem(
       "selected_sub_user",
@@ -140,7 +138,7 @@ function Login() {
                 src="/assets/media/bidbison_logo.png"
                 // className="h-40px"
                 style={{ height: "150px" }}
-                alt
+                alt=""
               />
             </div>
             <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">

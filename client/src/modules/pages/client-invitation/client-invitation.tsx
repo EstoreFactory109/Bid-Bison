@@ -4,6 +4,7 @@ import { DisplayNotification, urlDecode } from "../../../config";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { TempMakeApiCall } from "../../../apis/temp-make-api-call";
 import AdList from "./lib/adList";
+import { setTempToken } from "../../../core/auth/tokenStorage";
 
 function ClientInvitation() {
   const location = useLocation();
@@ -47,7 +48,7 @@ function ClientInvitation() {
     );
     if (response?.status) {
       set_user_token(response?.data?.auth_token);
-      localStorage.setItem("temp_user_token", response?.data?.auth_token);
+      setTempToken(response?.data?.auth_token);                  // → cookie
       setTimeout(() => {
         GetMarketplaceIds();
       }, 2000);

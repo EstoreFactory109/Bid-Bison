@@ -65,7 +65,7 @@ function Resetpassword() {
               src="/assets/media/bidbison_logo.png"
               // className="h-40px"
               style={{ height: "150px" }}
-              alt
+              alt=""
             />
           </div>
           <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">

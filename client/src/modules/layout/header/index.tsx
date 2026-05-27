@@ -7,6 +7,7 @@ import { Button, Select, Tooltip } from "antd";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
+import { setAuthToken } from "../../../core/auth/tokenStorage";
 
 const Header = (props) => {
   const { sidebarToggle, setSidebarToggle } = props;
@@ -69,7 +70,7 @@ const Header = (props) => {
     });
     localStorage.setItem("isAdmin", "0");
     localStorage.setItem("user_data", JSON.stringify(newRes?.user_data));
-    localStorage.setItem("token", newRes?.auth_token);
+    setAuthToken(newRes?.auth_token);                            // → cookie
     localStorage.setItem("user_type", newRes?.user_data?.user_type);
     localStorage.removeItem("sub_user_list");
     localStorage.removeItem("selected_sub_user");

@@ -16,6 +16,7 @@ import AddUser from "./lib/add-user";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { Wrapper } from "./style";
+import { getAuthToken, setAuthToken, setSubUserToken } from "../../../../core/auth/tokenStorage";
 
 const ManageUser = () => {
   const contextValue = useContext(GlobalContext);
@@ -121,8 +122,8 @@ const ManageUser = () => {
   };
 
   const SetUserInformation = (contextValue, response) => {
-    let adminToken = localStorage.getItem("token");
-    let adminData = localStorage.getItem("user_data");
+    const { token: adminToken } = getAuthToken();          // read from cookie
+    const adminData = localStorage.getItem("user_data");
     const data = {
       token: adminToken,
       user_data: adminData,
@@ -142,12 +143,9 @@ const ManageUser = () => {
       response?.user_data?.default_marketplace || null
     );
     localStorage.setItem("user_data", JSON.stringify(response?.user_data));
-    localStorage.setItem("token", response?.auth_token);
+    setAuthToken(response?.auth_token);                          // → cookie
     localStorage.setItem("user_type", response?.user_data?.user_type);
-    localStorage.setItem(
-      "sub_user_token",
-      response?.user_data?.sub_user?.auth_token
-    );
+    setSubUserToken(response?.user_data?.sub_user?.auth_token);  // → cookie
     localStorage.setItem(
       "selected_sub_user",
       response?.user_data?.sub_user?.name || null

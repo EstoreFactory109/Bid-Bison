@@ -10,6 +10,5 @@ export default [
       </span>
     ),
     label: GetLinks("/product-analytics", "Product Analytics"),
-    admin: true,
   },
 ];
