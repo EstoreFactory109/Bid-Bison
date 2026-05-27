@@ -541,8 +541,8 @@ export const GlobalStyle = createGlobalStyle`
   .auth-input.ant-input-affix-wrapper-focused,
   .auth-input.ant-input-outlined:focus {
     border-color: var(--color-primary) !important;
-    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.22) !important;
     background: rgba(24, 28, 38, 0.98) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.18) !important;
   }
 
   .auth-submit-btn {
@@ -600,6 +600,96 @@ export const GlobalStyle = createGlobalStyle`
   }
   [data-theme="light"] .auth-input::placeholder {
     color: #64748b !important;
+  }
+  [data-theme="light"] .auth-input:focus::placeholder,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused input::placeholder,
+  [data-theme="light"] .auth-input input::placeholder {
+    color: #64748b !important;
+    opacity: 1 !important;
+  }
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper input {
+    color: #18202f !important;
+  }
+
+  /* Light mode focus: keep white background + soft red ring (no navy fill) */
+  [data-theme="light"] .auth-input:focus,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused,
+  [data-theme="light"] .auth-input.ant-input-outlined:focus {
+    background: rgba(255, 255, 255, 0.98) !important;
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.12) !important;
+  }
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused input {
+    background: transparent !important;
+  }
+
+  /* ── Forgot password page styling ────────────────────────────────────── */
+  .reset-shell {
+    min-height: 100vh !important;
+    overflow-y: hidden !important;
+    overflow-x: hidden !important;
+    background-size: cover !important;
+    background-position: center !important;
+  }
+  .reset-card {
+    width: 100%;
+    max-width: 620px;
+    background: rgba(11, 14, 20, 0.78) !important;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  .reset-title {
+    color: var(--color-text-primary) !important;
+  }
+  .reset-subtitle {
+    color: var(--color-text-muted) !important;
+  }
+  .reset-input {
+    background: rgba(24, 28, 38, 0.88) !important;
+    border: 1px solid rgba(255, 255, 255, 0.18) !important;
+    color: var(--color-text-primary) !important;
+    border-radius: 10px !important;
+  }
+  .reset-input::placeholder {
+    color: var(--color-text-muted) !important;
+  }
+  .reset-input:focus {
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.22) !important;
+  }
+  .reset-submit-btn {
+    background: var(--color-primary) !important;
+    border-color: var(--color-primary) !important;
+    color: #fff !important;
+    border-radius: 10px !important;
+    font-weight: 700 !important;
+  }
+  .reset-submit-btn:hover:not(:disabled) {
+    background: var(--color-primary-hover) !important;
+    border-color: var(--color-primary-hover) !important;
+  }
+  .reset-submit-btn:disabled {
+    opacity: 0.55 !important;
+    cursor: not-allowed !important;
+  }
+
+  [data-theme="light"] .reset-card {
+    background: rgba(255, 255, 255, 0.86) !important;
+    border: 1px solid rgba(24, 32, 47, 0.16) !important;
+    box-shadow: 0 20px 42px rgba(24, 32, 47, 0.18);
+  }
+  [data-theme="light"] .reset-input {
+    background: rgba(255, 255, 255, 0.92) !important;
+    border-color: rgba(24, 32, 47, 0.2) !important;
+    color: #18202f !important;
+  }
+  [data-theme="light"] .reset-input::placeholder,
+  [data-theme="light"] .reset-input:focus::placeholder {
+    color: #64748b !important;
+    opacity: 1 !important;
   }
 
   @media (max-width: 992px) {
