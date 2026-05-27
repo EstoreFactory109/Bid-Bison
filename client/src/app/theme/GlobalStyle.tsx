@@ -490,6 +490,16 @@ export const GlobalStyle = createGlobalStyle`
   .modal-title { color: var(--color-text-primary) !important; }
   .btn-close { filter: var(--bs-btn-close-filter); }
 
+  .seller-connect-modal .btn-warning,
+  .ads-connect-modal .btn-warning,
+  .seller-connect-modal .btn-warning .fab,
+  .ads-connect-modal .btn-warning .fab,
+  .seller-connect-modal .btn-warning .fa-amazon,
+  .ads-connect-modal .btn-warning .fa-amazon {
+    color: #000 !important;
+    text-shadow: none !important;
+  }
+
   /* ── Breadcrumb ──────────────────────────────────────────────────────── */
   .breadcrumb-item, .breadcrumb-item a {
     color: var(--color-text-muted) !important;
