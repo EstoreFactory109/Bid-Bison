@@ -120,6 +120,47 @@ export const userController = {
     }
   },
 
+  // PUT /api/v1/user/update-profile  (self-service — any authenticated user)
+  async updateSelfProfile(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = String(req.user!.id);
+      const { name, contact_no } = req.body as { name?: string; contact_no?: string };
+      const data = await userManagementService.updateSelfProfile(userId, { name, contact_no });
+      res.status(200).json({ status: true, message: 'Profile updated successfully', data });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on profile update';
+      serverError(res, message);
+    }
+  },
+
+  // PUT /api/v1/user/change-password  (self-service — any authenticated user)
+  async changeOwnPassword(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = String(req.user!.id);
+      const { current_password, new_password } = req.body as {
+        current_password?: string;
+        new_password?:     string;
+      };
+      if (!current_password || !new_password) {
+        badRequest(res, 'current_password and new_password are required');
+        return;
+      }
+      if (new_password.length < 6) {
+        badRequest(res, 'new_password must be at least 6 characters');
+        return;
+      }
+      const result = await userManagementService.changeOwnPassword(userId, current_password, new_password);
+      res.status(200).json({ status: true, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on password change';
+      if (message === 'Current password is incorrect') {
+        res.status(400).json({ status: false, message });
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
   // PUT /api/v1/user/default-marketplace
   async setDefaultMarketplace(req: Request, res: Response): Promise<void> {
     try {

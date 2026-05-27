@@ -1,6 +1,7 @@
-import { hashPassword } from '../utils/hash.js';
+import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateUserToken } from '../utils/auth-token.js';
 import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { userRepository } from '../repositories/user.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendOtpEmail } from './mail.service.js';
@@ -285,5 +286,38 @@ export const userManagementService = {
     const invitationUrl = `${appUrl}/callback-ads?token=${token}`;
 
     await sendOtpEmail(user.email, invitationUrl);
+  },
+
+  /** Self-service: update own name / contact_no (no seller-mapping side-effects). */
+  async updateSelfProfile(userId: string, input: { name?: string; contact_no?: string }) {
+    const user = await userManagementRepository.findById(userId);
+    if (!user) throw new Error('User not found');
+
+    await userManagementRepository.update(userId, {
+      name:       input.name       ?? user.name,
+      contact_no: input.contact_no ?? (user as Record<string, unknown>)['contact_no'] as string ?? '',
+    });
+
+    const updated = await userManagementRepository.findById(userId);
+    return sanitize(updated!);
+  },
+
+  /** Self-service: change own password after verifying the current one. */
+  async changeOwnPassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    // Use the raw repo so we have the hashed password column for comparison
+    const user = await userRepository.findById(userId);
+    if (!user) throw new Error('User not found');
+    if (!user.password) throw new Error('No password set for this account');
+
+    const valid = await comparePassword(currentPassword, user.password);
+    if (!valid) throw new Error('Current password is incorrect');
+
+    const hashed = await hashPassword(newPassword);
+    await userRepository.updatePassword(user.id, hashed);
+    return { message: 'Password changed successfully' };
   },
 };
