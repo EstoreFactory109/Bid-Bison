@@ -238,6 +238,27 @@ export const Wrapper = styled.div`
       cursor: not-allowed !important;
       pointer-events: none !important;
     }
+
+    .btn-warning,
+    .btn-warning .fab,
+    .btn-warning .fa-amazon {
+      color: #000 !important;
+      text-shadow: none !important;
+    }
+
+    .btn-warning:not(:disabled) {
+      opacity: 1 !important;
+    }
+  }
+
+  .settings-account-page .btn-warning,
+  .settings-account-page .btn-warning .fab,
+  .settings-account-page .btn-warning .fa-amazon {
+    color: #000 !important;
+  }
+
+  .settings-account-page .hide-ads-send-btn {
+    display: none !important;
   }
 
   /* ── Subscription billing page (demo-style) ─────────────────────────── */

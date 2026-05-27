@@ -178,7 +178,7 @@ const AdsApi = (props) => {
                 cancelText="No"
                 placement="bottom"
               >
-                <button className="btn btn-icon btn-primary me-2">
+                <button className="btn btn-icon btn-primary me-2 hide-ads-send-btn">
                   <i className="ki-outline ki-send fs-2 " />
                 </button>
               </Popconfirm>
