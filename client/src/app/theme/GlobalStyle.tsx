@@ -744,5 +744,23 @@ export const GlobalStyle = createGlobalStyle`
   .separator-dashed {
     border-top-style: dashed !important;
   }
+
+  /* ── Manage-Users: fix hardcoded dark-only values in style.css ──────────
+     .bdr-left-user::after  has background-color: #1b1c22  !important
+     .bdr-left-user::before has background-color: --bs-gray-900 !important
+     Row separator           has border-bottom: 10px solid #15171c
+     These must be overridden globally (createGlobalStyle) because data-theme
+     lives on <body>, outside any styled-component's scope.
+  ─────────────────────────────────────────────────────────────────────── */
+  body[data-theme="light"] .bdr-left-user::after {
+    background-color: #eef0f5 !important;
+  }
+  body[data-theme="light"] .bdr-left-user::before {
+    background-color: var(--color-primary) !important;
+  }
+  body[data-theme="light"] .main-box .table-row-gray-300 tr {
+    border-bottom: 1px solid #e5e7eb !important;
+    background-color: #ffffff;
+  }
 `;
 

@@ -56,10 +56,21 @@ const PageIndex = () => {
       }
 
       const userData = safeJsonParse(localStorage.getItem("user_data"));
+
+      // ── Hard suppression: admin accounts and active subscribers must
+      //    NEVER see this modal, regardless of path or any other condition.
+      const userType = String(
+        userData?.user_type ?? localStorage.getItem("user_type") ?? ""
+      ).trim();
       const stripeStatus = String(userData?.stripe_status || "").toLowerCase();
+
+      if (userType === "1" || stripeStatus === "active") {
+        setShowPlanAlert(false);
+        return;
+      }
+
       const isAllowed =
         stripeStatus === "trialing" ||
-        stripeStatus === "active" ||
         stripeStatus === "canceling";
       if (isAllowed) {
         setShowPlanAlert(false);

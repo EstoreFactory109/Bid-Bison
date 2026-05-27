@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -34,6 +34,11 @@ export const userManagementRepository = {
     page?: number;
     pageSize?: number;
     search?: string;
+    /** Column to sort by (server-side). Default: updated_at DESC. */
+    sortBy?: 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null;
+    sortOrder?: 'asc' | 'desc' | null;
+    /** Filter by stripe_status value. Pass 'all' or omit to return all statuses. */
+    stripeStatus?: string;
   }): Promise<{ data: User[]; total: number }> {
     const page   = clampPage(opts.page ?? 1);
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
@@ -43,15 +48,31 @@ export const userManagementRepository = {
     if (opts.search) {
       conditions.push(
         or(
-          like(users.name,  `%${opts.search}%`),
-          like(users.email, `%${opts.search}%`),
+          like(users.name,       `%${opts.search}%`),
+          like(users.email,      `%${opts.search}%`),
+          like(users.contact_no, `%${opts.search}%`),
         )!,
       );
     }
+    if (opts.stripeStatus && opts.stripeStatus !== 'all') {
+      conditions.push(eq(users.stripe_status, opts.stripeStatus));
+    }
     const where = and(...conditions);
 
+    // Build a single order expression; default to newest-first
+    const orderExpr = (() => {
+      if (opts.sortBy && opts.sortOrder) {
+        const d = opts.sortOrder === 'asc' ? asc : desc;
+        if (opts.sortBy === 'updated_at')       return d(users.updated_at);
+        if (opts.sortBy === 'pending_reports')  return d(users.pending_reports);
+        if (opts.sortBy === 'stripe_status')    return d(users.stripe_status);
+        if (opts.sortBy === 'created_at')       return d(users.created_at);
+      }
+      return desc(users.updated_at);
+    })();
+
     const [data, countRows] = await Promise.all([
-      db.select().from(users).where(where).limit(size).offset(offset),
+      db.select().from(users).where(where).orderBy(orderExpr).limit(size).offset(offset),
       db.select({ count: sql<number>`COUNT(*)` }).from(users).where(where),
     ]);
 
@@ -172,6 +193,34 @@ export const userManagementRepository = {
         r.agency_id != null && r.seller_id != null && r.seller_id !== 0,
       )
       .map(r => ({ agency_id: r.agency_id!, seller_id: r.seller_id! }));
+  },
+
+  /** Global member counts by stripe_status — always from the full DB (not filtered). */
+  async getStatusCounts(): Promise<{
+    total: number;
+    active: number;
+    trialing: number;
+    canceling: number;
+  }> {
+    const rows = await db
+      .select({
+        stripe_status: users.stripe_status,
+        count: sql<number>`COUNT(*)`,
+      })
+      .from(users)
+      .where(isNull(users.deleted_at))
+      .groupBy(users.stripe_status);
+
+    let total = 0, active = 0, trialing = 0, canceling = 0;
+    for (const row of rows) {
+      const n = Number(row.count ?? 0);
+      total += n;
+      const s = (row.stripe_status ?? '').toLowerCase();
+      if (s === 'active')                         active    += n;
+      else if (s === 'trialing')                  trialing  += n;
+      else if (s === 'canceling' || s === 'canceled') canceling += n;
+    }
+    return { total, active, trialing, canceling };
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

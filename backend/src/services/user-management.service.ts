@@ -47,10 +47,23 @@ export const userManagementService = {
     page?: number;
     pageSize?: number;
     search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    stripeStatus?: string;
   }) {
-    const { data, total } = await userManagementRepository.findAll(opts);
-
-    const mappings = await userManagementRepository.getAllMappings();
+    // Run paginated list + global status counts + seller mappings in parallel
+    const [{ data, total }, stats, mappings] = await Promise.all([
+      userManagementRepository.findAll({
+        page:         opts.page,
+        pageSize:     opts.pageSize,
+        search:       opts.search,
+        sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+        sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
+        stripeStatus: opts.stripeStatus,
+      }),
+      userManagementRepository.getStatusCounts(),
+      userManagementRepository.getAllMappings(),
+    ]);
     const sellerMap = new Map<number, number[]>();
     for (const m of mappings) {
       if (m.agency_id == null || m.seller_id == null) continue;
@@ -71,6 +84,7 @@ export const userManagementService = {
 
     return {
       records,
+      stats,
       pagination: {
         current_page: currentPage,
         per_page:     size,

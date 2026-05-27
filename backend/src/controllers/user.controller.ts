@@ -11,11 +11,22 @@ export const userController = {
   // GET /api/v1/user
   async listUsers(req: Request, res: Response): Promise<void> {
     try {
-      const { page, per_page, search } = req.query as Record<string, string | undefined>;
-      const data = await userManagementService.listUsers({
-        page:     page     ? Number(page)     : undefined,
-        pageSize: per_page ? Number(per_page) : undefined,
+      const {
+        page,
         search,
+        sort_by,
+        sort_order,
+        plan_status,
+      } = req.query as Record<string, string | undefined>;
+      // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
+      const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+      const data = await userManagementService.listUsers({
+        page:         page     ? Number(page)    : undefined,
+        pageSize:     perPage  ? Number(perPage) : undefined,
+        search,
+        sortBy:       sort_by,
+        sortOrder:    sort_order,
+        stripeStatus: plan_status,
       });
       res.status(200).json(data);
     } catch {

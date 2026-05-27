@@ -212,24 +212,28 @@ const Sidebar = (props) => {
                           </div>
                         </div>
                       </div>
-                      <div className="separator my-2" />
-                      <div
-                        className="menu-item px-5 my-1"
-                        onClick={() => {
-                          navigate("/setting");
-                        }}
-                      >
-                        <span className="menu-link px-5">My Profile</span>
-                      </div>
-                      <div className="separator my-2" />
-                      <div
-                        className="menu-item px-5 my-1"
-                        onClick={() => {
-                          navigate("/callbacksp");
-                        }}
-                      >
-                        <span className="menu-link px-5">Account Settings</span>
-                      </div>
+                      {contextValue?.data?.user_type != 1 && (
+                        <>
+                          <div className="separator my-2" />
+                          <div
+                            className="menu-item px-5 my-1"
+                            onClick={() => {
+                              navigate("/setting");
+                            }}
+                          >
+                            <span className="menu-link px-5">My Profile</span>
+                          </div>
+                          <div className="separator my-2" />
+                          <div
+                            className="menu-item px-5 my-1"
+                            onClick={() => {
+                              navigate("/callbacksp");
+                            }}
+                          >
+                            <span className="menu-link px-5">Account Settings</span>
+                          </div>
+                        </>
+                      )}
                       <div className="separator my-2" />
                       <div className="menu-item px-5">
                         <span
