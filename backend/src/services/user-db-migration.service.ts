@@ -1,0 +1,183 @@
+import { readdir } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { PoolConnection } from 'mysql2/promise';
+import { pool } from '../config/db.js';
+
+type DrizzleColumn = {
+  name: string;
+  notNull?: boolean;
+  primary?: boolean;
+  autoIncrement?: boolean;
+  default?: unknown;
+  getSQLType?: () => string;
+};
+
+type DrizzleIndexBuilder = {
+  config?: {
+    name?: string;
+    columns?: Array<{ name?: string }>;
+    unique?: boolean;
+  };
+};
+
+type DrizzleTable = Record<string, unknown>;
+
+function getSymbolByDescription(target: object, description: string): symbol | undefined {
+  return Object.getOwnPropertySymbols(target).find((sym) => sym.toString() === `Symbol(${description})`);
+}
+
+function getSymbolValue<T>(target: object, sym: symbol | undefined): T | undefined {
+  if (!sym) return undefined;
+  return Reflect.get(target, sym) as T | undefined;
+}
+
+function isDrizzleTable(value: unknown): value is DrizzleTable {
+  if (!value || typeof value !== 'object') return false;
+  return Boolean(getSymbolByDescription(value, 'drizzle:IsDrizzleTable'));
+}
+
+function quoteIdentifier(name: string): string {
+  return `\`${name.replace(/`/g, '``')}\``;
+}
+
+function toSqlDefault(value: unknown): string {
+  if (value === null) return 'DEFAULT NULL';
+  if (typeof value === 'number') return `DEFAULT ${value}`;
+  if (typeof value === 'boolean') return `DEFAULT ${value ? 1 : 0}`;
+  if (typeof value === 'string') return `DEFAULT '${value.replace(/'/g, "''")}'`;
+  return '';
+}
+
+function buildColumnDefinition(column: DrizzleColumn): string {
+  const parts: string[] = [quoteIdentifier(column.name), column.getSQLType?.() ?? 'text'];
+  parts.push(column.notNull ? 'NOT NULL' : 'NULL');
+
+  const defaultSql = toSqlDefault(column.default);
+  if (defaultSql) parts.push(defaultSql);
+  if (column.autoIncrement) parts.push('AUTO_INCREMENT');
+
+  return parts.join(' ');
+}
+
+function getTableName(table: DrizzleTable): string {
+  const nameSymbol = getSymbolByDescription(table, 'drizzle:Name');
+  const name = getSymbolValue<string>(table, nameSymbol);
+  if (!name) throw new Error('Failed to resolve table name from migration export');
+  return name;
+}
+
+function getTableColumns(table: DrizzleTable): DrizzleColumn[] {
+  const columnsSymbol = getSymbolByDescription(table, 'drizzle:Columns');
+  if (!columnsSymbol) throw new Error('Failed to resolve table columns from migration export');
+
+  const rawColumns = getSymbolValue<Record<string, DrizzleColumn>>(table, columnsSymbol);
+  if (!rawColumns) throw new Error('Failed to read migration columns');
+  return Object.values(rawColumns);
+}
+
+function getTableIndexes(table: DrizzleTable): DrizzleIndexBuilder[] {
+  const builderSymbol = getSymbolByDescription(table, 'drizzle:ExtraConfigBuilder');
+  const extraColumnsSymbol = getSymbolByDescription(table, 'drizzle:ExtraConfigColumns');
+
+  const builder = getSymbolValue<(columns: unknown) => unknown>(table, builderSymbol);
+  const extraColumns = getSymbolValue<unknown>(table, extraColumnsSymbol);
+
+  if (!builder) return [];
+  const indexes = builder(extraColumns);
+  if (!Array.isArray(indexes)) return [];
+  return indexes as DrizzleIndexBuilder[];
+}
+
+async function applyTable(connection: PoolConnection, table: DrizzleTable): Promise<void> {
+  const tableName = getTableName(table);
+  const columns = getTableColumns(table);
+  const primaryColumns = columns.filter((col) => col.primary).map((col) => quoteIdentifier(col.name));
+
+  const createTableParts = columns.map((col) => buildColumnDefinition(col));
+  if (primaryColumns.length > 0) {
+    createTableParts.push(`PRIMARY KEY (${primaryColumns.join(', ')})`);
+  }
+
+  await connection.query(
+    `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(tableName)} (${createTableParts.join(', ')}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+  );
+
+  const [existingColumnsRows] = await connection.query(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [tableName]
+  );
+  const existingColumns = new Set(
+    (existingColumnsRows as Array<{ COLUMN_NAME: string }>).map((row) => row.COLUMN_NAME)
+  );
+
+  for (const column of columns) {
+    if (existingColumns.has(column.name)) continue;
+    await connection.query(
+      `ALTER TABLE ${quoteIdentifier(tableName)} ADD COLUMN ${buildColumnDefinition(column)}`
+    );
+  }
+
+  const [existingIndexesRows] = await connection.query(`SHOW INDEX FROM ${quoteIdentifier(tableName)}`);
+  const existingIndexes = new Set(
+    (existingIndexesRows as Array<{ Key_name: string }>)
+      .map((row) => row.Key_name)
+      .filter((indexName) => indexName !== 'PRIMARY')
+  );
+
+  for (const indexBuilder of getTableIndexes(table)) {
+    const indexName = indexBuilder.config?.name;
+    const indexColumns = indexBuilder.config?.columns?.map((column) => column.name).filter(Boolean) as string[] | undefined;
+    if (!indexName || !indexColumns || indexColumns.length === 0) continue;
+    if (existingIndexes.has(indexName)) continue;
+
+    const uniquePrefix = indexBuilder.config?.unique ? 'UNIQUE ' : '';
+    await connection.query(
+      `CREATE ${uniquePrefix}INDEX ${quoteIdentifier(indexName)} ON ${quoteIdentifier(tableName)} (${indexColumns.map(quoteIdentifier).join(', ')})`
+    );
+  }
+}
+
+async function resolveMigrationFiles(): Promise<string[]> {
+  const currentFile = fileURLToPath(import.meta.url);
+  const currentDir = dirname(currentFile);
+  const migrationDir = join(currentDir, '../migration');
+  const entries = await readdir(migrationDir, { recursive: true }) as string[];
+
+  return entries
+    .filter((name) => ['.ts', '.js'].includes(extname(name)))
+    .filter((name) => !name.endsWith('.d.ts'))
+    .sort()
+    .map((name) => join(migrationDir, name));
+}
+
+async function loadMigrationTables(filePath: string): Promise<DrizzleTable[]> {
+  const imported = await import(pathToFileURL(filePath).href);
+  return Object.values(imported).filter(isDrizzleTable);
+}
+
+export const userDbMigrationService = {
+  async migrateDatabase(dbName: string): Promise<void> {
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      const migrationFiles = await resolveMigrationFiles();
+
+      for (const migrationFile of migrationFiles) {
+        const tables = await loadMigrationTables(migrationFile);
+        for (const table of tables) {
+          await applyTable(connection, table);
+        }
+      }
+    } finally {
+      // Reset database context to the main DB before returning to the pool.
+      // Without this the connection stays pointed at the user's DB, and subsequent
+      // Drizzle queries (UPDATE users SET migration_status ...) run against the
+      // wrong schema, causing "Table not found" failures.
+      await connection
+        .query(`USE ${quoteIdentifier(process.env['DB_NAME'] ?? 'bidbison')}`)
+        .catch(() => {});
+      connection.release();
+    }
+  },
+};

@@ -172,7 +172,28 @@ def _make_recursive_call(event, context, processed_id, start_time, request_id=No
         Returns:
             Nothing
     """
-    print("new function invoked")
+    # ── Depth guard ───────────────────────────────────────────────────────────
+    # Each re-invocation increments recursion_depth.  If the counter reaches
+    # MAX_RECURSION_DEPTH we abort instead of chaining another Lambda.  This
+    # prevents runaway chains caused by progress not advancing (e.g. the report
+    # is unexpectedly large, a row index is stuck, or an upstream bug keeps
+    # returning the same start_from_id).
+    MAX_RECURSION_DEPTH = 50
+
+    current_depth = int(event.get('recursion_depth', 0))
+    if current_depth >= MAX_RECURSION_DEPTH:
+        event_id = event.get('system_event_id', 'unknown')
+        print(
+            f"[_make_recursive_call] ABORT: recursion_depth={current_depth} reached limit "
+            f"MAX_RECURSION_DEPTH={MAX_RECURSION_DEPTH} for event_id={event_id}. "
+            "Stopping chain to prevent runaway invocations."
+        )
+        return
+
+    event['recursion_depth'] = current_depth + 1
+    # ─────────────────────────────────────────────────────────────────────────
+
+    print(f"new function invoked (recursion_depth={current_depth + 1})")
 
     event['processing_start_time'] = start_time
     event['start_from_id'] = processed_id
@@ -1467,7 +1488,6 @@ def get_sp_report_data(user_engine, credentials_dict, event_id, event_name, even
                     no_data = False
                     res = defaultdict(str, column)
                     print(res)
-                    exit()
 
                     user_engine.execute(f"""
                         DELETE FROM get_ledger_detail_view_data
@@ -1507,7 +1527,7 @@ def get_sp_report_data(user_engine, credentials_dict, event_id, event_name, even
 
             if update_sku_data and sku_data_dict:
                 for sku, price in sku_data_dict.items():
-                    user_engine.execute(f"""UPDATE TABLE sku_data SET item_price={price} WHERE sku='{sku}' """)
+                    user_engine.execute(f"""UPDATE sku_data SET item_price={price} WHERE sku='{sku}' """)
 
             if query_success:
                 if values:
@@ -1531,14 +1551,23 @@ def get_sp_report_data(user_engine, credentials_dict, event_id, event_name, even
 
         return is_success
     except Exception as e:
-
         traceback.print_exc()
         print("Exception occurred in get_sp_report_data function: ", e)
-        log_errors(user_engine, event_id, event_name, str(e))
-        e_str = str(e).replace("'", "")
-        cmd = f"UPDATE system_event_processes SET note='{e_str}' WHERE id={event_id}"
-        print(cmd)
-        user_engine.execute(text(cmd))
-        update_record_tries(user_engine, 'PENDING', event_id)
+        # Guard each cleanup call so a secondary DB error never hides the real one
+        try:
+            log_errors(user_engine, event_id, event_name, str(e))
+        except Exception as log_err:
+            print("Warning: log_errors failed during error handling:", log_err)
+        try:
+            e_str = str(e).replace("'", "")
+            cmd = f"UPDATE system_event_processes SET note='{e_str}' WHERE id={event_id}"
+            print(cmd)
+            user_engine.execute(text(cmd))
+        except Exception as upd_err:
+            print("Warning: status update failed during error handling:", upd_err)
+        try:
+            update_record_tries(user_engine, 'PENDING', event_id)
+        except Exception as retry_err:
+            print("Warning: update_record_tries failed during error handling:", retry_err)
         return False
 

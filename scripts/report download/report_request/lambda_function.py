@@ -20,19 +20,23 @@ def lambda_handler(event, context):
 
         master_engine = connect_to_db()
 
-        user_data = master_engine.execute(f"""SELECT users.id, users.db_name, "" as hostname, 
-        "" as username, "" as password FROM users WHERE users.id={user_id}""").fetchone()
+        user_data = master_engine.execute(
+            text('SELECT users.id, users.db_name FROM users WHERE users.id=:uid'),
+            {'uid': user_id},
+        ).fetchone()
         if user_data:
-            user_record_id, db_name, host, username, password = user_data
+            user_record_id, db_name = user_data
+            # Credentials always come from environment — never from the DB row
             host = os.environ.get("host", "")
             username = os.environ.get("user", "")
             password = os.environ.get("password", "")
 
             user_engine = connect_to_db(username, password, host, str(3306), db_name)
 
-            events = user_engine.execute(f"""SELECT id, event_date, event_name, event_type, event_status, 
-            event_details, is_dependent, marketplace, marketplace_id FROM system_event_processes WHERE id
-            ={event_id}""").fetchone()
+            events = user_engine.execute(
+                text('SELECT id, event_date, event_name, event_type, event_status, event_details, is_dependent, marketplace, marketplace_id FROM system_event_processes WHERE id=:eid'),
+                {'eid': event_id},
+            ).fetchone()
             if events:
                 event_id, event_date, event_name, event_type, event_status, event_details, dependent_id, \
                     marketplace_name, marketplace_id = events
@@ -97,13 +101,15 @@ def lambda_handler(event, context):
         return is_success
     except Exception as e:
         print("Exception occurred in start_process function: ", e)
-        with suppress(Exception):
+        try:
             master_engine.dispose()
             if event_id:
                 update_record_event_status(user_engine, 'FAILED', event_id)
                 log_errors(user_engine, event_id, 'report_request', str(e))
             user_engine.dispose()
             print("Closed all the connections")
+        except Exception as cleanup_err:
+            print("Warning: cleanup failed during error handling:", cleanup_err)
 
         return False
     finally:

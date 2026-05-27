@@ -1,0 +1,67 @@
+import { computeChangePercentage } from './time-series.util.js';
+import type { KpiValue, PerformanceMetricsData } from '../types/advertising.types.js';
+
+export { computeChangePercentage };
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function kpiDelta(current: number, prev: number): KpiValue {
+  return { current, prev, change_percentage: computeChangePercentage(current, prev) };
+}
+
+function sumCol(rows: Record<string, unknown>[], key: string): number {
+  return rows.reduce((acc, r) => acc + Number(r[key] ?? 0), 0);
+}
+
+// Build performance metrics KPI delta pairs from aggregated current/prev rows.
+// currentRows and prevRows are pre-grouped-by-date arrays (one row per date per ad-type),
+// each row already having spend, sales, unit_ordered, clicks + pre-computed CVR/CPC/SPC/CTR.
+export function buildPerformanceMetrics(
+  currentRows: Record<string, unknown>[],
+  prevRows: Record<string, unknown>[],
+  currentOrderSales: number,
+  prevOrderSales: number,
+): PerformanceMetricsData {
+  const spends     = r2(sumCol(currentRows, 'spend'));
+  const sales      = r2(sumCol(currentRows, 'sales'));
+  const totalSales = r2(sales + currentOrderSales);
+  const clicks     = sumCol(currentRows, 'clicks');
+  const orders     = sumCol(currentRows, 'unit_ordered');
+
+  const prevSpends     = r2(sumCol(prevRows, 'spend'));
+  const prevSales      = r2(sumCol(prevRows, 'sales'));
+  const prevTotalSales = r2(prevSales + prevOrderSales);
+  const prevClicks     = sumCol(prevRows, 'clicks');
+  const prevOrders     = sumCol(prevRows, 'unit_ordered');
+
+  const acos      = sales > 0      ? r2((spends / sales) * 100)      : 0;
+  const prevAcos  = prevSales > 0  ? r2((prevSpends / prevSales) * 100) : 0;
+  const tacos     = totalSales > 0     ? r2((spends / totalSales) * 100)         : 0;
+  const prevTacos = prevTotalSales > 0 ? r2((prevSpends / prevTotalSales) * 100) : 0;
+
+  // PHP sums pre-computed per-date-row metric values (matching legacy behavior)
+  const cvr     = r2(sumCol(currentRows, 'CVR'));
+  const cpc     = r2(sumCol(currentRows, 'CPC'));
+  const spc     = r2(sumCol(currentRows, 'SPC'));
+  const ctr     = r2(sumCol(currentRows, 'CTR'));
+  const prevCvr = r2(sumCol(prevRows, 'CVR'));
+  const prevCpc = r2(sumCol(prevRows, 'CPC'));
+  const prevSpc = r2(sumCol(prevRows, 'SPC'));
+  const prevCtr = r2(sumCol(prevRows, 'CTR'));
+
+  return {
+    spend:       kpiDelta(spends,     prevSpends),
+    sales:       kpiDelta(sales,      prevSales),
+    total_sales: kpiDelta(totalSales, prevTotalSales),
+    acos:        kpiDelta(acos,       prevAcos),
+    tacos:       kpiDelta(tacos,      prevTacos),
+    clicks:      kpiDelta(clicks,     prevClicks),
+    orders:      kpiDelta(orders,     prevOrders),
+    cvr:         kpiDelta(cvr,        prevCvr),
+    cpc:         kpiDelta(cpc,        prevCpc),
+    spc:         kpiDelta(spc,        prevSpc),
+    ctr:         kpiDelta(ctr,        prevCtr),
+  };
+}

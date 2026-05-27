@@ -1,0 +1,149 @@
+import Stripe from 'stripe';
+
+let stripeInstance: Stripe | null = null;
+
+function getStripe(): Stripe {
+  if (stripeInstance) return stripeInstance;
+
+  const secretKey = process.env['STRIPE_SECRET_KEY'];
+  if (!secretKey) {
+    throw Object.assign(
+      new Error('Stripe is not configured. Set STRIPE_SECRET_KEY in environment variables.'),
+      { statusCode: 500 },
+    );
+  }
+
+  stripeInstance = new Stripe(secretKey, {
+    apiVersion: '2026-04-22.dahlia',
+  });
+
+  return stripeInstance;
+}
+
+export class StripeClient {
+  async createCustomer(email: string, name: string): Promise<Stripe.Customer> {
+    const stripe = getStripe();
+    return stripe.customers.create({ email, name });
+  }
+
+  async getCustomer(customerId: string): Promise<Stripe.Customer | Stripe.DeletedCustomer> {
+    const stripe = getStripe();
+    return stripe.customers.retrieve(customerId);
+  }
+
+  async createCheckoutSession(params: {
+    customerId: string;
+    priceId: string;
+    successUrl: string;
+    cancelUrl: string;
+    trialPeriodDays?: number;
+  }): Promise<Stripe.Checkout.Session> {
+    const stripe = getStripe();
+    return stripe.checkout.sessions.create({
+      customer: params.customerId,
+      mode: 'subscription',
+      line_items: [{ price: params.priceId, quantity: 1 }],
+      success_url: params.successUrl,
+      cancel_url: params.cancelUrl,
+      ...(params.trialPeriodDays
+        ? { subscription_data: { trial_period_days: params.trialPeriodDays } }
+        : {}),
+    });
+  }
+
+  async getCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session> {
+    const stripe = getStripe();
+    return stripe.checkout.sessions.retrieve(sessionId);
+  }
+
+  async createBillingPortalSession(
+    customerId: string,
+    returnUrl: string,
+  ): Promise<Stripe.BillingPortal.Session> {
+    const stripe = getStripe();
+    return stripe.billingPortal.sessions.create({ customer: customerId, return_url: returnUrl });
+  }
+
+  async getSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.retrieve(subscriptionId);
+  }
+
+  async cancelSubscription(
+    subscriptionId: string,
+    atPeriodEnd: boolean,
+  ): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    if (atPeriodEnd) {
+      return stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true });
+    }
+    return stripe.subscriptions.cancel(subscriptionId);
+  }
+
+  async reactivateSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: false });
+  }
+
+  async updateSubscription(
+    subscriptionId: string,
+    priceId: string,
+  ): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    const sub = await stripe.subscriptions.retrieve(subscriptionId);
+    const itemId = sub.items.data[0]?.id;
+    if (!itemId) throw new Error('No subscription item found');
+    return stripe.subscriptions.update(subscriptionId, {
+      items: [{ id: itemId, price: priceId }],
+      proration_behavior: 'create_prorations',
+    });
+  }
+
+  async getInvoice(invoiceId: string): Promise<Stripe.Invoice> {
+    const stripe = getStripe();
+    return stripe.invoices.retrieve(invoiceId);
+  }
+
+  async listPrices(productId?: string): Promise<Stripe.Price[]> {
+    const stripe = getStripe();
+    const params: Stripe.PriceListParams = { active: true, limit: 100 };
+    if (productId) params.product = productId;
+    const result = await stripe.prices.list(params);
+    return result.data;
+  }
+
+  verifyWebhook(payload: string | Buffer, signature: string): Stripe.Event {
+    const stripe = getStripe();
+    const secret = process.env['STRIPE_WEBHOOK_SECRET'] ?? '';
+    return stripe.webhooks.constructEvent(payload, signature, secret);
+  }
+
+  async getUpcomingInvoice(customerId: string, subscriptionId?: string): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams({ customer: customerId });
+    if (subscriptionId) params.set('subscription', subscriptionId);
+    const resp = await fetch(`https://api.stripe.com/v1/invoices/upcoming?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${process.env['STRIPE_SECRET_KEY'] ?? ''}` },
+    });
+    if (!resp.ok) {
+      const err = await resp.json() as { error?: { message?: string } };
+      throw new Error(err.error?.message ?? 'Failed to retrieve upcoming invoice');
+    }
+    return resp.json() as unknown as Record<string, unknown>;
+  }
+
+  async listInvoices(customerId: string, limit = 10): Promise<Stripe.Invoice[]> {
+    const stripe = getStripe();
+    const result = await stripe.invoices.list({ customer: customerId, limit });
+    return result.data;
+  }
+
+  async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
+    const stripe = getStripe();
+    await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
+    await stripe.customers.update(customerId, {
+      invoice_settings: { default_payment_method: paymentMethodId },
+    });
+  }
+}
+
+export const stripeClient = new StripeClient();

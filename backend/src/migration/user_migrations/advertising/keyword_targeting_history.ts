@@ -1,0 +1,40 @@
+import {
+  bigint,
+  char,
+  float,
+  index,
+  int,
+  mysqlTable,
+  text,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const keywordTargetingHistory = mysqlTable(
+  'keyword_targeting_history',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    advertising_type: varchar('advertising_type', { length: 50 }),
+    campaign_id: varchar('campaign_id', { length: 100 }),
+    ad_group_id: varchar('ad_group_id', { length: 100 }),
+    keyword_text: varchar('keyword_text', { length: 255 }),
+    match_type: varchar('match_type', { length: 50 }),
+    bid: float('bid'),
+    state: varchar('state', { length: 50 }),
+    keyword_id: varchar('keyword_id', { length: 100 }),
+    is_unique: int('is_unique').default(0),
+    note: text('note'),
+    marketplace_id: varchar('marketplace_id', { length: 100 }),
+    marketplace: varchar('marketplace', { length: 100 }),
+    region: varchar('region', { length: 100 }),
+    status: int('status').default(0),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+  (table) => [
+    index('idx-keyword_targeting_history-advertising_type').on(table.advertising_type),
+    index('idx-keyword_targeting_history-campaign_id').on(table.campaign_id),
+    index('idx-keyword_targeting_history-ad_group_id').on(table.ad_group_id),
+    index('idx-keyword_targeting_history-match_type').on(table.match_type),
+    index('idx-keyword_targeting_history-keyword_text').on(table.keyword_text),
+  ],
+);

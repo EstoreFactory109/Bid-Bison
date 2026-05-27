@@ -1,0 +1,300 @@
+import { BellOutlined, MoonOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
+import React, { useContext, useEffect, useState } from "react";
+import { GlobalContext } from "../../../commonContext";
+import { useLocation, useNavigate } from "react-router-dom";
+import { HeaderWrapper } from "./style";
+import { Button, Select, Tooltip } from "antd";
+import { MakeApiCall } from "../../../apis/make-api-call";
+import { DisplayNotification, safeJsonParse } from "../../../config";
+import { useTheme } from "../../../app/theme/ThemeContext";
+
+const Header = (props) => {
+  const { sidebarToggle, setSidebarToggle } = props;
+  const contextValue = useContext(GlobalContext);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { mode, toggleTheme } = useTheme();
+  const [full_path, set_full_path] = useState([]);
+  const [updatingSelectedUser, setUpdatingSelectedUser] = useState(false);
+
+  useEffect(() => {
+    const path_name = location.pathname.split("/");
+    set_full_path(path_name);
+  }, [location]);
+
+  useEffect(() => {
+    GetSubUserList();
+  }, []);
+
+  const getUserList = () =>
+    contextValue?.user_list?.user_list ||
+    localStorage.getItem("sub_user_list");
+
+  const GetSubUserList = async () => {
+    localStorage.setItem("token_type", "main_token");
+    const response = await MakeApiCall(
+      `user/get-all-sub-user`,
+      `get`,
+      null,
+      true
+    );
+    if (response?.status) {
+      if ((response?.data as any[])?.length > 0) {
+        localStorage.setItem("token_type", "");
+        localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
+        contextValue?.updateCommonUserListVal({
+          user_list: JSON.stringify(response?.data),
+        });
+      } else {
+        localStorage.removeItem("sub_user_list");
+      }
+    } else {
+      // Preserve "main_token" on error so retry attempts keep authentication
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const backToAdmin = () => {
+    const data = safeJsonParse(localStorage.getItem("admin_data"));
+    if (!data) return;
+    const newRes = {
+      auth_token: data?.token,
+      user_data: safeJsonParse(data?.user_data),
+    };
+    contextValue?.updateCommonGlobalVal({
+      isAdmin: 0,
+      user_data: JSON.stringify(newRes?.user_data),
+      user_type: newRes?.user_data?.user_type,
+      selected_sub_user: null,
+    });
+    localStorage.setItem("isAdmin", "0");
+    localStorage.setItem("user_data", JSON.stringify(newRes?.user_data));
+    localStorage.setItem("token", newRes?.auth_token);
+    localStorage.setItem("user_type", newRes?.user_data?.user_type);
+    localStorage.removeItem("sub_user_list");
+    localStorage.removeItem("selected_sub_user");
+    navigate("/manage-user");
+  };
+
+  const UpdateSelectedSubUser = async (id) => {
+    localStorage.setItem("token_type", "main_token");
+    const response = await MakeApiCall(
+      `user/switch-sub-user/${id}?parent_user_id=${
+        safeJsonParse(contextValue?.data?.user_data)?.id
+      }`,
+      `get`,
+      null,
+      true
+    );
+    if (response?.status) {
+      localStorage.setItem(
+        "sub_user_token",
+        (response?.data as any)?.user_data?.sub_user?.auth_token
+      );
+      localStorage.setItem("selected_sub_user", id || null);
+      localStorage.setItem("token_type", "");
+      contextValue?.updateCommonGlobalVal({
+        selected_sub_user: id,
+      });
+      setUpdatingSelectedUser(false);
+    } else {
+      localStorage.setItem("token_type", "");
+      DisplayNotification("error", "Error", response?.message);
+      setUpdatingSelectedUser(false);
+    }
+  };
+
+  return (
+    <>
+      <div
+        id="kt_header"
+        className="header mt-0 mt-lg-0 pt-lg-0 "
+        data-kt-sticky="true"
+        data-kt-sticky-name="header"
+        data-kt-sticky-offset="{lg: '300px'}"
+        style={{
+          zIndex: "100",
+          position: "fixed",
+          left: window.innerWidth >= 992 ? "320px" : "0px",
+          right: "20px",
+          top: "0px",
+          borderRadius: "0px 0px 20px 20px",
+          background: "var(--color-app-bg)",
+          alignItems: "center",
+          border: "1px solid var(--color-border)",
+        }}
+      >
+        <div
+          className="container-fluid d-flex flex-stack flex-wrap gap-4"
+          id="kt_header_container"
+        >
+          <div
+            className="page-title  flex-wrap me-lg-2 pb-10 pb-lg-0"
+            data-kt-swapper="true"
+            data-kt-swapper-mode="prepend"
+            data-kt-swapper-parent="{default: '#kt_content_container', lg: '#kt_header_container'}"
+          >
+            <h1
+              className="d-flex flex-column fw-bold fs-3 mb-2 me-2"
+              style={{
+                textTransform: "capitalize",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              {full_path?.[1] === "callbacksp"
+                ? "Seller Account Details"
+                : full_path?.[1] === "callbackads"
+                ? "Advertising Account Details"
+                : full_path?.[1]?.replaceAll("-", " ")}
+            </h1>
+          </div>
+
+          <div
+            className="d-flex d-lg-none align-items-center ms-n3 me-2"
+            onClick={() => {
+              setSidebarToggle(!sidebarToggle);
+            }}
+          >
+            <div
+              className="btn btn-icon btn-active-icon-primary"
+              id="kt_aside_toggle"
+            >
+              <i className="ki-duotone ki-abstract-14 fs-1 mt-1">
+                <span className="path1" />
+                <span className="path2" />
+              </i>
+            </div>
+
+            <span className="d-flex align-items-center ">
+              <img
+                alt="Logo"
+                src="assets/media/esf_favicon.png"
+                className="theme-light-show h-35px"
+              />
+              <img
+                alt="Logo"
+                src="assets/media/esf_favicon.png"
+                className="theme-dark-show h-35px"
+              />
+            </span>
+          </div>
+
+          <div className="d-flex align-items-center flex-shrink-0 mb-0 mb-lg-0 ">
+            {contextValue?.data?.user_type == 2 && (
+              <div className="d-flex align-items-center ms-3 ms-lg-4">
+                <Select
+                  options={safeJsonParse(getUserList(), [])?.map((d) => {
+                    return { label: d?.name, value: d?.id };
+                  })}
+                  value={contextValue?.data?.selected_sub_user || null}
+                  onChange={(e) => {
+                    localStorage.setItem("user_type", "2");
+                    setUpdatingSelectedUser(true);
+                    UpdateSelectedSubUser(e);
+                  }}
+                  placeholder="Select"
+                  loading={updatingSelectedUser}
+                  disabled={updatingSelectedUser}
+                  style={{ width: "200px" }}
+                  size="large"
+                />
+              </div>
+            )}
+
+            {contextValue?.data?.isAdmin == 1 && (
+              <div className="d-flex align-items-center ms-3 ms-lg-4">
+                <Tooltip title="Back to admin" placement="left">
+                  <span
+                    onClick={() => {
+                      backToAdmin();
+                    }}
+                    className="btn btn-icon btn-primary btn-outline w-40px h-40px position-relative border-0"
+                  >
+                    <i className="ki-outline ki-arrow-left fs-1 fadeInLeftInfinite" />
+                  </span>
+                </Tooltip>
+              </div>
+            )}
+
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <Tooltip title="Recommendations & Alerts" placement="left">
+                <Button
+                  type="text"
+                  shape="circle"
+                  aria-label="Recommendations & Alerts"
+                  icon={<BellOutlined style={{ fontSize: "16px" }} />}
+                  onClick={() => navigate("/recommendation-alerts")}
+                  style={{
+                    color: "var(--color-text-muted)",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                />
+              </Tooltip>
+            </div>
+
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <Tooltip title="Profile & Settings" placement="left">
+                <Button
+                  type="text"
+                  shape="circle"
+                  aria-label="Profile & Settings"
+                  icon={<UserOutlined style={{ fontSize: "16px" }} />}
+                  onClick={() => navigate("/setting")}
+                  style={{
+                    color: "var(--color-text-muted)",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                />
+              </Tooltip>
+            </div>
+
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <Tooltip
+                title={
+                  mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
+                }
+                placement="left"
+              >
+                <Button
+                  type="text"
+                  shape="circle"
+                  aria-label={
+                    mode === "dark"
+                      ? "Switch to light mode"
+                      : "Switch to dark mode"
+                  }
+                  icon={
+                    mode === "dark" ? (
+                      <SunOutlined style={{ fontSize: "16px" }} />
+                    ) : (
+                      <MoonOutlined style={{ fontSize: "16px" }} />
+                    )
+                  }
+                  onClick={toggleTheme}
+                  style={{
+                    color: "var(--color-text-muted)",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                />
+              </Tooltip>
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};
+
+export default Header;

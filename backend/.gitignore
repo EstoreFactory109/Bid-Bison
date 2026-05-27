@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Sensitive environment variables
+.env
+.env.*
+!.env.example
+
+dist/
+
+dump/

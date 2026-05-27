@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    // ── Strict mode ────────────────────────────────────────────────────────
+    // strict: true enables the full suite of type checks.  Two legacy flags
+    // are explicitly overridden to false because the migrated codebase has
+    // ~1 600 implicit-any violations and ~1 100 null-check violations that
+    // would block the build today.  Enable them incrementally as the code is
+    // cleaned up:
+    //   1. noImplicitAny    — annotate all unannotated parameters/variables
+    //   2. strictNullChecks — handle null/undefined paths explicitly
+    "strict": true,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["vitest/globals"],
+    "paths": {
+      "@app/*": ["./src/app/*"],
+      "@core/*": ["./src/core/*"],
+      "@shared/*": ["./src/shared/*"],
+      "@features/*": ["./src/features/*"]
+    }
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist"]
+}

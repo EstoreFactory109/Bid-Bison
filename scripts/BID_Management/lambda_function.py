@@ -8,7 +8,9 @@ from config import MARKETPLACE_ID_TO_TIMEZONE
 from db_operations import get_rule_details, update_system_event_process,\
     get_db_details, get_event_details, get_cred_details
 
-c_tz = pytz.timezone('America/Los_Angeles')
+# Default timezone (UTC) used as fallback before marketplace-specific tz is resolved at line 45.
+# Actual timezone is always overridden to the correct marketplace timezone inside lambda_handler.
+c_tz = pytz.utc
 
 
 def lambda_handler(event, context):
@@ -18,7 +20,7 @@ def lambda_handler(event, context):
     
     try:
 
-        print("Lambda handler | Time zone: America/Los_Angeles")
+        print("Lambda handler | Time zone: resolved per marketplace_id")
 
         print("Lambda handler | Start extract event details")
         event_id = event.get("system_event_id", "")

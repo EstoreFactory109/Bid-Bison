@@ -1,0 +1,41 @@
+import {
+  bigint,
+  char,
+  date,
+  float,
+  index,
+  int,
+  mysqlTable,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const spGrossAndInvalids = mysqlTable(
+  'sp_gross_and_invalids',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    system_event_process_id: int('system_event_process_id'),
+    brand_id: int('brand_id'),
+    report_date: date('report_date', { mode: 'string' }),
+    invalid_click_throughs: float('invalid_click_throughs').default(0),
+    invalid_impressions: int('invalid_impressions').default(0),
+    gross_impressions: int('gross_impressions').default(0),
+    campaign_status: varchar('campaign_status', { length: 50 }),
+    invalid_click_through_rate: float('invalid_click_through_rate').default(0),
+    clicks: int('clicks').default(0),
+    gross_click_throughs: float('gross_click_throughs').default(0),
+    impressions: int('impressions').default(0),
+    campaign_name: varchar('campaign_name', { length: 255 }),
+    invalid_impression_rate: float('invalid_impression_rate').default(0),
+    marketplace_id: varchar('marketplace_id', { length: 100 }),
+    marketplace: varchar('marketplace', { length: 100 }),
+    region: varchar('region', { length: 100 }),
+    profile_id: varchar('profile_id', { length: 255 }),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+  (table) => [
+    index('idx-sp_gross_and_invalids-brand_id').on(table.brand_id),
+    index('idx-sp_gross_and_invalids-report_date').on(table.report_date),
+    index('idx-sp_gross_and_invalids-campaign_name').on(table.campaign_name),
+  ],
+);

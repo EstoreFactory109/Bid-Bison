@@ -181,6 +181,276 @@ def get_adv_report_status(
 def camel_to_snake(name):
     return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
 
+
+_AD_PRODUCT_MAP = {
+    'sponsoredProducts': 'SPONSORED_PRODUCTS',
+    'SPONSORED_PRODUCTS': 'SPONSORED_PRODUCTS',
+    'sponsoredBrands': 'SPONSORED_BRANDS',
+    'SPONSORED_BRANDS': 'SPONSORED_BRANDS',
+    'sponsoredBrandsVideo': 'SPONSORED_BRANDS',
+    'sponsoredDisplay': 'SPONSORED_DISPLAY',
+    'SPONSORED_DISPLAY': 'SPONSORED_DISPLAY',
+    'SPONSORED_TELEVISION': 'SPONSORED_TELEVISION',
+}
+
+_SP_METRICS = [
+    'impressions', 'clicks', 'cost', 'costPerClick', 'clickThroughRate',
+    'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d',
+    'purchasesSameSku1d', 'purchasesSameSku7d', 'purchasesSameSku14d', 'purchasesSameSku30d',
+    'unitsSoldClicks1d', 'unitsSoldClicks7d', 'unitsSoldClicks14d', 'unitsSoldClicks30d',
+    'sales1d', 'sales7d', 'sales14d', 'sales30d',
+    'attributedSalesSameSku1d', 'attributedSalesSameSku7d', 'attributedSalesSameSku14d', 'attributedSalesSameSku30d',
+    'unitsSoldSameSku1d', 'unitsSoldSameSku7d', 'unitsSoldSameSku14d', 'unitsSoldSameSku30d',
+    'kindleEditionNormalizedPagesRead14d', 'kindleEditionNormalizedPagesRoyalties14d',
+]
+
+# Base campaign dims valid for ALL SP report types
+_SP_CAMP_DIMS_BASIC = [
+    'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+    'campaignBudgetType', 'campaignBudgetCurrencyCode',
+]
+# Extended dims only valid for spCampaigns (campaign-level groupBy)
+_SP_CAMP_DIMS = _SP_CAMP_DIMS_BASIC + [
+    'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
+    'campaignApplicableBudgetRuleName', 'campaignBiddingStrategy',
+]
+
+_REPORT_CONFIGS = {
+    ('SPONSORED_PRODUCTS', 'spCampaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'spCampaigns',
+        'columns': _SP_CAMP_DIMS + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'adGroups'): {
+        'groupBy': ['adGroup'], 'reportTypeId': 'spAdGroups',
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adStatus'] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'campaignPlacement'): {
+        'groupBy': ['campaign', 'placement'], 'reportTypeId': 'spCampaignPlacement',
+        'columns': _SP_CAMP_DIMS_BASIC + ['topOfSearchImpressionShare'] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'spAdvertisedProduct'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'spAdvertisedProduct',
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adId', 'advertisedAsin', 'advertisedSku'] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'spTargeting'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'spTargeting',
+        'columns': _SP_CAMP_DIMS_BASIC + [
+            'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid',
+            'keywordType', 'matchType', 'targeting', 'topOfSearchImpressionShare', 'adKeywordStatus',
+        ] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'spPurchasedProduct'): {
+        'groupBy': ['purchasedProduct'], 'reportTypeId': 'spPurchasedProduct',
+        'columns': _SP_CAMP_DIMS_BASIC + [
+            'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordType', 'matchType',
+            'advertisedAsin', 'purchasedAsin', 'advertisedSku',
+            'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d',
+            'sales1d', 'sales7d', 'sales14d', 'sales30d',
+            'unitsSoldClicks1d', 'unitsSoldClicks7d', 'unitsSoldClicks14d', 'unitsSoldClicks30d',
+            'purchasesOtherSku1d', 'purchasesOtherSku7d', 'purchasesOtherSku14d', 'purchasesOtherSku30d',
+            'salesOtherSku7d', 'unitsSoldOtherSku7d', 'unitsSoldOtherSku1d', 'unitsSoldOtherSku14d', 'unitsSoldOtherSku30d',
+        ],
+    },
+    ('SPONSORED_PRODUCTS', 'keywords'): {
+        'groupBy': ['keyword'], 'reportTypeId': 'spKeywords',
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid', 'matchType', 'targeting'] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'spSearchTerm'): {
+        'groupBy': ['searchTerm'], 'reportTypeId': 'spSearchTerm',
+        'columns': _SP_CAMP_DIMS_BASIC + [
+            'adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid',
+            'keywordType', 'matchType', 'searchTerm', 'adKeywordStatus',
+        ] + _SP_METRICS,
+    },
+    ('SPONSORED_BRANDS', 'sbCampaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sbCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks',
+            'sales', 'salesClicks', 'topOfSearchImpressionShare',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks', 'newToBrandPurchasesPercentage',
+            'newToBrandSales', 'newToBrandSalesClicks', 'newToBrandUnitsSold', 'unitsSold', 'unitsSoldClicks',
+            'video5SecondViewRate', 'video5SecondViews', 'videoCompleteViews',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'sbAdGroup'): {
+        'groupBy': ['adGroup'], 'reportTypeId': 'sbAdGroup',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName', 'adStatus',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'sbPurchasedProduct'): {
+        'groupBy': ['purchasedProduct'], 'reportTypeId': 'sbPurchasedProduct',
+        'columns': [
+            'date', 'campaignName', 'adGroupName', 'purchasedAsin', 'attributionType',
+            'orders14d', 'sales14d', 'newToBrandOrders14d', 'newToBrandSales14d',
+            'newToBrandUnitsSold14d', 'newToBrandPurchases14d',
+            'newToBrandSalesPercentage14d', 'newToBrandOrdersPercentage14d', 'newToBrandPurchasesPercentage14d',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'sbTargeting'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'sbTargeting',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'adGroupId', 'adGroupName',
+            'keywordId', 'keywordText', 'keywordBid', 'adKeywordStatus', 'matchType',
+            'targetingExpression', 'targetingId', 'targetingType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'unitsSold',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'sbCampaignPlacement'): {
+        'groupBy': ['campaign', 'placement'], 'reportTypeId': 'sbCampaignPlacement',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'clicks', 'impressions',
+            'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks', 'placementClassification',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'keywords'): {
+        'groupBy': ['keyword'], 'reportTypeId': 'sbKeyword',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
+            'keywordText', 'keywordBid', 'matchType', 'impressions', 'clicks', 'cost', 'purchases', 'sales',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'sbSearchTerm'): {
+        'groupBy': ['searchTerm'], 'reportTypeId': 'sbSearchTerm',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
+            'keywordText', 'matchType', 'searchTerm', 'impressions', 'clicks', 'cost',
+            'purchases', 'purchasesClicks', 'sales', 'salesClicks', 'unitsSold', 'adKeywordStatus',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sbvCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'clicks', 'impressions', 'cost',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'sdCampaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sdCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'detailPageViews', 'detailPageViewsClicks',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks', 'newToBrandSales', 'newToBrandSalesClicks',
+            'newToBrandUnitsSold', 'newToBrandUnitsSoldClicks', 'unitsSold', 'unitsSoldClicks',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'sdAdGroup'): {
+        'groupBy': ['adGroup'], 'reportTypeId': 'sdAdGroup',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'bidOptimization',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'detailPageViews', 'detailPageViewsClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold', 'unitsSold', 'unitsSoldClicks',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'sdAdvertisedProduct'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'sdAdvertisedProduct',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'adId',
+            'promotedAsin', 'promotedSku', 'bidOptimization',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'detailPageViews', 'detailPageViewsClicks',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks', 'newToBrandSales', 'newToBrandUnitsSold',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'sdPurchasedProduct'): {
+        'groupBy': ['purchasedProduct'], 'reportTypeId': 'sdPurchasedProduct',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
+            'promotedAsin', 'promotedSku', 'asinBrandHalo',
+            'conversionsBrandHalo', 'conversionsBrandHaloClicks',
+            'salesBrandHalo', 'salesBrandHaloClicks',
+            'unitsSoldBrandHalo', 'unitsSoldBrandHaloClicks',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'sdTargeting'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'sdTargeting',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
+            'targetingExpression', 'targetingId', 'targetingText', 'adKeywordStatus',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'detailPageViews', 'detailPageViewsClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold', 'unitsSold',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'targets'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'sdTargeting',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'targetId', 'targetingExpression', 'targetingText', 'targetingType',
+            'impressions', 'clicks', 'cost',
+        ],
+    },
+    ('SPONSORED_DISPLAY', 'asins'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'sdAdvertisedProduct',
+        'columns': ['date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'promotedAsin', 'promotedSku'],
+    },
+    ('SPONSORED_TELEVISION', 'stCampaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'stCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'clicks', 'cost', 'impressions',
+            'addToCart', 'addToCartClicks', 'addToCartViews', 'brandedSearches', 'brandedSearchesClicks',
+            'brandedSearchesViews', 'clickThroughRate', 'costPerThousandImpressions', 'detailPageViews',
+            'detailPageViewsClicks', 'detailPageViewsViews', 'newToBrandDetailPageViewsClicks',
+            'newToBrandDetailPageViews', 'newToBrandDetailPageViewViews', 'newToBrandPurchases',
+            'newToBrandPurchasesClicks', 'newToBrandPurchasesViews', 'newToBrandSales', 'newToBrandSalesClicks',
+            'newToBrandSalesViews', 'portfolioId', 'purchases', 'purchasesClicks', 'purchasesViews',
+            'roas', 'sales', 'salesClicks', 'salesViews', 'unitsSold', 'unitsSoldClicks', 'unitsSoldViews',
+            'videoCompleteViews', 'videoFirstQuartileViews', 'videoMidpointViews', 'videoThirdQuartileViews',
+        ],
+    },
+    ('SPONSORED_TELEVISION', 'stTargeting'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'stTargeting',
+        'columns': [
+            'date', 'campaignId', 'adGroupId', 'keyword', 'keywordBid', 'keywordId', 'keywordType',
+            'matchType', 'targetingText', 'adKeywordStatus',
+            'addToCart', 'addToCartClicks', 'addToCartViews', 'brandedSearches', 'brandedSearchesClicks',
+            'brandedSearchesViews', 'clicks', 'clickThroughRate', 'cost', 'costPerThousandImpressions',
+            'detailPageViews', 'detailPageViewsClicks', 'detailPageViewsViews', 'impressions',
+            'newToBrandDetailPageViewsClicks', 'newToBrandDetailPageViews', 'newToBrandDetailPageViewViews',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks', 'newToBrandPurchasesViews',
+            'newToBrandSales', 'newToBrandSalesClicks', 'newToBrandSalesViews', 'portfolioId',
+            'purchases', 'purchasesClicks', 'purchasesViews', 'roas', 'sales', 'salesClicks', 'salesViews',
+            'unitsSold', 'unitsSoldClicks', 'unitsSoldViews', 'videoCompleteViews', 'videoFirstQuartileViews',
+            'videoMidpointViews', 'videoThirdQuartileViews',
+        ],
+    },
+}
+
+
+def build_report_request_body(campaign_type, report_name, event_date):
+    """Build Amazon Advertising API v3 report creation body for the given campaign/report type."""
+    ad_product = _AD_PRODUCT_MAP.get(campaign_type)
+    if not ad_product:
+        print(f"build_report_request_body: unknown campaign_type={campaign_type}")
+        return None
+    config = _REPORT_CONFIGS.get((ad_product, report_name))
+    if not config:
+        print(f"build_report_request_body: no config for ({ad_product}, {report_name})")
+        return None
+    raw = str(event_date)[:8]  # YYYYMMDD (dashes already stripped by caller)
+    api_date = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"  # YYYY-MM-DD required by v3 API
+    return {
+        "name": f"{ad_product}-{report_name}-{raw}",
+        "startDate": api_date,
+        "endDate": api_date,
+        "configuration": {
+            "adProduct": ad_product,
+            "groupBy": config['groupBy'],
+            "columns": config['columns'],
+            "reportTypeId": config['reportTypeId'],
+            "timeUnit": "DAILY",
+            "format": "GZIP_JSON",
+        }
+    }
+
 def add_data_into_db(
         user_session, campaign_type, report_name, data, event_id,
         marketplace_name, marketplace_id, profile_id,
@@ -270,8 +540,8 @@ def add_data_into_db(
                         tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -300,7 +570,7 @@ def add_data_into_db(
                                 key_mapping.get(k, camel_to_snake(k)): res.get(k, "")
                                 for k in [
                                     'date', 'brandId', 'campaignName', 'campaignId', 'campaignStatus', 'campaignBudgetAmount',
-                                    'campaignBudgetType', 'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
+                                    'campaignBudgetType', 'campaignApplicableBudgetRuleId',
                                     'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'adGroupName',
                                     'adGroupId', 'adStatus', 'clicks', 'cost', 'purchases1d', 'purchases7d', 'purchases14d',
                                     'purchases30d', 'purchasesSameSku1d', 'purchasesSameSku7d', 'purchasesSameSku14d',
@@ -323,8 +593,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -352,8 +622,7 @@ def add_data_into_db(
                                 key_mapping.get(k, camel_to_snake(k)): res.get(k, "")
                                 for k in [
                                     'date', 'campaignName', 'campaignId', 'campaignStatus', 'campaignBudgetAmount',
-                                    'campaignBudgetType', 'campaignRuleBasedBudgetAmount', 'campaignApplicableBudgetRuleId',
-                                    'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'clicks',
+                                    'campaignBudgetType', 'campaignApplicableBudgetRuleName', 'campaignBudgetCurrencyCode', 'impressions', 'clicks',
                                     'cost', 'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d', 'purchasesSameSku1d',
                                     'purchasesSameSku7d', 'purchasesSameSku14d', 'purchasesSameSku30d', 'unitsSoldClicks1d',
                                     'unitsSoldClicks7d', 'unitsSoldClicks14d', 'unitsSoldClicks30d', 'sales1d', 'sales7d',
@@ -376,8 +645,8 @@ def add_data_into_db(
                         tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -429,8 +698,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -485,8 +754,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -533,8 +802,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
                     
@@ -583,8 +852,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -635,8 +904,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.marketplace_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -687,8 +956,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -732,7 +1001,7 @@ def add_data_into_db(
                             }
                         })
                 for entry in values_list:
-                    batch_delete_ids.add((entry['report_date'], entry['campaign_id'], res['ad_group_id']))
+                    batch_delete_ids.add((entry['report_date'], entry['campaign_id'], entry['ad_group_id']))
                 
                 batch_delete_ids = list(batch_delete_ids)
 
@@ -740,8 +1009,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id, table_name.ad_group_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -755,7 +1024,7 @@ def add_data_into_db(
                 for index, field in enumerate(data):
                     res = defaultdict(str, field)
 
-                    if res['purchased_asin']:
+                    if res['purchasedAsin']:
                         no_data = False
 
                         values_list.append({
@@ -778,7 +1047,7 @@ def add_data_into_db(
                             }
                         })
                 for entry in values_list:
-                    batch_delete_ids.add((entry['report_date'], entry['campaign_name'], res['ad_group_name']))
+                    batch_delete_ids.add((entry['report_date'], entry['campaign_name'], entry['ad_group_name']))
                 
                 batch_delete_ids = list(batch_delete_ids)
 
@@ -786,8 +1055,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_name, table_name.ad_group_name).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -838,8 +1107,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -890,8 +1159,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -940,8 +1209,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -987,8 +1256,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1032,8 +1301,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1088,8 +1357,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1137,8 +1406,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1177,8 +1446,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1227,8 +1496,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1271,8 +1540,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1319,8 +1588,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1371,8 +1640,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1414,8 +1683,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date, table_name.campaign_id).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1425,6 +1694,7 @@ def add_data_into_db(
 
                 batch_delete_ids = set()
                 values_list = []
+                ad_list_data = get_ad_list_data(user_session)
 
                 for index, field in enumerate(data):
                     res = defaultdict(str, field)
@@ -1479,8 +1749,8 @@ def add_data_into_db(
                     tuple_(table_name.report_date).in_(batch_delete_ids)
                 ).delete(synchronize_session=False)
 
-                user_session.commit()
-
+                # Single atomic commit — delete + insert in one transaction.
+                # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
 
@@ -1551,6 +1821,12 @@ def add_data_into_db(
         traceback.print_exc()
         error_str = traceback.format_exc()
         no_data = "FAILED"
+        # Rollback any uncommitted changes so the session is clean for
+        # subsequent operations and status updates don't see a broken state.
+        try:
+            user_session.rollback()
+        except Exception:
+            pass
 
     return no_data, error_str
 
@@ -1608,6 +1884,42 @@ def lambda_handler(event, context):
                     event_date = str(event_date).replace("-", '')
                     print(f"event_date: {event_date}")
 
+                    # If no report_id yet, create the report first and set back to PENDING
+                    if not report_id and event_name in sponsor_event:
+                        print(f"report_id is empty for event_id={event_id}, creating report first")
+                        body = build_report_request_body(event_name, report_name, event_date)
+                        if body:
+                            try:
+                                create_response = report_obj.post_report(body=body)
+                                new_report_id = ''
+                                if create_response and create_response.payload:
+                                    new_report_id = create_response.payload.get('reportId', '')
+                                if new_report_id:
+                                    new_event_details = event.get('event_details') or {}
+                                    if not isinstance(new_event_details, dict):
+                                        new_event_details = {}
+                                    new_event_details['report_id'] = new_report_id
+                                    update_system_event_table(user_session, {
+                                        'event_details': json.dumps(new_event_details),
+                                        'event_status': 'PENDING',
+                                        'updated_at': int(datetime.now().timestamp())
+                                    }, {'id': event_id})
+                                    print(f"Report created: {new_report_id}, event {event_id} set back to PENDING")
+                                    return
+                                else:
+                                    print(f"Report creation response had no reportId: {create_response.payload if create_response else None}")
+                            except Exception as create_err:
+                                print(f"Failed to create report for event_id={event_id}: {create_err}")
+                        else:
+                            print(f"No report body config for event_name={event_name}, report_name={report_name}")
+                        # Report creation failed — mark as FAILED and increment retry
+                        update_system_event_table(user_session, {
+                            'event_status': 'FAILED',
+                            'retry_count': retry_count + 1,
+                            'updated_at': int(datetime.now().timestamp())
+                        }, {'id': event_id})
+                        return
+
                     response = get_adv_report_status(
                         marketplace_id, start_date, end_date, user_session, report_obj, event_id, event_name,
                         report_id, report_name, retry_count, event_date, invoice_date
@@ -1617,7 +1929,15 @@ def lambda_handler(event, context):
                         print("Report status is True")
                         location = response.get('location')
 
-                        if location:
+                        if location == "PENDING":
+                            # Report is still processing — reset to PENDING for the scheduler to retry
+                            print(f"Report {report_id} still processing, setting event {event_id} back to PENDING")
+                            update_system_event_table(user_session, {
+                                'event_status': 'PENDING',
+                                'updated_at': int(datetime.now().timestamp())
+                            }, {'id': event_id})
+
+                        elif location:
                             data = None
 
                             if event_name in sponsor_event or report_name == 'sbPurchasedProduct' or report_name == 'GET_ALL_CAMPAIGN_LIST':
@@ -1680,10 +2000,10 @@ def lambda_handler(event, context):
                             )
 
                     else:
-                        print("Report status is False")
+                        print("Report status is False — setting back to PENDING for retry")
                         update_system_event_table(
-                            user_session, 
-                            {'event_status': response.get('status'), 'retry_count': retry_count + 1, 'updated_at': int(datetime.now().timestamp())},
+                            user_session,
+                            {'event_status': 'PENDING', 'retry_count': retry_count + 1, 'updated_at': int(datetime.now().timestamp())},
                             {'id': event_id}
                         )
 
@@ -1699,10 +2019,14 @@ def lambda_handler(event, context):
                     },
                     {'id': event_id}
                 )
-                with connect_to_db() as admin_engine:
-                    with create_session(admin_engine) as admin_session:
-                        update_count = get_pending_reports(user_session)
-                        update_pending_reports_count(admin_session, user_id, update_count)
+                try:
+                    admin_engine = connect_to_db()
+                    if admin_engine:
+                        with create_session(admin_engine) as admin_session:
+                            update_count = get_pending_reports(user_session)
+                            update_pending_reports_count(admin_session, user_id, update_count)
+                except Exception as count_err:
+                    print(f"Non-critical: failed to update pending reports count: {count_err}")
 
             except Exception as error:
                 traceback.print_exc()

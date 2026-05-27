@@ -1,0 +1,220 @@
+import jwt from 'jsonwebtoken';
+import { userRepository } from '../repositories/user.repository.js';
+import { hashPassword, comparePassword } from '../utils/hash.js';
+import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
+import { sendOtpEmail } from './mail.service.js';
+import { dbProvisionerService } from './db-provisioner.service.js';
+import { schedulerService } from './scheduler.service.js';
+import { jwtConfig } from '../config/jwt.config.js';
+import type {
+  SignupInput,
+  LoginInput,
+  AuthResponse,
+  UserPublic,
+  User,
+  OtpPurpose,
+} from '../models/user.model.js';
+
+function generateToken(user: { id: number; email: string }): string {
+  return jwt.sign(
+    { id: String(user.id), email: user.email },
+    jwtConfig.secret,
+    {
+      issuer:    jwtConfig.issuer,
+      audience:  jwtConfig.audience,
+      jwtid:     jwtConfig.jwtId,
+      expiresIn: jwtConfig.expiresIn,
+    }
+  );
+}
+
+function toPublic(user: User): UserPublic {
+  const {
+    password: _p,
+    verification_code: _vc,
+    db_name: _dn,
+    // migration_status intentionally kept — login page uses it to redirect to /account-setup
+    amazon_advertising_client_secret: _cs,
+    amazon_advertising_access_token: _at,
+    amazon_advertising_refresh_token: _rt,
+    amazon_advertising_response: _ar,
+    amazon_advertising_token_type: _tt,
+    amazon_advertising_access_token_expiry: _ae,
+    ...pub
+  } = user;
+  void _p; void _vc; void _dn;
+  void _cs; void _at; void _rt; void _ar; void _tt; void _ae;
+  return pub as UserPublic;
+}
+
+function isEmailVerified(user: User): boolean {
+  return user.email_verify === 1;
+}
+
+function otpStillValid(user: User): boolean {
+  const issued = user.updated_at;
+  if (issued === null || issued === undefined) return false;
+  return Math.floor(Date.now() / 1000) - issued <= OTP_TTL_SECONDS;
+}
+
+export const authService = {
+  async signup(input: SignupInput): Promise<{ message: string }> {
+    const existing = await userRepository.findByEmail(input.email);
+    if (existing && isEmailVerified(existing)) throw new Error('Email already exists');
+
+    const hashedPassword = await hashPassword(input.password);
+    const otp = generateOtp();
+    const otpCode = parseOtpToInt(otp);
+    if (otpCode === null) throw new Error('Failed to generate OTP');
+
+    await userRepository.upsertPendingSignup({
+      name:     input.name,
+      email:    input.email,
+      password: hashedPassword,
+      contact_no: input.contact_no,
+      otpCode,
+    });
+
+    await sendOtpEmail(input.email, otp);
+    return { message: 'OTP sent successfully' };
+  },
+
+  async sendOtp(input: { email: string }): Promise<{ message: string }> {
+    const user = await userRepository.findByEmail(input.email);
+    if (!user) return { message: 'If this email is registered, an OTP has been sent' };
+
+    const otp = generateOtp();
+    const otpCode = parseOtpToInt(otp);
+    if (otpCode === null) return { message: 'If this email is registered, an OTP has been sent' };
+
+    await userRepository.setVerificationCode(user.id, otpCode);
+    await sendOtpEmail(input.email, otp);
+
+    return { message: 'If this email is registered, an OTP has been sent' };
+  },
+
+  async completeSignup(input: { email: string; otp: string }): Promise<AuthResponse> {
+    const user = await userRepository.findByEmail(input.email);
+    if (!user) throw new Error('User not found');
+    if (isEmailVerified(user)) throw new Error('Email already verified');
+    if (user.verification_code === null || user.verification_code === undefined) {
+      throw new Error('No pending verification');
+    }
+
+    if (!otpStillValid(user)) {
+      await userRepository.clearVerificationCode(user.id);
+      throw new Error('OTP expired');
+    }
+
+    if (!otpMatchesStored(input.otp, user.verification_code)) {
+      throw new Error('Invalid OTP');
+    }
+
+    await userRepository.verifyUserEmail(user.id);
+    await dbProvisionerService.provisionUserDb(user.id, user.name);
+    const verifiedUser = await userRepository.findById(user.id);
+    if (!verifiedUser) throw new Error('User not found');
+
+    // Wire BullMQ recurring jobs for the new user (token refresh, recommendations,
+    // rules, campaign sync, report sync). Non-fatal — server restart rescans all users.
+    if (verifiedUser.db_name) {
+      schedulerService.registerForUser(String(verifiedUser.id), verifiedUser.db_name).catch(() => {});
+    }
+
+    return {
+      auth_token: generateToken(verifiedUser),
+      user_data: { ...toPublic(verifiedUser), login_source: 'signup' },
+    };
+  },
+
+  async verifyOtp(
+    email: string,
+    otp: string,
+    purpose: OtpPurpose,
+  ): Promise<{ message: string; auth_token?: string; user_data?: UserPublic & { login_source: string } }> {
+    if (purpose === 'signup') {
+      const result = await this.completeSignup({ email, otp });
+      return { message: 'Email verified successfully', ...result };
+    }
+
+    const user = await userRepository.findByEmail(email);
+    if (!user) throw new Error('User not found');
+    if (!isEmailVerified(user)) throw new Error('Account is not verified');
+    if (user.verification_code === null || user.verification_code === undefined) {
+      throw new Error('No pending OTP');
+    }
+
+    if (!otpStillValid(user)) {
+      await userRepository.clearVerificationCode(user.id);
+      throw new Error('OTP expired');
+    }
+
+    if (!otpMatchesStored(otp, user.verification_code)) {
+      throw new Error('Invalid OTP');
+    }
+
+    return { message: 'OTP verified successfully. You can now reset your password using email, otp, and new_password.' };
+  },
+
+  async forgotPassword(input: { email: string }): Promise<{ message: string }> {
+    const GENERIC_MSG = 'If this email is registered, an OTP has been sent';
+    const user = await userRepository.findByEmail(input.email);
+    if (!user || !isEmailVerified(user)) return { message: GENERIC_MSG };
+
+    const otp = generateOtp();
+    const otpCode = parseOtpToInt(otp);
+    if (otpCode === null) return { message: GENERIC_MSG };
+
+    await userRepository.setVerificationCode(user.id, otpCode);
+    await sendOtpEmail(input.email, otp);
+
+    return { message: GENERIC_MSG };
+  },
+
+  /** Requires `email`, numeric `otp` (or `verification_code`), and `new_password`. */
+  async resetPassword(email: string, otp: string, newPassword: string): Promise<{ message: string }> {
+    const user = await userRepository.findByEmail(email);
+    if (!user) throw new Error('Invalid or expired OTP');
+
+    if (user.verification_code === null || user.verification_code === undefined) {
+      throw new Error('Invalid or expired OTP');
+    }
+
+    if (!otpStillValid(user)) {
+      await userRepository.clearVerificationCode(user.id);
+      throw new Error('Invalid or expired OTP');
+    }
+
+    if (!otpMatchesStored(otp, user.verification_code)) {
+      throw new Error('Invalid or expired OTP');
+    }
+
+    const hashedPassword = await hashPassword(newPassword);
+    await userRepository.updatePassword(user.id, hashedPassword);
+    return { message: 'Password reset successfully' };
+  },
+
+  async login(input: LoginInput): Promise<AuthResponse> {
+    const user = await userRepository.findByEmail(input.email);
+    if (!user) throw new Error('Invalid credentials');
+    if (!isEmailVerified(user)) throw new Error('Email is not verified');
+
+    const valid = await comparePassword(input.password, user.password);
+    if (!valid) throw new Error('Invalid credentials');
+
+    return {
+      auth_token: generateToken(user),
+      user_data:  { ...toPublic(user), login_source: 'direct_login' },
+    };
+  },
+
+  async refreshToken(userId: string | number): Promise<AuthResponse> {
+    const user = await userRepository.findById(userId);
+    if (!user) throw new Error('User not found');
+
+    return {
+      auth_token: generateToken(user),
+      user_data:  { ...toPublic(user), login_source: 'token_refresh' },
+    };
+  },
+};

@@ -35,7 +35,7 @@ def start_process():
     """
 
     try:
-        user_pending_events_list, update_count = [], False
+        user_pending_events_list = []
         logging.info("Process started")
         print("Process started", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -50,25 +50,38 @@ def start_process():
             for user_record_id, pending_reports, db_name, host, username, password, updated_at in users:
                 logging.info("user_id: %s", user_record_id)
                 print("user_id: %s", user_record_id)
-
-                if True:
-                    # if updated_at < (datetime.now() - timedelta(minutes=1)).timestamp():
+                user_engine = None
+                try:
                     temp = {}
 
                     user_engine = connect_to_db(username, password, host, 3306, db_name)
                     logging.info("User DB connected")
                     print("User DB connected")
 
+                    # ── Watchdog: reset SP events stuck IN_PROGRESS > 30 min ──────────
+                    reset_stuck_sp_events(user_engine)
+
                     event_sql, events = '', None
                     if not IS_TESTING:
-                        #if not user_engine.execute(f"""SELECT COUNT(id) FROM system_event_processes WHERE 
-                        #event_type='{constants.SP_REPORT}' AND event_status='IN_PROGRESS' """).fetchone()[0]:
-                        event_sql = f"""SELECT id, event_date, event_name, event_type, event_details, retry_count, 
-                            marketplace, marketplace_id FROM system_event_processes WHERE event_status='PENDING' AND 
-                            event_type='{constants.SP_REPORT}' AND retry_count<3 AND status=1 ORDER BY priority, 
-                            id ASC LIMIT 1"""
+                        # ── IN_PROGRESS guard (restored): skip this user if an SP event
+                        # is already being processed to prevent concurrent Lambda races
+                        # and duplicate delete-then-insert writes on SP report tables.
+                        in_progress_count = user_engine.execute(f"""
+                            SELECT COUNT(id) FROM system_event_processes
+                            WHERE event_type='{constants.SP_REPORT}'
+                              AND event_status='IN_PROGRESS'
+                        """).fetchone()[0]
+
+                        if not in_progress_count:
+                            event_sql = f"""SELECT id, event_date, event_name, event_type, event_details, retry_count,
+                                marketplace, marketplace_id FROM system_event_processes WHERE event_status='PENDING' AND
+                                event_type='{constants.SP_REPORT}' AND retry_count<3 AND status=1 ORDER BY priority,
+                                id ASC LIMIT 1"""
+                        else:
+                            logging.info("SP event already IN_PROGRESS for user %s — skipping", user_record_id)
+                            print(f"SP event already IN_PROGRESS for user {user_record_id} — skipping")
                     else:
-                        event_sql = f"""SELECT id, event_date, event_name, event_type, event_details, retry_count, 
+                        event_sql = f"""SELECT id, event_date, event_name, event_type, event_details, retry_count,
                         marketplace, marketplace_id FROM system_event_processes WHERE id=2"""
 
                     logging.info(event_sql)
@@ -79,7 +92,7 @@ def start_process():
                     print("event_sql  ------ : ", event_sql)
                     if events:
                         logging.info("User events found")
-                        print("In progress user events found")
+                        print("User events found")
                         for event_id, event_date, event_name, event_type, event_details, retry_count, \
                                 marketplace_name, marketplace_id in events:
                             event_details = json.loads(event_details)
@@ -105,9 +118,9 @@ def start_process():
                                 lambda_payload = {"event_date": str(event_date),
                                                   "user_id": user_record_id,
                                                   "system_event_id": event_id,
-                                                  "username": os.environ.get("user"),
-                                                  "password": os.environ.get("password"),
-                                                  "host": os.environ.get("host"),
+                                                  "username": os.environ.get("DB_USER"),
+                                                  "password": os.environ.get("DB_PASSWORD"),
+                                                  "host": os.environ.get("DB_HOST"),
                                                   "port": 3306,
                                                   "db_name": db_name,
                                                   "marketplace_id": marketplace_id,
@@ -118,17 +131,31 @@ def start_process():
                                                   "credentials_dict": credentials_dict}
 
                                 print("lambda_payload----: ", lambda_payload)
-                                logging.info('lambda_payload----:', lambda_payload)
+                                logging.info('lambda_payload----: %s', lambda_payload)
 
-                                # res = lambda_handler(lambda_payload, {})
-                                # print(res)
-
-                                print('invoking function')
-                                # print(constants.SP_REPORT_DOWNLOAD_LAMBDA)
-
-                                lambda_client.invoke(FunctionName=constants.SP_REPORT_DOWNLOAD_LAMBDA,
-                                                     InvocationType='Event',
-                                                     Payload=json.dumps(lambda_payload))
+                                # ── Phase routing ────────────────────────────────────────
+                                # Phase 1: no report_id yet → call report_request Lambda to
+                                #          obtain the SP report ID from Amazon and store it
+                                #          in event_details.  Phase 1 sets event back to
+                                #          PENDING so next cycle picks it up as Phase 2.
+                                # Phase 2: report_id exists → download the completed report.
+                                report_id = event_details.get('report_id') or event_details.get('report_document_id')
+                                if not report_id:
+                                    logging.info("No report_id — invoking Phase 1 (report_request)")
+                                    print("No report_id — invoking Phase 1 (report_request)")
+                                    lambda_client.invoke(
+                                        FunctionName=constants.SP_REPORT_REQUEST_LAMBDA,
+                                        InvocationType='Event',
+                                        Payload=json.dumps(lambda_payload),
+                                    )
+                                else:
+                                    logging.info("report_id present — invoking Phase 2 (report_download_sp)")
+                                    print("report_id present — invoking Phase 2 (report_download_sp)")
+                                    lambda_client.invoke(
+                                        FunctionName=constants.SP_REPORT_DOWNLOAD_LAMBDA,
+                                        InvocationType='Event',
+                                        Payload=json.dumps(lambda_payload),
+                                    )
                             else:
                                 logging.info("User credentials not found")
                                 print("User credentials not found")
@@ -141,18 +168,26 @@ def start_process():
                     temp['pending_events'] = get_pending_reports(user_engine)
                     user_pending_events_list.append(temp)
 
-                    user_engine.dispose()
-                    time.sleep(5)
+                    update_user(master_engine, user_record_id, 0)
 
-            if update_count:
+                except Exception as user_err:
+                    traceback.print_exc()
+                    print(f"[SKIP] user_id={user_record_id} db={db_name} — {user_err}")
+                    logging.warning("Skipping user %s (%s): %s", user_record_id, db_name, user_err)
+                finally:
+                    if user_engine:
+                        user_engine.dispose()
+                    time.sleep(2)
+
+            # Always sync pending_reports on master DB after processing each cycle.
+            # (Previously gated on `update_count` which was never set True — bug fixed.)
+            if user_pending_events_list:
                 print("Updating pending report count: %s", user_pending_events_list)
                 update_pending_events_count(master_engine, user_pending_events_list)
         else:
             print("No user with pending reports found")
             time.sleep(5)
-        print( datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        # master_engine.dispose()
-        # time.sleep(30)
+        print(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     except Exception as e:
         traceback.print_exc()
         print("Exception occurred in start_process function: ", e)
@@ -167,4 +202,30 @@ def start_process():
 
 
 if __name__ == '__main__':
-    start_process()
+    import signal
+    import sys
+
+    def _handle_signal(sig, frame):
+        print(f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Shutdown signal received — exiting cleanly.")
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT,  _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    CYCLE_SLEEP = 60  # seconds — lower = drains backlog faster
+
+    cycle = 0
+    print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Scheduler started (cycle interval: {CYCLE_SLEEP}s)")
+
+    while True:
+        cycle += 1
+        print(f"\n{'─' * 55}")
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}]  CYCLE #{cycle}  (main_sp_api)")
+        print(f"{'─' * 55}")
+        try:
+            start_process()
+        except Exception as e:
+            traceback.print_exc()
+            print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Unhandled error in cycle #{cycle}: {e}")
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Cycle #{cycle} done — sleeping {CYCLE_SLEEP}s ...")
+        time.sleep(CYCLE_SLEEP)

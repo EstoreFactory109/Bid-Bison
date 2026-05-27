@@ -1,0 +1,167 @@
+import type { RowDataPacket } from 'mysql2';
+import { getTenantPool } from '../lib/tenant-db.js';
+
+export interface AppConfig {
+  lwa_application_id?:    string;
+  lwa_client_id?:         string;
+  lwa_client_secret?:     string;
+  lwa_return_url?:        string;
+  advertising_client_id?:    string;
+  advertising_client_secret?: string;
+  advertising_return_url?:    string;
+  aws_access_key?: string;
+  aws_secret_key?: string;
+  lwa_arn?:        string;
+}
+
+export interface CredentialInsert {
+  app_id?:             number | null;
+  app_type:            string;
+  credential_type:     string;
+  credential_details:  string;
+  marketplace_id:      string | null;
+  marketplace:         string | null;
+  region:              string | null;
+  status?:             number;
+  is_cogs_consider?:   number;
+}
+
+export const userSettingRepository = {
+  async getAppConfig(dbName: string): Promise<AppConfig> {
+    try {
+      const pool = getTenantPool(dbName);
+      const [rows] = await pool.query<RowDataPacket[]>(
+        'SELECT lwa_application_id, lwa_client_id, lwa_client_secret, lwa_return_url, advertising_client_id, advertising_client_secret, advertising_return_url, aws_access_key, aws_secret_key, lwa_arn FROM app_configuration LIMIT 1',
+      );
+      return (rows[0] ?? {}) as AppConfig;
+    } catch {
+      return {};
+    }
+  },
+
+  async listCredentials(dbName: string): Promise<RowDataPacket[]> {
+    try {
+      const pool = getTenantPool(dbName);
+      const [rows] = await pool.query<RowDataPacket[]>(
+        'SELECT * FROM user_credentials WHERE deleted_at IS NULL ORDER BY id DESC',
+      );
+      return rows;
+    } catch {
+      return [];
+    }
+  },
+
+  async findCredentialByTypeAndMarketplace(
+    dbName: string,
+    credentialType: string,
+    marketplaceId: string,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT * FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? AND deleted_at IS NULL LIMIT 1',
+      [credentialType, marketplaceId],
+    );
+    return rows[0] ?? null;
+  },
+
+  async findCredentialByRegionAndType(
+    dbName: string,
+    region: string,
+    credentialType: string,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT * FROM user_credentials WHERE region = ? AND credential_type = ? AND deleted_at IS NULL LIMIT 1',
+      [region, credentialType],
+    );
+    return rows[0] ?? null;
+  },
+
+  async insertCredential(dbName: string, data: CredentialInsert): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `INSERT INTO user_credentials
+        (app_id, app_type, credential_type, credential_details, marketplace_id, marketplace, region, status, is_cogs_consider, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        data.app_id ?? null,
+        data.app_type,
+        data.credential_type,
+        data.credential_details,
+        data.marketplace_id,
+        data.marketplace,
+        data.region,
+        data.status ?? 1,
+        data.is_cogs_consider ?? 0,
+        now,
+        now,
+      ],
+    );
+  },
+
+  async findCredentialByProfileId(
+    dbName: string,
+    profileId: string | number,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM user_credentials
+       WHERE app_type = 'Marketplace'
+         AND credential_type = 'Advertising-API'
+         AND JSON_EXTRACT(credential_details, '$.profile_id') = ?
+       LIMIT 1`,
+      [String(profileId)],
+    );
+    return rows[0] ?? null;
+  },
+
+  async updateCredentialById(dbName: string, id: number, data: CredentialInsert): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `UPDATE user_credentials
+       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, now, id],
+    );
+  },
+
+  async findTimezone(
+    dbName: string,
+    userId: string,
+    marketplaceId: string,
+  ): Promise<RowDataPacket | null> {
+    try {
+      const pool = getTenantPool(dbName);
+      const [rows] = await pool.query<RowDataPacket[]>(
+        'SELECT id FROM user_timezone WHERE user_id = ? AND marketplace_id = ? LIMIT 1',
+        [userId, marketplaceId],
+      );
+      return rows[0] ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async insertTimezone(dbName: string, data: {
+    userId:        string;
+    timezone:      string;
+    marketplaceId: string;
+    marketplace:   string | null;
+    region:        string | null;
+  }): Promise<void> {
+    try {
+      const pool = getTenantPool(dbName);
+      const now = Math.floor(Date.now() / 1000);
+      await pool.query(
+        `INSERT IGNORE INTO user_timezone
+          (user_id, time_zone, marketplace_id, marketplace, region, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [data.userId, data.timezone, data.marketplaceId, data.marketplace, data.region, now, now],
+      );
+    } catch {
+      // Non-critical — timezone record not essential for credential flow
+    }
+  },
+};

@@ -2,18 +2,18 @@ import json
 import constants
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, date
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
 import traceback
 
 load_dotenv()
 
-db_user = os.environ['user']
-db_passw = os.environ['password']
-db_host = os.environ['host']
-db_port = os.environ['port']
-database = os.environ['database']
+db_user = os.environ['DB_USER']
+db_passw = os.environ['DB_PASSWORD']
+db_host = os.environ['DB_HOST']
+db_port = os.environ['DB_PORT']
+database = os.environ['DB_NAME']
 
 db_string = "mysql+mysqlconnector://{}:{}@{}:{}/{}"
 
@@ -107,7 +107,7 @@ def update_user(engine, idx, status=None):
         logging.info("Inside update_user function")
 
         if status is not None:
-            engine.execute(f'UPDATE users SET updated_at = {datetime.now().timestamp()} AND user_status = {status} '
+            engine.execute(f'UPDATE users SET updated_at = {datetime.now().timestamp()}, user_status = {status} '
                            f'WHERE id = {idx}')
         else:
             engine.execute(f'UPDATE users SET updated_at = {datetime.now().timestamp()} WHERE id = {idx}')
@@ -281,7 +281,13 @@ def get_all_users(engine):
 
 def get_users_with_pending_events(engine):
     """
-        This function returns the user objects where pending reports are present
+        This function returns the user objects where pending reports are present.
+
+        Matches the same selection criteria used by adv_helper so that the SP
+        scheduler participates in the same round-robin rotation:
+          - pending_reports > 0   (work exists)
+          - user_status = 0       (not currently being processed by another scheduler)
+          - ORDER BY updated_at   (oldest-touched user goes first — round-robin)
 
         Args:
             engine: SQLAlchemy object of master database
@@ -293,20 +299,66 @@ def get_users_with_pending_events(engine):
         logging.info('inside get_users_with_pending_events function')
         if not IS_TESTING:
             return engine.execute(f"""
-            select users.id, users.pending_reports, users.db_name, "" as hostname, "" as username, "" as password,  users.updated_at
-            FROM users 
+            SELECT users.id, users.pending_reports, users.db_name,
+                   "" AS hostname, "" AS username, "" AS password,
+                   users.updated_at
+            FROM users
             WHERE users.pending_reports > 0
+              AND users.user_status = 0
+            ORDER BY users.updated_at ASC
             """).fetchall()
         else:
             return engine.execute(f"""
-            select users.id, users.pending_reports, users.db_name, "" as hostname, "" as username, "" as password,  users.updated_at 
-            FROM users 
-            WHERE users.id=2""").fetchall()
+            SELECT users.id, users.pending_reports, users.db_name,
+                   "" AS hostname, "" AS username, "" AS password,
+                   users.updated_at
+            FROM users
+            WHERE users.id = 2""").fetchall()
 
     except Exception as e:
         traceback.print_exc()
         logging.info("Exception happened in get_users_with_pending_events function: %s", e)
         return False
+
+
+def reset_stuck_sp_events(engine, stuck_minutes=30):
+    """
+    Watchdog: reset SP API Report events stuck IN_PROGRESS beyond `stuck_minutes`.
+    Mirrors reset_stuck_events() in adv_helper.py but scoped to SP reports.
+
+    Args:
+        engine:        SQLAlchemy engine for the *tenant* database.
+        stuck_minutes: How long IN_PROGRESS must last before being reset.
+
+    Returns:
+        Number of rows reset (0 if none).
+    """
+    try:
+        result = engine.execute(f"""
+            UPDATE system_event_processes
+            SET event_status = 'PENDING',
+                retry_count  = retry_count + 1,
+                note         = CONCAT(
+                                   COALESCE(note, ''),
+                                   ' | auto-reset from IN_PROGRESS at ',
+                                   NOW()
+                               ),
+                updated_at   = UNIX_TIMESTAMP()
+            WHERE event_status = 'IN_PROGRESS'
+              AND event_type   = '{constants.SP_REPORT}'
+              AND updated_at   < UNIX_TIMESTAMP() - {int(stuck_minutes) * 60}
+              AND retry_count  < 3
+        """)
+        count = result.rowcount if result else 0
+        if count:
+            logging.warning(
+                "reset_stuck_sp_events: reset %d stuck SP IN_PROGRESS event(s) (threshold=%dm)",
+                count, stuck_minutes
+            )
+        return count
+    except Exception as e:
+        logging.error("reset_stuck_sp_events failed: %s", e)
+        return 0
 
 
 def update_pending_events_count(engine, user_pending_events_list):

@@ -1,0 +1,1948 @@
+import { userRepository } from '../repositories/user.repository.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
+import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
+import { applyMetricFiltersInMemory, parseMetricFilters } from '../utils/advertising-filter.util.js';
+import {
+  calcAcos, calcRoas, calcRoasPer, calcCpc, calcCtr,
+  calcCpm, calcSpm, calcSpc, calcCvr, sumColumn,
+} from '../utils/metrics.util.js';
+import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-grouping.util.js';
+import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
+import { computeChangePercentage } from '../utils/time-series.util.js';
+import { rowsToCsv } from '../utils/export.util.js';
+import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
+import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
+import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
+import {
+  validateCreateCampaign, validateCampaignMutation, validateBulkCampaignMutation,
+  validateKeywordMutation, validateNegativeKeywordMutation, validateBidUpdate,
+  validateProductTargeting,
+} from '../utils/mutation-validation.util.js';
+import {
+  createAuditEvent, initMutationHistory, finalizeMutationHistory, formatMutationSummary,
+} from '../utils/execution-audit.util.js';
+import { normalizeSchedule, serializeSchedule, isCurrentlyActive, getCurrentMultiplier } from '../utils/dayparting.util.js';
+import { normalizeSuggestedBid } from '../utils/bid-adjustment.util.js';
+import type {
+  CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
+  AdGroupListQuery, AmazonPortfolio,
+  DashboardQuery, DashboardCardData, PerformanceMetricsData, DailyTrendPoint,
+  ActiveCampaignType, TargetingDataItem,
+  CampaignsAnalyticsQuery, CampaignsListQuery,
+  MasterRuleInput, SubRuleInput, RuleListQuery, RuleLogsQuery, ActionLogsQuery,
+  RecommendationAlertQuery, CampaignHealthQuery, KpiEvaluationQuery,
+  KpiSnapshot,
+  CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
+  UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
+  CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
+  KeywordTargetingQuery, SearchTermQuery,
+  CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
+  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
+  DaypartingScheduleInput, DaypartingQuery, MutationResult,
+  KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
+  CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
+  CheckProductByAsinRequest, NegativeTargetingBrandRequest, ProductTargetingByAsinRequest,
+  TargetingCategoriesRequest, UpdateCampaignFilterRequest,
+  CreatePortfolioRequest, UpdatePortfolioRequest,
+  ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
+  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
+  BudgetRecommendedEventsRequest,
+} from '../types/advertising.types.js';
+
+async function requireDb(userId: string): Promise<{ dbName: string }> {
+  const user = await userRepository.findById(userId);
+  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+  return { dbName: user.db_name };
+}
+
+function safeJsonParse<T = unknown>(val: unknown, fallback: T): T {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val !== 'string') return val as T;
+  try { return JSON.parse(val) as T; } catch { return fallback; }
+}
+
+function parseSubRule(r: Record<string, unknown>) {
+  return {
+    ...r,
+    campaign_list:                 safeJsonParse(r['campaign_list'], {}),
+    asin_included:                 safeJsonParse(r['asin_included'], []),
+    criteria:                      safeJsonParse(r['criteria'], []),
+    filtered_by:                   safeJsonParse(r['filtered_by'], []),
+    frequency:                     safeJsonParse(r['frequency'], []),
+    time_periods:                  safeJsonParse(r['time_periods'], []),
+    exclude_campaigns:             safeJsonParse(r['exclude_campaigns'], []),
+    move_to_negative_targeting_ids: safeJsonParse(r['move_to_negative_targeting_ids'], []),
+    budget_date_range:             safeJsonParse(r['budget_date_range'], []),
+    budget_recommended_events:     safeJsonParse(r['budget_recommended_events'], []),
+    recurrence:                    safeJsonParse(r['recurrence'], []),
+    performance_metric:            safeJsonParse(r['performance_metric'], []),
+  };
+}
+
+function serializeSubRule(
+  sub: SubRuleInput,
+  masterId: number,
+  master: Pick<MasterRuleInput, 'marketplace_id' | 'rule_type' | 'rule_status' | 'marketplace_name'>,
+) {
+  return {
+    master_rule_id:                   masterId,
+    rule_name:                        sub.rule_name,
+    rule_type:                        sub.rule_type ?? master.rule_type,
+    marketplace_id:                   master.marketplace_id,
+    marketplace_name:                 master.marketplace_name,
+    rule_status:                      master.rule_status ?? 'ACTIVE',
+    campaign_list:                    JSON.stringify(sub.campaign_list ?? {}),
+    asin_included:                    JSON.stringify(sub.asin_included ?? []),
+    criteria:                         JSON.stringify(sub.criteria ?? []),
+    filtered_by:                      JSON.stringify(sub.filtered_by ?? []),
+    bid_change_type:                  sub.bid_change_type,
+    bid_value:                        sub.bid_value,
+    bid_value_type:                   sub.bid_value_type,
+    min_bid:                          sub.min_bid,
+    max_bid:                          sub.max_bid,
+    max_afford_bid:                   sub.max_afford_bid,
+    move_from_negative_targeting:     sub.move_from_negative_targeting,
+    move_to_negative_targeting_type:  sub.move_to_negative_targeting_type,
+    move_to_negative_targeting_ids:   JSON.stringify(sub.move_to_negative_targeting_ids ?? []),
+    time_periods:                     JSON.stringify(sub.time_periods ?? []),
+    exclude_campaigns:                JSON.stringify(sub.exclude_campaigns ?? []),
+    frequency:                        JSON.stringify(sub.frequency ?? []),
+    budget_rule_type:                 sub.budget_rule_type,
+    budget_date_range:                JSON.stringify(sub.budget_date_range ?? []),
+    budget_recommended_events:        JSON.stringify(sub.budget_recommended_events ?? []),
+    recurrence:                       JSON.stringify(sub.recurrence ?? []),
+    performance_metric:               JSON.stringify(sub.performance_metric ?? []),
+    increase_by_percentage:           sub.increase_by_percentage,
+    increased_budget_amount:          sub.increased_budget_amount,
+  };
+}
+
+function buildAdGroupSummary(rows: Record<string, unknown>[]) {
+  const impressions = sumColumn(rows, 'impressions');
+  const clicks = sumColumn(rows, 'clicks');
+  const spend = sumColumn(rows, 'spend');
+  const sales14d = sumColumn(rows, 'sales14d');
+  const purchases = sumColumn(rows, 'purchases14d');
+  return {
+    impressions,
+    clicks,
+    spend,
+    sales14d,
+    purchases,
+    ACoS: calcAcos(spend, sales14d),
+    RoAS: calcRoas(sales14d, spend),
+    RoAS_per: calcRoasPer(sales14d, spend),
+    CPC: calcCpc(spend, clicks),
+    CTR: calcCtr(clicks, impressions),
+    CPM: calcCpm(spend, impressions),
+    SPM: calcSpm(sales14d, impressions),
+    SPC: calcSpc(sales14d, clicks),
+    CVR: calcCvr(purchases, clicks),
+  };
+}
+
+export const advertisingService = {
+
+  async getCampaigns(userId: string, q: CampaignListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    if (!q.ad_type) q.ad_type = 'SPONSORED_PRODUCTS';
+
+    const { rows, total } = await advertisingRepository.listCampaigns(dbName, q, limit, offset);
+    return {
+      records: rows,
+      pagination: buildPaginationMeta(page, limit, total),
+    };
+  },
+
+  async getAllCampaigns(userId: string, q: AllCampaignsQuery) {
+    const { dbName } = await requireDb(userId);
+    if (!q.state) q.state = 'ENABLED';
+    const rows = await advertisingRepository.listAllCampaigns(dbName, q);
+    return rows;
+  },
+
+  async getPortfolios(userId: string, body: PortfolioListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(body.start_date, body.end_date);
+    const perPage = body['per-page'] ?? body.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(body.page, perPage);
+    const metricFilters = parseMetricFilters(body.metric_filter);
+    const orderKey = body.order_column;
+    const orderDir = body.order_value === 'SORT_ASC' ? 1 : -1;
+
+    // Fetch fresh portfolios from Amazon API
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const apiResp = await client.post<{ portfolios?: AmazonPortfolio[] }>(
+      '/portfolios/list',
+      {},
+      'application/vnd.portfolios.v3+json',
+    );
+    const amazonPortfolios: AmazonPortfolio[] = apiResp?.portfolios ?? [];
+
+    // Fetch campaign-level metrics grouped by portfolio_id
+    const { campaigns, sp, sb, sd } = await advertisingRepository.getPortfolioCampaignMetrics(
+      dbName, body.marketplace_id, start_date, end_date,
+    );
+
+    // Build campaign_id → metrics lookup (SP + SB + SD, each campaign belongs to one type)
+    const metricsMap = new Map<string, Record<string, number>>();
+    for (const r of [...sp, ...sb, ...sd] as Record<string, unknown>[]) {
+      metricsMap.set(String(r['campaign_id']), r as Record<string, number>);
+    }
+
+    // Aggregate metrics by portfolio_id
+    const portfolioAgg = new Map<string, {
+      impressions: number; clicks: number; spend: number; sales14d: number;
+    }>();
+    for (const c of campaigns as Record<string, unknown>[]) {
+      const pid = String(c['portfolio_id']);
+      const m = metricsMap.get(String(c['campaign_id'])) ?? {};
+      const agg = portfolioAgg.get(pid) ?? { impressions: 0, clicks: 0, spend: 0, sales14d: 0 };
+      agg.impressions += Number(m['impressions'] ?? 0);
+      agg.clicks      += Number(m['clicks'] ?? 0);
+      agg.spend       += Number(m['spend'] ?? 0);
+      agg.sales14d    += Number(m['sales14d'] ?? 0);
+      portfolioAgg.set(pid, agg);
+    }
+
+    // Merge Amazon portfolio list with DB metrics
+    type PortfolioRow = AmazonPortfolio & Record<string, unknown>;
+    let data: PortfolioRow[] = amazonPortfolios.map(item => {
+      const pid = String(item.portfolioId);
+      const agg = portfolioAgg.get(pid) ?? { impressions: 0, clicks: 0, spend: 0, sales14d: 0 };
+      return {
+        ...item,
+        budget_amount:     item.budget?.amount ?? 0,
+        budget_start_date: item.budget?.startDate ?? null,
+        budget_end_date:   item.budget?.endDate ?? null,
+        impressions: agg.impressions,
+        clicks:      agg.clicks,
+        spend:       agg.spend,
+        sales14d:    agg.sales14d,
+        ACoS:    calcAcos(agg.spend, agg.sales14d),
+        RoAS:    calcRoas(agg.sales14d, agg.spend),
+        RoAS_per: calcRoasPer(agg.sales14d, agg.spend),
+        CPC:     calcCpc(agg.spend, agg.clicks),
+        CTR:     calcCtr(agg.clicks, agg.impressions),
+        CPM:     calcCpm(agg.spend, agg.impressions),
+        SPM:     calcSpm(agg.sales14d, agg.impressions),
+        SPC:     calcSpc(agg.sales14d, agg.clicks),
+      };
+    });
+
+    // Search filter
+    if (body.search) {
+      const q = body.search.toLowerCase();
+      data = data.filter(p => (String(p['name'] ?? '')).toLowerCase().includes(q));
+    }
+
+    // Metric filter (in-memory — portfolio list is small enough)
+    data = applyMetricFiltersInMemory(data, metricFilters) as PortfolioRow[];
+
+    // Sort
+    if (orderKey) {
+      data.sort((a, b) => (Number(a[orderKey] ?? 0) - Number(b[orderKey] ?? 0)) * orderDir);
+    }
+
+    // Totals
+    const impressions = sumColumn(data, 'impressions');
+    const clicks      = sumColumn(data, 'clicks');
+    const spend       = sumColumn(data, 'spend');
+    const sales       = sumColumn(data, 'sales14d');
+    const sum_of_column_data = {
+      budget_amount: sumColumn(data, 'budget_amount'),
+      impressions,
+      clicks,
+      spend,
+      sales,
+      ACoS:    calcAcos(spend, sales),
+      RoAS:    calcRoas(sales, spend),
+      RoAS_per: calcRoasPer(sales, spend),
+      CPC:     calcCpc(spend, clicks),
+      CTR:     calcCtr(clicks, impressions),
+      CPM:     calcCpm(spend, impressions),
+      SPM:     calcSpm(sales, impressions),
+      SPC:     calcSpc(sales, clicks),
+    };
+
+    const total = data.length;
+    const records = paginateInMemory(data, page, limit);
+    return {
+      records,
+      pagination: buildPaginationMeta(page, limit, total),
+      sum_of_column_data,
+    };
+  },
+
+  async getAllPortfolios(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+    const resp = await client.post<{ portfolios?: AmazonPortfolio[] }>(
+      '/portfolios/list',
+      {},
+      'application/vnd.portfolios.v3+json',
+    );
+    return resp?.portfolios ?? [];
+  },
+
+  async getAdGroups(userId: string, q: AdGroupListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    q.start_date = start_date;
+    q.end_date   = end_date;
+
+    const { sp, sb, sd } = await advertisingRepository.listAdGroups(dbName, q);
+    let allRows = [...sp, ...sb, ...sd] as Record<string, unknown>[];
+
+    // Optional ad_type filter
+    if (q.ad_type) {
+      allRows = allRows.filter(r => r['campaign_type'] === q.ad_type);
+    }
+
+    // Sort
+    if (q.order_key) {
+      const dir = q.order_value === 'SORT_ASC' ? 1 : -1;
+      const key = q.order_key;
+      allRows.sort((a, b) => (Number(a[key] ?? 0) - Number(b[key] ?? 0)) * dir);
+    }
+
+    const sum_of_column_data = buildAdGroupSummary(allRows);
+
+    // Ad group list is paginated client-side via ArrayDataProvider in PHP — keep same pattern
+    const { limit, offset, page } = buildPagination(1, 200);
+    const records = paginateInMemory(allRows, page, limit);
+
+    return {
+      records,
+      pagination: buildPaginationMeta(page, limit, allRows.length),
+      sum_of_column_data,
+    };
+  },
+
+  getDashboardFilters() {
+    return {
+      match_type_data: {
+        EXACT: 'Exact',
+        PHRASE: 'Phrase',
+        BROAD: 'Broad',
+        TARGETING_EXPRESSION_PREDEFINED: 'Auto',
+        TARGETING_EXPRESSION: 'PAT',
+      },
+      advertising_type_data: {
+        SP: 'Sponsored Products',
+        SB: 'Sponsored Brands',
+        SD: 'Sponsored Display',
+        ST: 'Sponsored Television',
+      },
+      metrics_data: {
+        acos:         'ACoS',
+        roas:         'RoAS',
+        spend:        'Spend',
+        sales:        'Total Sales',
+        cpc:          'CPC',
+        cvr:          'CVR',
+        unit_ordered: 'Orders',
+        clicks:       'Clicks',
+        ctr:          'CTR',
+        spc:          'SPC',
+      },
+    };
+  },
+
+  async getDashboardProfileData(userId: string) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.listAdCredentials(dbName);
+    const result: Record<string, { seller_name: string | null; profile_id: string | null; marketplace: string; marketplace_id: string }[]> = {};
+    for (const row of rows as Record<string, unknown>[]) {
+      const details = row['credential_details']
+        ? (JSON.parse(row['credential_details'] as string) as Record<string, unknown>)
+        : {};
+      const marketplace = String(row['marketplace'] ?? '');
+      if (!result[marketplace]) result[marketplace] = [];
+      result[marketplace].push({
+        seller_name:   (details['seller_name'] as string) ?? null,
+        profile_id:    (details['profile_id'] as string) ?? null,
+        marketplace,
+        marketplace_id: String(row['marketplace_id'] ?? ''),
+      });
+    }
+    return result;
+  },
+
+  // ── Wave 4: Dashboard & Analytics ─────────────────────────────────────────
+
+  async getDashboardCards(userId: string, q: DashboardQuery): Promise<DashboardCardData> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+    const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+
+    const [cur, prev] = await Promise.all([
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes),
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, prevStart, prevEnd, matchTypes),
+    ]);
+
+    const curMatchRows = [
+      ...cur.spByMatchType as Record<string, unknown>[],
+      ...cur.sbByMatchType as Record<string, unknown>[],
+      ...cur.stByMatchType as Record<string, unknown>[],
+    ];
+    const prevMatchRows = [
+      ...prev.spByMatchType as Record<string, unknown>[],
+      ...prev.sbByMatchType as Record<string, unknown>[],
+      ...prev.stByMatchType as Record<string, unknown>[],
+    ];
+    const curGraphRows = [
+      ...cur.spGraph as Record<string, unknown>[],
+      ...cur.sbGraph as Record<string, unknown>[],
+      ...cur.sdGraph as Record<string, unknown>[],
+      ...cur.stGraph as Record<string, unknown>[],
+    ];
+    const prevGraphRows = [
+      ...prev.spGraph as Record<string, unknown>[],
+      ...prev.sbGraph as Record<string, unknown>[],
+      ...prev.sdGraph as Record<string, unknown>[],
+      ...prev.stGraph as Record<string, unknown>[],
+    ];
+
+    return {
+      all_ads_performance_data:           buildMatchTypeBlock(curMatchRows),
+      all_ads_performance_graph_data:     mergeGraphDataByDate(curGraphRows) as never,
+      all_prev_ads_performance_data:      buildMatchTypeBlock(prevMatchRows),
+      all_prev_ads_performance_graph_data: mergeGraphDataByDate(prevGraphRows) as never,
+    };
+  },
+
+  async getPerformanceMetrics(userId: string, q: DashboardQuery): Promise<PerformanceMetricsData> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, false),
+      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, false),
+    ]);
+
+    const curOrderSales  = (curOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+    const prevOrderSales = (prevOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+
+    const allCurRows  = [...curMetrics.sp,  ...curMetrics.sb,  ...curMetrics.sd]  as Record<string, unknown>[];
+    const allPrevRows = [...prevMetrics.sp, ...prevMetrics.sb, ...prevMetrics.sd] as Record<string, unknown>[];
+
+    return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+  },
+
+  async getDailyTrend(userId: string, q: DashboardQuery): Promise<{
+    advertising_all_data: DailyTrendPoint[];
+    advertising_all_prev_data: DailyTrendPoint[];
+  }> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
+      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, true),
+    ]);
+
+    const buildTrend = (m: typeof metrics, orders: typeof orderRows): DailyTrendPoint[] => {
+      const orderByDate = new Map<string, number>();
+      for (const r of orders as Record<string,unknown>[]) {
+        orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
+      }
+
+      const allRows = [
+        ...m.sp as Record<string,unknown>[],
+        ...m.sb as Record<string,unknown>[],
+        ...m.sd as Record<string,unknown>[],
+      ];
+
+      const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
+      const byDate = new Map<string, Record<string,unknown>>();
+      for (const row of allRows) {
+        const d = String(row['report_date'] ?? '');
+        if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
+        const entry = byDate.get(d)!;
+        for (const k of sumKeys) {
+          (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+        }
+      }
+
+      return Array.from(byDate.values())
+        .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
+        .map(row => {
+          const d = String(row['report_date']);
+          const spend      = Number(row['spend'] ?? 0);
+          const adSales    = Number(row['sales'] ?? 0);
+          const orderSales = orderByDate.get(d) ?? 0;
+          const totalSales = adSales + orderSales;
+          const tacos      = totalSales > 0 ? Math.round((spend / totalSales) * 10000) / 100 : 0;
+          return {
+            report_date:        d,
+            impressions:        Number(row['impressions'] ?? 0),
+            clicks:             Number(row['clicks'] ?? 0),
+            unit_ordered:       Number(row['unit_ordered'] ?? 0),
+            sales:              adSales,
+            spend,
+            CPC:                Number(row['CPC'] ?? 0),
+            SPC:                Number(row['SPC'] ?? 0),
+            CTR:                Number(row['CTR'] ?? 0),
+            CVR:                Number(row['CVR'] ?? 0),
+            ROAS:               Number(row['ROAS'] ?? 0),
+            ACoS:               Number(row['ACoS'] ?? 0),
+            ACoS_percentage:    Number(row['ACoS_percentage'] ?? 0),
+            TACoS:              tacos,
+            ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
+          } satisfies DailyTrendPoint;
+        });
+    };
+
+    return {
+      advertising_all_data:      buildTrend(metrics, orderRows),
+      advertising_all_prev_data: buildTrend(prevMetrics, prevOrderRows),
+    };
+  },
+
+  async getActiveCampaigns(userId: string, q: DashboardQuery): Promise<Record<string, ActiveCampaignType>> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [cur, prev] = await Promise.all([
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, start_date, end_date),
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, prevStart, prevEnd),
+    ]);
+
+    const build = (key: keyof typeof cur): ActiveCampaignType => ({
+      current_count: cur[key],
+      prev_count:    prev[key],
+      change:        computeChangePercentage(cur[key], prev[key]),
+    });
+
+    return {
+      SP:  build('sp'),
+      SB:  build('sb'),
+      SBV: build('sbv'),
+      SD:  build('sd'),
+      ST:  build('st'),
+    };
+  },
+
+  async getTargetingData(userId: string, q: DashboardQuery): Promise<{
+    targeting_data: Record<string, Record<string, { current: number; prev: number; change_percentage: number }>>;
+  }> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const [curRows, prevRows] = await Promise.all([
+      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined),
+    ]);
+
+    type CountMap = Map<string, Map<string, number>>;
+    const toMap = (rows: Record<string,unknown>[]): CountMap => {
+      const m: CountMap = new Map();
+      for (const r of rows) {
+        const mt  = String(r['match_type'] ?? '').toUpperCase();
+        const st  = String(r['ad_keyword_status'] ?? '').toUpperCase();
+        const cnt = Number(r['targeting_count'] ?? 0);
+        if (!m.has(mt)) m.set(mt, new Map());
+        m.get(mt)!.set(st, (m.get(mt)!.get(st) ?? 0) + cnt);
+      }
+      return m;
+    };
+
+    const curMap  = toMap(curRows  as Record<string,unknown>[]);
+    const prevMap = toMap(prevRows as Record<string,unknown>[]);
+
+    const sumByStatus = (map: CountMap, matchTypes: string[], activeOnly: boolean): number => {
+      let total = 0;
+      for (const mt of matchTypes) {
+        const inner = map.get(mt);
+        if (!inner) continue;
+        for (const [st, cnt] of inner.entries()) {
+          if (activeOnly ? st === 'ENABLED' : st !== 'ENABLED') total += cnt;
+        }
+      }
+      return total;
+    };
+
+    const buildKpi = (matchTypes: string[], activeOnly: boolean) => {
+      const cur  = sumByStatus(curMap,  matchTypes, activeOnly);
+      const prev = sumByStatus(prevMap, matchTypes, activeOnly);
+      return { current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
+    };
+
+    const KEYWORD = ['EXACT', 'PHRASE', 'BROAD'];
+    const PAT     = ['TARGETING_EXPRESSION'];
+    const AUTO    = ['TARGETING_EXPRESSION_PREDEFINED'];
+
+    return {
+      targeting_data: {
+        Keyword: { Active: buildKpi(KEYWORD, true), InActive: buildKpi(KEYWORD, false) },
+        PAT:     { Active: buildKpi(PAT,     true), InActive: buildKpi(PAT,     false) },
+        Auto:    { Active: buildKpi(AUTO,    true), InActive: buildKpi(AUTO,    false) },
+      },
+    };
+  },
+
+  async getTopSearchTerms(userId: string, q: DashboardQuery, limit = 10) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    return advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit);
+  },
+
+  async getActiveKeywords(userId: string, q: DashboardQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    return advertisingRepository.getActiveKeywords(dbName, mid, start_date, end_date);
+  },
+
+  async getCampaignAnalytics(userId: string, q: CampaignsAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignAnalyticsRows(
+      dbName, mid, start_date, end_date, q.profile_id,
+    );
+
+    // Enrich with all_campaign_list data
+    const allMeta = await advertisingRepository.listAllCampaignsMeta(dbName, {
+      marketplace_id: q.marketplace_id,
+      ad_type: q.advertising_type,
+    });
+    const metaMap = new Map<string, Record<string,unknown>>();
+    for (const r of allMeta as Record<string,unknown>[]) {
+      metaMap.set(String(r['campaign_id']), r);
+    }
+
+    const enrich = (rows: Record<string,unknown>[]) =>
+      rows.map(r => {
+        const meta = metaMap.get(String(r['campaign_id'])) ?? {};
+        return {
+          ...r,
+          campaign_name:     meta['campaign_name'] ?? r['campaign_name'],
+          state:             meta['state']         ?? null,
+          bid_strategy:      meta['bid_strategy']  ?? null,
+          budget_type:       meta['budget_type']   ?? null,
+          budget_amount:     meta['budget_amount'] ?? r['campaign_budget_amount'] ?? null,
+          targeting_settings: meta['targeting_settings'] ?? null,
+          portfolio_id:      meta['portfolio_id']  ?? null,
+        };
+      });
+
+    let adType = (q.advertising_type ?? '').toUpperCase();
+    let result: Record<string,unknown>[];
+    if (adType === 'SP' || adType === 'SPONSORED_PRODUCTS') {
+      result = enrich(sp as Record<string,unknown>[]);
+    } else if (adType === 'SB' || adType === 'SPONSORED_BRANDS') {
+      result = enrich(sb as Record<string,unknown>[]);
+    } else if (adType === 'SD' || adType === 'SPONSORED_DISPLAY') {
+      result = enrich(sd as Record<string,unknown>[]);
+    } else {
+      result = enrich([
+        ...sp as Record<string,unknown>[],
+        ...sb as Record<string,unknown>[],
+        ...sd as Record<string,unknown>[],
+      ]);
+    }
+
+    return result;
+  },
+
+  async getCampaignsList(userId: string, q: CampaignsListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+    const metricFilters = parseMetricFilters(q.metric_filter);
+    const noPagination  = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
+
+    if (noPagination) {
+      const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
+        marketplace_id:     q.marketplace_id,
+        campaign_name:      q.campaign_name,
+        ad_type:            q.ad_type ?? q.advertising_type,
+        state:              q.state,
+        targeting_settings: q.targeting_settings,
+      });
+      return {
+        records: metaRows,
+        pagination: buildPaginationMeta(1, metaRows.length || 1, metaRows.length),
+      };
+    }
+
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows: metaRows, total } = await advertisingRepository.listCampaignsMeta(
+      dbName,
+      {
+        marketplace_id:     q.marketplace_id,
+        campaign_name:      q.campaign_name,
+        ad_type:            q.ad_type ?? q.advertising_type,
+        state:              q.state,
+        targeting_settings: q.targeting_settings,
+        budget_type:        q.budget_type,
+        portfolio_id:       q.portfolio_id,
+        order_column:       q.order_column,
+        order_value:        q.order_value,
+      },
+      limit,
+      offset,
+    );
+
+    if (!metaRows.length) {
+      return { records: [], pagination: buildPaginationMeta(page, limit, 0) };
+    }
+
+    const campaignIds = (metaRows as Record<string,unknown>[]).map(r => String(r['campaign_id']));
+    const { sp, sb, sd } = await advertisingRepository.getCampaignListMetrics(
+      dbName, campaignIds, start_date, end_date, q.marketplace_id, q.profile_id,
+    );
+
+    const metricsMap = new Map<string, Record<string,unknown>>();
+    const mergeMetrics = (rows: Record<string,unknown>[], type: string) => {
+      for (const r of rows) {
+        const id = String(r['campaign_id']);
+        if (!metricsMap.has(id)) metricsMap.set(id, { ...r, ad_type: type });
+      }
+    };
+    mergeMetrics(sp as Record<string,unknown>[], 'SPONSORED_PRODUCTS');
+    mergeMetrics(sb as Record<string,unknown>[], 'SPONSORED_BRANDS');
+    mergeMetrics(sd as Record<string,unknown>[], 'SPONSORED_DISPLAY');
+
+    let records = (metaRows as Record<string,unknown>[]).map(meta => {
+      const m = metricsMap.get(String(meta['campaign_id'])) ?? {};
+      return { ...meta, ...m };
+    });
+
+    // Metric filter (in-memory after merge)
+    records = applyMetricFiltersInMemory(records, metricFilters) as Record<string,unknown>[];
+
+    // Totals row
+    const totalImpressions = sumColumn(records, 'impressions');
+    const totalClicks      = sumColumn(records, 'clicks');
+    const totalSpend       = sumColumn(records, 'spend');
+    const totalSales       = sumColumn(records, 'sales');
+    const totalOrders      = sumColumn(records, 'unit_ordered');
+    const sum_of_column_data = {
+      impressions:  totalImpressions,
+      clicks:       totalClicks,
+      spend:        totalSpend,
+      sales:        totalSales,
+      unit_ordered: totalOrders,
+      ACoS:  calcAcos(totalSpend, totalSales),
+      RoAS:  calcRoas(totalSales, totalSpend),
+      CPC:   calcCpc(totalSpend, totalClicks),
+      CTR:   calcCtr(totalClicks, totalImpressions),
+      SPC:   calcSpc(totalSales, totalClicks),
+      CVR:   calcCvr(totalOrders, totalClicks),
+    };
+
+    return {
+      records,
+      pagination: buildPaginationMeta(page, limit, total),
+      sum_of_column_data,
+    };
+  },
+
+  async exportCampaigns(userId: string, q: CampaignsListQuery): Promise<string> {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const mid = q.marketplace_id ?? '';
+
+    const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
+      marketplace_id:     q.marketplace_id,
+      campaign_name:      q.campaign_name,
+      ad_type:            q.ad_type ?? q.advertising_type,
+      state:              q.state,
+      targeting_settings: q.targeting_settings,
+    });
+
+    if (!metaRows.length) return '';
+
+    const campaignIds = (metaRows as Record<string,unknown>[]).map(r => String(r['campaign_id']));
+    const { sp, sb, sd } = await advertisingRepository.getCampaignListMetrics(
+      dbName, campaignIds, start_date, end_date, mid, q.profile_id,
+    );
+
+    const metricsMap = new Map<string, Record<string,unknown>>();
+    for (const r of [...sp, ...sb, ...sd] as Record<string,unknown>[]) {
+      const id = String(r['campaign_id']);
+      if (!metricsMap.has(id)) metricsMap.set(id, r);
+    }
+
+    const rows = (metaRows as Record<string,unknown>[]).map(meta => ({
+      ...meta,
+      ...(metricsMap.get(String(meta['campaign_id'])) ?? {}),
+    }));
+
+    const columns = [
+      'campaign_id','campaign_name','ad_type','state','budget_type','budget_amount',
+      'impressions','clicks','spend','sales','unit_ordered','ACoS','RoAS','CPC','CTR','SPC','CVR',
+    ];
+    const headerLabels: Record<string,string> = {
+      campaign_id:   'Campaign ID',
+      campaign_name: 'Campaign Name',
+      ad_type:       'Ad Type',
+      state:         'State',
+      budget_type:   'Budget Type',
+      budget_amount: 'Budget',
+      impressions:   'Impressions',
+      clicks:        'Clicks',
+      spend:         'Spend',
+      sales:         'Sales',
+      unit_ordered:  'Orders',
+      ACoS:          'ACoS',
+      RoAS:          'RoAS',
+      CPC:           'CPC',
+      CTR:           'CTR',
+      SPC:           'SPC',
+      CVR:           'CVR',
+    };
+
+    return rowsToCsv(rows, columns, headerLabels);
+  },
+
+  // ── Wave 5: Rule Management ───────────────────────────────────────────────
+
+  getRuleDropDownData() {
+    return {
+      attributes: [
+        { key: 'acos',                label: 'ACoS' },
+        { key: 'roas',                label: 'ROAS' },
+        { key: 'spends',              label: 'Spend' },
+        { key: 'sales',               label: 'Sales' },
+        { key: 'cpc',                 label: 'CPC' },
+        { key: 'cvr',                 label: 'CVR' },
+        { key: 'unit_ordered',        label: 'Units Ordered' },
+        { key: 'clicks',              label: 'Clicks' },
+        { key: 'impressions',         label: 'Impressions' },
+        { key: 'ctr',                 label: 'CTR' },
+        { key: 'ad_sales_percentage', label: 'Ad Sales %' },
+        { key: 'total_sales',         label: 'Total Sales' },
+        { key: 'total_orders',        label: 'Total Orders' },
+        { key: 'total_acos',          label: 'Total ACoS' },
+      ],
+      operators:        ['>=', '<=', '>', '<', '='],
+      rule_types:       ['bid', 'search_term', 'budget'],
+      bid_change_types: ['INCREASE', 'DECREASE', 'SET_TO'],
+      bid_value_types:  ['PERCENTAGE', 'FIXED'],
+      budget_rule_types: ['SCHEDULE', 'PERFORMANCE'],
+      schedule_types:   ['DAILY', 'WEEKLY', 'MONTHLY'],
+      match_types:      ['EXACT', 'PHRASE', 'BROAD'],
+    };
+  },
+
+  async listRules(userId: string, q: RuleListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listMasterRules(
+      dbName, { marketplace_id: q.marketplace_id, rule_type: q.rule_type, rule_status: q.rule_status, search: q.search },
+      limit, offset,
+    );
+
+    const parsed = (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      campaign_list:     safeJsonParse(r['campaign_list'], {}),
+      asin_included:     safeJsonParse(r['asin_included'], []),
+      schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
+    }));
+
+    return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getRule(userId: string, ruleId: number) {
+    const { dbName } = await requireDb(userId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    return {
+      master_rule: {
+        ...master,
+        campaign_list:      safeJsonParse((master as Record<string, unknown>)['campaign_list'], {}),
+        asin_included:      safeJsonParse((master as Record<string, unknown>)['asin_included'], []),
+        schedule_week_days: safeJsonParse((master as Record<string, unknown>)['schedule_week_days'], []),
+      },
+      sub_rules: (subRules as Record<string, unknown>[]).map(parseSubRule),
+    };
+  },
+
+  async createRule(userId: string, body: MasterRuleInput) {
+    const { dbName } = await requireDb(userId);
+    const masterId = await advertisingRepository.createMasterRule(dbName, {
+      name:                  body.name,
+      description:           body.description,
+      rule_type:             body.rule_type,
+      rule_status:           body.rule_status ?? 'ACTIVE',
+      rule_mode:             body.rule_mode,
+      marketplace_id:        body.marketplace_id,
+      marketplace_name:      body.marketplace_name,
+      campaign_list:         JSON.stringify(body.campaign_list ?? {}),
+      asin_included:         JSON.stringify(body.asin_included ?? []),
+      schedule_type:         body.schedule_type,
+      schedule_day:          body.schedule_day,
+      schedule_day_name:     body.schedule_day_name,
+      schedule_week_days:    JSON.stringify(body.schedule_week_days ?? []),
+      schedule_week_day_index: body.schedule_week_day_index,
+    });
+
+    for (const sub of body.sub_rules ?? []) {
+      await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, masterId, body));
+    }
+
+    return { id: masterId, message: 'Rule created successfully.' };
+  },
+
+  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    await advertisingRepository.updateMasterRule(dbName, ruleId, {
+      name:               body.name,
+      description:        body.description,
+      rule_type:          body.rule_type,
+      rule_status:        body.rule_status,
+      rule_mode:          body.rule_mode,
+      marketplace_id:     body.marketplace_id,
+      marketplace_name:   body.marketplace_name,
+      campaign_list:      body.campaign_list ? JSON.stringify(body.campaign_list) : undefined,
+      asin_included:      body.asin_included ? JSON.stringify(body.asin_included) : undefined,
+      schedule_type:      body.schedule_type,
+      schedule_day:       body.schedule_day,
+      schedule_day_name:  body.schedule_day_name,
+      schedule_week_days: body.schedule_week_days ? JSON.stringify(body.schedule_week_days) : undefined,
+    });
+
+    if (body.sub_rules?.length) {
+      await advertisingRepository.deleteSubRulesByMasterId(dbName, ruleId);
+      const masterRecord = master as Record<string, unknown>;
+      const marketplaceId = String(body.marketplace_id ?? masterRecord['marketplace_id'] ?? '');
+      const ruleType = String(body.rule_type ?? masterRecord['rule_type'] ?? 'bid');
+      for (const sub of body.sub_rules) {
+        await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, ruleId, {
+          marketplace_id: marketplaceId,
+          rule_type: ruleType as MasterRuleInput['rule_type'],
+          rule_status: body.rule_status ?? (masterRecord['rule_status'] as MasterRuleInput['rule_status']),
+          marketplace_name: body.marketplace_name ?? String(masterRecord['marketplace_name'] ?? ''),
+        }));
+      }
+    }
+
+    return { message: 'Rule updated successfully.' };
+  },
+
+  async deleteRule(userId: string, ruleId: number) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+    await advertisingRepository.deleteMasterRule(dbName, ruleId);
+    return { message: 'Rule deleted successfully.' };
+  },
+
+  async updateRuleStatus(userId: string, ruleId: number, status: string) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+    await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
+    return { message: `Rule status updated to ${status}.` };
+  },
+
+  async getAppliedRuleLogs(userId: string, q: RuleLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.getAppliedRuleLogs(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getActionLogs(userId: string, q: ActionLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getActionLogs(dbName, q);
+    return rows;
+  },
+
+  async getTargetList(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getTargetingList(dbName, marketplaceId);
+    return rows;
+  },
+
+  // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
+
+  async getRecommendationAlerts(userId: string, q: RecommendationAlertQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(undefined, 20);
+    const { rows, total } = await advertisingRepository.listRecommendationAlerts(dbName, q, limit, offset);
+    const parsed = (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      json_data: safeJsonParse(r['json_data'], null),
+    }));
+    return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getRecommendationProductList(userId: string, q: RecommendationAlertQuery) {
+    const { dbName } = await requireDb(userId);
+    const { rows } = await advertisingRepository.listRecommendationAlerts(
+      dbName, { ...q, is_read: undefined }, 100, 0,
+    );
+    const byType = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows as Record<string, unknown>[]) {
+      const type = String(row['alert_type'] ?? '');
+      if (!byType.has(type)) byType.set(type, []);
+      const parsed = safeJsonParse(row['json_data'], null);
+      if (parsed) byType.get(type)!.push(parsed as Record<string, unknown>);
+    }
+    return Object.fromEntries(byType);
+  },
+
+  async getUnreadAlertCounts(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.getUnreadAlertCounts(dbName, marketplaceId);
+    const counts: Record<string, number> = {};
+    for (const row of rows as Record<string, unknown>[]) {
+      counts[String(row['alert_type'] ?? '')] = Number(row['unread_count'] ?? 0);
+    }
+    return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+  },
+
+  async markAlertsRead(userId: string, q: { marketplace_id: string; alert_types?: string[] }) {
+    const { dbName } = await requireDb(userId);
+    await advertisingRepository.markAlertsAsRead(dbName, q.marketplace_id, q.alert_types);
+    return { message: 'Alerts marked as read.' };
+  },
+
+  // ── Wave 5: Campaign Health & KPI Evaluation ──────────────────────────────
+
+  async evaluateCampaignHealth(userId: string, q: CampaignHealthQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignMetricsSnapshot(
+      dbName, q.marketplace_id ?? '', start_date, end_date, q.campaign_id, q.advertising_type,
+    );
+
+    const allRows = [...sp, ...sb, ...sd] as Record<string, number>[];
+    if (!allRows.length) {
+      return { health: { status: 'critical', score: 0, flags: [{ metric: 'data', value: 0, status: 'critical', message: 'No data found for the given filters' }] }, recommendations: [] };
+    }
+
+    const aggregate = (key: string) => allRows.reduce((s, r) => s + Number(r[key] ?? 0), 0);
+    const impressions = aggregate('impressions');
+    const clicks      = aggregate('clicks');
+    const orders      = aggregate('orders');
+    const sales       = aggregate('sales');
+    const spend       = aggregate('spend');
+
+    const snapshot: KpiSnapshot = {
+      impressions,
+      clicks,
+      orders,
+      sales,
+      spend,
+      acos: spend > 0 && sales > 0 ? Math.round((spend / sales) * 10000) / 100 : 0,
+      roas: spend > 0 && sales > 0 ? Math.round((sales / spend) * 100) / 100 : 0,
+      cpc:  clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : 0,
+      ctr:  impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
+      cvr:  clicks > 0 ? Math.round((orders / clicks) * 10000) / 100 : 0,
+    };
+
+    const health = classifyCampaignHealth(snapshot);
+    const recs   = prioritizeRecommendations(
+      generateRecommendations(snapshot, q.campaign_id),
+    );
+
+    return { health, recommendations: recs, metrics: snapshot };
+  },
+
+  async evaluateKpis(userId: string, q: KpiEvaluationQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+
+    const { sp, sb, sd } = await advertisingRepository.getCampaignMetricsSnapshot(
+      dbName, q.marketplace_id ?? '', start_date, end_date, q.campaign_id, q.advertising_type,
+    );
+
+    const allRows = [...sp, ...sb, ...sd] as Record<string, number>[];
+    const aggregate = (key: string) => allRows.reduce((s, r) => s + Number(r[key] ?? 0), 0);
+    const impressions = aggregate('impressions');
+    const clicks      = aggregate('clicks');
+    const orders      = aggregate('orders');
+    const sales       = aggregate('sales');
+    const spend       = aggregate('spend');
+
+    const metrics: Record<string, number> = {
+      impressions,
+      clicks,
+      orders,
+      sales,
+      spend,
+      acos: spend > 0 && sales > 0 ? Math.round((spend / sales) * 10000) / 100 : 0,
+      roas: spend > 0 && sales > 0 ? Math.round((sales / spend) * 100) / 100 : 0,
+      cpc:  clicks > 0 ? Math.round((spend / clicks) * 100) / 100 : 0,
+      ctr:  impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
+      cvr:  clicks > 0 ? Math.round((orders / clicks) * 10000) / 100 : 0,
+    };
+
+    let evaluation = null;
+    if (q.conditions) {
+      try {
+        const conditions = JSON.parse(q.conditions);
+        evaluation = evaluateAllConditions(metrics, conditions);
+      } catch {
+        throw new Error('Invalid conditions JSON');
+      }
+    }
+
+    return { metrics, evaluation };
+  },
+
+  // ── Wave 8: Campaign Mutations ─────────────────────────────────────────────
+
+  async createCampaign(userId: string, body: CreateCampaignRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateCreateCampaign(body as unknown as Record<string, unknown>);
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payload = {
+      name:          body.campaign_name,
+      campaignType:  body.ad_type ?? 'SPONSORED_PRODUCTS',
+      targetingType: body.targeting_type ?? 'MANUAL',
+      state:         body.state ?? 'ENABLED',
+      dailyBudget:   body.budget,
+      startDate:     body.start_date,
+      endDate:       body.end_date,
+      bidding:       body.bid_strategy ? { strategy: body.bid_strategy } : undefined,
+      portfolioId:   body.portfolio_id,
+    };
+
+    const event = createAuditEvent('campaign', 'new', 'CREATE', null, payload as Record<string, unknown>, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const result = await client.createCampaign(payload as Record<string, unknown>);
+        event.status = 'applied';
+        event.new_value = { ...payload, api_result: result };
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async updateCampaign(userId: string, body: UpdateCampaignRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateCampaignMutation({
+      campaign_id: body.campaign_id,
+      state:  body.state,
+      budget: body.budget,
+    });
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payload = {
+      campaignId: body.campaign_id,
+      ...(body.state  !== undefined && { state: body.state }),
+      ...(body.budget !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
+      ...(body.end_date !== undefined && { endDate: body.end_date }),
+    };
+
+    const event = createAuditEvent('campaign', body.campaign_id, 'UPDATE', null, payload, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const result = await client.updateCampaign(payload);
+        event.status = 'applied';
+        event.new_value = { ...payload, api_result: result };
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async bulkUpdateCampaigns(userId: string, body: BulkCampaignUpdateRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const validation = validateBulkCampaignMutation(
+      body.campaigns as unknown as Record<string, unknown>[],
+    );
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+
+    const payloads = body.campaigns.map(c => ({
+      campaignId: c.campaign_id,
+      ...(c.state  !== undefined && { state: c.state }),
+      ...(c.budget !== undefined && { budget: { budgetType: 'DAILY', budget: c.budget } }),
+    }));
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.bulkUpdateCampaigns(payloads);
+        for (let i = 0; i < body.campaigns.length; i++) {
+          const event = createAuditEvent(
+            'campaign', body.campaigns[i]!.campaign_id, 'BULK_UPDATE', null,
+            { ...payloads[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const c of body.campaigns) {
+          const event = createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const c of body.campaigns) {
+        history.actions.push(createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Placements ─────────────────────────────────────────────────────
+
+  async getCampaignPlacements(userId: string, q: CampaignPlacementQuery) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const data = await client.getCampaignBidding(q.campaign_id);
+    return data;
+  },
+
+  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const event = createAuditEvent(
+      'placement', body.campaign_id, 'UPDATE_PLACEMENT',
+      null,
+      { placement: body.placement, percentage: body.percentage ?? 0 },
+      mode,
+    );
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        await client.updateCampaignBidding(body.campaign_id, [
+          { predicate: body.placement, percentage: body.percentage ?? 0 },
+        ]);
+        event.status = 'applied';
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Ad Group Update ────────────────────────────────────────────────
+
+  async updateAdGroup(userId: string, body: UpdateAdGroupRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    if (body.default_bid !== undefined) {
+      const v = validateBidUpdate(body.ad_group_id, body.default_bid);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    const payload: Record<string, unknown> = { adGroupId: body.ad_group_id, campaignId: body.campaign_id };
+    if (body.ad_group_name !== undefined) payload['name']       = body.ad_group_name;
+    if (body.state         !== undefined) payload['state']      = body.state;
+    if (body.default_bid   !== undefined) payload['defaultBid'] = body.default_bid;
+
+    const event = createAuditEvent('ad_group', body.ad_group_id, 'UPDATE', null, payload, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        await client.updateAdGroup(payload);
+        event.status = 'applied';
+      } catch (err) {
+        event.status = 'failed';
+        event.error = err instanceof Error ? err.message : 'Amazon API error';
+      }
+    }
+
+    history.actions.push(event);
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Keyword Targeting ──────────────────────────────────────────────
+
+  async listKeywordTargeting(userId: string, q: KeywordTargetingQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listKeywords(
+      dbName,
+      { ...q, start_date, end_date },
+      limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getSearchTermData(userId: string, q: SearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { rows, total } = await advertisingRepository.listSearchTerms(
+      dbName, { ...q, start_date, end_date }, 500, 0,
+    );
+    return rows;
+  },
+
+  async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const kw of body.keywords) {
+      const v = validateKeywordMutation(kw as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createKeywords(body.keywords);
+        for (let i = 0; i < body.keywords.length; i++) {
+          const event = createAuditEvent(
+            'keyword',
+            body.keywords[i]!.keyword_text,
+            'CREATE',
+            null,
+            { ...body.keywords[i]!, api_result: results[i] ?? null },
+            mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const kw of body.keywords) {
+          const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const kw of body.keywords) {
+        history.actions.push(createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async createNegativeKeywords(userId: string, body: CreateNegativeKeywordsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const kw of body.negative_keywords) {
+      const v = validateNegativeKeywordMutation(kw as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createNegativeKeywords(body.negative_keywords);
+        for (let i = 0; i < body.negative_keywords.length; i++) {
+          const event = createAuditEvent(
+            'keyword',
+            body.negative_keywords[i]!.keyword_text,
+            'CREATE_NEGATIVE',
+            null,
+            { ...body.negative_keywords[i]!, api_result: results[i] ?? null },
+            mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const kw of body.negative_keywords) {
+          const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const kw of body.negative_keywords) {
+        history.actions.push(createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const u of body.updates) {
+      const v = validateBidUpdate(u.keyword_id, u.bid);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const payloads = body.updates.map(u => ({ keywordId: u.keyword_id, bid: u.bid }));
+        const results = await client.bulkUpdateKeywordBids(payloads);
+        for (let i = 0; i < body.updates.length; i++) {
+          const event = createAuditEvent(
+            'keyword', body.updates[i]!.keyword_id, 'UPDATE_BID',
+            null, { bid: body.updates[i]!.bid, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const u of body.updates) {
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const u of body.updates) {
+        history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Product & Category Targeting ───────────────────────────────────
+
+  async listProductTargetingData(userId: string, q: ProductTargetingQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductTargeting(
+      dbName, { ...q, start_date, end_date }, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async createProductTargets(userId: string, body: CreateProductTargetsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    for (const t of body.targets) {
+      const v = validateProductTargeting(t as unknown as Record<string, unknown>);
+      if (!v.valid) throw new Error(v.errors.join('; '));
+    }
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createProductTargets(body.targets);
+        for (let i = 0; i < body.targets.length; i++) {
+          const event = createAuditEvent(
+            'target', body.targets[i]!.value, 'CREATE_PRODUCT_TARGET',
+            null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const t of body.targets) {
+          const event = createAuditEvent('target', t.value, 'CREATE_PRODUCT_TARGET', null, t as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const t of body.targets) {
+        history.actions.push(createAuditEvent('target', t.value, 'CREATE_PRODUCT_TARGET', null, t as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async createCategoryTargets(userId: string, body: CreateCategoryTargetsRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const results = await client.createCategoryTargets(body.targets);
+        for (let i = 0; i < body.targets.length; i++) {
+          const event = createAuditEvent(
+            'target', body.targets[i]!.category_id, 'CREATE_CATEGORY_TARGET',
+            null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
+          );
+          history.actions.push(event);
+        }
+      } catch (err) {
+        for (const t of body.targets) {
+          const event = createAuditEvent('target', t.category_id, 'CREATE_CATEGORY_TARGET', null, t as unknown as Record<string, unknown>, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const t of body.targets) {
+        history.actions.push(createAuditEvent('target', t.category_id, 'CREATE_CATEGORY_TARGET', null, t as unknown as Record<string, unknown>, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Wave 8: Portfolio Campaigns ────────────────────────────────────────────
+
+  async getPortfolioCampaigns(userId: string, q: PortfolioCampaignsQuery) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.listPortfolioCampaigns(dbName, q);
+  },
+
+  // ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
+
+  async getBidSuggestions(userId: string, q: BidSuggestionsQuery) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+
+    let targets: Array<{ type: string; value?: string }> = [];
+    if (q.targets) {
+      try {
+        targets = JSON.parse(q.targets) as Array<{ type: string; value?: string }>;
+      } catch {
+        targets = [];
+      }
+    }
+
+    if (!targets.length && q.targeting_expression_type) {
+      targets = [{ type: q.targeting_expression_type }];
+    }
+
+    const raw = await client.getBidSuggestions(q.ad_group_id ?? '', targets);
+    const suggestions = (Array.isArray(raw) ? raw : ((raw as Record<string, unknown>)['bidRecommendations'] ?? [])) as Record<string, unknown>[];
+
+    return suggestions.map(s => normalizeSuggestedBid(s));
+  },
+
+  // ── Wave 8: Product Analytics ──────────────────────────────────────────────
+
+  async getProductList(userId: string, q: ProductAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductList(
+      dbName, { ...q, start_date, end_date }, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  async getProductAds(userId: string, q: ProductAnalyticsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductAds(
+      dbName,
+      { marketplace_id: q.marketplace_id, asin: q.asin, start_date, end_date },
+      limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  // ── Wave 8: Day-Parting ────────────────────────────────────────────────────
+
+  async listDayparting(userId: string, q: DaypartingQuery) {
+    const { dbName } = await requireDb(userId);
+    const rows = await advertisingRepository.listDayparting(dbName, q);
+    return (rows as Record<string, unknown>[]).map(r => ({
+      ...r,
+      schedule: r['schedule_data'] ? (() => {
+        try { return JSON.parse(r['schedule_data'] as string); } catch { return null; }
+      })() : null,
+      is_currently_active: r['schedule_data'] ? (() => {
+        try {
+          const s = normalizeSchedule(JSON.parse(r['schedule_data'] as string) as Record<string, unknown>);
+          return isCurrentlyActive(s);
+        } catch { return false; }
+      })() : false,
+    }));
+  },
+
+  async createDayparting(userId: string, body: DaypartingScheduleInput) {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+    if (!body.campaign_id)    throw new Error('campaign_id is required');
+    if (!body.timezone)       throw new Error('timezone is required');
+    if (!body.windows?.length) throw new Error('At least one window is required');
+
+    const schedule = normalizeSchedule({
+      timezone: body.timezone,
+      windows:  body.windows,
+    });
+
+    const id = await advertisingRepository.createDayparting(dbName, {
+      marketplace_id: body.marketplace_id,
+      campaign_id:    body.campaign_id,
+      campaign_name:  body.campaign_name,
+      timezone:       body.timezone,
+      status:         body.status ?? 'ACTIVE',
+      schedule_data:  serializeSchedule(schedule),
+    });
+
+    return { id, message: 'Day-parting schedule created.' };
+  },
+
+  async updateDayparting(userId: string, id: number, body: Partial<DaypartingScheduleInput>) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+
+    const updates: Record<string, unknown> = {};
+    if (body.campaign_name !== undefined) updates['campaign_name'] = body.campaign_name;
+    if (body.timezone !== undefined)      updates['timezone'] = body.timezone;
+    if (body.status !== undefined)        updates['status'] = body.status;
+
+    if (body.windows?.length) {
+      const tz = body.timezone ?? String((existing as Record<string, unknown>)['timezone'] ?? 'UTC');
+      const schedule = normalizeSchedule({ timezone: tz, windows: body.windows });
+      updates['schedule_data'] = serializeSchedule(schedule);
+    }
+
+    await advertisingRepository.updateDayparting(dbName, id, updates as Parameters<typeof advertisingRepository.updateDayparting>[2]);
+    return { message: 'Day-parting schedule updated.' };
+  },
+
+  async toggleDaypartingStatus(userId: string, id: number, status: string) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+    await advertisingRepository.toggleDaypartingStatus(dbName, id, status);
+    return { message: `Day-parting schedule ${status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
+  },
+
+  async deleteDayparting(userId: string, id: number) {
+    const { dbName } = await requireDb(userId);
+    const existing = await advertisingRepository.getDaypartingById(dbName, id);
+    if (!existing) throw new Error('Day-parting schedule not found');
+    await advertisingRepository.deleteDayparting(dbName, id);
+    return { message: 'Day-parting schedule deleted.' };
+  },
+
+  // ── Wave 9: Campaign Creation Helpers ──────────────────────────────────────
+
+  async getKeywordTargetingSuggestions(userId: string, body: KeywordTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getKeywordTargetingSuggestions({
+      adGroupId: body.ad_group_id,
+      asins: body.asins,
+      recommendationType: body.recommendation_type,
+    });
+  },
+
+  async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getProductTargetingSuggestions({
+      asins: body.asins,
+      maxResults: Number(body.limit ?? body['per-page'] ?? 10),
+    });
+  },
+
+  async getCategoryTargetingSuggestions(userId: string, body: CategoryTargetingSuggestionsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getCategoryTargetingSuggestions({ asins: body.asins });
+  },
+
+  async getBrandsListForCampaign(userId: string, q: BrandListRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const params: Record<string, string> = {};
+    if (q.keyword) params['keyword'] = q.keyword;
+    if (q.pageSize) params['count'] = String(q.pageSize);
+    return client.getBrandsList(params);
+  },
+
+  async getAdGroupListForCreation(userId: string, body: AdGroupListRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const params: Record<string, string> = {};
+    if (body.listing_type) params['listingType'] = body.listing_type;
+    return client.getAdGroupList(params);
+  },
+
+  async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {
+    const { dbName } = await requireDb(userId);
+    const asins = body.asins ?? body.product_asins ?? [];
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async getNegativeTargetingBrandSuggestionsForCampaign(userId: string, body: NegativeTargetingBrandRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getNegativeTargetingBrandSuggestions({ keyword: body.keyword ?? '' });
+  },
+
+  async getNegativeTargetingBrandSearchForCampaign(userId: string, q: NegativeTargetingBrandRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const params: Record<string, string> = {};
+    if (q.keyword) params['keyword'] = q.keyword;
+    if (q.pageSize) params['count'] = String(q.pageSize);
+    return client.getNegativeTargetingBrandSearch(params);
+  },
+
+  async checkProductTargetingByAsin(userId: string, body: ProductTargetingByAsinRequest) {
+    const { dbName } = await requireDb(userId);
+    const asins = body.asins ?? [];
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getTargetingCategoriesList({ asins: body.asins });
+  },
+
+  async updateUserCampaignFilter(userId: string, body: UpdateCampaignFilterRequest) {
+    const { dbName } = await requireDb(userId);
+    await advertisingRepository.updateCampaignFilter(dbName, userId, JSON.stringify(body.campaign_filter));
+    return { message: 'Campaign filter updated.' };
+  },
+
+  // ── Wave 9: Portfolio Management ────────────────────────────────────────────
+
+  async createPortfolio(userId: string, body: CreatePortfolioRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const payload: Record<string, unknown> = { name: body.name };
+    if (body.state) payload['state'] = body.state;
+    if (body.amount !== undefined) {
+      payload['budget'] = {
+        amount: body.amount,
+        currencyCode: body.currency_code ?? 'USD',
+        startDate: body.start_date,
+        endDate: body.end_date,
+        policy: body.policy ?? 'dateRange',
+      };
+    }
+    const result = await client.createPortfolio(payload);
+    const pid = (result as Record<string, unknown>)['portfolioId'];
+    if (pid) {
+      await advertisingRepository.upsertPortfolio(dbName, {
+        portfolio_id: String(pid),
+        name: body.name,
+        state: body.state ?? 'ENABLED',
+        amount: body.amount ?? 0,
+        start_date: body.start_date ?? undefined,
+        end_date: body.end_date ?? undefined,
+        currency_code: body.currency_code ?? 'USD',
+        marketplace_id: body.marketplace_id,
+      });
+    }
+    return result;
+  },
+
+  async updatePortfolio(userId: string, body: UpdatePortfolioRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const payload: Record<string, unknown> = { portfolioId: body.portfolio_id, name: body.name };
+    if (body.state) payload['state'] = body.state;
+    if (body.amount !== undefined) {
+      payload['budget'] = {
+        amount: body.amount,
+        currencyCode: body.currency_code ?? 'USD',
+        startDate: body.start_date,
+        endDate: body.end_date,
+        policy: body.policy ?? 'dateRange',
+      };
+    }
+    const result = await client.updatePortfolio(payload);
+    await advertisingRepository.upsertPortfolio(dbName, {
+      portfolio_id: body.portfolio_id,
+      name: body.name,
+      state: body.state ?? 'ENABLED',
+      amount: body.amount ?? 0,
+      start_date: body.start_date ?? undefined,
+      end_date: body.end_date ?? undefined,
+      currency_code: body.currency_code ?? 'USD',
+      marketplace_id: body.marketplace_id,
+    });
+    return result;
+  },
+
+  // ── Wave 9: Budget Recommended Events ──────────────────────────────────────
+
+  async getBudgetRecommendedEvents(userId: string, body: BudgetRecommendedEventsRequest) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    return client.getBudgetRecommendedEvents(body.campaign_id);
+  },
+
+  // ── Wave 9: Report ──────────────────────────────────────────────────────────
+
+  async getProductReportList(userId: string, q: ProductReportQuery) {
+    const { dbName } = await requireDb(userId);
+    const noPagination = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductReportData(
+      dbName, q, noPagination ? 10000 : limit, noPagination ? 0 : offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  getAdvertisementReportTypes(marketplaceId: string) {
+    const types = [
+      // Sponsored Products
+      { event_type: 'Sponsored Products', event_name: 'spCampaigns' },
+      { event_type: 'Sponsored Products', event_name: 'spAdvertisedProduct' },
+      { event_type: 'Sponsored Products', event_name: 'adGroups' },
+      { event_type: 'Sponsored Products', event_name: 'keywords' },
+      { event_type: 'Sponsored Products', event_name: 'spSearchTerm' },
+      { event_type: 'Sponsored Products', event_name: 'spTargeting' },
+      { event_type: 'Sponsored Products', event_name: 'campaignPlacement' },
+      { event_type: 'Sponsored Products', event_name: 'spPurchasedProduct' },
+      // Sponsored Brands
+      { event_type: 'Sponsored Brands', event_name: 'sbCampaigns' },
+      { event_type: 'Sponsored Brands', event_name: 'sbAdGroup' },
+      { event_type: 'Sponsored Brands', event_name: 'sbKeywords' },
+      { event_type: 'Sponsored Brands', event_name: 'sbPurchasedProduct' },
+      // Sponsored Display
+      { event_type: 'Sponsored Display', event_name: 'sdCampaigns' },
+      { event_type: 'Sponsored Display', event_name: 'sdAdGroup' },
+      { event_type: 'Sponsored Display', event_name: 'sdTargeting' },
+      { event_type: 'Sponsored Display', event_name: 'sdAdvertisedProduct' },
+      // Inventory
+      { event_type: 'Inventory Reports', event_name: 'GET_MERCHANT_LISTINGS_ALL_DATA' },
+    ];
+    return types.map(t => ({ ...t, marketplace_id: marketplaceId }));
+  },
+
+  // ── Wave 9: Targeting module ──────────────────────────────────────────────
+
+  async getTargetingKeywordList(userId: string, q: TargetingKeywordListQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total, sumData } = await advertisingRepository.listAllTargetingKeywords(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+  },
+
+  async getTargetingSearchTermList(userId: string, q: TargetingSearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total, sumData } = await advertisingRepository.listAllSearchTerms(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+  },
+
+  async getTargetingProductSearchTermList(userId: string, q: TargetingProductSearchTermQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  // ── Wave 9: Day-Parting Legacy ────────────────────────────────────────────
+
+  async getDaypartingConfigurationById(userId: string, id: number) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.getDaypartingConfiguration(dbName, id);
+  },
+
+  async getDaypartingKeywordListLegacy(userId: string, q: DaypartingKeywordQuery) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.getDaypartingKeywords(dbName, {
+      campaign_type: q.campaign_type,
+      campaign_ids: q.campaign_ids ? q.campaign_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+      ad_group_ids: q.ad_group_ids ? q.ad_group_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+      keyword_types: q.keyword_type ? [q.keyword_type] : undefined,
+      keywords: q.keyword ? [q.keyword] : undefined,
+      search: q.search,
+    });
+  },
+
+  async getDaypartingActionLogsList(userId: string, q: DaypartingActionLogsQuery) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { rows, total } = await advertisingRepository.getDaypartingActionLogs(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  // ── Wave 10: File upload endpoints ────────────────────────────────────────
+
+  async checkProductByFile(userId: string, marketplaceId: string, fileBuffer: Buffer) {
+    const { dbName } = await requireDb(userId);
+    const text = fileBuffer.toString('utf-8');
+    const asins: string[] = text
+      .split(/\r?\n/)
+      .flatMap(line => line.split(',').map(v => v.trim().replace(/^"(.*)"$/, '$1')))
+      .filter(v => /^[A-Z0-9]{10}$/i.test(v));
+    if (!asins.length) return [];
+    return advertisingRepository.findProductsByAsins(dbName, asins);
+  },
+
+  async createStoresAssets(
+    userId: string,
+    marketplaceId: string,
+    brandEntityId: string,
+    mediaType: string | null,
+    fileBuffer: Buffer,
+    fileName: string,
+  ) {
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+    return client.createStoresAssets(brandEntityId, mediaType, fileBuffer, fileName);
+  },
+};

@@ -1,0 +1,69 @@
+import 'dotenv/config';
+import app from './app/app.js';
+import { logger } from './utils/logger.js';
+import { schedulerService } from './services/scheduler.service.js';
+import './workers/user-db-migration.worker.js';
+import './workers/token-refresh.worker.js';
+import './workers/recommendation.worker.js';
+import './workers/rule-evaluation.worker.js';
+import './workers/report-sync.worker.js';
+import './workers/campaign-sync.worker.js';
+import './workers/campaign-execution.worker.js';
+import './workers/event-seeder.worker.js';     // seeds system_event_processes from user_data_scheduler
+
+// ── Required-env validation ───────────────────────────────────────────────────
+// Fail fast at startup rather than blowing up mid-request with a cryptic error.
+const REQUIRED_ENV: readonly string[] = [
+  'JWT_SECRET', 'DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', 'REDIS_HOST',
+];
+const missingEnv = REQUIRED_ENV.filter((key) => !process.env[key]);
+if (missingEnv.length) {
+  logger.error(`Missing required environment variables: ${missingEnv.join(', ')}`);
+  logger.error('Set them in .env (see .env.example) before starting the server.');
+  process.exit(1);
+}
+
+const PORT = Number(process.env['PORT'] ?? '3000');
+
+const server = app.listen(PORT, () => {
+  logger.info(`Server running on http://localhost:${PORT}`);
+  // Start scheduler after server is listening so DB is ready
+  schedulerService.start().catch((err: Error) => {
+    logger.error(`Scheduler failed to start: ${err.message}`);
+  });
+});
+
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    logger.error(`Port ${PORT} is already in use. Set a different PORT in .env`);
+  } else {
+    logger.error(`Server error: ${err.message}`);
+  }
+  process.exit(1);
+});
+
+// ── Graceful shutdown ─────────────────────────────────────────────────────────
+// On SIGTERM (Docker stop / Kubernetes pod eviction) or SIGINT (Ctrl-C) we stop
+// accepting new connections, let in-flight requests drain (up to 10 s), then exit.
+// BullMQ workers finish their current job before the process exits because Node
+// does not call process.exit() until the event loop empties.
+function gracefulShutdown(signal: string): void {
+  logger.info(`${signal} received — gracefully shutting down...`);
+  server.close((err) => {
+    if (err) {
+      logger.error(`Error during shutdown: ${err.message}`);
+      process.exit(1);
+    }
+    logger.info('HTTP server closed. Exiting.');
+    process.exit(0);
+  });
+
+  // Force-exit after 10 s if draining takes too long
+  setTimeout(() => {
+    logger.error('Graceful shutdown timed out — forcing exit');
+    process.exit(1);
+  }, 10_000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT',  () => gracefulShutdown('SIGINT'));

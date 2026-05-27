@@ -1,0 +1,417 @@
+import https from 'node:https';
+import type { RowDataPacket } from 'mysql2/promise';
+import { getTenantPool } from './tenant-db.js';
+import { logger } from '../utils/logger.js';
+import type {
+  AdCredential,
+  CampaignUpdatePayload,
+  KeywordBidUpdatePayload,
+  TargetBidUpdatePayload,
+  AdApiUpdateResponse,
+  CreateKeywordItem,
+  CreateNegativeKeywordItem,
+  ProductTargetItem,
+  CategoryTargetItem,
+} from '../types/advertising.types.js';
+
+const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
+
+const AD_API_BASE: Record<string, string> = {
+  na: 'https://advertising-api.amazon.com',
+  eu: 'https://advertising-api-eu.amazon.com',
+  fe: 'https://advertising-api-fe.amazon.com',
+};
+
+export class AmazonAdvertisingClient {
+  constructor(
+    private readonly dbName: string,
+    private readonly marketplaceId: string,
+  ) {}
+
+  async getCredential(): Promise<AdCredential> {
+    const pool = getTenantPool(this.dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT credential_details FROM user_credentials
+       WHERE status = 1 AND credential_type = 'Advertising-API' AND marketplace_id = ?
+       LIMIT 1`,
+      [this.marketplaceId],
+    );
+    if (!rows.length) {
+      throw new Error('Advertising credential not found. Please connect advertising first.');
+    }
+    return JSON.parse(rows[0]['credential_details'] as string) as AdCredential;
+  }
+
+  private async resolveToken(cred: AdCredential): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+
+    // Python Lambda historically stored expiry as 'access_token_exprity' (typo).
+    // Fall back to the typo key so already-valid tokens are not needlessly refreshed.
+    const rawCred = cred as unknown as Record<string, unknown>;
+    const expiry = Number(rawCred['access_token_expiry'] ?? rawCred['access_token_exprity'] ?? 0);
+    if (expiry && now < expiry) {
+      return cred.access_token;
+    }
+
+    logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
+
+    // Use node:https with agent:false (new TCP connection per request) to avoid the
+    // ECONNRESET that occurs when the shared undici/fetch pool reuses a connection that
+    // Amazon's server (or a NAT) silently closed during a long idle period between jobs.
+    const postData = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: cred.refresh_token,
+      client_id: cred.client_id,
+      client_secret: cred.client_secret,
+    }).toString();
+
+    const data = await new Promise<{ access_token: string; expires_in?: number }>((resolve, reject) => {
+      const [lwaHost, lwaPath] = [new URL(LWA_TOKEN_URL).hostname, new URL(LWA_TOKEN_URL).pathname];
+      const req = https.request(
+        {
+          hostname: lwaHost,
+          path: lwaPath,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': Buffer.byteLength(postData),
+          },
+          agent: false,   // new TCP connection — avoids ECONNRESET on long-idle pools
+          timeout: 15_000,
+        },
+        (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => { text += chunk; });
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              reject(new Error(`Advertising token refresh failed: HTTP ${status}: ${text}`));
+              return;
+            }
+            try {
+              resolve(JSON.parse(text) as { access_token: string; expires_in?: number });
+            } catch {
+              reject(new Error('Advertising token refresh: invalid JSON in LWA response'));
+            }
+          });
+        },
+      );
+      req.on('timeout', () => req.destroy(new Error('Advertising token refresh request timed out')));
+      req.on('error', reject);
+      req.write(postData);
+      req.end();
+    });
+    const newExpiry = now + (data.expires_in ?? 3600);
+
+    const updatedDetails = JSON.stringify({
+      ...cred,
+      access_token: data.access_token,
+      access_token_expiry: newExpiry,
+    });
+    const pool = getTenantPool(this.dbName);
+    await pool.query(
+      `UPDATE user_credentials SET credential_details = ?, updated_at = ?
+       WHERE status = 1 AND credential_type = 'Advertising-API' AND marketplace_id = ?`,
+      [updatedDetails, now, this.marketplaceId],
+    );
+
+    return data.access_token;
+  }
+
+  private async headers(cred: AdCredential, contentType = 'application/json'): Promise<Record<string, string>> {
+    const raw = await this.resolveToken(cred);
+    const token = typeof raw === 'string' ? raw.trim().replace(/^Bearer\s+/i, '') : '';
+    if (!token) {
+      throw new Error('Advertising access token is empty after refresh. Check user_credentials JSON.');
+    }
+    // v3 vendor types expect the same Accept as Content-Type; plain Accept: application/json can cause 403s.
+    const accept = contentType.includes('vnd.') ? contentType : 'application/json';
+    return {
+      Authorization: `Bearer ${token}`,
+      'Amazon-Advertising-API-ClientId': String(cred.client_id ?? '').trim(),
+      'Amazon-Advertising-API-Scope': String(cred.profile_id ?? '').trim(),
+      'Content-Type': contentType,
+      Accept: accept,
+    };
+  }
+
+  private baseUrl(region: string): string {
+    return AD_API_BASE[region] ?? AD_API_BASE['na']!;
+  }
+
+  async get<T = unknown>(path: string, queryParams?: Record<string, string>, acceptType?: string): Promise<T> {
+    const cred = await this.getCredential();
+    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
+    if (queryParams) {
+      for (const [k, v] of Object.entries(queryParams)) url.searchParams.set(k, v);
+    }
+    const hdrs = await this.headers(cred);
+    if (acceptType) hdrs['Accept'] = acceptType;
+    const resp = await fetch(url.toString(), { method: 'GET', headers: hdrs });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
+  async post<T = unknown>(path: string, body: unknown, contentType?: string): Promise<T> {
+    const cred = await this.getCredential();
+    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
+    const resp = await fetch(url.toString(), {
+      method: 'POST',
+      headers: await this.headers(cred, contentType),
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
+  async put<T = unknown>(path: string, body: unknown): Promise<T> {
+    const cred = await this.getCredential();
+    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
+    const resp = await fetch(url.toString(), {
+      method: 'PUT',
+      headers: await this.headers(cred),
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
+  // ── Mutation helpers ────────────────────────────────────────────────────────
+
+  async updateCampaign(payload: CampaignUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+  }
+
+  async pauseCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({ campaignId, state: 'PAUSED' });
+  }
+
+  async enableCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({ campaignId, state: 'ENABLED' });
+  }
+
+  async updateKeywordBid(payload: KeywordBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', [payload]);
+  }
+
+  async updateTargetBid(payload: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/targets', [payload]);
+  }
+
+  async updateCampaignBudget(campaignId: string, budget: number, budgetType = 'DAILY'): Promise<AdApiUpdateResponse[]> {
+    return this.updateCampaign({
+      campaignId,
+      budget: { budgetType, budget },
+    });
+  }
+
+  // ── Wave 8: Campaign / Ad-group creation & bulk mutation ───────────────────
+
+  async createCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+  }
+
+  async bulkUpdateCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
+  }
+
+  async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
+  }
+
+  // ── Keyword mutation ────────────────────────────────────────────────────────
+
+  async createKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = keywords.map(k => ({
+      campaignId:  k.campaign_id,
+      adGroupId:   k.ad_group_id,
+      keywordText: k.keyword_text,
+      matchType:   k.match_type,
+      bid:         k.bid ?? 0.02,
+      state:       k.state ?? 'ENABLED',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/keywords', body);
+  }
+
+  async createNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = negKeywords.map(k => ({
+      campaignId:  k.campaign_id,
+      adGroupId:   k.ad_group_id,
+      keywordText: k.keyword_text,
+      matchType:   k.match_type ?? 'NEGATIVE_EXACT',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/negativeKeywords', body);
+  }
+
+  async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', updates);
+  }
+
+  // ── Product / category targeting ────────────────────────────────────────────
+
+  async createProductTargets(targets: ProductTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = targets.map(t => ({
+      campaignId: t.campaign_id,
+      adGroupId:  t.ad_group_id,
+      state:      t.state ?? 'ENABLED',
+      bid:        t.bid ?? 0.02,
+      expression: [{ type: t.expression_type, value: t.value }],
+      expressionType: 'MANUAL',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+  }
+
+  async createCategoryTargets(targets: CategoryTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    const body = targets.map(t => ({
+      campaignId: t.campaign_id,
+      adGroupId:  t.ad_group_id,
+      state:      t.state ?? 'ENABLED',
+      bid:        t.bid ?? 0.02,
+      expression: [{ type: 'asinCategorySameAs', value: t.category_id }],
+      expressionType: 'MANUAL',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+  }
+
+  // ── Placement ───────────────────────────────────────────────────────────────
+
+  async getCampaignBidding(campaignId: string): Promise<Record<string, unknown>> {
+    return this.get<Record<string, unknown>>(`/v2/sp/campaigns/${campaignId}`);
+  }
+
+  async updateCampaignBidding(
+    campaignId: string,
+    adjustments: Array<{ predicate: string; percentage: number }>,
+  ): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [{
+      campaignId,
+      bidding: { adjustments },
+    }]);
+  }
+
+  // ── Bid suggestions ─────────────────────────────────────────────────────────
+
+  async getBidSuggestions(
+    adGroupId: string,
+    targets: Array<{ type: string; value?: string }>,
+  ): Promise<Record<string, unknown>> {
+    return this.post<Record<string, unknown>>('/v2/sp/targets/bidRecommendations', {
+      adGroupId,
+      targetingExpressions: targets,
+    });
+  }
+
+  async getKeywordBidSuggestions(
+    adGroupId: string,
+    keywords: Array<{ keyword: string; matchType: string }>,
+  ): Promise<Record<string, unknown>> {
+    return this.post<Record<string, unknown>>('/v2/sp/keywords/bidRecommendations', {
+      adGroupId,
+      keywords,
+    });
+  }
+
+  // ── Wave 9: Campaign Creation Helpers ────────────────────────────────────────
+
+  async getKeywordTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/keywords/recommendations', payload);
+  }
+
+  async getProductTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/products/recommendations', payload);
+  }
+
+  async getCategoryTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  }
+
+  async getBrandsList(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v2/hsa/brands', params);
+  }
+
+  async getAdGroupList(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v2/sp/adGroups', params);
+  }
+
+  async getNegativeTargetingBrandSuggestions(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/negativeTargets/brands/recommendations', payload);
+  }
+
+  async getNegativeTargetingBrandSearch(params?: Record<string, string>): Promise<unknown> {
+    return this.get<unknown>('/v1/brands/search', params);
+  }
+
+  async getTargetingCategoriesList(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  }
+
+  async createStoresAssets(
+    brandEntityId: string,
+    mediaType: string | null,
+    fileBuffer: Buffer,
+    fileName: string,
+  ): Promise<unknown> {
+    const cred = await this.getCredential();
+    const token = (await this.resolveToken(cred)).trim().replace(/^Bearer\s+/i, '');
+    const base = this.baseUrl(cred.region ?? 'na');
+    const url = new URL('/v2/stores/assets', base).toString();
+    const boundary = `FormBoundary${Date.now()}`;
+    const assetInfoJson = JSON.stringify({ brandEntityId, mediaType });
+    const nl = '\r\n';
+    const headerPart = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="assetInfo"',
+      'Content-Type: application/json',
+      '',
+      assetInfoJson,
+      `--${boundary}`,
+      `Content-Disposition: form-data; name="asset"; filename="${fileName}"`,
+      'Content-Type: application/octet-stream',
+      '',
+      '',
+    ].join(nl);
+    const footer = `${nl}--${boundary}--${nl}`;
+    const bodyBuffer = Buffer.concat([
+      Buffer.from(headerPart, 'utf-8'),
+      fileBuffer,
+      Buffer.from(footer, 'utf-8'),
+    ]);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Amazon-Advertising-API-ClientId': cred.client_id,
+        'Amazon-Advertising-API-Scope': cred.profile_id,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body: bodyBuffer,
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json();
+  }
+
+  async createPortfolio(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/v2/portfolios', payload);
+  }
+
+  async updatePortfolio(payload: Record<string, unknown>): Promise<unknown> {
+    return this.put<unknown>('/v2/portfolios', payload);
+  }
+
+  async getBudgetRecommendedEvents(campaignId: string): Promise<unknown> {
+    return this.get<unknown>(`/v2/sp/campaigns/${campaignId}/budget/recommendations/events`);
+  }
+}

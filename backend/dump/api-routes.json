@@ -1,0 +1,1668 @@
+{
+  "generatedAt": "2026-05-04T11:06:25.984Z",
+  "source": "config/api-rules.php",
+  "count": 151,
+  "routes": [
+    {
+      "pattern": "OPTIONS,POST api/v1/login",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/login",
+      "yiiRoute": "auth/login",
+      "controller": "auth",
+      "actionPath": "login"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user-token",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user-token",
+      "yiiRoute": "auth/user-token",
+      "controller": "auth",
+      "actionPath": "user-token"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/sign-up",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/sign-up",
+      "yiiRoute": "auth/sign-up",
+      "controller": "auth",
+      "actionPath": "sign-up"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/check-verification-code",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/check-verification-code",
+      "yiiRoute": "auth/check-verification-code",
+      "controller": "auth",
+      "actionPath": "check-verification-code"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/check-migration-status",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/check-migration-status",
+      "yiiRoute": "auth/check-migration-status",
+      "controller": "auth",
+      "actionPath": "check-migration-status"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/forgot-password",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/forgot-password",
+      "yiiRoute": "auth/forgot-password",
+      "controller": "auth",
+      "actionPath": "forgot-password"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/reset-password",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/reset-password",
+      "yiiRoute": "auth/reset-password",
+      "controller": "auth",
+      "actionPath": "reset-password"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/countries",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/countries",
+      "yiiRoute": "auth/get-country",
+      "controller": "auth",
+      "actionPath": "get-country"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user",
+      "yiiRoute": "user",
+      "controller": "user",
+      "actionPath": ""
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user",
+      "yiiRoute": "user/store",
+      "controller": "user",
+      "actionPath": "store"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user/check-email",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user/check-email",
+      "yiiRoute": "user/check-email",
+      "controller": "user",
+      "actionPath": "check-email"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/switch-user/<id>",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/switch-user/<id>",
+      "yiiRoute": "user/switch-user",
+      "controller": "user",
+      "actionPath": "switch-user"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user/<id>",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user/<id>",
+      "yiiRoute": "user/update",
+      "controller": "user",
+      "actionPath": "update"
+    },
+    {
+      "pattern": "OPTIONS,DELETE api/v1/user/<id>",
+      "methods": [
+        "OPTIONS",
+        "DELETE"
+      ],
+      "path": "api/v1/user/<id>",
+      "yiiRoute": "user/delete",
+      "controller": "user",
+      "actionPath": "delete"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/user/default-marketplace",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/user/default-marketplace",
+      "yiiRoute": "user/default-marketplace",
+      "controller": "user",
+      "actionPath": "default-marketplace"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/get-all-sub-user",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/get-all-sub-user",
+      "yiiRoute": "user/get-all-sub-user",
+      "controller": "user",
+      "actionPath": "get-all-sub-user"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/switch-sub-user/<id>",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/switch-sub-user/<id>",
+      "yiiRoute": "user/switch-sub-user",
+      "controller": "user",
+      "actionPath": "switch-sub-user"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/client-invitation-mail/<id>",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/client-invitation-mail/<id>",
+      "yiiRoute": "user/client-invitation-mail",
+      "controller": "user",
+      "actionPath": "client-invitation-mail"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/get-all-seller",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/get-all-seller",
+      "yiiRoute": "user/get-all-seller",
+      "controller": "user",
+      "actionPath": "get-all-seller"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/central-log-system",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/central-log-system",
+      "yiiRoute": "system-log/central-log-system",
+      "controller": "system-log",
+      "actionPath": "central-log-system"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/system-error-log",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/system-error-log",
+      "yiiRoute": "system-log/user-system-log",
+      "controller": "system-log",
+      "actionPath": "user-system-log"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/event-name-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/event-name-list",
+      "yiiRoute": "system-log/event-name-list",
+      "controller": "system-log",
+      "actionPath": "event-name-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user/data-scheduler",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user/data-scheduler",
+      "yiiRoute": "system-log/data-scheduler",
+      "controller": "system-log",
+      "actionPath": "data-scheduler"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/user-credentials",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/user-credentials",
+      "yiiRoute": "user-setting/user-credentials",
+      "controller": "user-setting",
+      "actionPath": "user-credentials"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user-credential/generate-refresh-token",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user-credential/generate-refresh-token",
+      "yiiRoute": "user-setting/generate-refresh-token",
+      "controller": "user-setting",
+      "actionPath": "generate-refresh-token"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user-credential/update-sp-credential",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user-credential/update-sp-credential",
+      "yiiRoute": "user-setting/update-sp-credential",
+      "controller": "user-setting",
+      "actionPath": "update-sp-credential"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user-credential/generate-refresh-ad-token",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user-credential/generate-refresh-ad-token",
+      "yiiRoute": "user-setting/generate-ad-refresh-token",
+      "controller": "user-setting",
+      "actionPath": "generate-ad-refresh-token"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/user-credential/save-ad-profile",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/user-credential/save-ad-profile",
+      "yiiRoute": "user-setting/save-ad-profile",
+      "controller": "user-setting",
+      "actionPath": "save-ad-profile"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/marketplaces/get-marketplace-by-credential",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/marketplaces/get-marketplace-by-credential",
+      "yiiRoute": "marketplace/get-marketplace-by-credential",
+      "controller": "marketplace",
+      "actionPath": "get-marketplace-by-credential"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/marketplaces/get-marketplace-by-region",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/marketplaces/get-marketplace-by-region",
+      "yiiRoute": "marketplace/get-marketplace-by-region",
+      "controller": "marketplace",
+      "actionPath": "get-marketplace-by-region"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/get-campaigns",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/get-campaigns",
+      "yiiRoute": "advertising/campaigns/get-created-campaigns",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-created-campaigns"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/create-campaign",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/create-campaign",
+      "yiiRoute": "advertising/campaigns/create-campaign",
+      "controller": "advertising",
+      "actionPath": "campaigns/create-campaign"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/advertising/update-campaign/<id>",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/advertising/update-campaign/<id>",
+      "yiiRoute": "advertising/campaigns/update-campaign",
+      "controller": "advertising",
+      "actionPath": "campaigns/update-campaign"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/report/product-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/report/product-list",
+      "yiiRoute": "report/report/product-list",
+      "controller": "report",
+      "actionPath": "report/product-list"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-bid-suggestions",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-bid-suggestions",
+      "yiiRoute": "advertising/campaigns/get-bid-suggestions",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-bid-suggestions"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-keyword-targeting-suggestions",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-keyword-targeting-suggestions",
+      "yiiRoute": "advertising/campaigns/get-keyword-targeting-suggestions",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-keyword-targeting-suggestions"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-product-targeting-suggestions",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-product-targeting-suggestions",
+      "yiiRoute": "advertising/campaigns/get-product-targeting-suggestions",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-product-targeting-suggestions"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-categories-targeting-suggestions",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-categories-targeting-suggestions",
+      "yiiRoute": "advertising/campaigns/get-categories-targeting-suggestions",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-categories-targeting-suggestions"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/all-portfolios",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/all-portfolios",
+      "yiiRoute": "advertising/campaigns/all-portfolios",
+      "controller": "advertising",
+      "actionPath": "campaigns/all-portfolios"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/advertising/update-bulk-campaign",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/advertising/update-bulk-campaign",
+      "yiiRoute": "advertising/campaigns/update-bulk-campaign",
+      "controller": "advertising",
+      "actionPath": "campaigns/update-bulk-campaign"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-brand-list",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-brand-list",
+      "yiiRoute": "advertising/campaigns/get-brand-list",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-brand-list"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/create-stores-assets",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/create-stores-assets",
+      "yiiRoute": "advertising/campaigns/create-stores-assets",
+      "controller": "advertising",
+      "actionPath": "campaigns/create-stores-assets"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-ad-group-list",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-ad-group-list",
+      "yiiRoute": "advertising/campaigns/get-ad-group-list",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-ad-group-list"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/check-product-by-asin",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/check-product-by-asin",
+      "yiiRoute": "advertising/campaigns/check-product-by-asin",
+      "controller": "advertising",
+      "actionPath": "campaigns/check-product-by-asin"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/check-product-by-file",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/check-product-by-file",
+      "yiiRoute": "advertising/campaigns/check-product-by-file",
+      "controller": "advertising",
+      "actionPath": "campaigns/check-product-by-file"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-negative-targeting-brand-suggestions",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-negative-targeting-brand-suggestions",
+      "yiiRoute": "advertising/campaigns/get-negative-targeting-brand-suggestions",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-negative-targeting-brand-suggestions"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-negative-targeting-brand-search",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-negative-targeting-brand-search",
+      "yiiRoute": "advertising/campaigns/get-negative-targeting-brand-search",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-negative-targeting-brand-search"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/get-all-campaigns",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/get-all-campaigns",
+      "yiiRoute": "advertising/campaigns/get-all-campaigns",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-all-campaigns"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/check-product-targeting-by-asin",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/check-product-targeting-by-asin",
+      "yiiRoute": "advertising/campaigns/check-product-targeting-by-asin",
+      "controller": "advertising",
+      "actionPath": "campaigns/check-product-targeting-by-asin"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-targeting-categories-list",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-targeting-categories-list",
+      "yiiRoute": "advertising/campaigns/get-targeting-categories-list",
+      "controller": "advertising",
+      "actionPath": "campaigns/get-targeting-categories-list"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/advertising/update-campaign-filter",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/advertising/update-campaign-filter",
+      "yiiRoute": "advertising/campaigns/update-campaign-filter",
+      "controller": "advertising",
+      "actionPath": "campaigns/update-campaign-filter"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/campaign-placements",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/campaign-placements",
+      "yiiRoute": "advertising/placement/get-placement-list",
+      "controller": "advertising",
+      "actionPath": "placement/get-placement-list"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/get-all-portfolios",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/get-all-portfolios",
+      "yiiRoute": "advertising/portfolio/get-all-portfolios",
+      "controller": "advertising",
+      "actionPath": "portfolio/get-all-portfolios"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/advertising/create-portfolio",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/advertising/create-portfolio",
+      "yiiRoute": "advertising/portfolio/create-portfolio",
+      "controller": "advertising",
+      "actionPath": "portfolio/create-portfolio"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/advertising/update-portfolio",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/advertising/update-portfolio",
+      "yiiRoute": "advertising/portfolio/update-portfolio",
+      "controller": "advertising",
+      "actionPath": "portfolio/update-portfolio"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/portfolio-campaigns",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/portfolio-campaigns",
+      "yiiRoute": "advertising/portfolio/portfolio-campaigns",
+      "controller": "advertising",
+      "actionPath": "portfolio/portfolio-campaigns"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/rule-management/create-rule",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/rule-management/create-rule",
+      "yiiRoute": "advertising/rule-management/create-rule",
+      "controller": "advertising",
+      "actionPath": "rule-management/create-rule"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-create-rule-dd-values",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-create-rule-dd-values",
+      "yiiRoute": "advertising/rule-management/get-rule-drop-down-data",
+      "controller": "advertising",
+      "actionPath": "rule-management/get-rule-drop-down-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-rules",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-rules",
+      "yiiRoute": "advertising/rule-management/rule-list",
+      "controller": "advertising",
+      "actionPath": "rule-management/rule-list"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/rule-management/update-rule/<id>",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/rule-management/update-rule/<id>",
+      "yiiRoute": "advertising/rule-management/update-rule",
+      "controller": "advertising",
+      "actionPath": "rule-management/update-rule"
+    },
+    {
+      "pattern": "OPTIONS,DELETE api/v1/rule-management/master-rule/<id>",
+      "methods": [
+        "OPTIONS",
+        "DELETE"
+      ],
+      "path": "api/v1/rule-management/master-rule/<id>",
+      "yiiRoute": "advertising/rule-management/delete-master-rule",
+      "controller": "advertising",
+      "actionPath": "rule-management/delete-master-rule"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-applied-rule-logs",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-applied-rule-logs",
+      "yiiRoute": "advertising/rule-management/applied-rule-logs",
+      "controller": "advertising",
+      "actionPath": "rule-management/applied-rule-logs"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/rule-management/budget/get-recommended-events",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/rule-management/budget/get-recommended-events",
+      "yiiRoute": "advertising/rule-management/get-recommended-events",
+      "controller": "advertising",
+      "actionPath": "rule-management/get-recommended-events"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/rule-management/update-status-rule/<id>",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/rule-management/update-status-rule/<id>",
+      "yiiRoute": "advertising/rule-management/update-status-rule",
+      "controller": "advertising",
+      "actionPath": "rule-management/update-status-rule"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-rule/<id>",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-rule/<id>",
+      "yiiRoute": "advertising/rule-management/get-rule",
+      "controller": "advertising",
+      "actionPath": "rule-management/get-rule"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-action-logs",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-action-logs",
+      "yiiRoute": "advertising/rule-management/get-action-logs",
+      "controller": "advertising",
+      "actionPath": "rule-management/get-action-logs"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/rule-management/get-target-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/rule-management/get-target-list",
+      "yiiRoute": "advertising/rule-management/get-target-list",
+      "controller": "advertising",
+      "actionPath": "rule-management/get-target-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/campaigns-analytics/all-campaigns-table-data",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/campaigns-analytics/all-campaigns-table-data",
+      "yiiRoute": "advertising/campaigns-analytics/all-campaigns-data",
+      "controller": "advertising",
+      "actionPath": "campaigns-analytics/all-campaigns-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/get-all-campaigns-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/get-all-campaigns-list",
+      "yiiRoute": "advertising/campaigns-analytics/get-all-campaigns-list",
+      "controller": "advertising",
+      "actionPath": "campaigns-analytics/get-all-campaigns-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/campaigns-analytics/export-campaigns",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/campaigns-analytics/export-campaigns",
+      "yiiRoute": "advertising/campaigns-analytics/campaign-report-export",
+      "controller": "advertising",
+      "actionPath": "campaigns-analytics/campaign-report-export"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/filters",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/filters",
+      "yiiRoute": "advertising/dashboard/filter-data",
+      "controller": "advertising",
+      "actionPath": "dashboard/filter-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/dashboard-cards-data",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/dashboard-cards-data",
+      "yiiRoute": "advertising/dashboard/dashboard-card-data",
+      "controller": "advertising",
+      "actionPath": "dashboard/dashboard-card-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/targeting-card-data",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/targeting-card-data",
+      "yiiRoute": "advertising/dashboard/targeting-data",
+      "controller": "advertising",
+      "actionPath": "dashboard/targeting-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/active-campaigns",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/active-campaigns",
+      "yiiRoute": "advertising/dashboard/active-campaigns",
+      "controller": "advertising",
+      "actionPath": "dashboard/active-campaigns"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/performance-metrics",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/performance-metrics",
+      "yiiRoute": "advertising/dashboard/performance-metrics",
+      "controller": "advertising",
+      "actionPath": "dashboard/performance-metrics"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/daily-performance-trend",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/daily-performance-trend",
+      "yiiRoute": "advertising/dashboard/daily-performance-trend",
+      "controller": "advertising",
+      "actionPath": "dashboard/daily-performance-trend"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/top-search-term",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/top-search-term",
+      "yiiRoute": "advertising/dashboard/top-search-term",
+      "controller": "advertising",
+      "actionPath": "dashboard/top-search-term"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/dashboard/active-keywords",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/dashboard/active-keywords",
+      "yiiRoute": "advertising/dashboard/active-keywords",
+      "controller": "advertising",
+      "actionPath": "dashboard/active-keywords"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/recommendation-alerts",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/recommendation-alerts",
+      "yiiRoute": "recommendation-alerts",
+      "controller": "recommendation-alerts",
+      "actionPath": ""
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/recommendation-alerts/product-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/recommendation-alerts/product-list",
+      "yiiRoute": "recommendation-alerts/product-list",
+      "controller": "recommendation-alerts",
+      "actionPath": "product-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/recommendation-alerts/unread-notification",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/recommendation-alerts/unread-notification",
+      "yiiRoute": "recommendation-alerts/unread-notification",
+      "controller": "recommendation-alerts",
+      "actionPath": "unread-notification"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/recommendation-alerts/update-unread-notification",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/recommendation-alerts/update-unread-notification",
+      "yiiRoute": "recommendation-alerts/update-unread-notification",
+      "controller": "recommendation-alerts",
+      "actionPath": "update-unread-notification"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertisement-report-type",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertisement-report-type",
+      "yiiRoute": "advertising/advertising/get-type",
+      "controller": "advertising",
+      "actionPath": "advertising/get-type"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/keyword-targeting/get-search-term",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/keyword-targeting/get-search-term",
+      "yiiRoute": "advertising/keyword-targeting/get-search-term-list",
+      "controller": "advertising",
+      "actionPath": "keyword-targeting/get-search-term-list"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/keyword-targeting/create-keywords",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/keyword-targeting/create-keywords",
+      "yiiRoute": "advertising/keyword-targeting/create-keywords",
+      "controller": "advertising",
+      "actionPath": "keyword-targeting/create-keywords"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/keyword-targeting/create-negative-keywords",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/keyword-targeting/create-negative-keywords",
+      "yiiRoute": "advertising/keyword-targeting/create-negative-keywords",
+      "controller": "advertising",
+      "actionPath": "keyword-targeting/create-negative-keywords"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/keyword/get-keyword-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/keyword/get-keyword-list",
+      "yiiRoute": "advertising/keyword",
+      "controller": "advertising",
+      "actionPath": "keyword"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/day-parting/create-configuration",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/day-parting/create-configuration",
+      "yiiRoute": "advertising/day-parting/create-configuration",
+      "controller": "advertising",
+      "actionPath": "day-parting/create-configuration"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/day-parting/update-configuration/<id>",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/day-parting/update-configuration/<id>",
+      "yiiRoute": "advertising/day-parting/update-configuration",
+      "controller": "advertising",
+      "actionPath": "day-parting/update-configuration"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/day-parting/get-day-parting-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/day-parting/get-day-parting-list",
+      "yiiRoute": "advertising/day-parting",
+      "controller": "advertising",
+      "actionPath": "day-parting"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/day-parting/get-day-parting-configuration/<id>",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/day-parting/get-day-parting-configuration/<id>",
+      "yiiRoute": "advertising/day-parting/get-configuration",
+      "controller": "advertising",
+      "actionPath": "day-parting/get-configuration"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/day-parting/update-status/<id>",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/day-parting/update-status/<id>",
+      "yiiRoute": "advertising/day-parting/update-status",
+      "controller": "advertising",
+      "actionPath": "day-parting/update-status"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/day-parting/get-keyword-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/day-parting/get-keyword-list",
+      "yiiRoute": "advertising/day-parting/get-keyword-list",
+      "controller": "advertising",
+      "actionPath": "day-parting/get-keyword-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/day-parting/action-logs",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/day-parting/action-logs",
+      "yiiRoute": "advertising/day-parting/action-logs",
+      "controller": "advertising",
+      "actionPath": "day-parting/action-logs"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/product-analytics/get-product-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/product-analytics/get-product-list",
+      "yiiRoute": "productAnalytics/product-detail/get-product",
+      "controller": "productAnalytics",
+      "actionPath": "product-detail/get-product"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/product-analytics/product-ads",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/product-analytics/product-ads",
+      "yiiRoute": "productAnalytics/product-detail/product-ads",
+      "controller": "productAnalytics",
+      "actionPath": "product-detail/product-ads"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/targeting/keyword-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/targeting/keyword-list",
+      "yiiRoute": "targeting/targeting/get-keyword-list",
+      "controller": "targeting",
+      "actionPath": "targeting/get-keyword-list"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/targeting/keyword-search-term",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/targeting/keyword-search-term",
+      "yiiRoute": "targeting/targeting/get-search-term",
+      "controller": "targeting",
+      "actionPath": "targeting/get-search-term"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/targeting/update-keyword-bid",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/targeting/update-keyword-bid",
+      "yiiRoute": "targeting/targeting/update-keyword-bid",
+      "controller": "targeting",
+      "actionPath": "targeting/update-keyword-bid"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/targeting/product-search-term",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/targeting/product-search-term",
+      "yiiRoute": "targeting/targeting/product-search-term",
+      "controller": "targeting",
+      "actionPath": "targeting/product-search-term"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/advertising/ad-group-list",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/advertising/ad-group-list",
+      "yiiRoute": "advertising/ad-group/get-ad-group-list",
+      "controller": "advertising",
+      "actionPath": "ad-group/get-ad-group-list"
+    },
+    {
+      "pattern": "OPTIONS,PUT api/v1/advertising/update-ad-group",
+      "methods": [
+        "OPTIONS",
+        "PUT"
+      ],
+      "path": "api/v1/advertising/update-ad-group",
+      "yiiRoute": "advertising/ad-group/update-ad-group",
+      "controller": "advertising",
+      "actionPath": "ad-group/update-ad-group"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/filter-data",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/filter-data",
+      "yiiRoute": "auth/filter-data",
+      "controller": "auth",
+      "actionPath": "filter-data"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/test",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/test",
+      "yiiRoute": "subscription/test",
+      "controller": "subscription",
+      "actionPath": "test"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/test-status-mapping",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/test-status-mapping",
+      "yiiRoute": "subscription/test-status-mapping",
+      "controller": "subscription",
+      "actionPath": "test-status-mapping"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/plans",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/plans",
+      "yiiRoute": "subscription/plans",
+      "controller": "subscription",
+      "actionPath": "plans"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/checkout-success",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/checkout-success",
+      "yiiRoute": "subscription/checkout-success",
+      "controller": "subscription",
+      "actionPath": "checkout-success"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/checkout-cancel",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/checkout-cancel",
+      "yiiRoute": "subscription/checkout-cancel",
+      "controller": "subscription",
+      "actionPath": "checkout-cancel"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/current-subscription",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/current-subscription",
+      "yiiRoute": "subscription/current-subscription",
+      "controller": "subscription",
+      "actionPath": "current-subscription"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/details",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/details",
+      "yiiRoute": "subscription/details",
+      "controller": "subscription",
+      "actionPath": "details"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/upcoming-invoice",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/upcoming-invoice",
+      "yiiRoute": "subscription/upcoming-invoice",
+      "controller": "subscription",
+      "actionPath": "upcoming-invoice"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/select-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/select-plan",
+      "yiiRoute": "subscription/select-plan",
+      "controller": "subscription",
+      "actionPath": "select-plan"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/checkout",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/checkout",
+      "yiiRoute": "subscription/checkout",
+      "controller": "subscription",
+      "actionPath": "checkout"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/change-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/change-plan",
+      "yiiRoute": "subscription/change-plan",
+      "controller": "subscription",
+      "actionPath": "change-plan"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/update-payment-method",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/update-payment-method",
+      "yiiRoute": "subscription/update-payment-method",
+      "controller": "subscription",
+      "actionPath": "update-payment-method"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/billing-portal",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/billing-portal",
+      "yiiRoute": "subscription/billing-portal",
+      "controller": "subscription",
+      "actionPath": "billing-portal"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/cancel-subscription",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/cancel-subscription",
+      "yiiRoute": "subscription/cancel-subscription",
+      "controller": "subscription",
+      "actionPath": "cancel-subscription"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/cancel",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/cancel",
+      "yiiRoute": "subscription/cancel",
+      "controller": "subscription",
+      "actionPath": "cancel"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/reactivate",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/reactivate",
+      "yiiRoute": "subscription/reactivate",
+      "controller": "subscription",
+      "actionPath": "reactivate"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/webhooks",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/webhooks",
+      "yiiRoute": "subscription/webhook",
+      "controller": "subscription",
+      "actionPath": "webhook"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/add-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/add-plan",
+      "yiiRoute": "subscription/add-plan",
+      "controller": "subscription",
+      "actionPath": "add-plan"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/check-plan-id",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/check-plan-id",
+      "yiiRoute": "subscription/check-plan-id",
+      "controller": "subscription",
+      "actionPath": "check-plan-id"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test",
+      "yiiRoute": "dev-subscription/dev-test",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-status-mapping",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-status-mapping",
+      "yiiRoute": "dev-subscription/dev-test-status-mapping",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-status-mapping"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-webhook",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-webhook",
+      "yiiRoute": "dev-subscription/dev-test-webhook",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-webhook"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/check-webhook-logs",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/check-webhook-logs",
+      "yiiRoute": "dev-subscription/dev-check-webhook-logs",
+      "controller": "dev-subscription",
+      "actionPath": "dev-check-webhook-logs"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-stripe-status-update",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-stripe-status-update",
+      "yiiRoute": "dev-subscription/dev-test-stripe-status-update",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-stripe-status-update"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/view-webhook-logs",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/view-webhook-logs",
+      "yiiRoute": "dev-subscription/dev-view-webhook-logs",
+      "controller": "dev-subscription",
+      "actionPath": "dev-view-webhook-logs"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-logging",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-logging",
+      "yiiRoute": "dev-subscription/dev-test-logging",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-logging"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/test-webhook-no-sig",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/test-webhook-no-sig",
+      "yiiRoute": "dev-subscription/dev-test-webhook-no-sig",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-webhook-no-sig"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/check-db-entries",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/check-db-entries",
+      "yiiRoute": "dev-subscription/dev-check-db-entries",
+      "controller": "dev-subscription",
+      "actionPath": "dev-check-db-entries"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/create-stripe-table",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/create-stripe-table",
+      "yiiRoute": "dev-subscription/dev-create-stripe-table",
+      "controller": "dev-subscription",
+      "actionPath": "dev-create-stripe-table"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/check-user-db",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/check-user-db",
+      "yiiRoute": "dev-subscription/dev-check-user-db",
+      "controller": "dev-subscription",
+      "actionPath": "dev-check-user-db"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-stripe-connection",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-stripe-connection",
+      "yiiRoute": "dev-subscription/dev-test-stripe-connection",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-stripe-connection"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/test-get-user-active-subscription",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/test-get-user-active-subscription",
+      "yiiRoute": "dev-subscription/dev-test-get-user-active-subscription",
+      "controller": "dev-subscription",
+      "actionPath": "dev-test-get-user-active-subscription"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/plans",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/plans",
+      "yiiRoute": "dev-subscription/dev-plans",
+      "controller": "dev-subscription",
+      "actionPath": "dev-plans"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/checkout-success",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/checkout-success",
+      "yiiRoute": "dev-subscription/dev-checkout-success",
+      "controller": "dev-subscription",
+      "actionPath": "dev-checkout-success"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/checkout-cancel",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/checkout-cancel",
+      "yiiRoute": "dev-subscription/dev-checkout-cancel",
+      "controller": "dev-subscription",
+      "actionPath": "dev-checkout-cancel"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/current-subscription",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/current-subscription",
+      "yiiRoute": "dev-subscription/dev-current-subscription",
+      "controller": "dev-subscription",
+      "actionPath": "dev-current-subscription"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/details",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/details",
+      "yiiRoute": "dev-subscription/dev-details",
+      "controller": "dev-subscription",
+      "actionPath": "dev-details"
+    },
+    {
+      "pattern": "OPTIONS,GET api/v1/subscription/dev/upcoming-invoice",
+      "methods": [
+        "OPTIONS",
+        "GET"
+      ],
+      "path": "api/v1/subscription/dev/upcoming-invoice",
+      "yiiRoute": "dev-subscription/dev-upcoming-invoice",
+      "controller": "dev-subscription",
+      "actionPath": "dev-upcoming-invoice"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/select-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/select-plan",
+      "yiiRoute": "dev-subscription/dev-select-plan",
+      "controller": "dev-subscription",
+      "actionPath": "dev-select-plan"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/checkout",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/checkout",
+      "yiiRoute": "dev-subscription/dev-checkout",
+      "controller": "dev-subscription",
+      "actionPath": "dev-checkout"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/change-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/change-plan",
+      "yiiRoute": "dev-subscription/dev-change-plan",
+      "controller": "dev-subscription",
+      "actionPath": "dev-change-plan"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/update-payment-method",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/update-payment-method",
+      "yiiRoute": "dev-subscription/dev-update-payment-method",
+      "controller": "dev-subscription",
+      "actionPath": "dev-update-payment-method"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/billing-portal",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/billing-portal",
+      "yiiRoute": "dev-subscription/dev-billing-portal",
+      "controller": "dev-subscription",
+      "actionPath": "dev-billing-portal"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/cancel-subscription",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/cancel-subscription",
+      "yiiRoute": "dev-subscription/dev-cancel-subscription",
+      "controller": "dev-subscription",
+      "actionPath": "dev-cancel-subscription"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/cancel",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/cancel",
+      "yiiRoute": "dev-subscription/dev-cancel",
+      "controller": "dev-subscription",
+      "actionPath": "dev-cancel"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/reactivate",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/reactivate",
+      "yiiRoute": "dev-subscription/dev-reactivate",
+      "controller": "dev-subscription",
+      "actionPath": "dev-reactivate"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/webhooks",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/webhooks",
+      "yiiRoute": "dev-subscription/dev-webhook",
+      "controller": "dev-subscription",
+      "actionPath": "dev-webhook"
+    },
+    {
+      "pattern": "OPTIONS,POST api/v1/subscription/dev/add-plan",
+      "methods": [
+        "OPTIONS",
+        "POST"
+      ],
+      "path": "api/v1/subscription/dev/add-plan",
+      "yiiRoute": "dev-subscription/dev-add-plan",
+      "controller": "dev-subscription",
+      "actionPath": "dev-add-plan"
+    }
+  ]
+}

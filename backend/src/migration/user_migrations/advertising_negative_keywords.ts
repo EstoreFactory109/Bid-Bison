@@ -1,0 +1,37 @@
+import {
+  bigint,
+  char,
+  float,
+  int,
+  mysqlTable,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const advertisingNegativeKeywords = mysqlTable(
+  'advertising_negative_keywords',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    advertising_type: varchar('advertising_type', { length: 100 }),
+    campaign_id: varchar('campaign_id', { length: 100 }),
+    ad_group_id: varchar('ad_group_id', { length: 100 }),
+    target_id: varchar('target_id', { length: 100 }),
+    keyword_id: varchar('keyword_id', { length: 100 }),
+    keyword_text: varchar('keyword_text', { length: 200 }),
+    keyword_index: varchar('keyword_index', { length: 50 }),
+    match_type: varchar('match_type', { length: 50 }),
+    bid: float('bid'),
+    native_language_locate: varchar('native_language_locate', { length: 50 }),
+    native_language_keyword_text: varchar('native_language_keyword_text', { length: 200 }),
+    search_term_impression_rank: float('search_term_impression_rank'),
+    search_term_impression_share: float('search_term_impression_share'),
+    state: varchar('state', { length: 50 }),
+    targeting_type: varchar('targeting_type', { length: 50 }),
+    campaigns_table_id: int('campaigns_table_id'),
+    ad_group_table_id: int('ad_group_table_id'),
+    marketplace_id: varchar('marketplace_id', { length: 50 }),
+    marketplace_name: varchar('marketplace_name', { length: 50 }),
+    status: int('status').default(0),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+  },
+);

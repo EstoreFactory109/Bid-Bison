@@ -1,0 +1,35 @@
+import {
+  bigint,
+  char,
+  int,
+  mysqlTable,
+  text,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+export const masterRuleData = mysqlTable(
+  'master_rule_data',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 100 }),
+    description: text('description'),
+    campaign_list: text('campaign_list'),
+    asin_included: text('asin_included'),
+    rule_type: varchar('rule_type', { length: 50 }),
+    rule_status: varchar('rule_status', { length: 50 }),
+    rule_mode: varchar('rule_mode', { length: 30 }),
+    schedule_type: varchar('schedule_type', { length: 30 }),
+    schedule_day: int('schedule_day').default(0),
+    schedule_day_name: varchar('schedule_day_name', { length: 10 }),
+    schedule_week_days: text('schedule_week_days'),
+    schedule_week_day_index: int('schedule_week_day_index'),
+    next_execution_time: bigint('next_execution_time', { mode: 'number' }),
+    previous_execution_time: bigint('previous_execution_time', { mode: 'number' }),
+    marketplace_name: varchar('marketplace_name', { length: 50 }),
+    marketplace_id: varchar('marketplace_id', { length: 30 }),
+    created_at: bigint('created_at', { mode: 'number' }),
+    updated_at: bigint('updated_at', { mode: 'number' }),
+    deleted_at: bigint('deleted_at', { mode: 'number' }),
+    status: int('status').default(0),
+  },
+);

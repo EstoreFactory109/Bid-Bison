@@ -48,3 +48,8 @@ Thumbs.db
 *.mov
 *.wmv
 
+# Python virtual environments
+venv/
+
+# Scheduler secrets — use schedulers/.env.example as template
+schedulers/.env

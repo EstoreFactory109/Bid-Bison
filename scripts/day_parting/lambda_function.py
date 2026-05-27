@@ -83,7 +83,7 @@ def lambda_handler(event, context):
             update_system_event_process(c_tz, log_prefix, "FAILED", event_id, user_db_details, note="Rule details not found")
             print(f"Lambda execution time: {datetime.now(c_tz) - t1}")
             print("Lambda execution end")
-            exit()
+            return
         print(f"Lambda handler |{log_prefix}| End getting rule details")
 
         print(f"Lambda handler |{log_prefix}| Start validating event date")
@@ -93,7 +93,7 @@ def lambda_handler(event, context):
             update_system_event_process(c_tz, log_prefix, "FAILED", event_id, user_db_details, note="Event date should be must be today's date")
             print(f"Lambda execution time: {datetime.now(c_tz) - t1}")
             print("Lambda execution end")
-            exit()
+            return
         print(f"Lambda handler |{log_prefix}| End validating event date")
 
         print(f"Lambda handler |{log_prefix}| Start validating execution time period")
@@ -103,7 +103,7 @@ def lambda_handler(event, context):
             update_system_event_process(c_tz, log_prefix, "FAILED", event_id, user_db_details, note=f"Schedule time is due. | System Time: {datetime.now(c_tz)}")
             print(f"Lambda execution time: {datetime.now(c_tz) - t1}")
             print("Lambda execution end")
-            exit()
+            return
         print(f"Lambda handler |{log_prefix}| End validating event date")
 
         print(f"Lambda handler |{log_prefix}| Start transform rule details")

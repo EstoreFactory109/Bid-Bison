@@ -1,5 +1,6 @@
 # lambda functions
 SP_REPORT_DOWNLOAD_LAMBDA = 'report_download_sp'
+SP_REPORT_REQUEST_LAMBDA  = 'report_request'        # Phase 1: request SP report ID from Amazon
 ADVERTISING_REPORT_DOWNLOAD_LAMBDA = 'report_download_adv'
 FINANCIAL_REPORT_DOWNLOAD_LAMBDA = 'report_download_financial'
 

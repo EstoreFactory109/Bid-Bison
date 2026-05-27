@@ -38,8 +38,10 @@ def update_record_time_taken(engine: Session, event_details: dict, time_taken: f
     """
     try:
         print('inside update_record_time_taken function')
-        engine.execute(f"""UPDATE system_event_processes SET event_details = '{json.dumps(event_details)}', 
-        execution_time = {round(time_taken, 2)} WHERE id = {event_id}""")
+        engine.execute(
+            text("UPDATE system_event_processes SET event_details = :details, execution_time = :time WHERE id = :id"),
+            {"details": json.dumps(event_details), "time": round(time_taken, 2), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_record_time_taken function: ', e)
 
@@ -59,8 +61,10 @@ def update_record_event_details(engine: Session, event_details: dict, status: in
     """
     try:
         print('inside update_record_event_details function')
-        engine.execute(text(f"""UPDATE system_event_processes SET status = '{status}', event_details = 
-        '{json.dumps(event_details)}', updated_at = {datetime.now().timestamp()} WHERE id = {event_id}"""))
+        engine.execute(
+            text("UPDATE system_event_processes SET status = :status, event_details = :details, updated_at = :ts WHERE id = :id"),
+            {"status": str(status), "details": json.dumps(event_details), "ts": datetime.now().timestamp(), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_record_event_details function: ', e)
 
@@ -79,8 +83,10 @@ def update_record_tries(engine: Session, status: str, event_id: int):
     """
     try:
         print('inside update_record_tries function')
-        engine.execute(f"""UPDATE system_event_processes SET event_status = '{status}', retry_count = retry_count + 
-        1, updated_at = {datetime.now().timestamp()} WHERE id = {event_id}""")
+        engine.execute(
+            text("UPDATE system_event_processes SET event_status = :status, retry_count = retry_count + 1, updated_at = :ts WHERE id = :id"),
+            {"status": status, "ts": datetime.now().timestamp(), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_record_tries function: ', e)
 
@@ -100,10 +106,15 @@ def update_user(engine: Session, idx: int, status: int = None):
     try:
         print('inside update_user function')
         if status is not None:
-            engine.execute(f"""UPDATE users SET updated_at = {datetime.now().timestamp()} AND user_status = {status} 
-            WHERE id = {idx}""")
+            engine.execute(
+                text("UPDATE users SET updated_at = :ts, user_status = :status WHERE id = :id"),
+                {"ts": datetime.now().timestamp(), "status": status, "id": idx},
+            )
         else:
-            engine.execute(f"""UPDATE users SET updated_at = {datetime.now().timestamp()} WHERE id = {idx}""")
+            engine.execute(
+                text("UPDATE users SET updated_at = :ts WHERE id = :id"),
+                {"ts": datetime.now().timestamp(), "id": idx},
+            )
     except Exception as e:
         print('Exception happened in update_user function: ', e)
 
@@ -122,8 +133,10 @@ def update_record_event_status(engine: Session, status: str, event_id: int):
     """
     try:
         print('inside update_record_event_status function')
-        engine.execute(f"""UPDATE system_event_processes SET event_status = '{status}', updated_at
-        ={datetime.now().timestamp()} WHERE id = {event_id}""")
+        engine.execute(
+            text("UPDATE system_event_processes SET event_status = :status, updated_at = :ts WHERE id = :id"),
+            {"status": status, "ts": datetime.now().timestamp(), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_record_event_status function: ', e)
 
@@ -142,8 +155,10 @@ def update_record_status(engine: Session, status: int, event_id: int):
     """
     try:
         print('inside update_record_status function')
-        engine.execute(f"""UPDATE system_event_processes SET status = {status}, updated_at
-        ={datetime.now().timestamp()} WHERE id = {event_id}""")
+        engine.execute(
+            text("UPDATE system_event_processes SET status = :status, updated_at = :ts WHERE id = :id"),
+            {"status": status, "ts": datetime.now().timestamp(), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_record_status function: ', e)
 
@@ -163,11 +178,11 @@ def log_errors(engine: Session, event_id: int, event_name: str, error: str):
     """
     try:
         print('inside log_errors function')
-        error = str(error).replace("'", "")
-
-        engine.execute(f"""INSERT INTO user_system_event_log (system_event_process_id, event_name, error_message, 
-        created_at, updated_at) VALUES ('{event_id}', '{event_name}', '{error}', {datetime.now().timestamp()},
-         {datetime.now().timestamp()})""")
+        now = datetime.now().timestamp()
+        engine.execute(
+            text("INSERT INTO user_system_event_log (system_event_process_id, event_name, error_message, created_at, updated_at) VALUES (:event_id, :event_name, :error, :ts1, :ts2)"),
+            {"event_id": event_id, "event_name": event_name, "error": str(error), "ts1": now, "ts2": now},
+        )
     except Exception as e:
         print('Exception happened in log_errors function: ', e)
 
@@ -199,13 +214,15 @@ def get_user_credentials(engine: Session, event_type: str, marketplace_id: str, 
             return tuple()
 
         if get_detail:
-            sql = f"""SELECT credential_details FROM user_credentials WHERE credential_type = '{credential_type}' AND 
-            marketplace_id = '{marketplace_id}'"""
+            user_credentials = engine.execute(
+                text("SELECT credential_details FROM user_credentials WHERE credential_type = :ctype AND marketplace_id = :mid"),
+                {"ctype": credential_type, "mid": marketplace_id},
+            ).fetchone()
         else:
-            sql = f"""SELECT id, credential_details FROM user_credentials WHERE credential_type = '{credential_type}' 
-            AND marketplace_id in ('{marketplace_id}', NULL)"""
-
-        user_credentials = engine.execute(text(sql)).fetchone()
+            user_credentials = engine.execute(
+                text("SELECT id, credential_details FROM user_credentials WHERE credential_type = :ctype AND marketplace_id IN (:mid, NULL)"),
+                {"ctype": credential_type, "mid": marketplace_id},
+            ).fetchone()
         if user_credentials:
             if get_detail:
                 return json.loads(user_credentials[0])
@@ -241,7 +258,7 @@ def connect_to_db(username: str = None, password: str = None, host: str = None,
             SQLAlchemy object for the DB
     """
     try:
-        print("db_string --- : ", db_string.format(db_user, db_passw, db_host, db_port, database))
+        print("db_string --- : ", db_string.format(db_user, "***", db_host, db_port, database))
         if not username:
             return create_engine(db_string.format(db_user, db_passw, db_host, db_port, database), pool_pre_ping=True)
         else:
@@ -264,8 +281,10 @@ def create_brands_dict(engine: Session, marketplace_id: str) -> defaultdict:
             {'sku_here': brand_id_here}
     """
     try:
-        brands = engine.execute(f"""SELECT sku, brand_id FROM sku_data WHERE marketplace_id='{marketplace_id}' AND 
-        brand IS NOT NULL GROUP BY sku""").fetchall()
+        brands = engine.execute(
+            text("SELECT sku, brand_id FROM sku_data WHERE marketplace_id = :mid AND brand IS NOT NULL GROUP BY sku"),
+            {"mid": marketplace_id},
+        ).fetchall()
         if brands:
             return defaultdict(str, dict(brands))
         return defaultdict(str, [])
@@ -287,8 +306,10 @@ def create_cogs_dict(engine: Session, marketplace_id: str) -> defaultdict:
             {'sku_here': brand_id_here}
     """
     try:
-        cogs = engine.execute(f"""SELECT sku, cogs FROM sku_data WHERE marketplace_id='{marketplace_id}' AND brand IS 
-        NOT NULL GROUP BY sku""").fetchall()
+        cogs = engine.execute(
+            text("SELECT sku, cogs FROM sku_data WHERE marketplace_id = :mid AND brand IS NOT NULL GROUP BY sku"),
+            {"mid": marketplace_id},
+        ).fetchall()
         if cogs:
             return defaultdict(str, dict(cogs))
         return defaultdict(str, [])
@@ -328,8 +349,10 @@ def update_updated_at_time(engine: Session, event_id: int):
     """
     try:
         print('inside update_updated_at_time function')
-        return engine.execute(f"""UPDATE system_event_processes SET updateed_at={datetime.now()} WHERE id
-        ={event_id}""").fetchone()[0]
+        engine.execute(
+            text("UPDATE system_event_processes SET updated_at = :ts WHERE id = :id"),
+            {"ts": datetime.now().timestamp(), "id": event_id},
+        )
     except Exception as e:
         print('Exception happened in update_updated_at_time function: ', e)
 

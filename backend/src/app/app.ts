@@ -1,0 +1,142 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import authRoutes from '../routes/auth.routes.js';
+import userRoutes from '../routes/user.routes.js';
+import marketplaceRoutes from '../routes/marketplace.routes.js';
+import systemLogRoutes from '../routes/system-log.routes.js';
+import userSettingRoutes from '../routes/user-setting.routes.js';
+import advertisingRoutes from '../routes/advertising.routes.js';
+import ruleRoutes from '../routes/rule.routes.js';
+import recommendationRoutes from '../routes/recommendation.routes.js';
+import subscriptionRoutes from '../routes/subscription.routes.js';
+import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
+import adminRoutes from '../routes/admin.routes.js';
+import healthRoutes from '../routes/health.routes.js';
+import aiRoutes from '../routes/ai.routes.js';
+import reportRoutes from '../routes/report.routes.js';
+import targetingRoutes from '../routes/targeting.routes.js';
+import dayPartingRoutes from '../routes/day-parting.routes.js';
+import reportExportRoutes from '../routes/report-export.routes.js';
+import { correlationMiddleware } from '../utils/trace.util.js';
+import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
+import { errorMiddleware } from '../middleware/error.middleware.js';
+
+const app = express();
+
+// ── Security headers (helmet) ─────────────────────────────────────────────────
+// Sets X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, HSTS, etc.
+// Content-Security-Policy is disabled here because the API serves JSON only
+// (no HTML); the React SPA's own Nginx handles CSP for the frontend.
+app.use(helmet({ contentSecurityPolicy: false }));
+
+// Trust the first proxy hop (Nginx/load-balancer) so that
+// req.ip / rate-limit keys and secure cookies work correctly in production.
+app.set('trust proxy', 1);
+
+// ── CORS ──────────────────────────────────────────────────────────────────────
+// Read extra origins from CORS_ALLOWED_ORIGINS (comma-separated) so new domains
+// can be whitelisted via env without a code deploy.
+const _envOrigins = (process.env['CORS_ALLOWED_ORIGINS'] ?? '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const _prodOrigins = ['https://members.bidbison.com', 'https://api.bidbison.com'];
+const _devOrigins  = ['http://localhost:3000', 'http://localhost:5173', 'http://localhost:4173'];
+
+const _allowedOrigins = new Set([
+  ..._prodOrigins,
+  ..._envOrigins,
+  ...(process.env['NODE_ENV'] !== 'production' ? _devOrigins : []),
+]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow no-origin requests (curl, server-to-server, Postman)
+      if (!origin) return callback(null, true);
+      if (_allowedOrigins.has(origin)) return callback(null, true);
+      callback(new Error(`CORS: origin "${origin}" is not allowed`));
+    },
+    credentials:          true,
+    methods:              ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders:       ['Content-Type', 'Authorization', 'X-Correlation-ID'],
+    exposedHeaders:       ['X-Correlation-ID'],
+    optionsSuccessStatus: 200,  // IE11 / older browser compatibility
+  }),
+);
+
+// 16 MB body limit guards against oversized payloads that could spike memory or cause OOM.
+app.use(express.json({ limit: '16mb' }));
+app.use(express.urlencoded({ extended: true, limit: '16mb' }));
+
+// Attach correlation ID to every request/response
+app.use(correlationMiddleware);
+
+// ── General API rate limiter (300 req / 1 min per IP) ────────────────────
+// Applied once before all /api/v1 route groups.
+// Auth-sensitive endpoints have an additional stricter limiter in auth.routes.ts.
+// Export endpoints have an additional stricter limiter on their router below.
+app.use('/api/v1', apiLimiter);
+
+// ── Auth & shared ─────────────────────────────────────────────────────────
+app.use('/api/v1', authRoutes);
+
+// ── Subscription (public endpoints first) ─────────────────────────────────
+// Must register before any `app.use('/api/v1', router)` that calls `router.use(authMiddleware)`
+// for the whole router (e.g. system-log), or public paths like GET /subscription/plans never reach here.
+app.use('/api/v1', subscriptionRoutes);
+
+// Dev/debug subscription endpoints — only mounted in non-production environments
+if (process.env['NODE_ENV'] !== 'production') {
+  app.use('/api/v1', subscriptionDevRoutes);
+}
+
+// ── User management ───────────────────────────────────────────────────────
+app.use('/api/v1/user', userRoutes);
+
+// ── Marketplaces ──────────────────────────────────────────────────────────
+app.use('/api/v1/marketplaces', marketplaceRoutes);
+
+// ── System logs + data scheduler ─────────────────────────────────────────
+app.use('/api/v1', systemLogRoutes);
+
+// ── User credentials / settings ───────────────────────────────────────────
+app.use('/api/v1', userSettingRoutes);
+
+// ── Advertising foundation ────────────────────────────────────────────────
+app.use('/api/v1', advertisingRoutes);
+
+// ── Rule management ───────────────────────────────────────────────────────
+app.use('/api/v1', ruleRoutes);
+
+// ── Recommendation alerts ─────────────────────────────────────────────────
+app.use('/api/v1', recommendationRoutes);
+
+// ── Admin operations (Wave 9) ─────────────────────────────────────────────
+app.use('/api/v1', adminRoutes);
+
+// ── AI optimization (Wave 10) ─────────────────────────────────────────────
+app.use('/api/v1', aiRoutes);
+
+// ── Report endpoints (Wave 9) ─────────────────────────────────────────────
+app.use('/api/v1', reportRoutes);
+
+// ── Targeting endpoints (Wave 9) ──────────────────────────────────────────
+app.use('/api/v1', targetingRoutes);
+
+// ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
+app.use('/api/v1', dayPartingRoutes);
+
+// ── Report export endpoints — JWT auth + export rate limit (20 req / 5 min) ─
+app.use('/api/v1', exportLimiter, reportExportRoutes);
+
+// ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
+app.use('/', healthRoutes);
+
+// ── Global error handler — MUST be last middleware ────────────────────────
+// Catches any error forwarded via next(err); returns { success, message } envelope.
+app.use(errorMiddleware);
+
+export default app;

@@ -1,0 +1,329 @@
+import { userRepository } from '../repositories/user.repository.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
+import {
+  getMarketplaceById,
+  TIMEZONE_BY_MARKETPLACE,
+} from '../utils/marketplace.data.js';
+import {
+  exchangeCodeForTokens,
+  listAdvertisingProfiles,
+  getAdvertisingRegion,
+} from '../utils/amazon-oauth.js';
+import { eventSeederService } from './event-seeder.service.js';
+
+function resolveAppConfig(cfg: Record<string, string | undefined>) {
+  return {
+    lwa_client_id:          cfg['lwa_client_id']          || process.env['LWA_CLIENT_ID']          || '',
+    lwa_client_secret:      cfg['lwa_client_secret']      || process.env['LWA_CLIENT_SECRET']      || '',
+    lwa_return_url:         cfg['lwa_return_url']         || process.env['LWA_RETURN_URL']         || '',
+    lwa_application_id:     cfg['lwa_application_id']     || process.env['LWA_APPLICATION_ID']     || '',
+    advertising_client_id:  cfg['advertising_client_id']  || process.env['ADVERTISING_CLIENT_ID']  || '',
+    advertising_client_secret: cfg['advertising_client_secret'] || process.env['ADVERTISING_CLIENT_SECRET'] || '',
+    advertising_return_url: cfg['advertising_return_url'] || process.env['ADVERTISING_RETURN_URL'] || '',
+    aws_access_key:         cfg['aws_access_key']         || process.env['AWS_ACCESS_KEY']         || '',
+    aws_secret_key:         cfg['aws_secret_key']         || process.env['AWS_SECRET_KEY']         || '',
+    lwa_arn:                cfg['lwa_arn']                || process.env['LWA_ARN']                || '',
+  };
+}
+
+async function requireUserDb(userId: string): Promise<{ dbName: string }> {
+  const user = await userRepository.findById(userId);
+  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+  return { dbName: user.db_name };
+}
+
+async function saveSpCredential(
+  dbName: string,
+  userId: string,
+  tokenResponse: { access_token: string; refresh_token: string },
+  marketplaceId: string,
+  sellerName: string | null,
+  sellingPartnerId: string | null,
+  appCfg: ReturnType<typeof resolveAppConfig>,
+  isCogsConsider: number,
+): Promise<void> {
+  const mkt = getMarketplaceById(marketplaceId);
+  const credentialDetails = JSON.stringify({
+    access_token:       tokenResponse.access_token,
+    refresh_token:      tokenResponse.refresh_token,
+    seller_name:        sellerName,
+    client_id:          appCfg.lwa_client_id,
+    client_secret:      appCfg.lwa_client_secret,
+    access_key:         appCfg.aws_access_key,
+    secret_key:         appCfg.aws_secret_key,
+    role_arn:           appCfg.lwa_arn,
+    selling_partner_id: sellingPartnerId,
+    region:             mkt?.region_name ?? null,
+  });
+
+  await userSettingRepository.insertCredential(dbName, {
+    app_id:           null,
+    app_type:         'Marketplace',
+    credential_type:  'SP-API',
+    credential_details: credentialDetails,
+    marketplace_id:   marketplaceId,
+    marketplace:      mkt?.name ?? null,
+    region:           mkt?.region_name ?? null,
+    status:           1,
+    is_cogs_consider: isCogsConsider,
+  });
+
+  const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
+  const existing = await userSettingRepository.findTimezone(dbName, userId, marketplaceId);
+  if (!existing && timezone) {
+    await userSettingRepository.insertTimezone(dbName, {
+      userId,
+      timezone,
+      marketplaceId,
+      marketplace: mkt?.name ?? null,
+      region:      mkt?.region_name ?? null,
+    });
+  }
+}
+
+export const userSettingService = {
+  async getUserCredentials(userId: string) {
+    const user = await userRepository.findById(userId);
+    const dbName = user?.db_name;
+
+    const rawCfg = dbName ? await userSettingRepository.getAppConfig(dbName) : {};
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+
+    const appConfig = {
+      lwa_application_id:    appCfg.lwa_application_id,
+      lwa_client_id:         appCfg.lwa_client_id,
+      lwa_return_url:        appCfg.lwa_return_url,
+      advertising_client_id: appCfg.advertising_client_id,
+      advertising_return_url: appCfg.advertising_return_url,
+    };
+
+    const rawList = dbName ? await userSettingRepository.listCredentials(dbName) : [];
+    const list = rawList.map(row => {
+      let profileId: string | null = null;
+      if (row['credential_details']) {
+        try {
+          const details = JSON.parse(row['credential_details'] as string) as Record<string, unknown>;
+          profileId = (details['profile_id'] as string) ?? null;
+        } catch { /* ignore parse errors */ }
+      }
+      return { ...row, profile_id: profileId };
+    });
+
+    return { list, app_config: appConfig };
+  },
+
+  async generateRefreshToken(
+    userId: string,
+    input: {
+      spapi_oauth_code:    string;
+      selling_partner_id?: string;
+      seller_name?:        string;
+      marketplace_id:      string;
+      other_marketplace_ids?: string[];
+    },
+  ): Promise<void> {
+    const { dbName } = await requireUserDb(userId);
+    const rawCfg = await userSettingRepository.getAppConfig(dbName);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+
+    const existing = await userSettingRepository.findCredentialByTypeAndMarketplace(
+      dbName, 'SP-API', input.marketplace_id,
+    );
+    if (existing) {
+      throw new Error('Credentials have already been added for this marketplace');
+    }
+
+    const tokenResp = await exchangeCodeForTokens(
+      input.spapi_oauth_code,
+      appCfg.lwa_return_url,
+      appCfg.lwa_client_id,
+      appCfg.lwa_client_secret,
+    );
+
+    await saveSpCredential(
+      dbName, userId, tokenResp,
+      input.marketplace_id, input.seller_name ?? null, input.selling_partner_id ?? null,
+      appCfg, 1,
+    );
+    // Seed default scheduler configs + events for this marketplace immediately
+    const _mktPrimary = getMarketplaceById(input.marketplace_id);
+    await eventSeederService.seedDefaultConfigs(
+      userId, dbName, 'SP-API',
+      input.marketplace_id, _mktPrimary?.name ?? null, _mktPrimary?.region_name ?? null,
+    ).catch(() => {});
+
+    for (const otherId of (input.other_marketplace_ids ?? [])) {
+      await saveSpCredential(
+        dbName, userId, tokenResp,
+        otherId, input.seller_name ?? null, input.selling_partner_id ?? null,
+        appCfg, 0,
+      );
+      const _mktOther = getMarketplaceById(otherId);
+      await eventSeederService.seedDefaultConfigs(
+        userId, dbName, 'SP-API',
+        otherId, _mktOther?.name ?? null, _mktOther?.region_name ?? null,
+      ).catch(() => {});
+    }
+  },
+
+  async updateSpCredential(
+    userId: string,
+    input: { region: string; other_marketplace_ids: string[] },
+  ): Promise<void> {
+    const { dbName } = await requireUserDb(userId);
+
+    const existing = await userSettingRepository.findCredentialByRegionAndType(dbName, input.region, 'SP-API');
+    if (!existing) throw new Error('No SP-API credential found for the given region');
+
+    const rawCfg = await userSettingRepository.getAppConfig(dbName);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+    const details = JSON.parse(existing['credential_details'] as string) as Record<string, unknown>;
+
+    const tokenResp = {
+      access_token:  (details['access_token'] as string) ?? '',
+      refresh_token: (details['refresh_token'] as string) ?? '',
+    };
+    const sellerName       = (details['seller_name'] as string)       ?? null;
+    const sellingPartnerId = (details['selling_partner_id'] as string) ?? null;
+
+    for (const marketplaceId of input.other_marketplace_ids) {
+      await saveSpCredential(
+        dbName, userId, tokenResp,
+        marketplaceId, sellerName, sellingPartnerId,
+        appCfg, 0,
+      );
+      const _mkt = getMarketplaceById(marketplaceId);
+      await eventSeederService.seedDefaultConfigs(
+        userId, dbName, 'SP-API',
+        marketplaceId, _mkt?.name ?? null, _mkt?.region_name ?? null,
+      ).catch(() => {});
+    }
+  },
+
+  async generateAdRefreshToken(
+    userId: string,
+    input: { ad_code: string; marketplace_id: string; seller_name?: string },
+  ): Promise<unknown[]> {
+    const user = await userRepository.findById(userId);
+    if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+
+    const rawCfg = await userSettingRepository.getAppConfig(user.db_name);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+
+    const tokenResp = await exchangeCodeForTokens(
+      input.ad_code,
+      appCfg.advertising_return_url,
+      appCfg.advertising_client_id,
+      appCfg.advertising_client_secret,
+    );
+
+    const region   = getAdvertisingRegion(input.marketplace_id);
+    const profiles = await listAdvertisingProfiles(tokenResp.access_token, appCfg.advertising_client_id, region);
+
+    await userRepository.updateAdvertisingFields(userId, {
+      amazon_advertising_client_id:       appCfg.advertising_client_id,
+      amazon_advertising_client_secret:   appCfg.advertising_client_secret,
+      amazon_advertising_return_url:      appCfg.advertising_return_url,
+      amazon_advertising_response:        JSON.stringify(profiles),
+      amazon_advertising_access_token:    tokenResp.access_token,
+      amazon_advertising_refresh_token:   tokenResp.refresh_token,
+      amazon_advertising_token_type:      tokenResp.token_type,
+      amazon_advertising_access_token_expiry: String(Math.floor(Date.now() / 1000) + (tokenResp.expires_in ?? 3600)),
+    });
+
+    return profiles;
+  },
+
+  async saveAdProfile(userId: string, adProfileIds: (string | number)[]): Promise<void> {
+    const user = await userRepository.findById(userId);
+    if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+    if (!user.amazon_advertising_response) throw new Error('No advertising profiles found. Please connect advertising first.');
+
+    const rawCfg = await userSettingRepository.getAppConfig(user.db_name);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+
+    const allProfiles = JSON.parse(user.amazon_advertising_response) as Array<Record<string, unknown>>;
+
+    for (const adProfileId of adProfileIds) {
+      const profileId = String(adProfileId);
+      const profileData = allProfiles.find(
+        p => String(p['profileId']) === profileId,
+      ) ?? null;
+
+      const accountInfo    = (profileData?.['accountInfo'] as Record<string, unknown>) ?? {};
+      const marketplaceId  = (accountInfo['marketplaceStringId'] as string) ?? null;
+      const adSellerName   = (accountInfo['name'] as string) ?? user.name;
+      const adSellerType   = (accountInfo['type'] as string) ?? '';
+      const mkt            = marketplaceId ? getMarketplaceById(marketplaceId) : null;
+      const region         = marketplaceId ? getAdvertisingRegion(marketplaceId) : 'na';
+
+      const credentialDetails = JSON.stringify({
+        seller_id:           (accountInfo['id'] as string) ?? null,
+        marketplace_id:      marketplaceId,
+        country_code:        (profileData?.['countryCode'] as string) ?? null,
+        currency_code:       (profileData?.['currencyCode'] as string) ?? null,
+        daily_budget:        (profileData?.['dailyBudget'] as number) ?? 0,
+        time_zone:           (profileData?.['timezone'] as string) ?? null,
+        return_url:          appCfg.advertising_return_url,
+        access_token:        user.amazon_advertising_access_token,
+        refresh_token:       user.amazon_advertising_refresh_token,
+        seller_name:         adSellerName,
+        seller_type:         adSellerType,
+        client_id:           user.amazon_advertising_client_id,
+        client_secret:       user.amazon_advertising_client_secret,
+        token_type:          user.amazon_advertising_token_type,
+        access_token_expiry: user.amazon_advertising_access_token_expiry,
+        profile_id:          profileId,
+        region,
+      });
+
+      const existing = await userSettingRepository.findCredentialByProfileId(user.db_name, profileId);
+      if (existing) {
+        await userSettingRepository.updateCredentialById(user.db_name, existing['id'] as number, {
+          app_type:           'Marketplace',
+          credential_type:    'Advertising-API',
+          credential_details: credentialDetails,
+          marketplace_id:     marketplaceId,
+          marketplace:        mkt?.name ?? null,
+          region:             mkt?.region_name ?? null,
+          status:             1,
+        });
+      } else {
+        await userSettingRepository.insertCredential(user.db_name, {
+          app_id:             null,
+          app_type:           'Marketplace',
+          credential_type:    'Advertising-API',
+          credential_details: credentialDetails,
+          marketplace_id:     marketplaceId,
+          marketplace:        mkt?.name ?? null,
+          region:             mkt?.region_name ?? null,
+          status:             1,
+          is_cogs_consider:   0,
+        });
+      }
+
+      // Seed default ADV scheduler configs + events for this profile immediately.
+      // Idempotent — safe to call on re-connect or profile update.
+      if (marketplaceId) {
+        await eventSeederService.seedDefaultConfigs(
+          userId, user.db_name, 'Advertising-API',
+          marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null, profileId,
+        ).catch(() => {});
+      }
+
+      if (marketplaceId) {
+        const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
+        const tzExists = await userSettingRepository.findTimezone(user.db_name, userId, marketplaceId);
+        if (!tzExists && timezone) {
+          await userSettingRepository.insertTimezone(user.db_name, {
+            userId,
+            timezone,
+            marketplaceId,
+            marketplace: mkt?.name ?? null,
+            region:      mkt?.region_name ?? null,
+          });
+        }
+      }
+    }
+  },
+};
