@@ -39,8 +39,24 @@ const PageIndex = () => {
 
   useEffect(() => {
     if (!isTokenChecking) {
+      if (!hasAuthToken()) {
+        setShowPlanAlert(false);
+        return;
+      }
+
+      const currentPath = location?.pathname || "";
+      const isAuthRoute =
+        currentPath === "/sign-in" ||
+        currentPath === "/sign-up" ||
+        currentPath === "/forgot-password" ||
+        currentPath === "/reset-password";
+      if (isAuthRoute) {
+        setShowPlanAlert(false);
+        return;
+      }
+
       const userData = safeJsonParse(localStorage.getItem("user_data"));
-      const stripeStatus = userData?.stripe_status;
+      const stripeStatus = String(userData?.stripe_status || "").toLowerCase();
       const isAllowed =
         stripeStatus === "trialing" ||
         stripeStatus === "active" ||
@@ -53,11 +69,10 @@ const PageIndex = () => {
         location?.pathname === "/setting"
       ) {
         setShowPlanAlert(false);
-      } else if (
-        location?.pathname !== "/manage-user" &&
-        location?.pathname !== "/subscription-plan"
-      ) {
+      } else if (currentPath !== "/manage-user" && currentPath !== "/subscription-plan") {
         setShowPlanAlert(true);
+      } else {
+        setShowPlanAlert(false);
       }
     }
   }, [location.pathname, isTokenChecking]);

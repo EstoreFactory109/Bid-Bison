@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { PhotoUrl, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
+import { clearSession } from "../../../core/auth/tokenStorage";
 
 const { useToken } = theme;
 
@@ -233,7 +234,7 @@ const Sidebar = (props) => {
                       <div className="menu-item px-5">
                         <span
                           onClick={() => {
-                            localStorage.clear();
+                            clearSession();
                             navigate("/sign-in", { replace: true });
                           }}
                           className={signOutClassName}
