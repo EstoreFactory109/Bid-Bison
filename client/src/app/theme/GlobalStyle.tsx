@@ -72,9 +72,11 @@ export const GlobalStyle = createGlobalStyle`
     word-break: break-all;
     svg {
       font-size: 24px;
-      color: #f8a3a8;
+      color: var(--color-primary);
+      opacity: 0.72;
       cursor: pointer;
-      &:hover { color: #f082b0; }
+      transition: opacity 0.15s, color 0.15s;
+      &:hover { color: var(--color-primary-hover); opacity: 1; }
     }
   }
 
@@ -86,9 +88,11 @@ export const GlobalStyle = createGlobalStyle`
     word-break: break-all;
     svg {
       font-size: 24px;
-      color: #f8a3a8;
+      color: var(--color-primary);
+      opacity: 0.72;
       cursor: pointer;
-      &:hover { color: #f082b0; }
+      transition: opacity 0.15s, color 0.15s;
+      &:hover { color: var(--color-primary-hover); opacity: 1; }
     }
   }
 
@@ -117,7 +121,7 @@ export const GlobalStyle = createGlobalStyle`
 
   .active-keyword-div div div .active-keyword-hover {
     text-decoration: underline !important;
-    color: blue;
+    color: var(--color-primary);
   }
 
   .at-item {
@@ -232,7 +236,7 @@ export const GlobalStyle = createGlobalStyle`
   }
 
   .ant-input-number-outlined.ant-input-number-disabled {
-    color: #898989 !important;
+    color: var(--color-text-disabled) !important;
   }
 
   .export-button {
@@ -506,5 +510,20 @@ export const GlobalStyle = createGlobalStyle`
     border-radius: 3px;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--color-text-disabled); }
+
+  /* ── Bootstrap text-primary → brand primary (prevents Bootstrap blue) ── */
+  .text-primary { color: var(--color-primary) !important; }
+
+  /* ── Metronic separator: theme-aware dashed line ────────────────────── */
+  .separator {
+    height: 0;
+    border: none;
+    border-top: 1px solid var(--color-border);
+    background: transparent;
+    opacity: 1;
+  }
+  .separator-dashed {
+    border-top-style: dashed !important;
+  }
 `;
 

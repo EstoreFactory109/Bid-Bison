@@ -6,7 +6,9 @@ export const userSettingController = {
   async getUserCredentials(req: Request, res: Response): Promise<void> {
     try {
       const data = await userSettingService.getUserCredentials(req.user!.id);
-      res.status(200).json({ success: true, message: 'User Credentials Data Found.', data });
+      // Return { list, app_config } directly — the frontend reads response.data.list
+      // and response.data.app_config without an extra nesting level.
+      res.status(200).json(data);
     } catch (err) {
       res.status(500).json({ success: false, message: 'Something went wrong on get apps' });
     }

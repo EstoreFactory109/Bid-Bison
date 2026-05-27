@@ -78,7 +78,6 @@ const AdsApi = (props) => {
   useEffect(() => {
     if (location.pathname.includes("/callbackads")) {
       localStorage.setItem("token_type", "");
-      console.log(contextValue?.data?.selected_sub_user, "-subUserToken");
       if (contextValue?.data?.user_type == 2) {
         if (localStorage.getItem("sub_user_list")) {
           NextApiCallAdList();
@@ -155,7 +154,7 @@ const AdsApi = (props) => {
   ];
 
   return (
-    <div className="row mt-0 gy-7 g-xl-7 ">
+    <div className="row mt-0 gy-7 g-xl-7 settings-account-page">
       <div className="col-xxl-12">
         <div className="card card-xxl-stretch mb-5 mb-xl-8">
           <div className="card-header border-bottom-dashed">

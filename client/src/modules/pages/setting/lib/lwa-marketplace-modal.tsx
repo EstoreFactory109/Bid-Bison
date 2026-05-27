@@ -38,7 +38,7 @@ export default function ({ show, onHide, cred, contextValue }) {
         <Modal.Body>
           <div className="row">
             <div className="col-12 col-md-8">
-              <label className="fw-bold fs-5 mb-1">Marketplace</label>
+              <label className="fw-bold fs-5 mb-1 text-dark">Marketplace</label>
               <Select
                 style={{ width: "100%" }}
                 size="large"

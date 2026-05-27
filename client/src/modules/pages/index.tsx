@@ -134,11 +134,11 @@ const PageIndex = () => {
                       .subscription-required-modal .ant-modal-content {
                         border-radius: 20px;
                         overflow: hidden;
-                        box-shadow: 0 25px 50px rgba(0, 0, 0, 0.15);
+                        box-shadow: 0 25px 50px rgba(0, 0, 0, 0.28);
                         border: none;
                       }
                       .subscription-modal-content {
-                        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                        background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-active) 100%);
                         color: white;
                         position: relative;
                         overflow: hidden;
@@ -173,17 +173,22 @@ const PageIndex = () => {
                         animation: slideInUp 0.6s ease-out;
                       }
                       .subscription-btn {
-                        background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+                        background: rgba(255, 255, 255, 0.95);
+                        color: var(--color-primary) !important;
                         border: none;
                         border-radius: 50px;
                         padding: 12px 30px;
                         font-weight: 600;
                         transition: all 0.3s ease;
-                        box-shadow: 0 8px 25px rgba(255, 107, 107, 0.3);
+                        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
                       }
                       .subscription-btn:hover {
+                        background: #ffffff;
                         transform: translateY(-2px);
-                        box-shadow: 0 12px 35px rgba(255, 107, 107, 0.4);
+                        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.20);
+                      }
+                      .subscription-modal-content .text-success {
+                        color: rgba(255, 255, 255, 0.92) !important;
                       }
                       .feature-item {
                         display: flex;

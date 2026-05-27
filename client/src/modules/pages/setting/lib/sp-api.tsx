@@ -35,7 +35,6 @@ const SpApi = (props) => {
   useEffect(() => {
     if (location.pathname.includes("/callbacksp")) {
       localStorage.setItem("token_type", "");
-      console.log(contextValue?.data?.selected_sub_user, "-subUserToken");
       if (contextValue?.data?.user_type == 2) {
         if (localStorage.getItem("sub_user_list")) {
           NextApiCall();
@@ -88,7 +87,7 @@ const SpApi = (props) => {
 
   return (
     <div
-      className="row mt-0 gy-7 g-xl-7 "
+      className="row mt-0 gy-7 g-xl-7 settings-account-page"
       data-select2-id="select2-data-10-18hq"
     >
       <div className="col-xxl-12" data-select2-id="select2-data-9-e17g">
