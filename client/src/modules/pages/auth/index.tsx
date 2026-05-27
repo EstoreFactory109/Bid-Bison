@@ -6,6 +6,18 @@ import { DisplayNotification } from "../../../config";
 import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 
+type AuthUserData = {
+  migration_status?: number;
+  user_type?: number;
+  default_marketplace?: string | null;
+  sub_user?: { name?: string; auth_token?: string };
+};
+
+type LoginResponseData = {
+  auth_token?: string;
+  user_data?: AuthUserData;
+};
+
 function Login() {
    const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
@@ -19,7 +31,9 @@ function Login() {
   const submit = async () => {
     localStorage.clear()
     setLoading(true);
-    const response = await MakeApiCall("login", "post", { ...userInfo });
+    const response = await MakeApiCall<LoginResponseData>("login", "post", {
+      ...userInfo,
+    });
     if (response?.status) {
       const migrationStatus = Number(response?.data?.user_data?.migration_status);
       if (migrationStatus === 0 || migrationStatus === 2) {
@@ -51,14 +65,14 @@ function Login() {
     // Temporarily set token_type to "main_token" so this fetch uses the agency's
     // own token (not a potentially absent sub_user_token).
     localStorage.setItem("token_type", "main_token");
-    const response = await MakeApiCall(
+    const response = await MakeApiCall<unknown[]>(
       `user/get-all-sub-user`,
       `get`,
       null,
       true
     );
     if (response?.status) {
-      if (response?.data?.length > 0) {
+      if (Array.isArray(response?.data) && response.data.length > 0) {
         // Agency has sub-users: switch to sub_user_token for subsequent data calls.
         localStorage.setItem("token_type", "");
         localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
@@ -82,12 +96,15 @@ function Login() {
     return (
       <Navigate
         to={
-          localStorage.getItem("user_type") == 1 ? `/manage-user` : "/dashboard"
+          localStorage.getItem("user_type") === "1" ? `/manage-user` : "/dashboard"
         }
       />
     );
   }
-  const SetUserInformation = (contextValue, response) => {
+  const SetUserInformation = (
+    contextValue: React.ContextType<typeof GlobalContext>,
+    response: LoginResponseData
+  ) => {
     contextValue?.updateCommonGlobalVal({
       isAdmin: 0,
       user_data: JSON.stringify(response?.user_data),
@@ -95,7 +112,7 @@ function Login() {
       primary_marketplace: response?.user_data?.default_marketplace || null,
       selected_sub_user: response?.user_data?.sub_user?.name || null,
     });
-    localStorage.setItem("isAdmin", 0);
+    localStorage.setItem("isAdmin", "0");
     localStorage.setItem(
       "primary_marketplace",
       response?.user_data?.default_marketplace || null
@@ -103,7 +120,10 @@ function Login() {
     localStorage.setItem("user_data", JSON.stringify(response?.user_data));
     setAuthToken(response?.auth_token);                          // → cookie
     setSubUserToken(response?.user_data?.sub_user?.auth_token);  // → cookie
-    localStorage.setItem("user_type", response?.user_data?.user_type);
+    localStorage.setItem(
+      "user_type",
+      String(response?.user_data?.user_type ?? "")
+    );
     localStorage.setItem(
       "selected_sub_user",
       response?.user_data?.sub_user?.name || null
@@ -113,12 +133,11 @@ function Login() {
   return (
     <>
       <div
-        className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat"
+        className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat auth-shell"
         style={{
-          height: "100%",
+          minHeight: "100vh",
+          overflowY: "hidden",
           backgroundImage: `url(/assets/media/bg.jpg)`,
-          // backgroundSize: "auto",
-          // backgroundRepeat: "repeat",
         }}
       >
         <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
@@ -126,29 +145,31 @@ function Login() {
           <div className="b2" />
 
           <div
-            className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 "
-            style={{
-              backgroundColor: "rgb(0 0 0 / 64%)",
-              backdropFilter: "blur(11px)",
-              border: "3px solid rgb(37 37 37)",
-            }}
+            className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 auth-card"
           >
             <div className=" text-center">
               <img
                 src="/assets/media/bidbison_logo.png"
                 // className="h-40px"
-                style={{ height: "150px" }}
+                style={{ height: "120px" }}
                 alt=""
               />
             </div>
             <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
-              <div className="form w-100">
-                <div className="text-center mb-18">
-                  <h1 className="tracking-in-expand-fwd  text-gray-900 fw-bold fs-2x mb-3">
+              <form
+                className="form w-100"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!userInfo?.email || !userInfo?.password || loading) return;
+                  submit();
+                }}
+              >
+                <div className="text-center mb-12 auth-heading-wrap">
+                  <h1 className="tracking-in-expand-fwd text-gray-900 fw-bold fs-2x mb-3 auth-heading">
                     Welcome in <span className="text-primary">Bid Bison</span>
                   </h1>
 
-                  <div className="text-gray-500 fw-semibold fs-6">
+                  <div className="text-gray-500 fw-semibold fs-6 auth-subheading">
                     Please enter your account details.
                   </div>
                 </div>
@@ -159,7 +180,7 @@ function Login() {
                     placeholder="Email"
                     name="email"
                     autoComplete="off"
-                    className="form-control  h-60px bg-transparent"
+                    className="form-control h-60px bg-transparent auth-input"
                     onChange={(e) => {
                       setUserInfo({ ...userInfo, email: e.target.value });
                     }}
@@ -173,7 +194,7 @@ function Login() {
                     placeholder="Password"
                     name="password"
                     autoComplete="off"
-                    className="form-control  h-60px bg-transparent"
+                    className="form-control h-60px bg-transparent auth-input"
                     onChange={(e) => {
                       setUserInfo({ ...userInfo, password: e.target.value });
                     }}
@@ -181,18 +202,16 @@ function Login() {
                 </div>
 
                 <div className="d-flex flex-center mt-5 flex-wrap gap-3 fs-5 fw-semibold mb-8">
-                  <Link to="/forgot-password" className="text-gray-500">
+                  <Link to="/forgot-password" className="text-gray-500 auth-link">
                     Forgot Password ?
                   </Link>
                 </div>
 
                 <div className="d-grid mb-10">
                   <button
+                    type="submit"
                     disabled={!userInfo?.email || !userInfo?.password}
-                    className="btn btn-light h-50px"
-                    onClick={() => {
-                      submit();
-                    }}
+                    className="btn h-50px auth-submit-btn"
                   >
                     {loading ? (
                       <span
@@ -207,13 +226,13 @@ function Login() {
                     )}
                   </button>
                 </div>
-              </div>
+              </form>
             </div>
 
             <div className="d-flex flex-stack px-lg-10 justify-content-center ">
-              <div className="text-gray-500 text-center fw-semibold fs-5">
+              <div className="text-gray-500 text-center fw-semibold fs-5 auth-footer-text">
                 Not a Member yet ?
-                <Link to="/sign-up">
+                <Link to="/sign-up" className="auth-link">
                   <span className="text-primary fw-bold ms-1">Sign Up</span>
                 </Link>
               </div>
