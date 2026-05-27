@@ -17,7 +17,7 @@ const AdsApi = (props) => {
   const location = useLocation();
   const navigate = useNavigate();
   const [adListModal, setAdListModal] = useState(false);
-  const [adList, setAdList] = useState();
+  const [adList, setAdList] = useState<unknown[]>([]);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
 
   // useEffect(() => {
@@ -48,16 +48,18 @@ const AdsApi = (props) => {
     if (response?.status) {
       message.destroy();
       localStorage.removeItem("adCode");
-      setAdList(JSON.parse(response?.data));
+      // response.data is the full backend body: { success, message, data: profiles[] }
+      const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
+      setAdList(profiles);
       setAdListModal(true);
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);
     } else {
       message.destroy();
       DisplayNotification("error", "Error", response?.message);
     }
   };
 
-  const SendClientInvitation = async (data) => {
+  const SendClientInvitation = async () => {
     const response = await MakeApiCall(
       `user/client-invitation-mail/${
         JSON.parse(contextValue?.data?.user_data)?.id
@@ -227,7 +229,7 @@ const AdsApi = (props) => {
         <AdList
           show={adListModal}
           data={adList?.map((d, i) => {
-            return { ...d, key: i };
+            return { ...(d as Record<string, unknown>), key: i };
           })}
           advertisingList={list}
           onHide={() => {

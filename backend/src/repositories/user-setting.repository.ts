@@ -63,12 +63,17 @@ export const userSettingRepository = {
     }
   },
 
-  async listCredentials(dbName: string): Promise<RowDataPacket[]> {
+  async listCredentials(dbName: string, credentialType?: string): Promise<RowDataPacket[]> {
     try {
       const pool = getTenantPool(dbName);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT * FROM user_credentials WHERE deleted_at IS NULL ORDER BY id DESC',
-      );
+      const [rows] = credentialType
+        ? await pool.query<RowDataPacket[]>(
+            'SELECT * FROM user_credentials WHERE credential_type = ? AND deleted_at IS NULL ORDER BY id DESC',
+            [credentialType],
+          )
+        : await pool.query<RowDataPacket[]>(
+            'SELECT * FROM user_credentials WHERE deleted_at IS NULL ORDER BY id DESC',
+          );
       return rows;
     } catch {
       return [];

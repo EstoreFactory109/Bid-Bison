@@ -90,18 +90,13 @@ async function saveSpCredential(
 }
 
 export const userSettingService = {
-  async getUserCredentials(userId: string) {
+  async getUserCredentials(userId: string, credentialType?: string) {
     const user = await userRepository.findById(userId);
     const dbName = user?.db_name;
 
     // Always fetch from master DB — getAppConfig() no longer reads tenant DB
     const rawCfg = await userSettingRepository.getAppConfig();
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
-
-    // TODO: remove after debugging lwa_application_id
-    console.log('[getUserCredentials] rawCfg:', JSON.stringify(rawCfg));
-    console.log('[getUserCredentials] appCfg.lwa_application_id:', appCfg.lwa_application_id);
-    console.log('[getUserCredentials] appCfg.advertising_client_id:', appCfg.advertising_client_id);
 
     const appConfig = {
       lwa_application_id:    appCfg.lwa_application_id,
@@ -111,7 +106,9 @@ export const userSettingService = {
       advertising_return_url: appCfg.advertising_return_url,
     };
 
-    const rawList = dbName ? await userSettingRepository.listCredentials(dbName) : [];
+    const rawList = dbName
+      ? await userSettingRepository.listCredentials(dbName, credentialType)
+      : [];
     const list = rawList.map(row => {
       let profileId: string | null = null;
       if (row['credential_details']) {

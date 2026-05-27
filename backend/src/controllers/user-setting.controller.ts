@@ -2,10 +2,11 @@ import type { Request, Response } from 'express';
 import { userSettingService } from '../services/user-setting.service.js';
 
 export const userSettingController = {
-  // GET /api/v1/user-credentials
+  // GET /api/v1/user-credentials?credential_type=SP-API|Advertising-API
   async getUserCredentials(req: Request, res: Response): Promise<void> {
     try {
-      const data = await userSettingService.getUserCredentials(req.user!.id);
+      const credentialType = req.query['credential_type'] as string | undefined;
+      const data = await userSettingService.getUserCredentials(req.user!.id, credentialType);
       // Return { list, app_config } directly — the frontend reads response.data.list
       // and response.data.app_config without an extra nesting level.
       res.status(200).json(data);

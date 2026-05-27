@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Wrapper } from "./style";
-import { Tabs, message } from "antd";
+import { Tabs } from "antd";
 import Profile from "./lib/profile";
 import SpApi from "./lib/sp-api";
 import AdsApi from "./lib/ads-api";
@@ -12,9 +12,17 @@ import { DisplayNotification } from "../../../config";
 const Setting = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const [loading, setLoading] = useState(true);
-  const [list, setList] = useState([]);
+
+  // ── Separate state per tab so they never overwrite each other ────────────
+  const [spLoading, setSpLoading] = useState(true);
+  const [spList, setSpList] = useState([]);
+
+  const [adLoading, setAdLoading] = useState(false);
+  const [adList, setAdList] = useState([]);
+
+  // app_config (LWA ids, return URLs) is the same for both tabs
   const [appConfig, setAppConfig] = useState({});
+
   const [selectedTabs, setSelectedTabs] = useState(
     location?.pathname?.includes("callbacksp")
       ? "2"
@@ -37,15 +45,17 @@ const Setting = () => {
         ? "4"
         : location?.pathname?.includes("subscription/checkout-success")
         ? "4"
-        : // : location?.pathname?.includes("seller-profile")
-          // ? "3"
-          // : location?.pathname?.includes("reset-password")
-          // ? "2"
-          "1"
+        : "1"
     );
   }, [location]);
 
-  const getList = async (type) => {
+  /**
+   * Fetch credentials for a specific type and update the matching state only.
+   * SP-API  → spList / spLoading
+   * Advertising-API → adList / adLoading
+   */
+  const getList = async (type: string) => {
+    const isAds = type === "Advertising-API";
     const response = await MakeApiCall(
       `user-credentials?credential_type=${type}`,
       "get",
@@ -53,52 +63,54 @@ const Setting = () => {
       true
     );
     if (response?.status) {
-      setList(response?.data?.list);
-      setAppConfig(response?.data?.app_config);
-      setLoading(false);
-      // response?.data?.list?.length > 0 &&
-      //   DisplayNotification("success", "Success", response?.message);
+      const data = response?.data as { list?: unknown[]; app_config?: unknown };
+      if (isAds) {
+        setAdList((data?.list as []) ?? []);
+        setAdLoading(false);
+      } else {
+        setSpList((data?.list as []) ?? []);
+        setSpLoading(false);
+      }
+      // app_config is shared (same LWA keys regardless of credential type)
+      setAppConfig((data?.app_config as {}) ?? {});
     } else {
-      setLoading(false);
+      if (isAds) setAdLoading(false);
+      else setSpLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
 
-  // Load app_config (LWA application id, client ids, return URLs) as soon as Settings opens.
-  // Without this, cred stays {} until a tab navigates to /callbacksp or /callbackads, so
-  // application_id is undefined when opening Connect to Seller Account.
+  // Load SP-API list (and app_config) as soon as Settings opens.
   useEffect(() => {
     getList("SP-API");
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount; getList is stable enough for this page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const modules = {
     Profile: <Profile />,
-    // "Reset Password": <ResetPassword />,
-    // "Seller Profile": <SellerProfile />,
     "Seller Account Details": (
       <SpApi
-        loading={loading}
-        list={list}
-        getList={(type) => {
-          setList([]);
-          setLoading(true);
+        loading={spLoading}
+        list={spList}
+        getList={(type: string) => {
+          setSpList([]);
+          setSpLoading(true);
           getList(type);
         }}
-        setLoading={setLoading}
+        setLoading={setSpLoading}
         cred={appConfig}
       />
     ),
     "Advertising Account Details": (
       <AdsApi
-        loading={loading}
-        list={list}
-        getList={(type) => {
-          setList([]);
-          setLoading(true);
+        loading={adLoading}
+        list={adList}
+        getList={(type: string) => {
+          setAdList([]);
+          setAdLoading(true);
           getList(type);
         }}
-        setLoading={setLoading}
+        setLoading={setAdLoading}
         cred={appConfig}
       />
     ),
@@ -107,8 +119,6 @@ const Setting = () => {
 
   const menus = {
     1: "setting",
-    // 2: "reset-password",
-    // 3: "seller-profile",
     2: "callbacksp",
     3: "callbackads",
     4: "subscription-plan",
@@ -117,7 +127,6 @@ const Setting = () => {
   return (
     <Wrapper id="kt_content_container" className="container-fluid">
       <Tabs
-        // type="card"
         className=""
         onChange={(e) => {
           setSelectedTabs(e);
@@ -126,8 +135,6 @@ const Setting = () => {
         activeKey={selectedTabs}
         items={[
           "Profile",
-          // "Reset Password",
-          // "Seller Profile",
           "Seller Account Details",
           "Advertising Account Details",
           "Subscription Plan",

@@ -25,9 +25,8 @@ const EmailSchema = z.object({
 const OtpSchema = z.object({
   otp:     z.string().min(4, 'OTP is required'),
   email:   z.string().email().optional(),
-  purpose: z.enum(['signup', 'forgot_password'], {
-    required_error:  'purpose is required',
-    invalid_type_error: 'purpose must be "signup" or "forgot_password"',
+  purpose: z.enum(['signup', 'forgot_password'] as const, {
+    error: 'purpose must be "signup" or "forgot_password"',
   }),
 });
 
