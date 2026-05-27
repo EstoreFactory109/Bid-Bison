@@ -221,6 +221,25 @@ export const Wrapper = styled.div`
     color: var(--color-text-primary) !important;
   }
 
+  .seller-connect-modal,
+  .ads-connect-modal {
+    .modal-title,
+    .modal-body,
+    .modal-body label,
+    .modal-body .ant-select-selection-placeholder,
+    .modal-body .ant-select-selection-item,
+    .modal-body .ant-select-item,
+    .modal-body .ant-select-item-option-content {
+      color: #000 !important;
+    }
+
+    .btn-warning[disabled] {
+      opacity: 0.6 !important;
+      cursor: not-allowed !important;
+      pointer-events: none !important;
+    }
+  }
+
   /* ── Subscription billing page (demo-style) ─────────────────────────── */
   .subscription-billing-page {
     color: var(--color-text-primary);

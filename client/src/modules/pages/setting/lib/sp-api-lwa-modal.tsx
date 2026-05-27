@@ -60,9 +60,16 @@ export default function (props) {
 
   return (
     <>
-      <Modal show={show} onHide={onHide} size="md" centered backdrop="static">
+      <Modal
+        show={show}
+        onHide={onHide}
+        size="md"
+        centered
+        backdrop="static"
+        className="seller-connect-modal"
+      >
         <Modal.Header closeButton>
-          <Modal.Title>Login with amazon</Modal.Title>
+          <Modal.Title className="text-dark">Login with amazon</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           <div className="row">
@@ -112,53 +119,47 @@ export default function (props) {
         <Modal.Footer>
           <button
             type="button"
-            class="btn btn-light-danger fs-7"
+            className="btn btn-light-danger fs-7"
             onClick={onHide}
           >
             Close
           </button>
-          {!selectedMarketplace ? (
-            <button
-              className="btn btn-warning fs-7 fw-bolder text-dark"
-              disabled={!selectedMarketplace}
-            >
-              <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
-            </button>
-          ) : (
-            <a
-              onClick={() => {
-                const appId = cred?.lwa_application_id;
-                const returnUrl =
-                  cred?.lwa_return_url ||
-                  `${import.meta.env.VITE_APP_URL ?? "https://members.bidbison.com"}/callbacksp`;
-                if (!appId) {
-                  DisplayNotification(
-                    "error",
-                    "Error",
-                    "Seller Central application ID is not configured. Set lwa_application_id in app configuration or LWA_APPLICATION_ID for this environment."
-                  );
-                  return;
-                }
-                const sellerCentralBase =
-                  SELLER_CENTRAL_URLS[selectedMarketplace] ||
-                  "https://sellercentral.amazon.com";
-                const redirectUri = encodeURIComponent(returnUrl);
-                window?.open(
-                  `${sellerCentralBase}/apps/authorize/consent?application_id=${appId}&state=${
-                    JSON.parse(localStorage.getItem("user_data"))?.email
-                  }!!${JSON.parse(
-                    localStorage.getItem("user_data")
-                  )?.name.replace(
-                    /\s/g,
-                    ""
-                  )}!!${selectedMarketplace}&version=beta&redirect_uri=${redirectUri}`
+          <button
+            type="button"
+            className="btn btn-warning fs-7 fw-bolder text-dark"
+            disabled={!selectedMarketplace || loading}
+            onClick={() => {
+              if (!selectedMarketplace) return;
+              const appId = cred?.lwa_application_id;
+              const returnUrl =
+                cred?.lwa_return_url ||
+                `${import.meta.env.VITE_APP_URL ?? "https://members.bidbison.com"}/callbacksp`;
+              if (!appId) {
+                DisplayNotification(
+                  "error",
+                  "Error",
+                  "Seller Central application ID is not configured. Set lwa_application_id in app configuration or LWA_APPLICATION_ID for this environment."
                 );
-              }}
-              className="btn btn-warning fs-7 fw-bolder text-dark"
-            >
-              <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
-            </a>
-          )}
+                return;
+              }
+              const sellerCentralBase =
+                SELLER_CENTRAL_URLS[selectedMarketplace] ||
+                "https://sellercentral.amazon.com";
+              const redirectUri = encodeURIComponent(returnUrl);
+              window?.open(
+                `${sellerCentralBase}/apps/authorize/consent?application_id=${appId}&state=${
+                  JSON.parse(localStorage.getItem("user_data"))?.email
+                }!!${JSON.parse(
+                  localStorage.getItem("user_data")
+                )?.name.replace(
+                  /\s/g,
+                  ""
+                )}!!${selectedMarketplace}&version=beta&redirect_uri=${redirectUri}`
+              );
+            }}
+          >
+            <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
+          </button>
         </Modal.Footer>
       </Modal>
     </>
