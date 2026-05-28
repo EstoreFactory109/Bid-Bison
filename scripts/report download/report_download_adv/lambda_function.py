@@ -1885,7 +1885,7 @@ def lambda_handler(event, context):
                     print(f"event_date: {event_date}")
 
                     # If no report_id yet, create the report first and set back to PENDING
-                    if not report_id and event_name in sponsor_event:
+                    if not report_id and (event_name in sponsor_event or campaign_type in sponsor_event):
                         print(f"report_id is empty for event_id={event_id}, creating report first")
                         body = build_report_request_body(event_name, report_name, event_date)
                         if body:
