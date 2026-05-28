@@ -1,5 +1,5 @@
 python-amazon-sp-api
-python-amazon-ad-api==0.2.7
+python-amazon-ad-api==0.5.3
 boto3
 SQLAlchemy==1.4.46
 mysql-connector-python
