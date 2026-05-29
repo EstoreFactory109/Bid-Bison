@@ -2,5 +2,6 @@ pytz
 boto3
 retry
 python-dotenv
-python-amazon-ad-api==0.5.3
+python-amazon-ad-api==0.6.9
+typing_extensions
 mysql-connector-python
