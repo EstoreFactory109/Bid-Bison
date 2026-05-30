@@ -13,10 +13,10 @@ import { saveAdvData } from '../savers/advSaver';
 import { saveSpApiReport } from '../savers/spApiSaver';
 import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
-import { sleep } from '../utils/retry';
+import { sleep, withWorkers } from '../utils/retry';
 
-const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_DOWNLOADER) || 10;
-const INTER_USER_DELAY = Number(process.env.INTER_USER_DELAY_MS)            || 500;
+const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_DOWNLOADER) || 10;
+const WORKER_COUNT  = Number(process.env.DOWNLOADER_WORKERS)             || 10;
 
 // ─── SP Report Download ───────────────────────────────────────────────────────
 
@@ -240,11 +240,15 @@ export async function runReportDownloader(): Promise<void> {
     return;
   }
 
-  const masterHost = process.env.DB_HOST     ?? '';
-  const masterUser = process.env.DB_USER     ?? '';
-  const masterPass = process.env.DB_PASSWORD ?? '';
+  const masterHost = process.env.DB_HOST     || '';
+  const masterUser = process.env.DB_USER     || '';
+  const masterPass = process.env.DB_PASSWORD || '';
 
-  for (const user of users) {
+  logger.info('Downloader dispatching workers', {
+    users: users.length, workers: WORKER_COUNT,
+  });
+
+  await withWorkers(users, WORKER_COUNT, async (user) => {
     const dbHost = user.hostname || masterHost;
     const dbUser = user.username || masterUser;
     const dbPass = user.password || masterPass;
@@ -259,9 +263,7 @@ export async function runReportDownloader(): Promise<void> {
         userId: user.id, db: user.db_name, error: String(err),
       });
     }
-
-    await sleep(INTER_USER_DELAY);
-  }
+  });
 
   logger.info('Downloader cycle complete', { action: 'downloader_done', users: users.length });
 }

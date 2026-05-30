@@ -10,10 +10,10 @@ import { createSpReport } from '../api/spApi';
 import { createAdvReport, buildAdvReportBody } from '../api/advApi';
 import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
-import { sleep } from '../utils/retry';
+import { sleep, withWorkers } from '../utils/retry';
 
-const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER ?? 5);
-const INTER_USER_DELAY = Number(process.env.INTER_USER_DELAY_MS           ?? 500);
+const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER) || 50;
+const WORKER_COUNT  = Number(process.env.REQUESTER_WORKERS)             || 10;
 
 async function processUserRequester(
   userId: number,
@@ -185,11 +185,15 @@ export async function runReportRequester(): Promise<void> {
     return;
   }
 
-  const masterHost = process.env.DB_HOST     ?? '';
-  const masterUser = process.env.DB_USER     ?? '';
-  const masterPass = process.env.DB_PASSWORD ?? '';
+  const masterHost = process.env.DB_HOST     || '';
+  const masterUser = process.env.DB_USER     || '';
+  const masterPass = process.env.DB_PASSWORD || '';
 
-  for (const user of users) {
+  logger.info('Requester dispatching workers', {
+    users: users.length, workers: WORKER_COUNT,
+  });
+
+  await withWorkers(users, WORKER_COUNT, async (user) => {
     const dbHost = user.hostname || masterHost;
     const dbUser = user.username || masterUser;
     const dbPass = user.password || masterPass;
@@ -204,9 +208,7 @@ export async function runReportRequester(): Promise<void> {
         userId: user.id, db: user.db_name, error: String(err),
       });
     }
-
-    await sleep(INTER_USER_DELAY);
-  }
+  });
 
   logger.info('Requester cycle complete', { action: 'requester_done', users: users.length });
 }

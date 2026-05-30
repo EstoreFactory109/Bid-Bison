@@ -7,7 +7,7 @@ import { runReportDownloader } from './crons/reportDownloader';
 import { closeMasterPool }     from './db/masterDb';
 import { logger }              from './utils/logger';
 
-const REQUESTER_SCHEDULE  = process.env.REQUESTER_CRON_SCHEDULE  ?? '*/30 * * * *';
+const REQUESTER_SCHEDULE  = process.env.REQUESTER_CRON_SCHEDULE  ?? '*/10 * * * *';
 const DOWNLOADER_SCHEDULE = process.env.DOWNLOADER_CRON_SCHEDULE ?? '*/5 * * * *';
 
 // Guards: prevent overlap if a cycle is still running when the next fires
