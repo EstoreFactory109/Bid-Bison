@@ -109,7 +109,7 @@ const RangePickerESF = (props) => {
         presets={presets || rangePresets || []}
         value={value}
         id={id}
-        popupClassName={id}
+        classNames={{ popup: { root: id } }}
         onOpenChange={() => setIsOpen(!isOpen)}
         size="large"
         {...rest}

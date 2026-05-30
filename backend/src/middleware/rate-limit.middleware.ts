@@ -29,6 +29,8 @@
 import rateLimit from 'express-rate-limit';
 import type { Request, Response } from 'express';
 
+const isDev = process.env.NODE_ENV !== 'production';
+
 // ── Shared handler ────────────────────────────────────────────────────────────
 
 function tooManyRequestsHandler(_req: Request, res: Response): void {
@@ -39,12 +41,13 @@ function tooManyRequestsHandler(_req: Request, res: Response): void {
 }
 
 // ── Auth routes — strict ──────────────────────────────────────────────────────
-// 10 attempts per 15 minutes per IP.
+// Production : 10 attempts per 15 minutes per IP — blocks brute-force.
+// Development: 200 attempts per 15 minutes — avoids blocking during testing.
 // Covers: POST /login, POST /sign-up, POST /send-otp, POST /forgot-password,
 //         POST /verify-otp, PUT /reset-password
 export const authLimiter = rateLimit({
   windowMs:        15 * 60 * 1000, // 15 minutes
-  limit:           10,
+  limit:           isDev ? 200 : 10,
   standardHeaders: 'draft-7',
   legacyHeaders:   false,
   handler:         tooManyRequestsHandler,

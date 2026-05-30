@@ -72,9 +72,11 @@ export const GlobalStyle = createGlobalStyle`
     word-break: break-all;
     svg {
       font-size: 24px;
-      color: #f8a3a8;
+      color: var(--color-primary);
+      opacity: 0.72;
       cursor: pointer;
-      &:hover { color: #f082b0; }
+      transition: opacity 0.15s, color 0.15s;
+      &:hover { color: var(--color-primary-hover); opacity: 1; }
     }
   }
 
@@ -86,9 +88,11 @@ export const GlobalStyle = createGlobalStyle`
     word-break: break-all;
     svg {
       font-size: 24px;
-      color: #f8a3a8;
+      color: var(--color-primary);
+      opacity: 0.72;
       cursor: pointer;
-      &:hover { color: #f082b0; }
+      transition: opacity 0.15s, color 0.15s;
+      &:hover { color: var(--color-primary-hover); opacity: 1; }
     }
   }
 
@@ -117,7 +121,7 @@ export const GlobalStyle = createGlobalStyle`
 
   .active-keyword-div div div .active-keyword-hover {
     text-decoration: underline !important;
-    color: blue;
+    color: var(--color-primary);
   }
 
   .at-item {
@@ -232,7 +236,7 @@ export const GlobalStyle = createGlobalStyle`
   }
 
   .ant-input-number-outlined.ant-input-number-disabled {
-    color: #898989 !important;
+    color: var(--color-text-disabled) !important;
   }
 
   .export-button {
@@ -486,6 +490,225 @@ export const GlobalStyle = createGlobalStyle`
   .modal-title { color: var(--color-text-primary) !important; }
   .btn-close { filter: var(--bs-btn-close-filter); }
 
+  /* ── Auth pages: modern red-black styling ───────────────────────────── */
+  .auth-shell {
+    min-height: 100vh !important;
+    overflow-y: hidden !important;
+    overflow-x: hidden !important;
+    background-size: cover !important;
+    background-position: center !important;
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 620px;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    scrollbar-width: none;
+    background: rgba(11, 14, 20, 0.78) !important;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  .auth-card::-webkit-scrollbar { display: none; }
+
+  .auth-heading-wrap {
+    margin-bottom: 1.25rem !important;
+  }
+  .auth-heading {
+    color: var(--color-text-primary) !important;
+    font-size: clamp(1.5rem, 2.8vw, 2rem) !important;
+    line-height: 1.2 !important;
+    letter-spacing: -0.02em;
+  }
+  .auth-subheading {
+    color: var(--color-text-muted) !important;
+    font-size: 0.92rem !important;
+  }
+
+  .auth-input {
+    background: rgba(24, 28, 38, 0.88) !important;
+    border: 1px solid rgba(255, 255, 255, 0.18) !important;
+    color: var(--color-text-primary) !important;
+    border-radius: 10px !important;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+  }
+  .auth-input::placeholder {
+    color: var(--color-text-muted) !important;
+  }
+  .auth-input:focus,
+  .auth-input.ant-input-affix-wrapper-focused,
+  .auth-input.ant-input-outlined:focus {
+    border-color: var(--color-primary) !important;
+    background: rgba(24, 28, 38, 0.98) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.18) !important;
+  }
+
+  .auth-submit-btn {
+    background: var(--color-primary) !important;
+    color: #fff !important;
+    border: 1px solid transparent !important;
+    border-radius: 10px !important;
+    font-weight: 700 !important;
+    transition: all 0.2s ease;
+  }
+  .auth-submit-btn:hover:not(:disabled) {
+    background: var(--color-primary-hover) !important;
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px rgba(229, 72, 77, 0.34) !important;
+  }
+  .auth-submit-btn:active:not(:disabled) {
+    background: var(--color-primary-active) !important;
+    transform: translateY(0);
+    box-shadow: none !important;
+  }
+  .auth-submit-btn:disabled {
+    opacity: 0.55 !important;
+    cursor: not-allowed !important;
+    background: rgba(229, 72, 77, 0.5) !important;
+    color: rgba(255, 255, 255, 0.9) !important;
+  }
+
+  .auth-link,
+  .auth-footer-text .text-primary {
+    color: var(--color-primary) !important;
+    transition: opacity 0.18s ease, text-decoration-color 0.18s ease;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+  }
+  .auth-link:hover,
+  .auth-footer-text .text-primary:hover {
+    opacity: 0.88;
+    text-decoration-color: currentColor;
+  }
+
+  .auth-footer-text {
+    color: var(--color-text-secondary) !important;
+    margin-top: 0.25rem;
+  }
+
+  [data-theme="light"] .auth-card {
+    background: rgba(255, 255, 255, 0.84) !important;
+    border: 1px solid rgba(24, 32, 47, 0.16) !important;
+    box-shadow: 0 20px 42px rgba(24, 32, 47, 0.18);
+  }
+  [data-theme="light"] .auth-input {
+    background: rgba(255, 255, 255, 0.9) !important;
+    border-color: rgba(24, 32, 47, 0.2) !important;
+    color: #18202f !important;
+  }
+  [data-theme="light"] .auth-input::placeholder {
+    color: #64748b !important;
+  }
+  [data-theme="light"] .auth-input:focus::placeholder,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused input::placeholder,
+  [data-theme="light"] .auth-input input::placeholder {
+    color: #64748b !important;
+    opacity: 1 !important;
+  }
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper input {
+    color: #18202f !important;
+  }
+
+  /* Light mode focus: keep white background + soft red ring (no navy fill) */
+  [data-theme="light"] .auth-input:focus,
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused,
+  [data-theme="light"] .auth-input.ant-input-outlined:focus {
+    background: rgba(255, 255, 255, 0.98) !important;
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.12) !important;
+  }
+  [data-theme="light"] .auth-input.ant-input-affix-wrapper-focused input {
+    background: transparent !important;
+  }
+
+  /* ── Forgot password page styling ────────────────────────────────────── */
+  .reset-shell {
+    min-height: 100vh !important;
+    overflow-y: hidden !important;
+    overflow-x: hidden !important;
+    background-size: cover !important;
+    background-position: center !important;
+  }
+  .reset-card {
+    width: 100%;
+    max-width: 620px;
+    background: rgba(11, 14, 20, 0.78) !important;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  .reset-title {
+    color: var(--color-text-primary) !important;
+  }
+  .reset-subtitle {
+    color: var(--color-text-muted) !important;
+  }
+  .reset-input {
+    background: rgba(24, 28, 38, 0.88) !important;
+    border: 1px solid rgba(255, 255, 255, 0.18) !important;
+    color: var(--color-text-primary) !important;
+    border-radius: 10px !important;
+  }
+  .reset-input::placeholder {
+    color: var(--color-text-muted) !important;
+  }
+  .reset-input:focus {
+    border-color: var(--color-primary) !important;
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.22) !important;
+  }
+  .reset-submit-btn {
+    background: var(--color-primary) !important;
+    border-color: var(--color-primary) !important;
+    color: #fff !important;
+    border-radius: 10px !important;
+    font-weight: 700 !important;
+  }
+  .reset-submit-btn:hover:not(:disabled) {
+    background: var(--color-primary-hover) !important;
+    border-color: var(--color-primary-hover) !important;
+  }
+  .reset-submit-btn:disabled {
+    opacity: 0.55 !important;
+    cursor: not-allowed !important;
+  }
+
+  [data-theme="light"] .reset-card {
+    background: rgba(255, 255, 255, 0.86) !important;
+    border: 1px solid rgba(24, 32, 47, 0.16) !important;
+    box-shadow: 0 20px 42px rgba(24, 32, 47, 0.18);
+  }
+  [data-theme="light"] .reset-input {
+    background: rgba(255, 255, 255, 0.92) !important;
+    border-color: rgba(24, 32, 47, 0.2) !important;
+    color: #18202f !important;
+  }
+  [data-theme="light"] .reset-input::placeholder,
+  [data-theme="light"] .reset-input:focus::placeholder {
+    color: #64748b !important;
+    opacity: 1 !important;
+  }
+
+  @media (max-width: 992px) {
+    .auth-card {
+      max-height: calc(100vh - 24px);
+      padding: 1.5rem !important;
+    }
+  }
+
+  .seller-connect-modal .btn-warning,
+  .ads-connect-modal .btn-warning,
+  .seller-connect-modal .btn-warning .fab,
+  .ads-connect-modal .btn-warning .fab,
+  .seller-connect-modal .btn-warning .fa-amazon,
+  .ads-connect-modal .btn-warning .fa-amazon {
+    color: #000 !important;
+    text-shadow: none !important;
+  }
+
   /* ── Breadcrumb ──────────────────────────────────────────────────────── */
   .breadcrumb-item, .breadcrumb-item a {
     color: var(--color-text-muted) !important;
@@ -506,5 +729,38 @@ export const GlobalStyle = createGlobalStyle`
     border-radius: 3px;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--color-text-disabled); }
+
+  /* ── Bootstrap text-primary → brand primary (prevents Bootstrap blue) ── */
+  .text-primary { color: var(--color-primary) !important; }
+
+  /* ── Metronic separator: theme-aware dashed line ────────────────────── */
+  .separator {
+    height: 0;
+    border: none;
+    border-top: 1px solid var(--color-border);
+    background: transparent;
+    opacity: 1;
+  }
+  .separator-dashed {
+    border-top-style: dashed !important;
+  }
+
+  /* ── Manage-Users: fix hardcoded dark-only values in style.css ──────────
+     .bdr-left-user::after  has background-color: #1b1c22  !important
+     .bdr-left-user::before has background-color: --bs-gray-900 !important
+     Row separator           has border-bottom: 10px solid #15171c
+     These must be overridden globally (createGlobalStyle) because data-theme
+     lives on <body>, outside any styled-component's scope.
+  ─────────────────────────────────────────────────────────────────────── */
+  body[data-theme="light"] .bdr-left-user::after {
+    background-color: #eef0f5 !important;
+  }
+  body[data-theme="light"] .bdr-left-user::before {
+    background-color: var(--color-primary) !important;
+  }
+  body[data-theme="light"] .main-box .table-row-gray-300 tr {
+    border-bottom: 1px solid #e5e7eb !important;
+    background-color: #ffffff;
+  }
 `;
 

@@ -42,7 +42,7 @@ const ChangePlanModal = ({
           className="mb-5 p-5 rounded position-relative overflow-hidden"
           style={{
             background:
-              "linear-gradient(135deg, rgba(25,91,255,0.95) 0%, rgba(30,30,60,0.95) 100%)",
+              "linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-active) 100%)",
             color: "#fff",
           }}
         >
@@ -147,11 +147,9 @@ const ChangePlanModal = ({
                 <div
                   className="card h-100 shadow-lg border-0 position-relative overflow-hidden"
                   style={{
-                    background:
-                      "linear-gradient(135deg,rgb(240, 98, 90) 0%,rgb(128, 86, 84) 100%)",
-                    borderRadius: "20px",
-                    transition: "all 0.3s ease",
-                    transform: "translateY(0)",
+                    background: "var(--color-primary)",
+                    borderRadius: "16px",
+                    transition: "box-shadow 0.2s, transform 0.2s",
                   }}
                   onMouseEnter={(e) => {
                     // e.currentTarget.style.transform = "translateY(-10px)";
@@ -279,7 +277,8 @@ const ChangePlanModal = ({
                     <button
                       className="btn btn-light btn-lg px-4 py-3 fw-bold rounded-pill shadow-sm plan-select-btn"
                       style={{
-                        background: "linear-gradient(45deg, #ffffff, #f8f9fa)",
+                        background: "rgba(255, 255, 255, 0.92)",
+                        color: "var(--color-primary)",
                         border: "none",
                         transition: "all 0.3s ease",
                       }}

@@ -11,11 +11,22 @@ export const userController = {
   // GET /api/v1/user
   async listUsers(req: Request, res: Response): Promise<void> {
     try {
-      const { page, per_page, search } = req.query as Record<string, string | undefined>;
-      const data = await userManagementService.listUsers({
-        page:     page     ? Number(page)     : undefined,
-        pageSize: per_page ? Number(per_page) : undefined,
+      const {
+        page,
         search,
+        sort_by,
+        sort_order,
+        plan_status,
+      } = req.query as Record<string, string | undefined>;
+      // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
+      const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+      const data = await userManagementService.listUsers({
+        page:         page     ? Number(page)    : undefined,
+        pageSize:     perPage  ? Number(perPage) : undefined,
+        search,
+        sortBy:       sort_by,
+        sortOrder:    sort_order,
+        stripeStatus: plan_status,
       });
       res.status(200).json(data);
     } catch {
@@ -114,6 +125,47 @@ export const userController = {
       const message = err instanceof Error ? err.message : 'Something went wrong on delete user';
       if (message === 'User not found') {
         notFound(res, message);
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
+  // PUT /api/v1/user/update-profile  (self-service — any authenticated user)
+  async updateSelfProfile(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = String(req.user!.id);
+      const { name, contact_no } = req.body as { name?: string; contact_no?: string };
+      const data = await userManagementService.updateSelfProfile(userId, { name, contact_no });
+      res.status(200).json({ status: true, message: 'Profile updated successfully', data });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on profile update';
+      serverError(res, message);
+    }
+  },
+
+  // PUT /api/v1/user/change-password  (self-service — any authenticated user)
+  async changeOwnPassword(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = String(req.user!.id);
+      const { current_password, new_password } = req.body as {
+        current_password?: string;
+        new_password?:     string;
+      };
+      if (!current_password || !new_password) {
+        badRequest(res, 'current_password and new_password are required');
+        return;
+      }
+      if (new_password.length < 6) {
+        badRequest(res, 'new_password must be at least 6 characters');
+        return;
+      }
+      const result = await userManagementService.changeOwnPassword(userId, current_password, new_password);
+      res.status(200).json({ status: true, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on password change';
+      if (message === 'Current password is incorrect') {
+        res.status(400).json({ status: false, message });
       } else {
         serverError(res, message);
       }

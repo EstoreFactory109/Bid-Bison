@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
-import { DisplayNotification } from "../../../config";
+import { DisplayNotification, safeJsonParse } from "../../../config";
 import { Alert, Input } from "antd";
+import { hasAuthToken } from "../../../core/auth/tokenStorage";
+
+type VerifyUserStored = {
+  id?: string;
+  name?: string;
+  email?: string;
+  contact_no?: string;
+};
+
+type VerifyOtpResponseData = {
+  message?: string;
+};
 
 function SignUp() {
   const navigate = useNavigate();
@@ -10,7 +22,7 @@ function SignUp() {
   const [password, set_password] = useState("");
   const [userID, setUserID] = useState("");
   const [isShowOTP, setIsShowOTP] = useState(false);
-  const [verifyUserData, setVerifyUserData] = useState({});
+  const [verifyUserData, setVerifyUserData] = useState<VerifyUserStored>({});
   const [optValue, setOtpValue] = useState("");
   const [userInfo, setUserInfo] = useState({
     name: "",
@@ -19,15 +31,16 @@ function SignUp() {
   });
 
   useEffect(() => {
-    if (localStorage.getItem("verify_user")) {
-      const data = JSON.parse(localStorage.getItem("verify_user") || {});
+    const raw = localStorage.getItem("verify_user");
+    if (raw) {
+      const data = safeJsonParse(raw, {}) as VerifyUserStored;
       setVerifyUserData(data);
       setUserInfo({
-        name: data?.name,
-        email: data?.email,
-        contact_no: data?.contact_no,
+        name: data?.name ?? "",
+        email: data?.email ?? "",
+        contact_no: data?.contact_no ?? "",
       });
-      setUserID(data?.id);
+      setUserID(data?.id ?? "");
     }
   }, []);
 
@@ -49,7 +62,7 @@ function SignUp() {
 
   const VerifyUserOTP = async () => {
     setLoading(true);
-    const response = await MakeApiCall("verify-otp", "post", {
+    const response = await MakeApiCall<VerifyOtpResponseData>("verify-otp", "post", {
       email: userInfo.email || verifyUserData?.email,
       otp: optValue.trim(),
       purpose: "signup",
@@ -73,11 +86,11 @@ function SignUp() {
     onChange,
   };
 
-  if (localStorage.getItem("token")) {
+  if (hasAuthToken()) {
     return (
       <Navigate
         to={
-          localStorage.getItem("user_type") == 1 ? `/manage-user` : "/dashboard"
+          localStorage.getItem("user_type") === "1" ? `/manage-user` : "/dashboard"
         }
       />
     );
@@ -86,12 +99,11 @@ function SignUp() {
   return (
     <>
       <div
-        className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat"
+        className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat auth-shell"
         style={{
-          height: "100%",
+          minHeight: "100vh",
+          overflowY: "hidden",
           backgroundImage: `url(/assets/media/bg.jpg)`,
-          // backgroundSize: "auto",
-          // backgroundRepeat: "repeat",
         }}
       >
         <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
@@ -99,29 +111,34 @@ function SignUp() {
           <div className="b2" />
 
           <div
-            className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 "
-            style={{
-              backgroundColor: "rgb(0 0 0 / 64%)",
-              backdropFilter: "blur(11px)",
-              border: "3px solid rgb(37 37 37)",
-            }}
+            className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 auth-card auth-card-signup"
           >
             <div className=" text-center">
               <img
                 src="/assets/media/bidbison_logo.png"
-                // className="h-40px"
-                style={{ height: "150px" }}
-                alt
+                style={{ height: "120px" }}
+                alt=""
               />
             </div>
             <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
-              <div className="form w-100">
-                <div className="text-center mb-8">
-                  <h1 className="tracking-in-expand-fwd  text-gray-900 fw-bold fs-2x mb-3">
+              <form
+                className="form w-100"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (loading) return;
+                  if (Object.entries(verifyUserData)?.length > 0) {
+                    if (optValue?.trim()) VerifyUserOTP();
+                    return;
+                  }
+                  submit();
+                }}
+              >
+                <div className="text-center mb-8 auth-heading-wrap">
+                  <h1 className="tracking-in-expand-fwd text-gray-900 fw-bold fs-2x mb-3 auth-heading">
                     Welcome in <span className="text-primary">Bid Bison</span>
                   </h1>
 
-                  <div className="text-gray-500 fw-semibold fs-6">
+                  <div className="text-gray-500 fw-semibold fs-6 auth-subheading">
                     Please enter your account details.
                   </div>
                 </div>
@@ -147,7 +164,7 @@ function SignUp() {
                     </label> */}
                     <Input
                       disabled={Object.entries(verifyUserData)?.length > 0}
-                      className="ant_common_input"
+                      className="ant_common_input auth-input"
                       placeholder="Name"
                       size="large"
                       value={userInfo?.name}
@@ -165,7 +182,7 @@ function SignUp() {
                     </label> */}
                     <Input
                       disabled={Object.entries(verifyUserData)?.length > 0}
-                      className="ant_common_input"
+                      className="ant_common_input auth-input"
                       placeholder="Contact No"
                       size="large"
                       value={userInfo?.contact_no}
@@ -186,7 +203,7 @@ function SignUp() {
                     <Input
                       type="text"
                       disabled={Object.entries(verifyUserData)?.length > 0}
-                      className="ant_common_input"
+                      className="ant_common_input auth-input"
                       placeholder="Email"
                       size="large"
                       value={userInfo?.email}
@@ -204,8 +221,8 @@ function SignUp() {
                       Password
                     </label> */}
                       <Input.Password
-                        className="ant_common_input"
-                        disabled={isShowOTP === true ? "disabled" : null}
+                        className="ant_common_input auth-input"
+                        disabled={isShowOTP}
                         placeholder="Password"
                         size="large"
                         autoComplete="new-password"
@@ -225,11 +242,8 @@ function SignUp() {
                       </div>
                       <div className="d-grid mt-10">
                         <button
-                          // disabled={userInfo?.email || userInfo?.password}
-                          className="btn btn-light h-50px"
-                          onClick={() => {
-                            VerifyUserOTP();
-                          }}
+                          type="submit"
+                          className="btn h-50px auth-submit-btn"
                         >
                           {loading ? (
                             <span
@@ -251,11 +265,8 @@ function SignUp() {
                     <>
                       <div className="d-grid mt-10">
                         <button
-                          // disabled={userInfo?.email || userInfo?.password}
-                          className="btn btn-light h-50px"
-                          onClick={() => {
-                            submit();
-                          }}
+                          type="submit"
+                          className="btn h-50px auth-submit-btn"
                         >
                           {loading ? (
                             <span
@@ -275,12 +286,12 @@ function SignUp() {
                 </div>
 
                 {/* -------------------------------------------------------------------------- Old Code */}
-              </div>
+              </form>
             </div>
             <div className="d-flex flex-stack px-lg-10 justify-content-center ">
-              <div className="text-gray-500 text-center fw-semibold fs-5">
+              <div className="text-gray-500 text-center fw-semibold fs-5 auth-footer-text">
                 Already have an account ?
-                <Link to="/sign-in">
+                <Link to="/sign-in" className="auth-link">
                   <span className="text-primary fw-bold ms-1">Sign In</span>
                 </Link>
               </div>

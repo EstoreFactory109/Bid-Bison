@@ -1,10 +1,13 @@
 import IORedis from 'ioredis';
 import { logger } from '../utils/logger.js';
 
+const redisTls = process.env['REDIS_TLS'] !== 'false';
+
 export const redisConnection = new IORedis({
   host:     process.env['REDIS_HOST']     ?? '127.0.0.1',
   port:     Number(process.env['REDIS_PORT'] ?? '6379'),
-  password: process.env['REDIS_PASSWORD'] ?? undefined,
+  password: process.env['REDIS_PASSWORD'] || undefined,
+  tls:      redisTls ? { rejectUnauthorized: false } : undefined,
   maxRetriesPerRequest: null, // required by BullMQ
   lazyConnect: true,
   retryStrategy() {

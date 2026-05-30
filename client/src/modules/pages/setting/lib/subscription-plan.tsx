@@ -1,22 +1,31 @@
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
-import { DisplayNotification } from "../../../../config";
-import { Modal, Select } from "antd";
+import { DisplayNotification, safeJsonParse } from "../../../../config";
+import { Modal } from "antd";
 import ChangePlanModal from "./change-plan-modal";
 import CancelSubscriptionModal from "./cancel-subscription-modal";
 import dayjs from "dayjs";
 import { GlobalContext } from "../../../../commonContext";
 
+const TRIAL_DAYS = 14;
+
 const SubscriptionPlan = () => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [plans, setPlans] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [selectingPlan, setSelectingPlan] = useState(false);
-  const [activePlanDetails, setActivePlanDetails] = useState({});
+  const [activePlanDetails, setActivePlanDetails] = useState(null);
+  const [hasActivePlan, setHasActivePlan] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelingSubscription, setCancelingSubscription] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [showChangePlan, setShowChangePlan] = useState(false);
+
+  const userData = safeJsonParse(localStorage.getItem("user_data"), {});
+  const stripeStatus = userData?.stripe_status;
+  const isTrialing = stripeStatus === "trialing";
+  const isCanceling = stripeStatus === "canceling";
 
   useEffect(() => {
     CheckCurrentSubscription();
@@ -33,10 +42,8 @@ const SubscriptionPlan = () => {
       );
 
       if (response?.status) {
-        setPlans(response?.data || []);
-        setLoading(false);
+        setPlans(Array.isArray(response?.data) ? response.data : []);
       } else {
-        setLoading(false);
         DisplayNotification(
           "error",
           "Error",
@@ -44,21 +51,47 @@ const SubscriptionPlan = () => {
         );
       }
     } catch (error) {
-      setLoading(false);
       DisplayNotification(
         "error",
         "Error",
         "Something went wrong while loading subscription plans"
       );
       console.error("Error fetching subscription plans:", error);
+    } finally {
+      setLoading(false);
     }
   };
+
+  const GetInvoices = async () => {
+    try {
+      const response = await MakeApiCall(
+        "subscription/invoices",
+        "get",
+        null,
+        true
+      );
+      if (response?.status) {
+        const raw = response?.data;
+        const list = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw?.data)
+          ? raw.data
+          : [];
+        setInvoices(list);
+      }
+    } catch (error) {
+      console.error("Error fetching invoices:", error);
+    }
+  };
+
   const openChangePlanModal = async () => {
     await GetSubscriptionPlans();
     setShowChangePlan(true);
   };
+
   const CheckCurrentSubscription = async () => {
     try {
+      setLoading(true);
       const response = await MakeApiCall(
         "subscription/details",
         "get",
@@ -67,29 +100,27 @@ const SubscriptionPlan = () => {
       );
 
       if (response?.status) {
-        if (!response?.data?.has_active_plan) {
-          GetSubscriptionPlans();
-        } else {
-          setActivePlanDetails(response?.data);
-          const localUserData = JSON.parse(localStorage.getItem("user_data"));
-          const userData = {
-            ...response?.data?.user_data,
-            login_source: localUserData?.login_source,
-          };
-          contextValue?.updateCommonGlobalVal({
-            user_data: JSON.stringify(userData),
-          });
-          localStorage.setItem("user_data", JSON.stringify(userData));
-
-          setLoading(false);
-          DisplayNotification(
-            "success",
-            "Success",
-            "Current subscription loaded successfully"
-          );
+        const data = response?.data || {};
+        if (!data?.has_active_plan) {
+          setHasActivePlan(false);
+          setActivePlanDetails(null);
+          await GetSubscriptionPlans();
+          return;
         }
+
+        setHasActivePlan(true);
+        setActivePlanDetails(data);
+        const localUserData = safeJsonParse(localStorage.getItem("user_data"), {});
+        const mergedUser = {
+          ...(data?.user_data || {}),
+          login_source: localUserData?.login_source,
+        };
+        contextValue?.updateCommonGlobalVal({
+          user_data: JSON.stringify(mergedUser),
+        });
+        localStorage.setItem("user_data", JSON.stringify(mergedUser));
+        await GetInvoices();
       } else {
-        setLoading(false);
         DisplayNotification(
           "error",
           "Error",
@@ -97,15 +128,17 @@ const SubscriptionPlan = () => {
         );
       }
     } catch (error) {
-      setLoading(false);
       DisplayNotification(
         "error",
         "Error",
         "Something went wrong while loading subscription details"
       );
       console.error("Error fetching subscription details:", error);
+    } finally {
+      setLoading(false);
     }
   };
+
   const handleSelectPlan = async (plan) => {
     Modal.confirm({
       title: "Confirm Plan Selection",
@@ -120,7 +153,7 @@ const SubscriptionPlan = () => {
             "post",
             {
               plan_id: plan?.stripe_price_id,
-              trial_days: 14,
+              trial_days: TRIAL_DAYS,
             },
             true
           );
@@ -131,8 +164,9 @@ const SubscriptionPlan = () => {
               "Success",
               response?.message || "Plan selected successfully"
             );
-            window.location.href = response?.data?.checkout_url;
-            // window.open(response?.data?.checkout_url, "_blank");
+            if (response?.data?.checkout_url) {
+              window.location.href = response.data.checkout_url;
+            }
           } else {
             DisplayNotification(
               "error",
@@ -153,10 +187,10 @@ const SubscriptionPlan = () => {
       },
     });
   };
+
   const handleChangePlan = async (plan) => {
     try {
       setSelectingPlan(true);
-
       const billingInterval =
         activePlanDetails?.subscription_details?.billing_interval || "";
 
@@ -197,6 +231,7 @@ const SubscriptionPlan = () => {
       setSelectingPlan(false);
     }
   };
+
   const handleCancelSubscription = async () => {
     if (!cancelReason) {
       DisplayNotification(
@@ -218,7 +253,7 @@ const SubscriptionPlan = () => {
           cancel_at_period_end:
             activePlanDetails?.subscription_details?.status === "trialing"
               ? false
-              : true, // false - if trial otherwise true
+              : true,
           reason: cancelReason,
         },
         true
@@ -230,22 +265,18 @@ const SubscriptionPlan = () => {
           "Success",
           response?.message || "Subscription cancelled successfully"
         );
-        const localUserData = JSON.parse(localStorage.getItem("user_data"));
-        const userData = {
-          ...response?.data?.user_data,
+        const localUserData = safeJsonParse(localStorage.getItem("user_data"), {});
+        const mergedUser = {
+          ...(response?.data?.user_data || {}),
           login_source: localUserData?.login_source,
         };
         contextValue?.updateCommonGlobalVal({
-          user_data: JSON.stringify(userData),
+          user_data: JSON.stringify(mergedUser),
         });
-        localStorage.setItem("user_data", JSON.stringify(userData));
-
+        localStorage.setItem("user_data", JSON.stringify(mergedUser));
         setShowCancelModal(false);
         setCancelReason("");
-        // Refresh subscription details
-        CheckCurrentSubscription();
-        // GetSubscriptionPlans();
-        setActivePlanDetails({});
+        await CheckCurrentSubscription();
       } else {
         DisplayNotification(
           "error",
@@ -276,414 +307,308 @@ const SubscriptionPlan = () => {
     "Other",
   ];
 
+  const formatInvoiceAmount = (invoice) => {
+    const amount = invoice?.amount_paid ?? invoice?.total ?? 0;
+    const currency = (invoice?.currency || "usd").toUpperCase();
+    const value = (amount / 100).toFixed(2);
+    return currency === "USD" ? `$${value}` : `${value} ${currency}`;
+  };
+
+  const planIcon = (name) => {
+    if (name === "Yearly") return "fa-crown";
+    if (name === "Monthly") return "fa-star";
+    return "fa-rocket";
+  };
+
   return (
-    <React.Fragment>
-      <style>{`
-        .cancel-sub-btn .fa-times {
-          transition: transform 0.3s ease;
-          display: inline-block;
-          transform-origin: 50% 50%;
-          width: 1em;
-          height: 1em;
-          line-height: 1em;
-          vertical-align: middle;
-        }
-        .cancel-sub-btn:hover .fa-times {
-          transform: rotate(180deg);
-        }
-        @keyframes fadeInUpSoft {
-          0% { opacity: 0; transform: translateY(6px); }
-          100% { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes gentlePulse {
-          0% { transform: scale(1); }
-          50% { transform: scale(1.06); }
-          100% { transform: scale(1); }
-        }
-        .alert-soft-animate {
-          animation: fadeInUpSoft 420ms ease-out both;
-          box-shadow: 0 8px 24px rgba(255, 193, 7, 0.12);
-          border-left: 4px solid rgba(255, 193, 7, 0.7);
-          transition: transform 200ms ease, box-shadow 200ms ease;
-        }
-        .alert-soft-animate:hover {
-          transform: translateY(-2px);
-          box-shadow: 0 12px 28px rgba(255, 193, 7, 0.16);
-        }
-        .icon-pulse {
-          animation: gentlePulse 1.8s ease-in-out infinite;
-        }
-      `}</style>
-      <div className="row mt-0 gy-7 g-xl-7">
-        <div className="col-xl-12">
-          <div className="card card-flush h-lg-100 mb-5 mb-xl-5">
-            <div className="card-header border-0">
-              <div className="card-title m-0">
-                <h3 className="fw-bold m-0">Subscription Plans</h3>
+    <div className="subscription-billing-page">
+      <div className="billing-hero">
+        <div className="billing-hero-inner text-center">
+          <div className="billing-logo-pill mb-4">
+            <img
+              src="/assets/media/bidbison_logo.png"
+              alt="Bid Bison"
+              height={28}
+            />
+          </div>
+          <h1 className="billing-hero-title">Manage Your Plan &amp; Billing</h1>
+          <p className="billing-hero-subtitle">
+            {hasActivePlan
+              ? "View your subscription, billing details, and payment history."
+              : "Choose a plan to unlock campaign management, analytics, and Amazon advertising tools."}
+          </p>
+          {isTrialing && (
+            <span className="billing-trial-pill">
+              {TRIAL_DAYS} day free trial available
+            </span>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="d-flex justify-content-center py-10">
+          <div className="spinner-border text-primary" role="status">
+            <span className="visually-hidden">Loading...</span>
+          </div>
+        </div>
+      ) : (
+        <>
+          {isCanceling && hasActivePlan && (
+            <div className="alert alert-warning billing-alert mb-6" role="alert">
+              <div className="d-flex align-items-start gap-3">
+                <i className="fas fa-exclamation-triangle mt-1" />
+                <div>
+                  <div className="fw-bold mb-1">Plan cancellation scheduled</div>
+                  <div className="billing-alert-text">
+                    Your plan stays active until{" "}
+                    {dayjs(
+                      activePlanDetails?.subscription_details?.current_period_end *
+                        1000
+                    ).format("MMM DD, YYYY")}{" "}
+                    and will cancel at the end of that period.
+                  </div>
+                </div>
               </div>
             </div>
-            <div className="card-body border-top border-top-dashed p-9">
-              {loading && Object.keys(activePlanDetails).length === 0 ? (
-                <div className="d-flex justify-content-center">
-                  <div className="spinner-border text-primary" role="status">
-                    <span className="visually-hidden">Loading...</span>
-                  </div>
-                </div>
-              ) : Object.keys(activePlanDetails?.subscription_details || {})
-                  ?.length > 0 ? (
-                <div>
-                  {activePlanDetails?.user_data?.stripe_status ===
-                    "canceling" && (
-                    <div className="alert alert-warning  mb-6" role="alert">
-                      <div className="d-flex align-items-center">
-                        <i className="fas fa-exclamation-triangle me-3 text-warning"></i>
-                        <div className="fw-bold">
-                          Plan cancellation scheduled
-                        </div>
-                      </div>
+          )}
 
-                      <div>
-                        <div className="text-muted">
-                          Your current plan will remain active until{" "}
-                          {dayjs(
-                            activePlanDetails?.subscription_details
-                              ?.current_period_end * 1000
-                          )?.format("MMM DD, YYYY") || "N/A"}
-                          . It is scheduled to be canceled at the end of this
-                          billing period.
-                        </div>
-                      </div>
+          {hasActivePlan ? (
+            <section className="billing-section">
+              <h2 className="billing-section-title">Current Subscription</h2>
+              <div className="billing-active-card">
+                <div className="billing-active-card-header">
+                  <div className="billing-active-icon">
+                    <i className="fas fa-check-circle" />
+                  </div>
+                  <div>
+                    <h3 className="billing-active-name mb-1">
+                      {activePlanDetails?.plan_name || "Active Plan"}
+                    </h3>
+                    <p className="billing-active-meta mb-0">
+                      {activePlanDetails?.description || "Your current plan"}
+                    </p>
+                  </div>
+                  <span className="billing-status-badge ms-auto">
+                    {activePlanDetails?.status || "Active"}
+                  </span>
+                </div>
+                <div className="billing-active-grid">
+                  <div>
+                    <span className="billing-label">Start date</span>
+                    <span className="billing-value">
+                      {dayjs(
+                        activePlanDetails?.subscription_details
+                          ?.current_period_start * 1000
+                      ).format("MMM DD, YYYY")}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="billing-label">Next billing</span>
+                    <span className="billing-value">
+                      {dayjs(activePlanDetails?.next_billing_date).format(
+                        "MMM DD, YYYY"
+                      )}
+                    </span>
+                  </div>
+                  {activePlanDetails?.price && (
+                    <div>
+                      <span className="billing-label">Price</span>
+                      <span className="billing-value billing-value-price">
+                        {activePlanDetails.price}
+                      </span>
                     </div>
                   )}
-                  <div className="row justify-content-center">
-                    <div className="col-lg-8 col-xl-6">
-                      <div className="card border-success border-2">
-                        <div className="card-header bg-success bg-opacity-10 border-success">
-                          <div className="d-flex align-items-center">
-                            <div className="symbol symbol-40px me-3">
-                              <div className="symbol-label bg-success">
-                                <i className="fas fa-check-circle text-white fs-2"></i>
-                              </div>
-                            </div>
-                            <div>
-                              <h4 className="fw-bold text-success mb-1">
-                                Active Subscription
-                              </h4>
-                              <p className="text-muted mb-0">
-                                Your current plan details
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="card-body p-6">
-                          <div className="row g-4">
-                            <div className="col-md-6">
-                              <div className="d-flex flex-column">
-                                <span className="text-muted fs-7 fw-semibold mb-1">
-                                  Plan Name
-                                </span>
-                                <span className="fs-5 fw-bold text-gray-800">
-                                  {activePlanDetails?.plan_name || "N/A"}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="col-md-6">
-                              <div className="d-flex flex-column">
-                                <span className="text-muted fs-7 fw-semibold mb-1">
-                                  Status
-                                </span>
-                                <span
-                                  className="badge badge-success fs-7 fw-bold py-3"
-                                  style={{ width: "fit-content" }}
-                                >
-                                  {activePlanDetails?.status || "Active"}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="col-md-6">
-                              <div className="d-flex flex-column">
-                                <span className="text-muted fs-7 fw-semibold mb-1">
-                                  Start Date
-                                </span>
-                                <span className="fs-6 fw-semibold text-gray-700">
-                                  {dayjs(
-                                    activePlanDetails?.subscription_details
-                                      ?.current_period_start * 1000
-                                  )?.format("MMM DD, YYYY") || "N/A"}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="col-md-6">
-                              <div className="d-flex flex-column">
-                                <span className="text-muted fs-7 fw-semibold mb-1">
-                                  Next Billing
-                                </span>
-                                <span className="fs-6 fw-semibold text-gray-700">
-                                  {dayjs(
-                                    activePlanDetails?.next_billing_date
-                                  )?.format("MMM DD, YYYY")}
-                                </span>
-                              </div>
-                            </div>
-                            {activePlanDetails?.price && (
-                              <div className="col-md-6">
-                                <div className="d-flex flex-column">
-                                  <span className="text-muted fs-7 fw-semibold mb-1">
-                                    Price
-                                  </span>
-                                  <span className="fs-4 fw-bold text-primary">
-                                    {activePlanDetails?.price}
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-                            {activePlanDetails?.billing_interval && (
-                              <div className="col-md-6">
-                                <div className="d-flex flex-column">
-                                  <span className="text-muted fs-7 fw-semibold mb-1">
-                                    Billing Cycle
-                                  </span>
-                                  <span className="fs-6 fw-semibold text-gray-700">
-                                    {activePlanDetails?.billing_interval}
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-
-                          {activePlanDetails?.description && (
-                            <div className="mt-4 pt-4 border-top">
-                              <span className="text-muted fs-7 fw-semibold mb-2 d-block">
-                                Description
-                              </span>
-                              <p className="text-gray-600 mb-0">
-                                {activePlanDetails?.description}
-                              </p>
-                            </div>
-                          )}
-                          {JSON.parse(localStorage.getItem("user_data"))
-                            ?.stripe_status !== "canceling" && (
-                            <div className="mt-4 pt-4 border-top">
-                              <div className="d-flex justify-content-between align-items-center">
-                                <div></div>
-                                <div className="text-end">
-                                  <button
-                                    className="btn btn-sm me-2"
-                                    onClick={openChangePlanModal}
-                                  >
-                                    <i className="fas fa-cog me-2" />
-                                    Change Plan
-                                  </button>
-
-                                  <button
-                                    className="btn btn-danger btn-sm cancel-sub-btn"
-                                    onClick={() => setShowCancelModal(true)}
-                                  >
-                                    <i
-                                      className="fas fa-times me-2"
-                                      style={{}}
-                                    />
-                                    Cancel Subscription
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
+                  {activePlanDetails?.billing_interval && (
+                    <div>
+                      <span className="billing-label">Billing cycle</span>
+                      <span className="billing-value">
+                        {activePlanDetails.billing_interval}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {!isCanceling && (
+                  <div className="billing-active-actions">
+                    <button
+                      type="button"
+                      className="btn btn-light billing-btn-secondary"
+                      onClick={openChangePlanModal}
+                    >
+                      <i className="fas fa-cog me-2" />
+                      Change Plan
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger billing-btn-danger"
+                      onClick={() => setShowCancelModal(true)}
+                    >
+                      <i className="fas fa-times me-2" />
+                      Cancel Subscription
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : (
+            <section className="billing-section">
+              <h2 className="billing-section-title">
+                {isTrialing ? "Upgrade Before Trial Ends" : "Choose Your Plan"}
+              </h2>
+              {!hasActivePlan && (
+                <div className="billing-trial-banner mb-5">
+                  <div className="d-flex align-items-center flex-wrap gap-3">
+                    <i className="fas fa-star billing-trial-star" />
+                    <div className="flex-grow-1">
+                      <div className="fw-bold">Try {TRIAL_DAYS} days for free</div>
+                      <div className="billing-trial-banner-sub">
+                        Start your trial and access all premium features.
                       </div>
                     </div>
                   </div>
                 </div>
-              ) : plans?.length > 0 &&
-                Object.keys(activePlanDetails?.subscription_details || {})
-                  .length === 0 ? (
-                <div className="row">
-                  {plans?.map((plan, index) => (
-                    <div key={index} className="col-lg-3 col-md-4 mb-4">
-                      <div
-                        className="card h-100 shadow-lg border-0 position-relative overflow-hidden"
-                        style={{
-                          background:
-                            "linear-gradient(135deg,rgb(240, 98, 90) 0%,rgb(128, 86, 84) 100%)",
-                          borderRadius: "20px",
-                          transition: "all 0.3s ease",
-                          transform: "translateY(0)",
-                        }}
-                        onMouseEnter={(e) => {
-                          const button =
-                            e.currentTarget.querySelector(".plan-select-btn");
-                          if (button) {
-                            button.style.transform = "scale(1.05)";
-                            button.style.boxShadow =
-                              "0 8px 25px rgba(0,0,0,0.2)";
-                          }
-                        }}
-                        onMouseLeave={(e) => {
-                          const button =
-                            e.currentTarget.querySelector(".plan-select-btn");
-                          if (button) {
-                            button.style.transform = "scale(1)";
-                            button.style.boxShadow =
-                              "0 4px 15px rgba(0,0,0,0.1)";
-                          }
-                        }}
-                      >
-                        {/* Decorative background elements */}
-                        <div
-                          className="position-absolute top-0 end-0"
-                          style={{ opacity: 0.1 }}
-                        >
-                          <div
-                            className="bg-white rounded-circle"
-                            style={{
-                              width: "100px",
-                              height: "100px",
-                              transform: "translate(30px, -30px)",
-                            }}
-                          ></div>
+              )}
+              {plans?.length > 0 ? (
+                <div className="row g-4 justify-content-center">
+                  {plans.map((plan, index) => (
+                    <div
+                      key={plan?.stripe_price_id || index}
+                      className="col-lg-5 col-md-6"
+                    >
+                      <div className="billing-plan-card h-100">
+                        <div className="billing-plan-icon-wrap">
+                          <i className={`fas ${planIcon(plan?.name)}`} />
                         </div>
-                        <div
-                          className="position-absolute bottom-0 start-0"
-                          style={{ opacity: 0.1 }}
-                        >
-                          <div
-                            className="bg-white rounded-circle"
-                            style={{
-                              width: "60px",
-                              height: "60px",
-                              transform: "translate(-20px, 20px)",
-                            }}
-                          ></div>
+                        <h3 className="billing-plan-name">
+                          {plan?.name || `Plan ${index + 1}`}
+                        </h3>
+                        <div className="billing-plan-price">
+                          {plan?.formatted_price || "—"}
                         </div>
-
-                        <div className="card-body text-center p-5 position-relative">
-                          {/* Plan Badge */}
-                          <div className="mb-4">
-                            <span className="badge bg-white bg-opacity-20 text-white px-3 py-2 rounded-pill fs-6 fw-semibold">
-                              {plan?.name === "Yearly"
-                                ? "Most Popular"
-                                : plan?.name === "Monthly"
-                                ? "Recommended"
-                                : "Basic"}
-                            </span>
-                          </div>
-
-                          {/* Plan Icon */}
-                          <div className="mb-4">
-                            <div
-                              className="bg-white bg-opacity-20 rounded-circle d-inline-flex align-items-center justify-content-center"
-                              style={{ width: "80px", height: "80px" }}
-                            >
-                              <i
-                                className={`fas ${
-                                  plan?.name === "Yearly"
-                                    ? "fa-crown"
-                                    : plan?.name === "Monthly"
-                                    ? "fa-star"
-                                    : "fa-rocket"
-                                } text-white fs-2`}
-                              ></i>
-                            </div>
-                          </div>
-
-                          <h4 className="card-title fw-bold text-white mb-3 fs-2">
-                            {plan?.name || `Plan ${index + 1}`}
-                          </h4>
-
-                          <div className="mb-4">
-                            <div className="fs-1 fw-bold text-white mb-1">
-                              {plan?.formatted_price || "$0"}
-                            </div>
-                            <p className="text-white text-opacity-75 mb-0 fs-6">
-                              {plan?.billing_interval_description ||
-                                "No description available"}
-                            </p>
-                          </div>
-
-                          {plan?.features && (
-                            <div className="mb-4">
-                              <ul className="list-unstyled">
-                                {plan?.features?.map(
-                                  (feature, featureIndex) => (
-                                    <li
-                                      key={featureIndex}
-                                      className="mb-3 d-flex align-items-center justify-content-center"
-                                    >
-                                      <div
-                                        className="bg-white bg-opacity-20 rounded-circle d-flex align-items-center justify-content-center me-3"
-                                        style={{
-                                          width: "24px",
-                                          height: "24px",
-                                        }}
-                                      >
-                                        <i className="fas fa-check text-white fs-6"></i>
-                                      </div>
-                                      <span className="text-white text-opacity-90">
-                                        {feature}
-                                      </span>
-                                    </li>
-                                  )
-                                )}
-                              </ul>
-                            </div>
+                        <p className="billing-plan-interval">
+                          {plan?.billing_interval_description ||
+                            "Per billing period"}
+                        </p>
+                        {plan?.features?.length > 0 && (
+                          <ul className="billing-plan-features">
+                            {plan.features.map((feature, fi) => (
+                              <li key={fi}>
+                                <i className="fas fa-check" />
+                                <span>{feature}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary billing-plan-cta w-100"
+                          onClick={() => handleSelectPlan(plan)}
+                          disabled={selectingPlan}
+                        >
+                          {selectingPlan ? (
+                            <>
+                              <span
+                                className="spinner-border spinner-border-sm me-2"
+                                role="status"
+                              />
+                              Processing...
+                            </>
+                          ) : (
+                            <>
+                              Upgrade to {plan?.name || "Plan"}
+                              <i className="fas fa-arrow-right ms-2" />
+                            </>
                           )}
-
-                          <button
-                            className="btn btn-light btn-lg px-4 py-3 fw-bold rounded-pill shadow-sm plan-select-btn"
-                            style={{
-                              background:
-                                "linear-gradient(45deg, #ffffff, #f8f9fa)",
-                              border: "none",
-                              transition: "all 0.3s ease",
-                            }}
-                            onClick={() => handleSelectPlan(plan)}
-                            disabled={selectingPlan}
-                            onMouseEnter={(e) => {
-                              e.currentTarget.style.transform = "scale(1.05)";
-                              e.currentTarget.style.boxShadow =
-                                "0 8px 25px rgba(0,0,0,0.2)";
-                            }}
-                            onMouseLeave={(e) => {
-                              e.currentTarget.style.transform = "scale(1)";
-                              e.currentTarget.style.boxShadow =
-                                "0 4px 15px rgba(0,0,0,0.1)";
-                            }}
-                          >
-                            {selectingPlan ? (
-                              <>
-                                <span
-                                  className="spinner-border spinner-border-sm me-2"
-                                  role="status"
-                                ></span>
-                                Selecting...
-                              </>
-                            ) : (
-                              <>
-                                <i className="fas fa-arrow-right me-2"></i>
-                                Select Plan
-                              </>
-                            )}
-                          </button>
-                        </div>
+                        </button>
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="text-center">
-                  <div className="fs-3 text-muted mb-3">
-                    No subscription plans available
-                  </div>
-                  <p className="text-muted">
-                    Please contact support for more information.
+                <div className="billing-empty text-center py-8">
+                  <p className="mb-2">No subscription plans available</p>
+                  <p className="billing-empty-sub mb-0">
+                    Please contact support for assistance.
                   </p>
                 </div>
               )}
-            </div>
-          </div>
-        </div>
-      </div>
-      {/* Change Plan Modal */}
+            </section>
+          )}
+
+          {hasActivePlan && (
+            <section className="billing-section">
+              <h2 className="billing-section-title">Payment History</h2>
+              <div className="billing-history-card">
+                {invoices?.length > 0 ? (
+                  invoices.map((invoice, idx) => (
+                    <div className="billing-history-row" key={invoice?.id || idx}>
+                      <div className="billing-history-icon">
+                        <i className="fas fa-receipt" />
+                      </div>
+                      <div className="billing-history-info flex-grow-1">
+                        <div className="billing-history-title">
+                          Subscription Payment
+                        </div>
+                        <div className="billing-history-date">
+                          {invoice?.created
+                            ? dayjs(invoice.created * 1000).format(
+                                "MMM DD, YYYY"
+                              )
+                            : "—"}
+                          {invoice?.number ? ` · ${invoice.number}` : ""}
+                        </div>
+                      </div>
+                      <div className="billing-history-amount text-end me-4">
+                        <div className="fw-bold">{formatInvoiceAmount(invoice)}</div>
+                        <span
+                          className={`billing-invoice-status ${
+                            invoice?.status === "paid"
+                              ? "billing-invoice-status--paid"
+                              : ""
+                          }`}
+                        >
+                          {invoice?.status === "paid" ? "Paid" : invoice?.status || "—"}
+                        </span>
+                      </div>
+                      {(invoice?.hosted_invoice_url || invoice?.invoice_pdf) && (
+                        <a
+                          href={
+                            invoice.hosted_invoice_url || invoice.invoice_pdf
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-sm billing-invoice-btn"
+                        >
+                          Invoice
+                        </a>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <div className="billing-empty py-6 text-center">
+                    <p className="mb-0">No payment history yet</p>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          <section className="billing-section billing-support-section text-center">
+            <h2 className="billing-section-title">Need Help with Your Plan?</h2>
+            <p className="billing-support-text">
+              Our support team can help with billing, upgrades, and account
+              questions.
+            </p>
+            <a
+              href="mailto:support@bidbison.com"
+              className="btn btn-primary billing-support-btn"
+            >
+              Contact Support
+              <i className="fas fa-arrow-right ms-2" />
+            </a>
+          </section>
+        </>
+      )}
+
       <ChangePlanModal
         open={showChangePlan}
         onClose={() => setShowChangePlan(false)}
@@ -704,7 +629,7 @@ const SubscriptionPlan = () => {
         onSubmit={handleCancelSubscription}
         cancelReasons={cancelReasons}
       />
-    </React.Fragment>
+    </div>
   );
 };
 

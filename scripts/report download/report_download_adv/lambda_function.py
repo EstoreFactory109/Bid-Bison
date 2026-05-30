@@ -187,7 +187,7 @@ _AD_PRODUCT_MAP = {
     'SPONSORED_PRODUCTS': 'SPONSORED_PRODUCTS',
     'sponsoredBrands': 'SPONSORED_BRANDS',
     'SPONSORED_BRANDS': 'SPONSORED_BRANDS',
-    'sponsoredBrandsVideo': 'SPONSORED_BRANDS',
+    'sponsoredBrandsVideo': 'SPONSORED_BRANDS_VIDEO',
     'sponsoredDisplay': 'SPONSORED_DISPLAY',
     'SPONSORED_DISPLAY': 'SPONSORED_DISPLAY',
     'SPONSORED_TELEVISION': 'SPONSORED_TELEVISION',
@@ -252,8 +252,17 @@ _REPORT_CONFIGS = {
         ],
     },
     ('SPONSORED_PRODUCTS', 'keywords'): {
-        'groupBy': ['keyword'], 'reportTypeId': 'spKeywords',
-        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'keywordId', 'keyword', 'keywordBid', 'matchType', 'targeting'] + _SP_METRICS,
+        'groupBy': ['adGroup'], 'reportTypeId': 'spKeywords',
+        'columns': ['date', 'campaignBudgetCurrencyCode', 'keywordId', 'keyword', 'keywordText',
+                    'matchType', 'topOfSearchImpressionShare',
+                    'impressions', 'clicks', 'cost', 'currency',
+                    'purchases1d', 'purchases7d', 'purchases14d', 'purchases30d',
+                    'purchasesSameSku1d', 'purchasesSameSku7d', 'purchasesSameSku14d', 'purchasesSameSku30d',
+                    'unitsSoldClicks1d', 'unitsSoldClicks7d', 'unitsSoldClicks14d', 'unitsSoldClicks30d',
+                    'sales1d', 'sales7d', 'sales14d', 'sales30d',
+                    'attributedSalesSameSku1d', 'attributedSalesSameSku7d', 'attributedSalesSameSku14d', 'attributedSalesSameSku30d',
+                    'unitsSoldSameSku1d', 'unitsSoldSameSku7d', 'unitsSoldSameSku14d', 'unitsSoldSameSku30d',
+                    'kindleEditionNormalizedPagesRead14d', 'kindleEditionNormalizedPagesRoyalties14d'],
     },
     ('SPONSORED_PRODUCTS', 'spSearchTerm'): {
         'groupBy': ['searchTerm'], 'reportTypeId': 'spSearchTerm',
@@ -324,10 +333,25 @@ _REPORT_CONFIGS = {
         ],
     },
     ('SPONSORED_BRANDS', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sbCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks',
+            'sales', 'salesClicks', 'topOfSearchImpressionShare',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks',
+            'newToBrandSales', 'newToBrandSalesClicks', 'newToBrandUnitsSold',
+            'unitsSold', 'unitsSoldClicks',
+        ],
+    },
+    ('SPONSORED_BRANDS_VIDEO', 'campaigns'): {
         'groupBy': ['campaign'], 'reportTypeId': 'sbvCampaigns',
         'columns': [
             'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
-            'campaignBudgetType', 'clicks', 'impressions', 'cost',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode',
+            'clicks', 'impressions', 'cost', 'purchases', 'purchasesClicks',
+            'sales', 'salesClicks', 'unitsSold', 'unitsSoldClicks',
+            'video5SecondViewRate', 'video5SecondViews', 'videoCompleteViews',
         ],
     },
     ('SPONSORED_DISPLAY', 'sdCampaigns'): {
@@ -361,7 +385,7 @@ _REPORT_CONFIGS = {
         ],
     },
     ('SPONSORED_DISPLAY', 'sdPurchasedProduct'): {
-        'groupBy': ['purchasedProduct'], 'reportTypeId': 'sdPurchasedProduct',
+        'groupBy': ['purchasedAsin'], 'reportTypeId': 'sdPurchasedProduct',
         'columns': [
             'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName',
             'promotedAsin', 'promotedSku', 'asinBrandHalo',
@@ -404,6 +428,61 @@ _REPORT_CONFIGS = {
             'newToBrandSalesViews', 'portfolioId', 'purchases', 'purchasesClicks', 'purchasesViews',
             'roas', 'sales', 'salesClicks', 'salesViews', 'unitsSold', 'unitsSoldClicks', 'unitsSoldViews',
             'videoCompleteViews', 'videoFirstQuartileViews', 'videoMidpointViews', 'videoThirdQuartileViews',
+        ],
+    },
+    # ── Seeder aliases: record_type values from event-seeder ──────────────────
+    # SP aliases
+    ('SPONSORED_PRODUCTS', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'spCampaigns',
+        'columns': _SP_CAMP_DIMS + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'search_term'): {
+        'groupBy': ['searchTerm'], 'reportTypeId': 'spSearchTerm',
+        'columns': _SP_CAMP_DIMS_BASIC + [
+            'adGroupName', 'adGroupId', 'keywordId', 'keyword',
+            'keywordType', 'matchType', 'searchTerm', 'adKeywordStatus',
+        ] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'targets'): {
+        'groupBy': ['targeting'], 'reportTypeId': 'spTargeting',
+        'columns': _SP_CAMP_DIMS_BASIC + [
+            'adGroupName', 'adGroupId', 'keywordId', 'keyword',
+            'keywordType', 'matchType', 'targeting', 'topOfSearchImpressionShare', 'adKeywordStatus',
+        ] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'product_ads'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'spAdvertisedProduct',
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adId', 'advertisedAsin', 'advertisedSku'] + _SP_METRICS,
+    },
+    ('SPONSORED_PRODUCTS', 'asins'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'spAdvertisedProduct',
+        'columns': _SP_CAMP_DIMS_BASIC + ['adGroupName', 'adGroupId', 'adId', 'advertisedAsin', 'advertisedSku'] + _SP_METRICS,
+    },
+    # SB aliases
+    ('SPONSORED_BRANDS', 'search_term'): {
+        'groupBy': ['searchTerm'], 'reportTypeId': 'sbSearchTerm',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'keywordId',
+            'keywordText', 'matchType', 'searchTerm', 'impressions', 'clicks', 'cost',
+            'purchases', 'purchasesClicks', 'sales', 'salesClicks', 'unitsSold', 'adKeywordStatus',
+        ],
+    },
+    ('SPONSORED_BRANDS', 'asins'): {
+        'groupBy': ['advertiser'], 'reportTypeId': 'sbAdGroup',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'adStatus',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold',
+        ],
+    },
+    # SD aliases
+    ('SPONSORED_DISPLAY', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sdCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks', 'sales', 'salesClicks',
+            'newToBrandPurchases', 'newToBrandSales', 'newToBrandUnitsSold', 'unitsSold', 'unitsSoldClicks',
         ],
     },
     ('SPONSORED_TELEVISION', 'stTargeting'): {
@@ -908,6 +987,29 @@ def add_data_into_db(
                 # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
+
+            # ── Seeder aliases: map new record_type names to existing handlers ──
+            elif report_name in ('targets', 'search_term'):
+                # Redirect to their canonical handlers
+                if report_name == 'targets':
+                    report_name = 'spTargeting'
+                elif report_name == 'search_term':
+                    report_name = 'spSearchTerm'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
+
+            elif report_name in ('product_ads', 'asins'):
+                if report_name == 'product_ads':
+                    report_name = 'spAdvertisedProduct'
+                elif report_name == 'asins':
+                    report_name = 'spAdvertisedProduct'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
+
+            elif report_name == 'campaigns':
+                report_name = 'spCampaigns'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
 
         elif campaign_type == SB_CAMPAIGN:
             print('Its SP report')
@@ -1885,9 +1987,9 @@ def lambda_handler(event, context):
                     print(f"event_date: {event_date}")
 
                     # If no report_id yet, create the report first and set back to PENDING
-                    if not report_id and event_name in sponsor_event:
+                    if not report_id and (event_name in sponsor_event or campaign_type in sponsor_event):
                         print(f"report_id is empty for event_id={event_id}, creating report first")
-                        body = build_report_request_body(event_name, report_name, event_date)
+                        body = build_report_request_body(campaign_type, report_name, event_date)
                         if body:
                             try:
                                 create_response = report_obj.post_report(body=body)
@@ -1909,15 +2011,55 @@ def lambda_handler(event, context):
                                 else:
                                     print(f"Report creation response had no reportId: {create_response.payload if create_response else None}")
                             except Exception as create_err:
+                                err_str = str(create_err)
                                 print(f"Failed to create report for event_id={event_id}: {create_err}")
+                                # 425 Duplicate — reuse the existing report_id Amazon already generated
+                                if '425' in err_str and 'duplicate' in err_str.lower():
+                                    import re as _re
+                                    dup_match = _re.search(r'duplicate of\s*:\s*([a-f0-9\-]{36})', err_str, _re.IGNORECASE)
+                                    if dup_match:
+                                        dup_report_id = dup_match.group(1)
+                                        new_event_details = event.get('event_details') or {}
+                                        if not isinstance(new_event_details, dict):
+                                            new_event_details = {}
+                                        new_event_details['report_id'] = dup_report_id
+                                        update_system_event_table(user_session, {
+                                            'event_details': json.dumps(new_event_details),
+                                            'event_status': 'PENDING',
+                                            'updated_at': int(datetime.now().timestamp())
+                                        }, {'id': event_id})
+                                        print(f"Reusing duplicate report_id={dup_report_id} for event {event_id}")
+                                        return
+                                # Permanent Amazon errors — stop retrying
+                                _PERM_ERRORS = (
+                                    'Profile not found', 'profile not found',
+                                    'not authorized', 'Not authorized',
+                                    'invalid_client', 'Invalid credentials',
+                                    'invalid_grant', 'token has been revoked',
+                                    'reportTypeId is unknown or invalid',
+                                    'configuration reportTypeId',
+                                )
+                                if any(e in err_str for e in _PERM_ERRORS):
+                                    update_system_event_table(user_session, {
+                                        'event_status': 'FAILED',
+                                        'retry_count': retry_count + 1,
+                                        'updated_at': int(datetime.now().timestamp())
+                                    }, {'id': event_id})
+                                else:
+                                    # Transient error — set back to PENDING, don't burn a retry
+                                    update_system_event_table(user_session, {
+                                        'event_status': 'PENDING',
+                                        'updated_at': int(datetime.now().timestamp())
+                                    }, {'id': event_id})
+                                return
                         else:
                             print(f"No report body config for event_name={event_name}, report_name={report_name}")
-                        # Report creation failed — mark as FAILED and increment retry
-                        update_system_event_table(user_session, {
-                            'event_status': 'FAILED',
-                            'retry_count': retry_count + 1,
-                            'updated_at': int(datetime.now().timestamp())
-                        }, {'id': event_id})
+                            # Missing config — mark FAILED so it doesn't loop forever
+                            update_system_event_table(user_session, {
+                                'event_status': 'FAILED',
+                                'retry_count': retry_count + 1,
+                                'updated_at': int(datetime.now().timestamp())
+                            }, {'id': event_id})
                         return
 
                     response = get_adv_report_status(

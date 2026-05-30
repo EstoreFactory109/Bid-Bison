@@ -1,6 +1,7 @@
-import { hashPassword } from '../utils/hash.js';
+import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateUserToken } from '../utils/auth-token.js';
 import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { userRepository } from '../repositories/user.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendOtpEmail } from './mail.service.js';
@@ -46,10 +47,23 @@ export const userManagementService = {
     page?: number;
     pageSize?: number;
     search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    stripeStatus?: string;
   }) {
-    const { data, total } = await userManagementRepository.findAll(opts);
-
-    const mappings = await userManagementRepository.getAllMappings();
+    // Run paginated list + global status counts + seller mappings in parallel
+    const [{ data, total }, stats, mappings] = await Promise.all([
+      userManagementRepository.findAll({
+        page:         opts.page,
+        pageSize:     opts.pageSize,
+        search:       opts.search,
+        sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+        sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
+        stripeStatus: opts.stripeStatus,
+      }),
+      userManagementRepository.getStatusCounts(),
+      userManagementRepository.getAllMappings(),
+    ]);
     const sellerMap = new Map<number, number[]>();
     for (const m of mappings) {
       if (m.agency_id == null || m.seller_id == null) continue;
@@ -70,6 +84,7 @@ export const userManagementService = {
 
     return {
       records,
+      stats,
       pagination: {
         current_page: currentPage,
         per_page:     size,
@@ -285,5 +300,38 @@ export const userManagementService = {
     const invitationUrl = `${appUrl}/callback-ads?token=${token}`;
 
     await sendOtpEmail(user.email, invitationUrl);
+  },
+
+  /** Self-service: update own name / contact_no (no seller-mapping side-effects). */
+  async updateSelfProfile(userId: string, input: { name?: string; contact_no?: string }) {
+    const user = await userManagementRepository.findById(userId);
+    if (!user) throw new Error('User not found');
+
+    await userManagementRepository.update(userId, {
+      name:       input.name       ?? user.name,
+      contact_no: input.contact_no ?? (user as Record<string, unknown>)['contact_no'] as string ?? '',
+    });
+
+    const updated = await userManagementRepository.findById(userId);
+    return sanitize(updated!);
+  },
+
+  /** Self-service: change own password after verifying the current one. */
+  async changeOwnPassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    // Use the raw repo so we have the hashed password column for comparison
+    const user = await userRepository.findById(userId);
+    if (!user) throw new Error('User not found');
+    if (!user.password) throw new Error('No password set for this account');
+
+    const valid = await comparePassword(currentPassword, user.password);
+    if (!valid) throw new Error('Current password is incorrect');
+
+    const hashed = await hashPassword(newPassword);
+    await userRepository.updatePassword(user.id, hashed);
+    return { message: 'Password changed successfully' };
   },
 };

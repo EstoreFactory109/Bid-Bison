@@ -15,6 +15,8 @@ router.get('/get-all-seller',                (req, res) => userController.getAll
 router.get('/switch-sub-user/:id',           (req, res) => userController.switchSubUser(req, res));
 router.get('/client-invitation-mail/:id',    (req, res) => userController.sendClientInvitationMail(req, res));
 router.put('/default-marketplace',           (req, res) => userController.setDefaultMarketplace(req, res));
+router.put('/update-profile',                (req, res) => userController.updateSelfProfile(req, res));
+router.put('/change-password',               (req, res) => userController.changeOwnPassword(req, res));
 router.post('/check-email',                  (req, res) => userController.checkEmail(req, res));
 
 // ── Admin-only routes (ROLE_SUPER_ADMIN required) ────────────────────────────

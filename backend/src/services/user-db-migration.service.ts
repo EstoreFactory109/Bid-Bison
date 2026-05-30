@@ -3,6 +3,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
+import { users, subscriptionPlans, agencySellerMapping } from '../db/schema.js';
 
 type DrizzleColumn = {
   name: string;
@@ -177,6 +178,34 @@ export const userDbMigrationService = {
       await connection
         .query(`USE ${quoteIdentifier(process.env['DB_NAME'] ?? 'bidbison')}`)
         .catch(() => {});
+      connection.release();
+    }
+  },
+};
+
+/**
+ * Syncs the main database schema at startup.
+ *
+ * For each table defined in `db/schema.ts` this will:
+ *   - CREATE TABLE IF NOT EXISTS (no-op when the table already exists)
+ *   - ALTER TABLE … ADD COLUMN for any column present in the schema but
+ *     missing from the live database (e.g. stripe_status, stripe_id).
+ *
+ * Safe to call on every startup — existing data is never touched.
+ */
+export const mainDbMigrationService = {
+  async syncSchema(): Promise<void> {
+    const connection = await pool.getConnection();
+    try {
+      const mainTables: DrizzleTable[] = [
+        users            as unknown as DrizzleTable,
+        subscriptionPlans as unknown as DrizzleTable,
+        agencySellerMapping as unknown as DrizzleTable,
+      ];
+      for (const table of mainTables) {
+        await applyTable(connection, table);
+      }
+    } finally {
       connection.release();
     }
   },

@@ -17,7 +17,7 @@ const AdsApi = (props) => {
   const location = useLocation();
   const navigate = useNavigate();
   const [adListModal, setAdListModal] = useState(false);
-  const [adList, setAdList] = useState();
+  const [adList, setAdList] = useState<unknown[]>([]);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
 
   // useEffect(() => {
@@ -48,16 +48,18 @@ const AdsApi = (props) => {
     if (response?.status) {
       message.destroy();
       localStorage.removeItem("adCode");
-      setAdList(JSON.parse(response?.data));
+      // response.data is the full backend body: { success, message, data: profiles[] }
+      const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
+      setAdList(profiles);
       setAdListModal(true);
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);
     } else {
       message.destroy();
       DisplayNotification("error", "Error", response?.message);
     }
   };
 
-  const SendClientInvitation = async (data) => {
+  const SendClientInvitation = async () => {
     const response = await MakeApiCall(
       `user/client-invitation-mail/${
         JSON.parse(contextValue?.data?.user_data)?.id
@@ -78,7 +80,6 @@ const AdsApi = (props) => {
   useEffect(() => {
     if (location.pathname.includes("/callbackads")) {
       localStorage.setItem("token_type", "");
-      console.log(contextValue?.data?.selected_sub_user, "-subUserToken");
       if (contextValue?.data?.user_type == 2) {
         if (localStorage.getItem("sub_user_list")) {
           NextApiCallAdList();
@@ -155,7 +156,7 @@ const AdsApi = (props) => {
   ];
 
   return (
-    <div className="row mt-0 gy-7 g-xl-7 ">
+    <div className="row mt-0 gy-7 g-xl-7 settings-account-page">
       <div className="col-xxl-12">
         <div className="card card-xxl-stretch mb-5 mb-xl-8">
           <div className="card-header border-bottom-dashed">
@@ -177,7 +178,7 @@ const AdsApi = (props) => {
                 cancelText="No"
                 placement="bottom"
               >
-                <button className="btn btn-icon btn-primary me-2">
+                <button className="btn btn-icon btn-primary me-2 hide-ads-send-btn">
                   <i className="ki-outline ki-send fs-2 " />
                 </button>
               </Popconfirm>
@@ -228,7 +229,7 @@ const AdsApi = (props) => {
         <AdList
           show={adListModal}
           data={adList?.map((d, i) => {
-            return { ...d, key: i };
+            return { ...(d as Record<string, unknown>), key: i };
           })}
           advertisingList={list}
           onHide={() => {

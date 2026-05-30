@@ -1,0 +1,9 @@
+python-amazon-ad-api==0.6.9
+typing_extensions
+python-amazon-sp-api
+boto3
+SQLAlchemy==1.4.46
+mysql-connector-python
+python-dotenv
+retry
+requests

@@ -1,17 +1,31 @@
 import type { RowDataPacket } from 'mysql2';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { pool } from '../config/db.js';
+import { logger } from '../utils/logger.js';
 
 export interface AppConfig {
+  // ── Seller Central / LWA ────────────────────────────────────────────────
   lwa_application_id?:    string;
   lwa_client_id?:         string;
   lwa_client_secret?:     string;
   lwa_return_url?:        string;
-  advertising_client_id?:    string;
+  lwa_arn?:               string;
+
+  // ── Amazon Advertising API ───────────────────────────────────────────────
+  advertising_client_id?:     string;
   advertising_client_secret?: string;
   advertising_return_url?:    string;
-  aws_access_key?: string;
-  aws_secret_key?: string;
-  lwa_arn?:        string;
+
+  // ── AWS credentials (both naming conventions used in legacy rows) ────────
+  aws_access_key?:     string;
+  aws_secret_key?:     string;
+  aws_iam_access_key?: string;
+  aws_iam_secret_key?: string;
+  aws_region?:         string;
+
+  // ── Meta ─────────────────────────────────────────────────────────────────
+  app_type?:         string;
+  app_developer_id?: string;
 }
 
 export interface CredentialInsert {
@@ -27,24 +41,39 @@ export interface CredentialInsert {
 }
 
 export const userSettingRepository = {
-  async getAppConfig(dbName: string): Promise<AppConfig> {
+  async getAppConfig(_dbName?: string): Promise<AppConfig> {
+    // app_configuration lives in the master DB (esf), not in tenant DBs.
+    // _dbName is kept for call-site compatibility but is intentionally unused.
     try {
-      const pool = getTenantPool(dbName);
       const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT lwa_application_id, lwa_client_id, lwa_client_secret, lwa_return_url, advertising_client_id, advertising_client_secret, advertising_return_url, aws_access_key, aws_secret_key, lwa_arn FROM app_configuration LIMIT 1',
+        `SELECT
+          lwa_application_id, lwa_client_id, lwa_client_secret,
+          lwa_return_url, lwa_arn,
+          advertising_client_id, advertising_client_secret, advertising_return_url,
+          aws_access_key, aws_secret_key,
+          aws_iam_access_key, aws_iam_secret_key, aws_region,
+          app_type, app_developer_id
+        FROM app_configuration
+        LIMIT 1`,
       );
       return (rows[0] ?? {}) as AppConfig;
-    } catch {
+    } catch (err) {
+      logger.error('[app_configuration] Failed to read from master DB', { error: err instanceof Error ? err.message : String(err) });
       return {};
     }
   },
 
-  async listCredentials(dbName: string): Promise<RowDataPacket[]> {
+  async listCredentials(dbName: string, credentialType?: string): Promise<RowDataPacket[]> {
     try {
       const pool = getTenantPool(dbName);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT * FROM user_credentials WHERE deleted_at IS NULL ORDER BY id DESC',
-      );
+      const [rows] = credentialType
+        ? await pool.query<RowDataPacket[]>(
+            'SELECT * FROM user_credentials WHERE credential_type = ? AND deleted_at IS NULL ORDER BY id DESC',
+            [credentialType],
+          )
+        : await pool.query<RowDataPacket[]>(
+            'SELECT * FROM user_credentials WHERE deleted_at IS NULL ORDER BY id DESC',
+          );
       return rows;
     } catch {
       return [];

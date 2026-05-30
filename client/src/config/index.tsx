@@ -1,4 +1,5 @@
 import { Skeleton, message, notification } from "antd";
+import { getNotificationApi } from "../core/notification/notificationStore";
 import { MakeApiCall } from "../apis/make-api-call";
 import { getAuthToken } from "../core/auth/tokenStorage";
 import axios from "axios";
@@ -83,61 +84,48 @@ export const ConvertParams = (values) => {
 };
 
 export const DisplayNotification = (
-  type,
-  title,
-  message,
-  placement = undefined,
-  closeIcon = undefined
+  type: string,
+  title: string,
+  message: string,
+  placement?: string,
+  _closeIcon?: unknown
 ) => {
-  notification.destroy();
+  // Prefer the context-aware API (set by NotificationInit inside <AntdApp>).
+  // Fall back to the static API so the function works even before the tree mounts.
+  const api = getNotificationApi() ?? notification;
+
+  const baseConfig = {
+    description: message || "Something went wrong",
+    placement: (placement || "topRight") as "topRight",
+    showProgress: true,
+    duration: 5,
+  };
+
+  api.destroy();
   setTimeout(() => {
     if (type === "error") {
-      notification.error({
+      api.error({
+        ...baseConfig,
         message: title || "Error",
-        description: message || "Something went wrong",
-        placement: placement || "topRight",
-        showProgress: true,
-        duration: 5,
-        style: {
-          backgroundColor: "#ffb7b7",
-          borderRadius: "7px",
-        },
+        style: { backgroundColor: "#ffb7b7", borderRadius: "7px" },
       });
     } else if (type === "success") {
-      notification.success({
-        message: title || "Error",
-        description: message || "Something went wrong",
-        placement: placement || "topRight",
-        showProgress: true,
-        duration: 5,
-        style: {
-          backgroundColor: "#cdefcb",
-          borderRadius: "7px",
-        },
+      api.success({
+        ...baseConfig,
+        message: title || "Success",
+        style: { backgroundColor: "#cdefcb", borderRadius: "7px" },
       });
     } else if (type === "warning") {
-      notification.warning({
+      api.warning({
+        ...baseConfig,
         message: title || "Warning",
-        description: message || "Something went wrong",
-        placement: placement || "topRight",
-        showProgress: true,
-        duration: 5,
-        style: {
-          backgroundColor: "#fef5e6",
-          borderRadius: "7px",
-        },
+        style: { backgroundColor: "#fef5e6", borderRadius: "7px" },
       });
     } else if (type === "info") {
-      notification.info({
+      api.info({
+        ...baseConfig,
         message: title || "Info",
-        description: message || "Something went wrong",
-        placement: placement || "topRight",
-        showProgress: true,
-        duration: 5,
-        style: {
-          backgroundColor: "#d8e7ff",
-          borderRadius: "7px",
-        },
+        style: { backgroundColor: "#d8e7ff", borderRadius: "7px" },
       });
     }
   }, 500);
@@ -244,7 +232,7 @@ export const GetMarketplaceDropdown = async () => {
     DisplayNotification(
       "error",
       "Error",
-      error.message || "An error occurred while fetching data"
+      error instanceof Error ? error.message : "An error occurred while fetching data"
     );
     return null;
   }

@@ -12,17 +12,25 @@ import {
 import { eventSeederService } from './event-seeder.service.js';
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {
+  // aws_iam_access_key / aws_iam_secret_key are the column names used in the
+  // master DB's app_configuration table (PHP-era naming).  Fall back to the
+  // plain aws_access_key / aws_secret_key columns and then to env vars.
+  const awsAccessKey =
+    cfg['aws_iam_access_key'] || cfg['aws_access_key'] || process.env['AWS_ACCESS_KEY'] || '';
+  const awsSecretKey =
+    cfg['aws_iam_secret_key'] || cfg['aws_secret_key'] || process.env['AWS_SECRET_KEY'] || '';
+
   return {
-    lwa_client_id:          cfg['lwa_client_id']          || process.env['LWA_CLIENT_ID']          || '',
-    lwa_client_secret:      cfg['lwa_client_secret']      || process.env['LWA_CLIENT_SECRET']      || '',
-    lwa_return_url:         cfg['lwa_return_url']         || process.env['LWA_RETURN_URL']         || '',
-    lwa_application_id:     cfg['lwa_application_id']     || process.env['LWA_APPLICATION_ID']     || '',
-    advertising_client_id:  cfg['advertising_client_id']  || process.env['ADVERTISING_CLIENT_ID']  || '',
+    lwa_client_id:             cfg['lwa_client_id']             || process.env['LWA_CLIENT_ID']             || '',
+    lwa_client_secret:         cfg['lwa_client_secret']         || process.env['LWA_CLIENT_SECRET']         || '',
+    lwa_return_url:            cfg['lwa_return_url']            || process.env['LWA_RETURN_URL']            || '',
+    lwa_application_id:        cfg['lwa_application_id']        || process.env['LWA_APPLICATION_ID']        || '',
+    advertising_client_id:     cfg['advertising_client_id']     || process.env['ADVERTISING_CLIENT_ID']     || '',
     advertising_client_secret: cfg['advertising_client_secret'] || process.env['ADVERTISING_CLIENT_SECRET'] || '',
-    advertising_return_url: cfg['advertising_return_url'] || process.env['ADVERTISING_RETURN_URL'] || '',
-    aws_access_key:         cfg['aws_access_key']         || process.env['AWS_ACCESS_KEY']         || '',
-    aws_secret_key:         cfg['aws_secret_key']         || process.env['AWS_SECRET_KEY']         || '',
-    lwa_arn:                cfg['lwa_arn']                || process.env['LWA_ARN']                || '',
+    advertising_return_url:    cfg['advertising_return_url']    || process.env['ADVERTISING_RETURN_URL']    || '',
+    aws_access_key:            awsAccessKey,
+    aws_secret_key:            awsSecretKey,
+    lwa_arn:                   cfg['lwa_arn']                   || process.env['LWA_ARN']                   || '',
   };
 }
 
@@ -82,11 +90,12 @@ async function saveSpCredential(
 }
 
 export const userSettingService = {
-  async getUserCredentials(userId: string) {
+  async getUserCredentials(userId: string, credentialType?: string) {
     const user = await userRepository.findById(userId);
     const dbName = user?.db_name;
 
-    const rawCfg = dbName ? await userSettingRepository.getAppConfig(dbName) : {};
+    // Always fetch from master DB — getAppConfig() no longer reads tenant DB
+    const rawCfg = await userSettingRepository.getAppConfig();
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
 
     const appConfig = {
@@ -97,7 +106,9 @@ export const userSettingService = {
       advertising_return_url: appCfg.advertising_return_url,
     };
 
-    const rawList = dbName ? await userSettingRepository.listCredentials(dbName) : [];
+    const rawList = dbName
+      ? await userSettingRepository.listCredentials(dbName, credentialType)
+      : [];
     const list = rawList.map(row => {
       let profileId: string | null = null;
       if (row['credential_details']) {

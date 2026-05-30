@@ -23,14 +23,21 @@ const EmailSchema = z.object({
 });
 
 const OtpSchema = z.object({
-  otp:   z.string().min(4, 'OTP is required'),
-  email: z.string().email().optional(),
+  otp:     z.string().min(4, 'OTP is required'),
+  email:   z.string().email().optional(),
+  purpose: z.enum(['signup', 'forgot_password'] as const, {
+    error: 'purpose must be "signup" or "forgot_password"',
+  }),
 });
 
 const ResetPasswordSchema = z.object({
-  password:        z.string().min(6, 'Password must be at least 6 characters'),
-  confirm_password: z.string().min(1).optional(),
-  token:           z.string().min(1, 'Reset token is required').optional(),
+  email:        z.string().email('Valid email required'),
+  otp:          z.string().min(1, 'OTP is required').or(z.string().min(1)).optional(),
+  verification_code: z.string().min(1).optional(),
+  new_password: z.string().min(6, 'Password must be at least 6 characters'),
+}).refine(data => data.otp || data.verification_code, {
+  message: 'otp or verification_code is required',
+  path: ['otp'],
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

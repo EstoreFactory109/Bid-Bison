@@ -7,6 +7,7 @@ import Footer from "../layout/footer";
 import { PageJsWrapper } from "./style";
 import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
+import { hasAuthToken } from "../../core/auth/tokenStorage";
 
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
@@ -16,7 +17,7 @@ const PageIndex = () => {
   const [showPlanAlert, setShowPlanAlert] = useState(false);
 
   useEffect(() => {
-    if (localStorage.getItem("token")) {
+    if (hasAuthToken()) {
       const userData = safeJsonParse(localStorage.getItem("user_data"));
       const migrationStatus = Number(userData?.migration_status);
       if (migrationStatus === 0 || migrationStatus === 2) {
@@ -38,11 +39,38 @@ const PageIndex = () => {
 
   useEffect(() => {
     if (!isTokenChecking) {
+      if (!hasAuthToken()) {
+        setShowPlanAlert(false);
+        return;
+      }
+
+      const currentPath = location?.pathname || "";
+      const isAuthRoute =
+        currentPath === "/sign-in" ||
+        currentPath === "/sign-up" ||
+        currentPath === "/forgot-password" ||
+        currentPath === "/reset-password";
+      if (isAuthRoute) {
+        setShowPlanAlert(false);
+        return;
+      }
+
       const userData = safeJsonParse(localStorage.getItem("user_data"));
-      const stripeStatus = userData?.stripe_status;
+
+      // ── Hard suppression: admin accounts and active subscribers must
+      //    NEVER see this modal, regardless of path or any other condition.
+      const userType = String(
+        userData?.user_type ?? localStorage.getItem("user_type") ?? ""
+      ).trim();
+      const stripeStatus = String(userData?.stripe_status || "").toLowerCase();
+
+      if (userType === "1" || stripeStatus === "active") {
+        setShowPlanAlert(false);
+        return;
+      }
+
       const isAllowed =
         stripeStatus === "trialing" ||
-        stripeStatus === "active" ||
         stripeStatus === "canceling";
       if (isAllowed) {
         setShowPlanAlert(false);
@@ -52,11 +80,10 @@ const PageIndex = () => {
         location?.pathname === "/setting"
       ) {
         setShowPlanAlert(false);
-      } else if (
-        location?.pathname !== "/manage-user" &&
-        location?.pathname !== "/subscription-plan"
-      ) {
+      } else if (currentPath !== "/manage-user" && currentPath !== "/subscription-plan") {
         setShowPlanAlert(true);
+      } else {
+        setShowPlanAlert(false);
       }
     }
   }, [location.pathname, isTokenChecking]);
@@ -133,11 +160,11 @@ const PageIndex = () => {
                       .subscription-required-modal .ant-modal-content {
                         border-radius: 20px;
                         overflow: hidden;
-                        box-shadow: 0 25px 50px rgba(0, 0, 0, 0.15);
+                        box-shadow: 0 25px 50px rgba(0, 0, 0, 0.28);
                         border: none;
                       }
                       .subscription-modal-content {
-                        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                        background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-active) 100%);
                         color: white;
                         position: relative;
                         overflow: hidden;
@@ -172,17 +199,22 @@ const PageIndex = () => {
                         animation: slideInUp 0.6s ease-out;
                       }
                       .subscription-btn {
-                        background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+                        background: rgba(255, 255, 255, 0.95);
+                        color: var(--color-primary) !important;
                         border: none;
                         border-radius: 50px;
                         padding: 12px 30px;
                         font-weight: 600;
                         transition: all 0.3s ease;
-                        box-shadow: 0 8px 25px rgba(255, 107, 107, 0.3);
+                        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
                       }
                       .subscription-btn:hover {
+                        background: #ffffff;
                         transform: translateY(-2px);
-                        box-shadow: 0 12px 35px rgba(255, 107, 107, 0.4);
+                        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.20);
+                      }
+                      .subscription-modal-content .text-success {
+                        color: rgba(255, 255, 255, 0.92) !important;
                       }
                       .feature-item {
                         display: flex;
@@ -196,6 +228,41 @@ const PageIndex = () => {
                       .feature-item:nth-child(3) { animation-delay: 0.3s; }
                       .feature-item:nth-child(4) { animation-delay: 0.4s; }
                     `}</style>
+
+                    {/* Close button */}
+                    <button
+                      onClick={() => setShowPlanAlert(false)}
+                      style={{
+                        position: "absolute",
+                        top: "14px",
+                        right: "14px",
+                        zIndex: 10,
+                        background: "rgba(255,255,255,0.2)",
+                        border: "none",
+                        borderRadius: "50%",
+                        width: "32px",
+                        height: "32px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        color: "white",
+                        fontSize: "16px",
+                        lineHeight: 1,
+                        transition: "background 0.2s",
+                      }}
+                      onMouseEnter={(e) =>
+                        ((e.currentTarget as HTMLButtonElement).style.background =
+                          "rgba(255,255,255,0.35)")
+                      }
+                      onMouseLeave={(e) =>
+                        ((e.currentTarget as HTMLButtonElement).style.background =
+                          "rgba(255,255,255,0.2)")
+                      }
+                      aria-label="Close"
+                    >
+                      ✕
+                    </button>
 
                     <div className="modal-content-inner p-6 text-center">
                       <div className="mb-4">

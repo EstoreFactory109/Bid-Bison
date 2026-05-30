@@ -31,14 +31,21 @@ export default function ({ show, onHide, cred, contextValue }) {
 
   return (
     <>
-      <Modal show={show} onHide={onHide} size="md" centered backdrop="static">
+      <Modal
+        show={show}
+        onHide={onHide}
+        size="md"
+        centered
+        backdrop="static"
+        className="ads-connect-modal"
+      >
         <Modal.Header closeButton>
-          <Modal.Title>Login with amazon</Modal.Title>
+          <Modal.Title className="text-dark">Login with amazon</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           <div className="row">
             <div className="col-12 col-md-8">
-              <label className="fw-bold fs-5 mb-1">Marketplace</label>
+              <label className="fw-bold fs-5 mb-1 text-dark">Marketplace</label>
               <Select
                 style={{ width: "100%" }}
                 size="large"
@@ -83,62 +90,56 @@ export default function ({ show, onHide, cred, contextValue }) {
         <Modal.Footer>
           <button
             type="button"
-            class="btn btn-light-danger fs-7"
+            className="btn btn-light-danger fs-7"
             onClick={onHide}
           >
             Close
           </button>
-          {!selectedMarketplace ? (
-            <button
-              className="btn btn-warning fs-7 fw-bolder text-dark"
-              disabled={!selectedMarketplace}
-            >
-              <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
-            </button>
-          ) : (
-            <a
-              onClick={() => {
-                const clientId = cred?.advertising_client_id;
-                const redirectUrl = cred?.advertising_return_url;
-                const sellerName =
-                  JSON.parse(contextValue?.data?.user_data)?.name || "";
-                if (!clientId || !redirectUrl) {
-                  DisplayNotification(
-                    "error",
-                    "Error",
-                    "Advertising OAuth configuration is missing."
-                  );
-                  return;
-                }
-
-                const statePayload = {
-                  marketplace_id: selectedMarketplace,
-                  seller_name: sellerName,
-                  ts: Date.now(),
-                };
-                const encodedState = btoa(
-                  unescape(encodeURIComponent(JSON.stringify(statePayload)))
-                )
-                  .replace(/\+/g, "-")
-                  .replace(/\//g, "_")
-                  .replace(/=+$/, "");
-
-                const amazonAdsAuthUrl = new URL("https://www.amazon.com/ap/oa");
-                amazonAdsAuthUrl.searchParams.append("client_id", clientId);
-                amazonAdsAuthUrl.searchParams.append("redirect_uri", redirectUrl);
-                amazonAdsAuthUrl.searchParams.append("response_type", "code");
-                amazonAdsAuthUrl.searchParams.append(
-                  "scope",
-                  "advertising::campaign_management"
+          <button
+            type="button"
+            className="btn btn-warning fs-7 fw-bolder text-dark"
+            disabled={!selectedMarketplace || loading}
+            onClick={() => {
+              if (!selectedMarketplace) return;
+              const clientId = cred?.advertising_client_id;
+              const redirectUrl = cred?.advertising_return_url;
+              const sellerName =
+                JSON.parse(contextValue?.data?.user_data)?.name || "";
+              if (!clientId || !redirectUrl) {
+                DisplayNotification(
+                  "error",
+                  "Error",
+                  "Advertising OAuth configuration is missing."
                 );
-                amazonAdsAuthUrl.searchParams.append("state", encodedState);
-                window.location.href = amazonAdsAuthUrl.toString();
-              }}
-              className="btn btn-warning fs-7 fw-bolder text-dark"
-            >
-              <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
-            </a>
-          )}
+                return;
+              }
+
+              const statePayload = {
+                marketplace_id: selectedMarketplace,
+                seller_name: sellerName,
+                ts: Date.now(),
+              };
+              const encodedState = btoa(
+                unescape(encodeURIComponent(JSON.stringify(statePayload)))
+              )
+                .replace(/\+/g, "-")
+                .replace(/\//g, "_")
+                .replace(/=+$/, "");
+
+              const amazonAdsAuthUrl = new URL("https://www.amazon.com/ap/oa");
+              amazonAdsAuthUrl.searchParams.append("client_id", clientId);
+              amazonAdsAuthUrl.searchParams.append("redirect_uri", redirectUrl);
+              amazonAdsAuthUrl.searchParams.append("response_type", "code");
+              amazonAdsAuthUrl.searchParams.append(
+                "scope",
+                "advertising::campaign_management"
+              );
+              amazonAdsAuthUrl.searchParams.append("state", encodedState);
+              window.location.href = amazonAdsAuthUrl.toString();
+            }}
+          >
+            <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
+          </button>
         </Modal.Footer>
       </Modal>
     </>

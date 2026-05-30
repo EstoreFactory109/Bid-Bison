@@ -4,13 +4,17 @@ import { Link, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 
+type ForgotPasswordResponseData = {
+  message?: string;
+};
+
 function Forgotpassword() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const submit = async () => {
     setLoading(true);
-    const response = await MakeApiCall("forgot-password", "post", {
+    const response = await MakeApiCall<ForgotPasswordResponseData>("forgot-password", "post", {
       email: email,
     });
     if (response?.status) {
@@ -24,42 +28,34 @@ function Forgotpassword() {
   };
   return (
     <div
-      className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat"
+      className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat reset-shell"
       style={{
-        height: "100%",
+        minHeight: "100vh",
+        overflowY: "hidden",
         backgroundImage: `url(/assets/media/login_bg_3.jpg)`,
-        // backgroundSize: "auto",
-        // backgroundRepeat: "repeat",
       }}
     >
       <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
         <div className="b1" />
         <div className="b2" />
 
-        <div
-          className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 "
-          style={{
-            backgroundColor: "#a3a3a3a3",
-            backdropFilter: "blur(11px)",
-            border: "2px solid #6c6c6c",
-          }}
-        >
+        <div className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 reset-card">
           <div className=" text-center">
             <img
               src="/assets/media/bidbison_logo.png"
               // className="h-40px"
-              style={{ height: "150px" }}
-              alt
+              style={{ height: "120px" }}
+              alt=""
             />
           </div>
           <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
             <div className="form w-100">
-              <div className="text-center mb-18">
-                <h1 className="tracking-in-expand-fwd  text-gray-100 fw-bold fs-2x mb-3">
+              <div className="text-center mb-12">
+                <h1 className="tracking-in-expand-fwd text-gray-100 fw-bold fs-2x mb-3 reset-title">
                   Forgot Your Password?
                 </h1>
 
-                <div className="text-gray-200 fw-semibold fs-6">
+                <div className="text-gray-200 fw-semibold fs-6 reset-subtitle">
                   Enter your registered email address, and we’ll send you a link
                   to reset your password, if your account exists.
                 </div>
@@ -71,7 +67,7 @@ function Forgotpassword() {
                   placeholder="Email"
                   name="email"
                   autoComplete="off"
-                  className="form-control h-50px "
+                  className="form-control h-50px reset-input"
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
@@ -82,7 +78,7 @@ function Forgotpassword() {
               <div className="d-grid mb-10">
                 <button
                   disabled={!email}
-                  className="btn btn-primary h-50px"
+                  className="btn btn-primary h-50px reset-submit-btn"
                   onClick={() => {
                     submit();
                   }}

@@ -1,9 +1,19 @@
-import React, { useEffect, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Modal } from "react-bootstrap";
-import { Table, message } from "antd";
+import { Input, Table, message } from "antd";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+import { DefaultPerPage } from "../../../../config";
+import Pagination from "../../../../component/esf-table/lib/pagination";
+import NoData from "../../../../component/no-data";
+import { AdListWrapper } from "./adList-style";
 
-const marketplaceObj = {
+const marketplaceObj: Record<string, string> = {
   A2Q3Y263D00KWC: "Amazon.com.br",
   A2EUQ1WTGCTBG2: "Amazon.ca",
   A1AM78C64UM0Y8: "Amazon.com.mx",
@@ -22,58 +32,151 @@ const marketplaceObj = {
   A1VC38T7YXB528: "Amazon.jp",
   AAHKV2X7AFYLW: "Amazon.cn",
 };
+
+type AdProfileRow = {
+  key: number;
+  profileId?: string;
+  countryCode?: string;
+  accountInfo?: {
+    name?: string;
+    marketplaceStringId?: string;
+  };
+};
+
 const columns = [
   {
     title: "Seller Name",
-    render: (_, record) => (
+    render: (_: unknown, record: AdProfileRow) => (
       <span>{record?.accountInfo?.name || "-"}</span>
     ),
   },
   {
     title: "Region",
-    render: (_, record) => <span>{record?.countryCode || "-"}</span>,
+    render: (_: unknown, record: AdProfileRow) => (
+      <span>{record?.countryCode || "-"}</span>
+    ),
   },
   {
     title: "Marketplace",
-    render: (_, record) => (
+    render: (_: unknown, record: AdProfileRow) => (
       <span>
-        {marketplaceObj[record?.accountInfo?.marketplaceStringId] || "-"}
+        {marketplaceObj[record?.accountInfo?.marketplaceStringId || ""] || "-"}
       </span>
     ),
   },
 ];
 
-export default function (props) {
+export default function AdList(props: {
+  show: boolean;
+  onHide: () => void;
+  data: AdProfileRow[];
+  advertisingList?: { profile_id?: string }[];
+  getList: (type: string) => void;
+}) {
   const { show, onHide, data, advertisingList, getList } = props;
 
-  const [selectedRowKeys, setSelectedRowKeys] = useState([]);
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(DefaultPerPage);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scrollToTop = useCallback(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
 
   useEffect(() => {
-    if (advertisingList?.length > 0) {
-      const selectedRowKeys_ = [];
-      advertisingList?.forEach((e) => {
-        const index = data.findIndex((d) => d.profileId === e.profile_id);
-        if (index !== -1) {
-          selectedRowKeys_.push(data[index]);
-        }
-      });
-      setSelectedRowKeys(selectedRowKeys_);
+    if (!show) return;
+    if (!advertisingList?.length) {
+      setSelectedKeys([]);
+      return;
     }
-  }, [advertisingList]);
+    const preselected: React.Key[] = [];
+    advertisingList.forEach((e) => {
+      const match = data.find((d) => d.profileId === e.profile_id);
+      if (match) preselected.push(match.key);
+    });
+    setSelectedKeys(preselected);
+  }, [show, advertisingList, data]);
 
-  const onSelectChange = (_, newSelectedRow) => {
-    setSelectedRowKeys(newSelectedRow);
-  };
+  useEffect(() => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 400);
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, [searchInput]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch]);
+
+  const normalizedSearch = useMemo(
+    () => debouncedSearch.toLowerCase(),
+    [debouncedSearch]
+  );
+
+  const filteredRows = useMemo(() => {
+    const rows = Array.isArray(data) ? data : [];
+    if (!normalizedSearch) return rows;
+    return rows.filter((row) => {
+      const seller = String(row?.accountInfo?.name || "").toLowerCase();
+      const region = String(row?.countryCode || "").toLowerCase();
+      const marketplace = String(
+        marketplaceObj[row?.accountInfo?.marketplaceStringId || ""] || ""
+      ).toLowerCase();
+      const profileId = String(row?.profileId || "").toLowerCase();
+      return (
+        seller.includes(normalizedSearch) ||
+        region.includes(normalizedSearch) ||
+        marketplace.includes(normalizedSearch) ||
+        profileId.includes(normalizedSearch)
+      );
+    });
+  }, [data, normalizedSearch]);
+
+  const totalCount = filteredRows.length;
+
+  const paginatedRows = useMemo(() => {
+    const start = (page - 1) * perPage;
+    return filteredRows.slice(start, start + perPage);
+  }, [filteredRows, page, perPage]);
+
   const rowSelection = {
-    selectedRowKeys: selectedRowKeys?.map((d) => d.key),
-    onChange: onSelectChange,
+    selectedRowKeys: selectedKeys,
+    onChange: (keys: React.Key[]) => setSelectedKeys(keys),
+    preserveSelectedRowKeys: true,
   };
 
-  const SaveADCredentials = async (data) => {
+  const onPageNo = useCallback(
+    (nextPage: number) => {
+      setPage(nextPage);
+      scrollToTop();
+    },
+    [scrollToTop]
+  );
+
+  const onPerPage = useCallback(
+    (nextPerPage: number) => {
+      setPerPage(nextPerPage);
+      setPage(1);
+      scrollToTop();
+    },
+    [scrollToTop]
+  );
+
+  const SaveADCredentials = async (payload: { ad_profile_ids: string[] }) => {
     const response = await MakeApiCall(
       `user-credential/save-ad-profile`,
       "post",
-      data,
+      payload,
       true
     );
     if (response?.status) {
@@ -87,40 +190,94 @@ export default function (props) {
     }
   };
 
-  const submit = (value) => {
+  const submit = (value: { ad_profile_ids: string[] }) => {
     message.destroy();
     message.loading("Loading...", 0);
     SaveADCredentials(value);
   };
 
   return (
-    <Modal show={show} onHide={onHide} size="lg" centered backdrop="static">
+    <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
       <Modal.Header closeButton>
-        <Modal.Title>Advertising Profile Data</Modal.Title>
+        <Modal.Title className="text-gray-900">Advertising Profile Data</Modal.Title>
       </Modal.Header>
       <Modal.Body>
-        <Table
-          rowSelection={rowSelection}
-          columns={columns}
-          dataSource={data}
-          pagination={false}
-          scroll={{ x: "max-content" }}
-        />
+        <AdListWrapper>
+          <div className="ad-list-toolbar">
+            <Input
+              style={{ width: "100%", maxWidth: 360 }}
+              prefix={
+                <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
+              }
+              className="form-control form-control-solid manage-user-search ad-list-search"
+              placeholder="Search seller, region, marketplace, profile id…"
+              size="large"
+              allowClear
+              value={searchInput}
+              onChange={(e) => {
+                setSearchInput((e.target.value || "").replace(/\s+/g, " "));
+              }}
+              onPressEnter={() => {
+                if (searchDebounceRef.current)
+                  clearTimeout(searchDebounceRef.current);
+                const entered = searchInput.trim();
+                setDebouncedSearch(entered);
+                setPage(1);
+                scrollToTop();
+              }}
+            />
+          </div>
+
+          <div className="ad-list-mainbox">
+            <div className="ad-list-scroll-area" ref={scrollRef}>
+              {paginatedRows.length > 0 ? (
+                <Table<AdProfileRow>
+                  rowSelection={rowSelection}
+                  columns={columns}
+                  dataSource={paginatedRows}
+                  pagination={false}
+                  rowKey="key"
+                  scroll={{ x: "max-content" }}
+                  className="ad-list-table"
+                  locale={{ emptyText: <NoData type="new" /> }}
+                />
+              ) : (
+                <div className="py-8">
+                  <NoData type="new" />
+                </div>
+              )}
+            </div>
+
+            <div className="ad-list-pagination-sticky">
+              <Pagination
+                loading={false}
+                pageSize={perPage}
+                page={page}
+                totalPage={totalCount}
+                onPerPage={onPerPage}
+                onPageNo={onPageNo}
+              />
+            </div>
+          </div>
+        </AdListWrapper>
       </Modal.Body>
       <Modal.Footer>
+        <button type="button" className="btn btn-light fs-7" onClick={onHide}>
+          Close
+        </button>
         <button
-          disabled={selectedRowKeys?.length === 0}
+          disabled={selectedKeys.length === 0}
           onClick={() => {
-            if (selectedRowKeys?.length !== 0) {
-              message.destroy();
-              message.loading("Loading...", 0);
-              submit({
-                ad_profile_ids: selectedRowKeys?.map((d) => d?.profileId),
-              });
+            if (selectedKeys.length !== 0) {
+              const profileIds = data
+                .filter((row) => selectedKeys.includes(row.key))
+                .map((row) => row.profileId)
+                .filter(Boolean) as string[];
+              submit({ ad_profile_ids: profileIds });
             }
           }}
           type="button"
-          className="btn btn-primary px-7"
+          className="btn btn-primary fs-7 px-7"
         >
           Save
         </button>

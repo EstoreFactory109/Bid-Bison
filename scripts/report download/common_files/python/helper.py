@@ -36,9 +36,9 @@ database = os.environ['database']
 db_string = "mysql+mysqlconnector://{}:{}@{}:{}/{}"
 
 lambda_client = boto3.client('lambda',
-                             aws_access_key_id=os.environ['ACCESS_KEY'],
-                             aws_secret_access_key=os.environ['SECRET_KEY'],
-                             region_name=os.environ['REGION_NAME'],
+                             aws_access_key_id=os.environ.get('ACCESS_KEY'),
+                             aws_secret_access_key=os.environ.get('SECRET_KEY'),
+                             region_name=os.environ.get('REGION_NAME', 'us-east-1'),
                              config=Config(read_timeout=900))
 
 # sentry_sdk.init(

@@ -5,6 +5,7 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
 import RangePickerESF from "../../../component/range-picker";
+import { getAuthToken } from "../../../core/auth/tokenStorage";
 import {
   DateFormat,
   DefaultPerPage,
@@ -173,7 +174,7 @@ const AdvertisementReport = () => {
     // Include the JWT Bearer token so the backend can identify the user securely.
     // For agency users (type 2) the token in storage is already the sub-user token,
     // so the backend will export that sub-user's tenant data.
-    const token = localStorage.getItem("token");
+    const { token } = getAuthToken();
     fetch(url, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
