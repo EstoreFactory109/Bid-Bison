@@ -82,6 +82,16 @@ services:
     # Logs are written inside the container; tail with:
     #   docker compose logs -f schedulers
 
+  # ─── TypeScript Report Pipeline (replaces Python Lambdas over time) ───────────
+  ts-pipeline:
+    build:
+      context: ./ts_pipeline
+    env_file:
+      - ./.env
+    restart: unless-stopped
+    # No ports — pure background worker
+    # Logs: docker compose logs -f ts-pipeline
+
   # ─── MySQL Database ───────────────────────────────────────────────────────────
   db:
     image: mysql:8.0

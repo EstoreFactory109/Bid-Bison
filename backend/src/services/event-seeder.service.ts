@@ -308,10 +308,12 @@ export const eventSeederService = {
       marketplace,
       region,
       profile_id:          credentialType === 'Advertising-API' ? (profileId ?? null) : null,
-      update_daily_days:   3,
+      // New user: seed 30 days of history immediately.
+      // Daily cron: idempotency skips existing dates → only adds yesterday each day.
+      previous_days:       30,
+      previous_status:     'active',
+      update_daily_days:   1,
       update_daily_status: 'active',
-      previous_days:       0,
-      previous_status:     'inactive',
     }));
 
     const inserted = await eventSeederRepository

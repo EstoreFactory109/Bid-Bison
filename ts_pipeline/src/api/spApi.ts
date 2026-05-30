@@ -1,0 +1,216 @@
+import axios from 'axios';
+import * as aws4 from 'aws4';
+import zlib from 'zlib';
+import { promisify } from 'util';
+import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
+import { getLwaToken } from './lwaAuth';
+import { SpCredentials } from '../types';
+import { logger } from '../utils/logger';
+
+const gunzip = promisify(zlib.gunzip);
+
+// ─── Region helpers ──────────────────────────────────────────────────────────
+
+const MARKETPLACE_REGION: Record<string, { spRegion: 'na' | 'eu' | 'fe'; awsRegion: string }> = {
+  ATVPDKIKX0DER: { spRegion: 'na', awsRegion: 'us-east-1' },
+  A2EUQ1WTGCTBG2: { spRegion: 'na', awsRegion: 'us-east-1' },
+  A1AM78C64UM0Y8: { spRegion: 'na', awsRegion: 'us-east-1' },
+  A2Q3Y263D00KWC: { spRegion: 'na', awsRegion: 'us-east-1' },
+  A1F83G8C2ARO7P: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A1PA6795UKMFR9: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A13V1IB3VIYZZH: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  APJ6JRA9NG5V4:  { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A1RKKUPIHCS9HS: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A1805IZSGTT6HS: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A1C3SOZRARQ6R3: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A2NODRKZP88ZB9: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A33AVAJ2PDY3EV: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A2VIGQ35RCS4UG: { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A21TJRUUN4KGV:  { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  A19VAU5U5O7RUS: { spRegion: 'fe', awsRegion: 'us-west-2' },
+  A1VC38T7YXB528: { spRegion: 'fe', awsRegion: 'us-west-2' },
+  A39IBJ37TRP1C6: { spRegion: 'fe', awsRegion: 'us-west-2' },
+};
+
+const SP_API_HOST: Record<string, string> = {
+  na: 'sellingpartnerapi-na.amazon.com',
+  eu: 'sellingpartnerapi-eu.amazon.com',
+  fe: 'sellingpartnerapi-fe.amazon.com',
+};
+
+// ─── STS temp-creds cache (per role_arn) ─────────────────────────────────────
+
+interface TempCreds {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  expiration: Date;
+}
+
+const stsCache = new Map<string, TempCreds>();
+
+async function getAwsCredentials(creds: SpCredentials, awsRegion: string): Promise<TempCreds> {
+  // If no role_arn, use direct AWS keys (no STS needed)
+  if (!creds.role_arn || creds.role_arn.trim().length < 20) {
+    return {
+      accessKeyId:     creds.access_key,
+      secretAccessKey: creds.secret_key,
+      expiration:      new Date(Date.now() + 3600 * 1000),
+    };
+  }
+
+  const cached = stsCache.get(creds.role_arn);
+  if (cached && cached.expiration.getTime() - Date.now() > 5 * 60 * 1000) {
+    return cached;
+  }
+
+  const sts = new STSClient({
+    region: awsRegion,
+    credentials: { accessKeyId: creds.access_key, secretAccessKey: creds.secret_key },
+  });
+
+  const result = await sts.send(new AssumeRoleCommand({
+    RoleArn:         creds.role_arn,
+    RoleSessionName: 'bid-bison-pipeline',
+    DurationSeconds: 3600,
+  }));
+
+  const temp: TempCreds = {
+    accessKeyId:     result.Credentials!.AccessKeyId!,
+    secretAccessKey: result.Credentials!.SecretAccessKey!,
+    sessionToken:    result.Credentials!.SessionToken!,
+    expiration:      result.Credentials!.Expiration!,
+  };
+  stsCache.set(creds.role_arn, temp);
+  return temp;
+}
+
+// ─── Signed SP API request ───────────────────────────────────────────────────
+
+async function spRequest<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  marketplaceId: string,
+  creds: SpCredentials,
+  body?: object,
+): Promise<T> {
+  const regionInfo = MARKETPLACE_REGION[marketplaceId] ?? MARKETPLACE_REGION['ATVPDKIKX0DER'];
+  const host = SP_API_HOST[regionInfo.spRegion];
+
+  const lwaToken  = await getLwaToken(creds.client_id, creds.client_secret, creds.refresh_token);
+  const tempCreds = await getAwsCredentials(creds, regionInfo.awsRegion);
+
+  const bodyStr = body ? JSON.stringify(body) : undefined;
+
+  const opts = aws4.sign(
+    {
+      host,
+      method,
+      path,
+      headers: {
+        'Content-Type':       'application/json',
+        'x-amz-access-token': lwaToken,
+      },
+      body:    bodyStr,
+      service: 'execute-api',
+      region:  regionInfo.awsRegion,
+    },
+    {
+      accessKeyId:     tempCreds.accessKeyId,
+      secretAccessKey: tempCreds.secretAccessKey,
+      ...(tempCreds.sessionToken ? { sessionToken: tempCreds.sessionToken } : {}),
+    },
+  );
+
+  const response = await axios({
+    method,
+    url:     `https://${host}${path}`,
+    headers: opts.headers as Record<string, string>,
+    data:    bodyStr,   // must match the signed string exactly
+    timeout: 30000,
+  });
+
+  return response.data as T;
+}
+
+// ─── Public API ──────────────────────────────────────────────────────────────
+
+interface CreateReportResponse { reportId: string }
+interface ReportStatusResponse {
+  processingStatus: 'IN_QUEUE' | 'IN_PROGRESS' | 'DONE' | 'FATAL' | 'CANCELLED';
+  reportDocumentId?: string;
+}
+interface ReportDocumentResponse { url: string; compressionAlgorithm?: string }
+
+export async function createSpReport(
+  creds: SpCredentials,
+  marketplaceId: string,
+  reportType: string,
+  dataStartTime: string,
+  dataEndTime: string,
+): Promise<string> {
+  const body: Record<string, unknown> = {
+    reportType,
+    dataStartTime: new Date(dataStartTime).toISOString(),
+    dataEndTime:   new Date(dataEndTime).toISOString(),
+    marketplaceIds: [marketplaceId],
+  };
+
+  if (reportType === 'GET_SALES_AND_TRAFFIC_REPORT') {
+    body.reportOptions = { dateGranularity: 'DAY', asinGranularity: 'SKU' };
+  }
+
+  try {
+    const resp = await spRequest<CreateReportResponse>(
+      'POST',
+      '/reports/2021-06-30/reports',
+      marketplaceId,
+      creds,
+      body,
+    );
+    return resp.reportId;
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status === 429) {
+      // Quota exceeded — throw immediately, scheduler will retry next cycle (30s later)
+      // Do NOT block here with retries — would freeze the whole cycle for 3+ minutes
+      logger.warn('SP API QuotaExceeded — leaving PENDING for next cycle');
+      throw err;
+    }
+    throw err;
+  }
+}
+
+export async function getSpReportStatus(
+  creds: SpCredentials,
+  marketplaceId: string,
+  reportId: string,
+): Promise<ReportStatusResponse> {
+  return spRequest<ReportStatusResponse>(
+    'GET',
+    `/reports/2021-06-30/reports/${encodeURIComponent(reportId)}`,
+    marketplaceId,
+    creds,
+  );
+}
+
+export async function downloadSpReport(
+  creds: SpCredentials,
+  marketplaceId: string,
+  reportDocumentId: string,
+): Promise<Buffer> {
+  const doc = await spRequest<ReportDocumentResponse>(
+    'GET',
+    `/reports/2021-06-30/documents/${encodeURIComponent(reportDocumentId)}`,
+    marketplaceId,
+    creds,
+  );
+
+  const resp = await axios.get<Buffer>(doc.url, { responseType: 'arraybuffer', timeout: 120000 });
+  const raw  = Buffer.from(resp.data);
+
+  if (doc.compressionAlgorithm === 'GZIP') {
+    return gunzip(raw) as Promise<Buffer>;
+  }
+  return raw;
+}

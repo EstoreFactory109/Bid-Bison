@@ -197,7 +197,7 @@ async function scheduleReportSync(
 }
 
 /**
- * Register a daily 01:00 AM job that seeds `system_event_processes` rows
+ * Register a daily 05:00 AM job that seeds `system_event_processes` rows
  * from each user's `user_data_scheduler` config.
  *
  * This replaces the PHP scheduler-seeder layer:
@@ -223,7 +223,7 @@ async function scheduleEventSeeding(): Promise<void> {
       {},
       {
         jobId:  'daily-event-seeder',
-        repeat: { pattern: '0 1 * * *' }, // 01:00 AM daily — before ADV scheduler picks up
+        repeat: { pattern: '0 5 * * *' }, // 05:00 AM daily
       },
     )
     .catch((err: Error) =>
