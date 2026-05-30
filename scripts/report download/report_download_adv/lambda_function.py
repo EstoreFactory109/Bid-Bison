@@ -187,7 +187,7 @@ _AD_PRODUCT_MAP = {
     'SPONSORED_PRODUCTS': 'SPONSORED_PRODUCTS',
     'sponsoredBrands': 'SPONSORED_BRANDS',
     'SPONSORED_BRANDS': 'SPONSORED_BRANDS',
-    'sponsoredBrandsVideo': 'SPONSORED_BRANDS',
+    'sponsoredBrandsVideo': 'SPONSORED_BRANDS_VIDEO',
     'sponsoredDisplay': 'SPONSORED_DISPLAY',
     'SPONSORED_DISPLAY': 'SPONSORED_DISPLAY',
     'SPONSORED_TELEVISION': 'SPONSORED_TELEVISION',
@@ -333,10 +333,25 @@ _REPORT_CONFIGS = {
         ],
     },
     ('SPONSORED_BRANDS', 'campaigns'): {
+        'groupBy': ['campaign'], 'reportTypeId': 'sbCampaigns',
+        'columns': [
+            'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode', 'costType',
+            'impressions', 'clicks', 'cost', 'purchases', 'purchasesClicks',
+            'sales', 'salesClicks', 'topOfSearchImpressionShare',
+            'newToBrandPurchases', 'newToBrandPurchasesClicks',
+            'newToBrandSales', 'newToBrandSalesClicks', 'newToBrandUnitsSold',
+            'unitsSold', 'unitsSoldClicks',
+        ],
+    },
+    ('SPONSORED_BRANDS_VIDEO', 'campaigns'): {
         'groupBy': ['campaign'], 'reportTypeId': 'sbvCampaigns',
         'columns': [
             'date', 'campaignId', 'campaignName', 'campaignStatus', 'campaignBudgetAmount',
-            'campaignBudgetType', 'clicks', 'impressions', 'cost',
+            'campaignBudgetType', 'campaignBudgetCurrencyCode',
+            'clicks', 'impressions', 'cost', 'purchases', 'purchasesClicks',
+            'sales', 'salesClicks', 'unitsSold', 'unitsSoldClicks',
+            'video5SecondViewRate', 'video5SecondViews', 'videoCompleteViews',
         ],
     },
     ('SPONSORED_DISPLAY', 'sdCampaigns'): {
@@ -972,6 +987,29 @@ def add_data_into_db(
                 # If the insert fails, rollback() in the except block undoes the delete too.
                 user_session.bulk_insert_mappings(table_name, values_list)
                 user_session.commit()
+
+            # ── Seeder aliases: map new record_type names to existing handlers ──
+            elif report_name in ('targets', 'search_term'):
+                # Redirect to their canonical handlers
+                if report_name == 'targets':
+                    report_name = 'spTargeting'
+                elif report_name == 'search_term':
+                    report_name = 'spSearchTerm'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
+
+            elif report_name in ('product_ads', 'asins'):
+                if report_name == 'product_ads':
+                    report_name = 'spAdvertisedProduct'
+                elif report_name == 'asins':
+                    report_name = 'spAdvertisedProduct'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
+
+            elif report_name == 'campaigns':
+                report_name = 'spCampaigns'
+                return add_data_into_db(user_session, campaign_type, report_name, data, event_id,
+                                        marketplace_name, marketplace_id, profile_id, start_from_id)
 
         elif campaign_type == SB_CAMPAIGN:
             print('Its SP report')
@@ -1975,12 +2013,31 @@ def lambda_handler(event, context):
                             except Exception as create_err:
                                 err_str = str(create_err)
                                 print(f"Failed to create report for event_id={event_id}: {create_err}")
+                                # 425 Duplicate — reuse the existing report_id Amazon already generated
+                                if '425' in err_str and 'duplicate' in err_str.lower():
+                                    import re as _re
+                                    dup_match = _re.search(r'duplicate of\s*:\s*([a-f0-9\-]{36})', err_str, _re.IGNORECASE)
+                                    if dup_match:
+                                        dup_report_id = dup_match.group(1)
+                                        new_event_details = event.get('event_details') or {}
+                                        if not isinstance(new_event_details, dict):
+                                            new_event_details = {}
+                                        new_event_details['report_id'] = dup_report_id
+                                        update_system_event_table(user_session, {
+                                            'event_details': json.dumps(new_event_details),
+                                            'event_status': 'PENDING',
+                                            'updated_at': int(datetime.now().timestamp())
+                                        }, {'id': event_id})
+                                        print(f"Reusing duplicate report_id={dup_report_id} for event {event_id}")
+                                        return
                                 # Permanent Amazon errors — stop retrying
                                 _PERM_ERRORS = (
                                     'Profile not found', 'profile not found',
                                     'not authorized', 'Not authorized',
                                     'invalid_client', 'Invalid credentials',
                                     'invalid_grant', 'token has been revoked',
+                                    'reportTypeId is unknown or invalid',
+                                    'configuration reportTypeId',
                                 )
                                 if any(e in err_str for e in _PERM_ERRORS):
                                     update_system_event_table(user_session, {

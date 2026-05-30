@@ -1,4 +1,4 @@
-python-amazon-sp-api
+python-amazon-sp-api==1.3.2
 python-amazon-ad-api==0.6.9
 typing_extensions
 boto3
