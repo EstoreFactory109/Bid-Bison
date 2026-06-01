@@ -105,6 +105,7 @@ const ProductAudienceTargeting = () => {
     }
   };
   const onPageNo = (e) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     set_all_filters({ ...all_filters, page: e });
     setLoading(true);
     const apiObj = {
@@ -116,6 +117,7 @@ const ProductAudienceTargeting = () => {
   };
 
   const onPerPage = (e) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     set_all_filters({ ...all_filters, page: 1, "per-page": e });
     setLoading(true);
     const apiObj = {
