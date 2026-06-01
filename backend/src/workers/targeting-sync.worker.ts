@@ -85,10 +85,40 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     logger.warn(`targeting-sync: SB targeting insert failed userId=${data.userId}: ${err.message}`),
   );
 
+  // SD targeting — uses targeting_id/targeting_text (no keyword_id/keyword/match_type)
+  await pool.query(`
+    INSERT INTO all_targeting_list
+      (keyword_id, keyword, ad_keyword_status, campaign_name, campaign_id, campaign_type,
+       impressions, clicks, cost_per_click, click_through_rate, cost, sales14d, purchases14d,
+       ad_group_name, ad_group_id, targeting_type, marketplace_id, profile_id, report_date,
+       created_at, updated_at)
+    SELECT
+      MAX(targeting_id), MAX(targeting_text), MAX(ad_keyword_status),
+      MAX(campaign_name), campaign_id, 'SPONSORED_DISPLAY',
+      SUM(impressions), SUM(clicks),
+      ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),
+      ROUND((SUM(clicks)/NULLIF(SUM(impressions),0))*100, 2),
+      ROUND(SUM(cost), 2), ROUND(SUM(sales), 2), SUM(purchases),
+      MAX(ad_group_name), MAX(ad_group_id), 'TARGETING_EXPRESSION',
+      marketplace_id, MAX(profile_id), MAX(report_date),
+      ?, ?
+    FROM sd_targeting_report
+    WHERE targeting_id IS NOT NULL AND targeting_id != ''
+      AND report_date >= ?
+    GROUP BY targeting_id, campaign_id, marketplace_id
+    ON DUPLICATE KEY UPDATE
+      impressions = VALUES(impressions), clicks = VALUES(clicks),
+      cost = VALUES(cost), sales14d = VALUES(sales14d),
+      updated_at = VALUES(updated_at)
+  `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
+    logger.warn(`targeting-sync: SD targeting insert failed userId=${data.userId}: ${err.message}`),
+  );
+
   // ── Rebuild all_search_term_list ────────────────────────────────────────────
 
   await pool.query(`DELETE FROM all_search_term_list WHERE report_date < ?`, [cutoff]).catch(() => null);
 
+  // SP search terms — has keyword, keyword_type, sales7d/14d
   await pool.query(`
     INSERT INTO all_search_term_list
       (search_term, keyword, keyword_id, keyword_type, match_type,
@@ -115,7 +145,34 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       cost = VALUES(cost), sales14d = VALUES(sales14d),
       updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
-    logger.warn(`targeting-sync: search term insert failed userId=${data.userId}: ${err.message}`),
+    logger.warn(`targeting-sync: SP search term insert failed userId=${data.userId}: ${err.message}`),
+  );
+
+  // SB search terms — has keyword (not keyword_text), sales/purchases (no 7d split)
+  await pool.query(`
+    INSERT INTO all_search_term_list
+      (search_term, keyword, keyword_id, match_type,
+       campaign_name, campaign_id, campaign_type,
+       ad_group_name, ad_group_id, impressions, clicks, cost, sales14d, purchases14d,
+       marketplace_id, profile_id, report_date, created_at, updated_at)
+    SELECT
+      search_term, MAX(keyword), MAX(keyword_id), MAX(match_type),
+      MAX(campaign_name), campaign_id, 'SPONSORED_BRANDS',
+      MAX(ad_group_name), MAX(ad_group_id),
+      SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
+      ROUND(SUM(sales), 2), SUM(purchases),
+      marketplace_id, MAX(profile_id), MAX(report_date),
+      ?, ?
+    FROM sb_search_term_report
+    WHERE search_term IS NOT NULL AND search_term != ''
+      AND report_date >= ?
+    GROUP BY search_term, campaign_id, marketplace_id
+    ON DUPLICATE KEY UPDATE
+      impressions = VALUES(impressions), clicks = VALUES(clicks),
+      cost = VALUES(cost), sales14d = VALUES(sales14d),
+      updated_at = VALUES(updated_at)
+  `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
+    logger.warn(`targeting-sync: SB search term insert failed userId=${data.userId}: ${err.message}`),
   );
 
   logger.info(`targeting-sync: completed for userId=${data.userId} dbName=${data.dbName}`);
