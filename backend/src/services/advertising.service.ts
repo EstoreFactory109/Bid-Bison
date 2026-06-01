@@ -1278,6 +1278,29 @@ export const advertisingService = {
     return data;
   },
 
+  async getPlacementReport(userId: string, q: Record<string, unknown>) {
+    const { dbName } = await requireDb(userId);
+    const { start_date, end_date } = normalizeDateRange(q['start_date'] as string, q['end_date'] as string);
+    const perPage = (q['per-page'] ?? q['pageSize'] ?? 20) as number | string;
+    const { limit, offset, page } = buildPagination(q['page'] as number | string, perPage);
+    const { rows, total } = await advertisingRepository.listPlacementReport(
+      dbName,
+      {
+        marketplace_id:   (q['marketplace_id'] ?? '') as string,
+        campaign_id:      q['campaign_id'] as string | undefined,
+        campaign_state:   q['campaign_state'] as string | undefined,
+        advertising_type: q['advertising_type'] as string | undefined,
+        search:           q['search'] as string | undefined,
+        start_date,
+        end_date,
+        order_column:     q['order_column'] as string | undefined,
+        order_value:      q['order_value'] as string | undefined,
+      },
+      limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
   async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
@@ -1624,7 +1647,7 @@ export const advertisingService = {
   async getProductAds(userId: string, q: ProductAnalyticsQuery) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductAds(
       dbName,
       { marketplace_id: q.marketplace_id, asin: q.asin, start_date, end_date },

@@ -514,15 +514,26 @@ export const advertisingController = {
   // ── Wave 8: Placements ─────────────────────────────────────────────────────
 
   // GET /api/v1/advertising/campaign-placements
+  // With campaign_id  → live Amazon API bidding data (for placement editor)
+  // Without campaign_id → paginated report from sp_campaign_placement_report
   async getCampaignPlacements(req: Request, res: Response): Promise<void> {
     try {
-      const q = req.query as unknown as CampaignPlacementQuery;
-      if (!q.marketplace_id || !q.campaign_id) {
-        res.status(400).json({ success: false, message: 'marketplace_id and campaign_id are required' });
+      const q = req.query as Record<string, unknown>;
+      if (!q['marketplace_id']) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
         return;
       }
-      const data = await advertisingService.getCampaignPlacements(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+
+      if (q['campaign_id']) {
+        const data = await advertisingService.getCampaignPlacements(
+          req.user!.id,
+          q as unknown as CampaignPlacementQuery,
+        );
+        res.status(200).json({ success: true, message: 'Data Found.', data });
+      } else {
+        const data = await advertisingService.getPlacementReport(req.user!.id, q);
+        res.status(200).json({ success: true, message: 'Data Found.', ...data });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -758,7 +769,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.getProductAds(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

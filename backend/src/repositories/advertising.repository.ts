@@ -1658,6 +1658,62 @@ export const advertisingRepository = {
     return { rows: rows as RowDataPacket[], total };
   },
 
+  // ── Wave 8: Placement Report ───────────────────────────────────────────────
+
+  async listPlacementReport(
+    dbName: string,
+    q: { marketplace_id: string; campaign_id?: string; campaign_state?: string; advertising_type?: string; search?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['placement_classification', 'campaign_name', 'impressions', 'clicks', 'spend', 'sales14d', 'ACoS', 'RoAS', 'CPC', 'CTR']);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_id)     { conds.push('campaign_id = ?');                 params.push(q.campaign_id); }
+    if (q.campaign_state)  { conds.push('campaign_status = ?');             params.push(q.campaign_state); }
+    if (q.search)          { conds.push('placement_classification LIKE ?'); params.push(`%${q.search}%`); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sp_campaign_placement_report ${where}`, params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, campaign_status, placement_classification,
+              'SPONSORED_PRODUCTS' AS campaign_type,
+              IFNULL(SUM(impressions),0) AS impressions,
+              IFNULL(SUM(clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales14d,
+              ROUND(IFNULL(SUM(purchases14d),0),0) AS orders,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per
+       FROM sp_campaign_placement_report
+       ${where}
+       GROUP BY campaign_id, placement_classification
+       ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
   // ── Wave 8: Day-Parting ─────────────────────────────────────────────────────
 
   async listDayparting(
