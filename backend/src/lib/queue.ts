@@ -15,6 +15,7 @@ export const QUEUE_NAMES = {
   RULE_EVALUATION:      'rule-evaluation',
   REPORT_SYNC:          'report-sync',
   CAMPAIGN_SYNC:        'campaign-sync',
+  TARGETING_SYNC:       'targeting-sync',
   CAMPAIGN_EXECUTION:   'campaign-execution',
   EVENT_SEEDER:         'event-seeder',
 } as const;
@@ -42,6 +43,7 @@ export const recommendationQueue    = makeQueue<RecommendationJobData>(QUEUE_NAM
 export const ruleEvaluationQueue    = makeQueue<RuleEvaluationJobData>(QUEUE_NAMES.RULE_EVALUATION, 3, 15_000);
 export const reportSyncQueue        = makeQueue<ReportSyncJobData>(QUEUE_NAMES.REPORT_SYNC, 5, 30_000);
 export const campaignSyncQueue      = makeQueue<CampaignSyncJobData>(QUEUE_NAMES.CAMPAIGN_SYNC, 3, 20_000);
+export const targetingSyncQueue     = makeQueue<{ userId: string; dbName: string }>(QUEUE_NAMES.TARGETING_SYNC, 2, 15_000);
 export const campaignExecutionQueue = makeQueue<CampaignExecutionJobData>(QUEUE_NAMES.CAMPAIGN_EXECUTION, 2, 60_000, 'fixed');
 // Seeder queue: daily 01:00 AM job that populates system_event_processes
 // from user_data_scheduler config — replacing the PHP scheduler seeder.

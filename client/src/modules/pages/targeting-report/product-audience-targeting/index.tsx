@@ -78,11 +78,10 @@ const ProductAudienceTargeting = () => {
         ...all_filters,
         marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
       });
-      setLoading(false);
-      //   GetProductList({
-      //     ...all_filters,
-      //     marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
-      //   });
+      GetProductList({
+        ...all_filters,
+        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+      });
     } else {
       setLoading(false);
     }
@@ -113,7 +112,7 @@ const ProductAudienceTargeting = () => {
       page: e,
       "per-page": all_filters?.["per-page"],
     };
-    // GetProductList(apiObj);
+    GetProductList(apiObj);
   };
 
   const onPerPage = (e) => {
@@ -124,7 +123,7 @@ const ProductAudienceTargeting = () => {
       page: 1,
       "per-page": e,
     };
-    // GetProductList(apiObj);
+    GetProductList(apiObj);
   };
 
   const columns = [

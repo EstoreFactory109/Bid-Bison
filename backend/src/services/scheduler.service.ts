@@ -4,6 +4,7 @@ import {
   ruleEvaluationQueue,
   reportSyncQueue,
   campaignSyncQueue,
+  targetingSyncQueue,
   seederQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
@@ -202,6 +203,26 @@ async function scheduleReportSync(
   }
 }
 
+async function scheduleTargetingSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    const jobData = { userId: user.id, dbName: user.db_name };
+
+    // Daily 3 AM rebuild — after ts_pipeline has finished downloading reports
+    await targetingSyncQueue.add('sync-targeting', jobData, {
+      jobId: makeDailyJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'daily'),
+      repeat: { pattern: '0 3 * * *' },
+    }).catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
+
+    // Immediate rebuild on startup (once per day)
+    const today = new Date().toISOString().slice(0, 10);
+    await targetingSyncQueue.add('sync-targeting', jobData, {
+      jobId: `${QUEUE_NAMES.TARGETING_SYNC}:init:${user.id}:${today}`,
+    }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate targeting-sync job: ${err.message}`));
+  }
+}
+
 /**
  * Register a daily 05:00 AM job that seeds `system_event_processes` rows
  * from each user's `user_data_scheduler` config.
@@ -253,8 +274,9 @@ export const schedulerService = {
       scheduleRecommendationGeneration(users),
       scheduleRuleEvaluation(users),
       scheduleCampaignSync(users),
-      scheduleReportSync(users),   // wire report-sync normalisation worker
-      scheduleEventSeeding(),      // seed system_event_processes from user_data_scheduler
+      scheduleReportSync(users),
+      scheduleTargetingSync(users),
+      scheduleEventSeeding(),
     ]);
 
     logger.info('scheduler: all recurring jobs registered');
@@ -297,6 +319,10 @@ export const schedulerService = {
         // Immediate one-shot so new user sees campaign data without waiting until 9 AM
         campaignSyncQueue.add('sync-campaigns', base, {
           jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:onboard:${userId}:${marketplace_id}`,
+        }),
+        // Immediate targeting list rebuild for new user
+        targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+          jobId: `${QUEUE_NAMES.TARGETING_SYNC}:onboard:${userId}`,
         }),
         // report-sync: one job per ad-type so each can fail/retry independently
         ...adTypes.map(adType =>
