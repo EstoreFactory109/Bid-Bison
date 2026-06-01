@@ -55,21 +55,21 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     logger.warn(`targeting-sync: SP targeting insert failed userId=${data.userId}: ${err.message}`),
   );
 
-  // SB keywords
+  // SB keywords — uses keyword_text (not keyword), sales/purchases (no 7d/14d split)
   await pool.query(`
     INSERT INTO all_targeting_list
       (keyword_id, keyword, ad_keyword_status, campaign_name, campaign_id, campaign_type,
        campaign_status, impressions, clicks, cost_per_click, click_through_rate, cost,
-       sales14d, ad_group_name, ad_group_id, keyword_type, match_type,
+       sales14d, keyword_bid, ad_group_name, ad_group_id, keyword_type, match_type,
        marketplace_id, profile_id, report_date, created_at, updated_at)
     SELECT
-      keyword_id, MAX(keyword), MAX(ad_keyword_status),
+      keyword_id, MAX(keyword_text), MAX(ad_keyword_status),
       MAX(campaign_name), campaign_id, 'SPONSORED_BRANDS', MAX(campaign_status),
       SUM(impressions), SUM(clicks),
       ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),
       ROUND((SUM(clicks)/NULLIF(SUM(impressions),0))*100, 2),
       ROUND(SUM(cost), 2), ROUND(SUM(sales), 2),
-      MAX(ad_group_name), MAX(ad_group_id),
+      MAX(keyword_bid), MAX(ad_group_name), MAX(ad_group_id),
       MAX(keyword_type), MAX(match_type),
       marketplace_id, MAX(profile_id), MAX(report_date),
       ?, ?
