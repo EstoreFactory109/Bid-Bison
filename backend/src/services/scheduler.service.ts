@@ -141,14 +141,20 @@ async function scheduleCampaignSync(
 ): Promise<void> {
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
-      await campaignSyncQueue.add(
-        'sync-campaigns',
-        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
-        {
-          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
-          repeat: { pattern: '0 9 * * *' }, // daily at 9 AM (matches PHP schedule)
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+
+      // Daily cron at 9 AM
+      await campaignSyncQueue.add('sync-campaigns', jobData, {
+        jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
+        repeat: { pattern: '0 9 * * *' },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
+
+      // Immediate one-shot on every startup so all_campaign_list is never stale
+      // after a cold start or Redis outage. jobId includes date to allow one re-run per day.
+      const today = new Date().toISOString().slice(0, 10);
+      await campaignSyncQueue.add('sync-campaigns', jobData, {
+        jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:init:${user.id}:${marketplace_id}:${today}`,
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate campaign-sync job: ${err.message}`));
     }
   }
 }
@@ -283,9 +289,14 @@ export const schedulerService = {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id),
           repeat: { pattern: '0 5 * * *' },
         }),
+        // Daily 9 AM repeat
         campaignSyncQueue.add('sync-campaigns', base, {
           jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id),
           repeat: { pattern: '0 9 * * *' },
+        }),
+        // Immediate one-shot so new user sees campaign data without waiting until 9 AM
+        campaignSyncQueue.add('sync-campaigns', base, {
+          jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:onboard:${userId}:${marketplace_id}`,
         }),
         // report-sync: one job per ad-type so each can fail/retry independently
         ...adTypes.map(adType =>

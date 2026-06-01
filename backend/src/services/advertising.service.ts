@@ -57,6 +57,15 @@ async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: user.db_name };
 }
 
+const ALL_AD_TYPES = new Set(['SP', 'SB', 'SD', 'ST', 'SBV']);
+
+function parseAdTypes(advertising_type?: string): Set<string> {
+  if (!advertising_type) return ALL_AD_TYPES;
+  const types = advertising_type.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+  if (!types.length) return ALL_AD_TYPES;
+  return new Set(types);
+}
+
 function safeJsonParse<T = unknown>(val: unknown, fallback: T): T {
   if (val === null || val === undefined) return fallback;
   if (typeof val !== 'string') return val as T;
@@ -380,6 +389,7 @@ export const advertisingService = {
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
     const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+    const adTypes = parseAdTypes(q.advertising_type);
 
     const [cur, prev] = await Promise.all([
       advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes),
@@ -387,26 +397,26 @@ export const advertisingService = {
     ]);
 
     const curMatchRows = [
-      ...cur.spByMatchType as Record<string, unknown>[],
-      ...cur.sbByMatchType as Record<string, unknown>[],
-      ...cur.stByMatchType as Record<string, unknown>[],
+      ...(adTypes.has('SP') ? cur.spByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('SB') ? cur.sbByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('ST') ? cur.stByMatchType as Record<string, unknown>[] : []),
     ];
     const prevMatchRows = [
-      ...prev.spByMatchType as Record<string, unknown>[],
-      ...prev.sbByMatchType as Record<string, unknown>[],
-      ...prev.stByMatchType as Record<string, unknown>[],
+      ...(adTypes.has('SP') ? prev.spByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('SB') ? prev.sbByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('ST') ? prev.stByMatchType as Record<string, unknown>[] : []),
     ];
     const curGraphRows = [
-      ...cur.spGraph as Record<string, unknown>[],
-      ...cur.sbGraph as Record<string, unknown>[],
-      ...cur.sdGraph as Record<string, unknown>[],
-      ...cur.stGraph as Record<string, unknown>[],
+      ...(adTypes.has('SP') ? cur.spGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('SB') ? cur.sbGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('SD') ? cur.sdGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('ST') ? cur.stGraph as Record<string, unknown>[] : []),
     ];
     const prevGraphRows = [
-      ...prev.spGraph as Record<string, unknown>[],
-      ...prev.sbGraph as Record<string, unknown>[],
-      ...prev.sdGraph as Record<string, unknown>[],
-      ...prev.stGraph as Record<string, unknown>[],
+      ...(adTypes.has('SP') ? prev.spGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('SB') ? prev.sbGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('SD') ? prev.sdGraph as Record<string, unknown>[] : []),
+      ...(adTypes.has('ST') ? prev.stGraph as Record<string, unknown>[] : []),
     ];
 
     return {
@@ -422,6 +432,7 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
+    const adTypes = parseAdTypes(q.advertising_type);
 
     const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
       advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
@@ -433,8 +444,16 @@ export const advertisingService = {
     const curOrderSales  = (curOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
     const prevOrderSales = (prevOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
 
-    const allCurRows  = [...curMetrics.sp,  ...curMetrics.sb,  ...curMetrics.sd]  as Record<string, unknown>[];
-    const allPrevRows = [...prevMetrics.sp, ...prevMetrics.sb, ...prevMetrics.sd] as Record<string, unknown>[];
+    const allCurRows = [
+      ...(adTypes.has('SP') ? curMetrics.sp  : []),
+      ...(adTypes.has('SB') ? curMetrics.sb  : []),
+      ...(adTypes.has('SD') ? curMetrics.sd  : []),
+    ] as Record<string, unknown>[];
+    const allPrevRows = [
+      ...(adTypes.has('SP') ? prevMetrics.sp : []),
+      ...(adTypes.has('SB') ? prevMetrics.sb : []),
+      ...(adTypes.has('SD') ? prevMetrics.sd : []),
+    ] as Record<string, unknown>[];
 
     return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
   },
@@ -447,6 +466,7 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
+    const adTypes = parseAdTypes(q.advertising_type);
 
     const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
       advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
@@ -462,9 +482,9 @@ export const advertisingService = {
       }
 
       const allRows = [
-        ...m.sp as Record<string,unknown>[],
-        ...m.sb as Record<string,unknown>[],
-        ...m.sd as Record<string,unknown>[],
+        ...(adTypes.has('SP') ? m.sp as Record<string,unknown>[] : []),
+        ...(adTypes.has('SB') ? m.sb as Record<string,unknown>[] : []),
+        ...(adTypes.has('SD') ? m.sd as Record<string,unknown>[] : []),
       ];
 
       const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
@@ -518,12 +538,14 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
+    const adTypes = parseAdTypes(q.advertising_type);
 
     const [cur, prev] = await Promise.all([
       advertisingRepository.getActiveCampaignCounts(dbName, mid, start_date, end_date),
       advertisingRepository.getActiveCampaignCounts(dbName, mid, prevStart, prevEnd),
     ]);
 
+    const zero: ActiveCampaignType = { current_count: 0, prev_count: 0, change: 0 };
     const build = (key: keyof typeof cur): ActiveCampaignType => ({
       current_count: cur[key],
       prev_count:    prev[key],
@@ -531,11 +553,11 @@ export const advertisingService = {
     });
 
     return {
-      SP:  build('sp'),
-      SB:  build('sb'),
-      SBV: build('sbv'),
-      SD:  build('sd'),
-      ST:  build('st'),
+      SP:  adTypes.has('SP') ? build('sp')  : zero,
+      SB:  adTypes.has('SB') ? build('sb')  : zero,
+      SBV: adTypes.has('SB') ? build('sbv') : zero,
+      SD:  adTypes.has('SD') ? build('sd')  : zero,
+      ST:  adTypes.has('ST') ? build('st')  : zero,
     };
   },
 
@@ -546,6 +568,18 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
+    const adTypes = parseAdTypes(q.advertising_type);
+
+    if (!adTypes.has('SP')) {
+      const zeroKpi = { current: 0, prev: 0, change_percentage: 0 };
+      return {
+        targeting_data: {
+          Keyword: { Active: zeroKpi, InActive: zeroKpi },
+          PAT:     { Active: zeroKpi, InActive: zeroKpi },
+          Auto:    { Active: zeroKpi, InActive: zeroKpi },
+        },
+      };
+    }
 
     const [curRows, prevRows] = await Promise.all([
       advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined),
