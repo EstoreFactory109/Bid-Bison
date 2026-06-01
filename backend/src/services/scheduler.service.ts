@@ -223,7 +223,7 @@ async function scheduleEventSeeding(): Promise<void> {
       {},
       {
         jobId:  'daily-event-seeder',
-        repeat: { pattern: '0 5 * * *' }, // 05:00 AM daily
+        repeat: { pattern: '0 1 * * *' }, // 01:00 AM daily
       },
     )
     .catch((err: Error) =>

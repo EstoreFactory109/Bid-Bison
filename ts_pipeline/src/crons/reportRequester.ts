@@ -135,20 +135,33 @@ async function processUserRequester(
         } catch (err) {
           const msg    = err instanceof Error ? err.message : String(err);
           const status = (err as { response?: { status?: number } })?.response?.status;
+          const body   = (err as { response?: { data?: unknown } })?.response?.data;
+
+          // 429 — rate limit exhausted: stop processing this event type entirely,
+          // don't hammer Amazon with remaining events in the loop
+          if (status === 429) {
+            logger.warn('Rate limit hit — stopping this event type for this cycle', {
+              userId, eventId: event.id, eventType,
+            });
+            break;
+          }
 
           const isPermanent =
-            status === 400 ||   // bad request — malformed body, invalid columns, wrong reportTypeId
             status === 401 || status === 403 ||
             msg.includes('not authorized') || msg.includes('invalid_client') ||
             msg.includes('invalid_grant')  || msg.includes('token has been revoked') ||
             msg.includes('Profile not found') || msg.includes('reportTypeId is unknown');
 
           if (isPermanent) {
-            logger.error('Permanent error — marking FAILED', { userId, eventId: event.id, status, error: msg });
-            await setEventFailed(conn, event.id, `Permanent error: ${msg}`);
+            // Log Amazon's actual response body to diagnose the real reason
+            logger.error('Permanent error — marking FAILED', {
+              userId, eventId: event.id, status, error: msg,
+              amazonResponse: JSON.stringify(body).substring(0, 500),
+            });
+            await setEventFailed(conn, event.id, `${status}: ${JSON.stringify(body ?? msg).substring(0, 300)}`);
           } else {
-            // Transient error (rate limit, timeout, 5xx) — leave PENDING, don't burn a retry
-            logger.warn('Transient error — leaving PENDING', { userId, eventId: event.id, error: msg });
+            // Transient (5xx, timeout) — leave PENDING, don't burn a retry
+            logger.warn('Transient error — leaving PENDING', { userId, eventId: event.id, status, error: msg });
           }
 
           try {

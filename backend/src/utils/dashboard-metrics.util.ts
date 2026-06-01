@@ -36,8 +36,10 @@ export function buildPerformanceMetrics(
   const prevClicks     = sumCol(prevRows, 'clicks');
   const prevOrders     = sumCol(prevRows, 'unit_ordered');
 
-  const acos      = sales > 0      ? r2((spends / sales) * 100)      : 0;
+  const acos      = sales > 0      ? r2((spends / sales) * 100)        : 0;
   const prevAcos  = prevSales > 0  ? r2((prevSpends / prevSales) * 100) : 0;
+  const roas      = spends > 0     ? r2(sales / spends)                 : 0;
+  const prevRoas  = prevSpends > 0 ? r2(prevSales / prevSpends)         : 0;
   const tacos     = totalSales > 0     ? r2((spends / totalSales) * 100)         : 0;
   const prevTacos = prevTotalSales > 0 ? r2((prevSpends / prevTotalSales) * 100) : 0;
 
@@ -56,6 +58,7 @@ export function buildPerformanceMetrics(
     sales:       kpiDelta(sales,      prevSales),
     total_sales: kpiDelta(totalSales, prevTotalSales),
     acos:        kpiDelta(acos,       prevAcos),
+    roas:        kpiDelta(roas,       prevRoas),
     tacos:       kpiDelta(tacos,      prevTacos),
     clicks:      kpiDelta(clicks,     prevClicks),
     orders:      kpiDelta(orders,     prevOrders),

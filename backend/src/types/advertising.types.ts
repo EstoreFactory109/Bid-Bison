@@ -129,6 +129,7 @@ export interface PerformanceMetricsData {
   sales: KpiValue;
   total_sales: KpiValue;
   acos: KpiValue;
+  roas: KpiValue;
   tacos: KpiValue;
   clicks: KpiValue;
   orders: KpiValue;
@@ -185,8 +186,8 @@ export interface DailyTrendPoint {
   SPC: number;
   CTR: number;
   CVR: number;
-  ROAS: number;
-  ACoS: number;
+  roas: number;
+  acos: number;
   ACoS_percentage: number;
   TACoS?: number;
   ad_sales_percentage?: number;
