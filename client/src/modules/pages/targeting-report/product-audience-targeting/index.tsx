@@ -97,8 +97,8 @@ const ProductAudienceTargeting = () => {
     );
     if (response?.status) {
       setLoading(false);
-      set_list(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      set_list((response?.data as any)?.records);
+      setTotalPage((response?.data as any)?.pagination?.totalCount);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -263,7 +263,7 @@ const ProductAudienceTargeting = () => {
                   <div className="position-relative">
                     <Input
                       prefix={
-                        <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                        <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                       }
                       placeholder="Search by ASIN or SKU"
                       size="large"
@@ -279,7 +279,7 @@ const ProductAudienceTargeting = () => {
                           ...all_filters,
                           page: 1,
                           "per-page": DefaultPerPage,
-                          search: e.target.value,
+                          search: (e.target as HTMLInputElement).value,
                         };
                         setLoading(true);
                         GetProductList(apiObj);
@@ -288,7 +288,7 @@ const ProductAudienceTargeting = () => {
                   </div>
                 </div>
                 <div className="card-toolbar">
-                  <div class="d-flex flex-stack flex-wrap gap-4">
+                  <div className="d-flex flex-stack flex-wrap gap-4">
                     <div className="position-relative me-2">
                       <Select
                         className="w-200px"
@@ -347,7 +347,7 @@ const ProductAudienceTargeting = () => {
                   )}
                 </div>
                 <Pagination
-                  loading={loading || list?.length === 0}
+                  loading={loading}
                   pageSize={all_filters?.["per-page"]}
                   page={all_filters?.page}
                   totalPage={totalPage}

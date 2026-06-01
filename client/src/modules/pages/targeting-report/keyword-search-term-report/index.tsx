@@ -1330,7 +1330,7 @@ const KeywordSearchTermsReport = () => {
                   />
                 </div>
                 <Pagination
-                  loading={loading || list?.length === 0}
+                  loading={loading}
                   pageSize={all_filters?.["per-page"]}
                   page={all_filters?.page}
                   totalPage={totalPage}

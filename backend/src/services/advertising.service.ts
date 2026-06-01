@@ -1909,21 +1909,24 @@ export const advertisingService = {
 
   async getTargetingKeywordList(userId: string, q: TargetingKeywordListQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total, sumData } = await advertisingRepository.listAllTargetingKeywords(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
   },
 
   async getTargetingSearchTermList(userId: string, q: TargetingSearchTermQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total, sumData } = await advertisingRepository.listAllSearchTerms(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
   },
 
   async getTargetingProductSearchTermList(userId: string, q: TargetingProductSearchTermQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
