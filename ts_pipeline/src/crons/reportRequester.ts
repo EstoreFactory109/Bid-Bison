@@ -12,8 +12,9 @@ import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
 import { sleep, withWorkers } from '../utils/retry';
 
-const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER) || 50;
-const WORKER_COUNT  = Number(process.env.REQUESTER_WORKERS)             || 10;
+const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
+const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
+const WORKER_COUNT     = Number(process.env.REQUESTER_WORKERS)                 || 10;
 
 async function processUserRequester(
   userId: number,
@@ -43,7 +44,8 @@ async function processUserRequester(
         continue;
       }
 
-      const events = await getPhase1Events(conn, eventType, MAX_PER_USER);
+      const limit = eventType === SP_REPORT ? MAX_SP_PER_USER : MAX_PER_USER;
+      const events = await getPhase1Events(conn, eventType, limit);
       if (!events.length) continue;
 
       for (const event of events) {
