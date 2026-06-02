@@ -74,6 +74,7 @@ const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: strin
   { event_type: ADV_REPORT, event_name: 'SP Targets' },
   { event_type: ADV_REPORT, event_name: 'SP Product Ads' },
   { event_type: ADV_REPORT, event_name: 'SP Advertised ASINs' },
+  { event_type: ADV_REPORT, event_name: 'SP Placement' },
   { event_type: ADV_REPORT, event_name: 'SB Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SB Keywords' },
   { event_type: ADV_REPORT, event_name: 'SB Search Term' },
@@ -123,6 +124,10 @@ const ADV_MAP: AdvEntry[] = [
   {
     match: /\bsp\b.*(asins?|advertised)|sponsored_products.*(asins?|advertised)/i,
     campaign_type: 'SPONSORED_PRODUCTS', record_type: 'asins',
+  },
+  {
+    match: /\bsp\b.*placement|sponsored_products.*placement/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'campaignPlacement',
   },
 
   // ── Sponsored Brands ───────────────────────────────────────────────────────

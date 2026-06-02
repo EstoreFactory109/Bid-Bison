@@ -753,7 +753,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.getProductList(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

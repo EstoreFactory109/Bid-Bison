@@ -1637,7 +1637,7 @@ export const advertisingService = {
   async getProductList(userId: string, q: ProductAnalyticsQuery) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductList(
       dbName, { ...q, start_date, end_date }, limit, offset,
     );
