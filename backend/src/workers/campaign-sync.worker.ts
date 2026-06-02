@@ -53,12 +53,19 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
   };
 }
 
+type AdTypeEntry = { adType: string; path: string; acceptType: string; method: 'get' | 'post' };
+
+const AD_TYPE_ENTRIES: AdTypeEntry[] = [
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',      acceptType: 'application/vnd.spCampaign.v3+json',   method: 'get'  },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns/list', acceptType: 'application/vnd.sbcampaign.v3+json',   method: 'post' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns/list', acceptType: 'application/vnd.sdCampaign.v3+json',   method: 'post' },
+];
+
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   const pool = getTenantPool(data.dbName);
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // Request SP campaign list export event
   await pool.query(
     `INSERT INTO system_event_processes
        (event_name, event_type, event_status, priority, marketplace_id, created_at, updated_at)
@@ -66,57 +73,52 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
     [data.marketplaceId],
   ).catch(() => null);
 
-  // Fetch SP campaigns from Amazon Ads API (response is usually { campaigns: [...] }, not a bare array)
-  const raw = await client.get<unknown>('/sp/campaigns', {
-    stateFilter: 'enabled,paused,archived',
-    count:       '100',
-  }, 'application/vnd.spCampaign.v3+json').catch((err: Error) => {
-    logger.warn(`campaign-sync: SP campaigns fetch failed for userId=${data.userId}: ${err.message}`);
-    return null;
-  });
+  let totalUpserted = 0;
 
-  const rawRows = parseCampaignListPayload(raw);
+  for (const entry of AD_TYPE_ENTRIES) {
+    const raw = await (entry.method === 'get'
+      ? client.get<unknown>(entry.path, { stateFilter: 'enabled,paused,archived', count: '100' }, entry.acceptType)
+      : client.post<unknown>(entry.path, { stateFilter: ['enabled', 'paused', 'archived'], maxResults: 100 }, entry.acceptType)
+    ).catch((err: Error) => {
+      logger.warn(`campaign-sync: ${entry.adType} fetch failed userId=${data.userId}: ${err.message}`);
+      return null;
+    });
 
-  let upserted = 0;
-  let insertErrors = 0;
-  let firstErr: string | undefined;
+    if (!raw) continue;
+    const rows = parseCampaignListPayload(raw);
+    let upserted = 0;
 
-  for (const item of rawRows) {
-    const c = normalizeListItem(item as Record<string, unknown>);
-    if (!c) continue;
-    try {
-      await pool.query(
-        `INSERT INTO all_campaign_list
-           (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id, start_date, end_date,
-            targeting_settings, marketplace_id, ad_type, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPONSORED_PRODUCTS', ?, ?)
-         ON DUPLICATE KEY UPDATE
-           campaign_name = VALUES(campaign_name), state = VALUES(state),
-           budget_amount = VALUES(budget_amount), portfolio_id = VALUES(portfolio_id),
-           updated_at = VALUES(updated_at)`,
-        [
-          c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
-          c.budgetType ?? null, c.portfolioId ?? null,
-          c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
-          data.marketplaceId,
-          nowSec,
-          nowSec,
-        ],
-      );
-      upserted++;
-    } catch (e) {
-      insertErrors++;
-      if (!firstErr) firstErr = e instanceof Error ? e.message : String(e);
+    for (const item of rows) {
+      const c = normalizeListItem(item as Record<string, unknown>);
+      if (!c) continue;
+      try {
+        await pool.query(
+          `INSERT INTO all_campaign_list
+             (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id, start_date, end_date,
+              targeting_settings, marketplace_id, ad_type, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             campaign_name = VALUES(campaign_name), state = VALUES(state),
+             budget_amount = VALUES(budget_amount), portfolio_id = VALUES(portfolio_id),
+             updated_at = VALUES(updated_at)`,
+          [
+            c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
+            c.budgetType ?? null, c.portfolioId ?? null,
+            c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
+            data.marketplaceId, entry.adType,
+            nowSec, nowSec,
+          ],
+        );
+        upserted++;
+      } catch (e) {
+        logger.warn(`campaign-sync: insert error userId=${data.userId} ${entry.adType}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
+    logger.info(`campaign-sync: upserted ${upserted} ${entry.adType} campaigns userId=${data.userId}`);
+    totalUpserted += upserted;
   }
 
-  if (insertErrors > 0) {
-    logger.warn(
-      `campaign-sync: ${insertErrors} row insert(s) failed userId=${data.userId} marketplace=${data.marketplaceId}` +
-        (firstErr ? ` (first: ${firstErr})` : ''),
-    );
-  }
-  logger.info(`campaign-sync: upserted ${upserted} campaigns userId=${data.userId} marketplace=${data.marketplaceId}`);
+  logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId}`);
 }
 
 let lastError = '';

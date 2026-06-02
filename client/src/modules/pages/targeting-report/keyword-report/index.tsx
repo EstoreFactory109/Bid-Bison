@@ -180,6 +180,7 @@ const Keyword = () => {
     }
   };
   const onPageNo = (e) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     set_all_filters({ ...all_filters, page: e });
     setLoading(true);
     const apiObj = {
@@ -199,6 +200,7 @@ const Keyword = () => {
   };
 
   const onPerPage = (e) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     set_all_filters({ ...all_filters, page: 1, "per-page": e });
     setLoading(true);
     const apiObj = {
@@ -1379,7 +1381,7 @@ const Keyword = () => {
                   />
                 </div>
                 <Pagination
-                  loading={loading || list?.length === 0}
+                  loading={loading}
                   pageSize={all_filters?.["per-page"]}
                   page={all_filters?.page}
                   totalPage={totalPage}

@@ -5,29 +5,27 @@ import { adminMiddleware } from '../middleware/admin.middleware.js';
 
 const router = Router();
 
-// All admin routes require authentication AND ROLE_SUPER_ADMIN
-router.use(authMiddleware);
-router.use(adminMiddleware);
+const auth = [authMiddleware, adminMiddleware] as const;
 
 // ── Queue health & diagnostics ────────────────────────────────────────────────
-router.get('/admin/queues',                                      (req, res) => adminController.getQueueHealth(req, res));
-router.get('/admin/queues/:queueName/jobs/failed',               (req, res) => adminController.getFailedJobs(req, res));
-router.get('/admin/queues/:queueName/jobs/:jobId',               (req, res) => adminController.getJobDetails(req, res));
-router.post('/admin/queues/:queueName/jobs/:jobId/replay',       (req, res) => adminController.replayJob(req, res));
-router.post('/admin/queues/:queueName/pause',                    (req, res) => adminController.pauseQueue(req, res));
-router.post('/admin/queues/:queueName/resume',                   (req, res) => adminController.resumeQueue(req, res));
-router.post('/admin/queues/:queueName/drain',                    (req, res) => adminController.drainQueue(req, res));
+router.get('/admin/queues',                                      ...auth, (req, res) => adminController.getQueueHealth(req, res));
+router.get('/admin/queues/:queueName/jobs/failed',               ...auth, (req, res) => adminController.getFailedJobs(req, res));
+router.get('/admin/queues/:queueName/jobs/:jobId',               ...auth, (req, res) => adminController.getJobDetails(req, res));
+router.post('/admin/queues/:queueName/jobs/:jobId/replay',       ...auth, (req, res) => adminController.replayJob(req, res));
+router.post('/admin/queues/:queueName/pause',                    ...auth, (req, res) => adminController.pauseQueue(req, res));
+router.post('/admin/queues/:queueName/resume',                   ...auth, (req, res) => adminController.resumeQueue(req, res));
+router.post('/admin/queues/:queueName/drain',                    ...auth, (req, res) => adminController.drainQueue(req, res));
 
 // ── Manual sync triggers ──────────────────────────────────────────────────────
-router.post('/admin/sync/trigger',                               (req, res) => adminController.triggerSync(req, res));
+router.post('/admin/sync/trigger',                               ...auth, (req, res) => adminController.triggerSync(req, res));
 
 // ── Tenant diagnostics ────────────────────────────────────────────────────────
-router.get('/admin/tenants/health',                              (req, res) => adminController.getTenantHealth(req, res));
-router.get('/admin/tenants/:dbName/stats',                       (req, res) => adminController.getTenantStats(req, res));
+router.get('/admin/tenants/health',                              ...auth, (req, res) => adminController.getTenantHealth(req, res));
+router.get('/admin/tenants/:dbName/stats',                       ...auth, (req, res) => adminController.getTenantStats(req, res));
 
 // ── System observability ──────────────────────────────────────────────────────
-router.get('/admin/metrics',                                     (req, res) => adminController.getMetrics(req, res));
-router.get('/admin/circuit-breakers',                            (req, res) => adminController.getCircuitBreakers(req, res));
-router.get('/admin/workers',                                     (req, res) => adminController.getWorkerStatus(req, res));
+router.get('/admin/metrics',                                     ...auth, (req, res) => adminController.getMetrics(req, res));
+router.get('/admin/circuit-breakers',                            ...auth, (req, res) => adminController.getCircuitBreakers(req, res));
+router.get('/admin/workers',                                     ...auth, (req, res) => adminController.getWorkerStatus(req, res));
 
 export default router;

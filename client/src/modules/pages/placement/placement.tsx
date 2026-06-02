@@ -491,11 +491,11 @@ const PlacementReport = () => {
               {/*begin::Header*/}
               <div className="card-header border-0">
                 <div className="card-toolbar">
-                  <div class="d-flex  flex-wrap gap-4">
+                  <div className="d-flex  flex-wrap gap-4">
                     <div className="position-relative">
                       <Input
                         prefix={
-                          <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                          <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                         }
                         placeholder="Search by Placement"
                         size="large"

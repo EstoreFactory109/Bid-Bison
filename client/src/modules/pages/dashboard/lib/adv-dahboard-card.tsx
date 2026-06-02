@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import Chart from "react-apexcharts";
+import type { ApexOptions } from "apexcharts";
 import { NumberWithCommas } from "../../../../config";
 import { message, Skeleton } from "antd";
 import NoData from "../../../../component/no-data";
@@ -58,7 +59,7 @@ export default function (props) {
       const newAdSpendData = Object?.entries(
         targetingCardGraphData?.total_ad_spends
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const newAdSpendLabel = Object?.entries(
         targetingCardGraphData?.total_ad_spends
@@ -68,7 +69,7 @@ export default function (props) {
       const newPrevAdSPendData = Object?.entries(
         targetingCardPrevGraphData?.total_ad_spends
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const prevTotalAdSpendLabel = Object?.entries(
         targetingCardPrevGraphData?.total_ad_spends
@@ -86,7 +87,7 @@ export default function (props) {
       const newAdSalesData = Object?.entries(
         targetingCardGraphData?.total_ad_sales
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const newAdSalesLabel = Object?.entries(
         targetingCardGraphData?.total_ad_sales
@@ -96,7 +97,7 @@ export default function (props) {
       const newPrevAdSPendData = Object?.entries(
         targetingCardPrevGraphData?.total_ad_sales
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const prevTotalAdSalesLabel = Object?.entries(
         targetingCardPrevGraphData?.total_ad_sales
@@ -113,7 +114,7 @@ export default function (props) {
       const newACOSData = Object?.entries(
         targetingCardGraphData?.total_acos
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const newTotalAcosLabel = Object?.entries(
         targetingCardGraphData?.total_acos
@@ -123,7 +124,7 @@ export default function (props) {
       const newPrevAdSPendData = Object?.entries(
         targetingCardPrevGraphData?.total_acos
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const prevTotalACOSLabel = Object?.entries(
         targetingCardPrevGraphData?.total_acos
@@ -140,7 +141,7 @@ export default function (props) {
       const newROASData = Object?.entries(
         targetingCardGraphData?.total_roas
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const newTotalRoasLabel = Object?.entries(
         targetingCardGraphData?.total_roas
@@ -150,7 +151,7 @@ export default function (props) {
       const newPrevAdSPendData = Object?.entries(
         targetingCardPrevGraphData?.total_roas
       )?.map((d, i) => {
-        return parseFloat(d[1]);
+        return parseFloat(d[1] as string);
       });
       const prevTotalROASLabel = Object?.entries(
         targetingCardPrevGraphData?.total_roas
@@ -168,7 +169,7 @@ export default function (props) {
     const options = {
       chart: {
         height: 200,
-        type: "bar",
+        type: "bar" as const,
         toolbar: {
           show: false,
         },
@@ -250,9 +251,7 @@ export default function (props) {
         },
 
         markers: {
-          width: 12,
-          height: 12,
-          radius: 2,
+          size: 12,
         },
       },
     };
@@ -265,14 +264,14 @@ export default function (props) {
     ];
 
     return (
-      <Chart options={options} series={seriesData} type="bar" height="200" />
+      <Chart options={options as ApexOptions} series={seriesData} type="bar" height="200" />
     );
   };
 
   const NoDataChart = () => {
     const options = {
       chart: {
-        type: "donut",
+        type: "donut" as const,
       },
       plotOptions: {
         pie: {
@@ -292,9 +291,9 @@ export default function (props) {
         enabled: false,
       },
       fill: {
-        type: "gradient",
+        type: "gradient" as const,
       },
-      legend: false,
+      legend: { show: false },
       title: {
         text: "",
       },
@@ -317,7 +316,7 @@ export default function (props) {
     };
     return (
       <Chart
-        options={options}
+        options={options as ApexOptions}
         series={noDataSeries}
         type="donut"
         height="170"
@@ -959,7 +958,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Auto ? (
+                      ) : targetingCardGraphData?.total_acos?.Auto != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -982,7 +981,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_acos?.Auto ? (
+                    {targetingCardGraphData?.total_acos?.Auto != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -990,7 +989,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.PAT ? (
+                      ) : targetingCardGraphData?.total_acos?.PAT != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1012,7 +1011,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_acos?.PAT ? (
+                    {targetingCardGraphData?.total_acos?.PAT != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1020,7 +1019,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Phrase ? (
+                      ) : targetingCardGraphData?.total_acos?.Phrase != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1042,7 +1041,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_acos?.Phrase ? (
+                    {targetingCardGraphData?.total_acos?.Phrase != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1050,7 +1049,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Exact ? (
+                      ) : targetingCardGraphData?.total_acos?.Exact != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1072,7 +1071,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_acos?.Exact ? (
+                    {targetingCardGraphData?.total_acos?.Exact != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1080,7 +1079,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Broad ? (
+                      ) : targetingCardGraphData?.total_acos?.Broad != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1103,7 +1102,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_acos?.Broad ? <></> : ""}
+                    {targetingCardGraphData?.total_acos?.Broad != null ? <></> : ""}
                     {/* <div className="separator separator-dashed my-1" /> */}
                   </div>
                 </div>
@@ -1205,7 +1204,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Auto ? (
+                      ) : targetingCardGraphData?.total_roas?.Auto != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1226,7 +1225,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_roas?.Auto ? (
+                    {targetingCardGraphData?.total_roas?.Auto != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1234,7 +1233,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.PAT ? (
+                      ) : targetingCardGraphData?.total_roas?.PAT != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1255,7 +1254,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_roas?.PAT ? (
+                    {targetingCardGraphData?.total_roas?.PAT != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1263,7 +1262,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Phrase ? (
+                      ) : targetingCardGraphData?.total_roas?.Phrase != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1284,7 +1283,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_roas?.Phrase ? (
+                    {targetingCardGraphData?.total_roas?.Phrase != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1292,7 +1291,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Exact ? (
+                      ) : targetingCardGraphData?.total_roas?.Exact != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"
@@ -1313,7 +1312,7 @@ export default function (props) {
                         ""
                       )}
                     </div>
-                    {targetingCardGraphData?.total_roas?.Exact ? (
+                    {targetingCardGraphData?.total_roas?.Exact != null ? (
                       <div className="separator separator-dashed my-1" />
                     ) : (
                       ""
@@ -1321,7 +1320,7 @@ export default function (props) {
                     <div className="d-flex fw-semibold align-items-center">
                       {targetingCardGraphLoading ? (
                         <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Broad ? (
+                      ) : targetingCardGraphData?.total_roas?.Broad != null ? (
                         <>
                           {/* <div
                             className="bullet w-10px h-4px rounded-2  me-3"

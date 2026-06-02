@@ -144,16 +144,16 @@ const ProductAdsList = (props) => {
   const GetProductsAds = async (data) => {
     setLoading(true);
     const response = await MakeApiCall(
-      `product-analytics/product-ads${ConvertParams(data)}`,
+      `advertising/product-analytics/ads${ConvertParams(data)}`,
       `get`,
       null,
       true
     );
     if (response?.status) {
       setLoading(false);
-      set_list(response?.data?.records);
-      set_sum_of_products_ads(response?.data?.product_ads_sum_data);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      set_list((response?.data as any)?.records);
+      set_sum_of_products_ads((response?.data as any)?.product_ads_sum_data);
+      setTotalPage((response?.data as any)?.pagination?.totalCount);
     } else {
       setLoading(false);
       // DisplayNotification("error", "Error", response?.message);

@@ -1,0 +1,238 @@
+import mysql from 'mysql2/promise';
+import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS } from '../types';
+
+// ─── Master DB ───────────────────────────────────────────────────────────────
+
+export async function getUsersWithPendingReports(pool: mysql.Pool): Promise<UserRow[]> {
+  const [rows] = await pool.execute<mysql.RowDataPacket[]>(`
+    SELECT id, db_name, pending_reports,
+           '' AS hostname, '' AS username, '' AS password
+    FROM users
+    WHERE user_status = 0 AND pending_reports > 0
+    ORDER BY updated_at ASC
+  `);
+  return rows as UserRow[];
+}
+
+export async function updateMasterPendingReports(
+  pool: mysql.Pool,
+  userId: number,
+  count: number,
+): Promise<void> {
+  await pool.execute(
+    'UPDATE users SET pending_reports = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?',
+    [count, userId],
+  );
+}
+
+// ─── User DB ─────────────────────────────────────────────────────────────────
+
+export async function resetStuckEvents(
+  conn: mysql.Connection,
+  eventType?: string,
+  stuckMinutes = 30,
+): Promise<number> {
+  const typeClause = eventType ? `AND event_type = ${conn.escape(eventType)}` : '';
+  const threshold  = Math.floor(stuckMinutes * 60);
+
+  const [result] = await conn.execute<mysql.ResultSetHeader>(`
+    UPDATE system_event_processes
+    SET event_status  = 'PENDING',
+        retry_count   = retry_count + 1,
+        note          = CONCAT(COALESCE(note, ''), ' | auto-reset from IN_PROGRESS at ', NOW()),
+        updated_at    = UNIX_TIMESTAMP()
+    WHERE event_status = 'IN_PROGRESS'
+      AND updated_at   < UNIX_TIMESTAMP() - ${threshold}
+      AND retry_count  < 3
+      ${typeClause}
+  `);
+  return result.affectedRows;
+}
+
+export async function hasInProgressEvent(
+  conn: mysql.Connection,
+  eventType: string,
+): Promise<boolean> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT id FROM system_event_processes WHERE event_type = ? AND event_status = 'IN_PROGRESS' LIMIT 1",
+    [eventType],
+  );
+  return rows.length > 0;
+}
+
+export async function getPhase1Events(
+  conn: mysql.Connection,
+  eventType: string,
+  limit: number,
+): Promise<EventRow[]> {
+  // Phase 1: PENDING events with no report_id yet
+  // LIMIT interpolated directly — mysql2 execute() can fail with LIMIT ? on some MySQL versions
+  const safeLimit = Math.max(1, Math.floor(Number(limit)));
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
+    SELECT id, event_date, event_name, event_type, event_details,
+           retry_count, marketplace, marketplace_id, status
+    FROM system_event_processes
+    WHERE event_status = 'PENDING'
+      AND event_type   = ?
+      AND status       = 1
+      AND retry_count  < 3
+      AND (
+        event_details IS NULL
+        OR event_details = ''
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
+      )
+    ORDER BY priority ASC, id ASC
+    LIMIT ${safeLimit}
+  `, [eventType]);
+  return rows as EventRow[];
+}
+
+export async function getPhase2Events(
+  conn: mysql.Connection,
+  eventType: string,
+  limit: number,
+): Promise<EventRow[]> {
+  // Phase 2: PENDING events that already have a report_id saved
+  const safeLimit = Math.max(1, Math.floor(Number(limit)));
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
+    SELECT id, event_date, event_name, event_type, event_details,
+           retry_count, marketplace, marketplace_id, status
+    FROM system_event_processes
+    WHERE event_status = 'PENDING'
+      AND event_type   = ?
+      AND status       = 1
+      AND retry_count  < 3
+      AND event_details IS NOT NULL
+      AND event_details != ''
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != ''
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'
+    ORDER BY priority ASC, id ASC
+    LIMIT ${safeLimit}
+  `, [eventType]);
+  return rows as EventRow[];
+}
+
+export async function saveReportId(
+  conn: mysql.Connection,
+  eventId: number,
+  details: ParsedEventDetails,
+): Promise<void> {
+  // status stays 1 (already set by seeder) — only update event_details with the new report_id
+  await conn.execute(
+    'UPDATE system_event_processes SET event_details = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?',
+    [JSON.stringify(details), eventId],
+  );
+}
+
+export async function setEventInProgress(conn: mysql.Connection, eventId: number): Promise<void> {
+  await conn.execute(
+    "UPDATE system_event_processes SET event_status = 'IN_PROGRESS', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    [eventId],
+  );
+}
+
+export async function setEventDone(conn: mysql.Connection, eventId: number): Promise<void> {
+  await conn.execute(
+    "UPDATE system_event_processes SET event_status = 'DONE', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    [eventId],
+  );
+}
+
+export async function setEventNoData(conn: mysql.Connection, eventId: number): Promise<void> {
+  await conn.execute(
+    "UPDATE system_event_processes SET event_status = 'NO_DATA', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    [eventId],
+  );
+}
+
+export async function setEventPending(conn: mysql.Connection, eventId: number): Promise<void> {
+  await conn.execute(
+    "UPDATE system_event_processes SET event_status = 'PENDING', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    [eventId],
+  );
+}
+
+export async function setEventFailed(
+  conn: mysql.Connection,
+  eventId: number,
+  note?: string,
+): Promise<void> {
+  await conn.execute(
+    `UPDATE system_event_processes
+     SET event_status = 'FAILED',
+         retry_count  = retry_count + 1,
+         note         = ?,
+         updated_at   = UNIX_TIMESTAMP()
+     WHERE id = ?`,
+    [note ?? null, eventId],
+  );
+}
+
+export async function getPendingCount(conn: mysql.Connection): Promise<number> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT COUNT(*) AS cnt FROM system_event_processes WHERE event_status IN ('PENDING', 'IN_PROGRESS')",
+  );
+  if (!rows.length) return 0;
+  return Number((rows[0] as { cnt: number }).cnt);
+}
+
+export async function logError(
+  conn: mysql.Connection,
+  eventId: number,
+  eventName: string,
+  error: string,
+): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  await conn.execute(
+    `INSERT INTO user_system_event_log
+       (system_event_process_id, event_name, event_type, error_message, created_at, updated_at)
+     VALUES (?, ?, 'Pipeline', ?, ?, ?)`,
+    [eventId, eventName, error.substring(0, 2000), now, now],
+  );
+}
+
+export async function getSpCredentials(
+  conn: mysql.Connection,
+  marketplaceId: string,
+) {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
+    [SP_CREDENTIALS, marketplaceId],
+  );
+  if (!rows.length) return null;
+  try {
+    const details = JSON.parse(rows[0].credential_details as string);
+    if (!details.refresh_token || !details.client_id) return null;
+    return { id: rows[0].id as number, ...details };
+  } catch { return null; }
+}
+
+export async function getAdvCredentials(
+  conn: mysql.Connection,
+  marketplaceId: string,
+) {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
+    [ADV_CREDENTIALS, marketplaceId],
+  );
+  if (!rows.length) return null;
+  try {
+    const details = JSON.parse(rows[0].credential_details as string);
+    if (!details.refresh_token || !details.client_id || !details.profile_id) return null;
+    return { id: rows[0].id as number, ...details };
+  } catch { return null; }
+}
+
+export async function updateAdvAccessToken(
+  conn: mysql.Connection,
+  credId: number,
+  details: Record<string, unknown>,
+): Promise<void> {
+  await conn.execute(
+    "UPDATE user_credentials SET credential_details = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    [JSON.stringify(details), credId],
+  );
+}

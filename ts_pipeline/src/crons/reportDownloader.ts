@@ -1,0 +1,269 @@
+import mysql from 'mysql2/promise';
+import { getMasterPool } from '../db/masterDb';
+import { connectUserDb } from '../db/userDb';
+import {
+  getUsersWithPendingReports, getPhase2Events,
+  setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
+  updateMasterPendingReports, getPendingCount,
+  getSpCredentials, getAdvCredentials, logError,
+} from '../db/queries';
+import { getSpReportStatus, downloadSpReport } from '../api/spApi';
+import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
+import { saveAdvData } from '../savers/advSaver';
+import { saveSpApiReport } from '../savers/spApiSaver';
+import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
+import { logger } from '../utils/logger';
+import { sleep, withWorkers } from '../utils/retry';
+
+const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_DOWNLOADER) || 10;
+const WORKER_COUNT  = Number(process.env.DOWNLOADER_WORKERS)             || 10;
+
+// ─── SP Report Download ───────────────────────────────────────────────────────
+
+async function handleSpEvent(
+  conn: mysql.Connection,
+  userId: number,
+  eventId: number,
+  _eventName: string,
+  marketplaceId: string,
+  _marketplace: string,
+  details: ParsedEventDetails,
+): Promise<void> {
+  const creds = await getSpCredentials(conn, marketplaceId);
+  if (!creds) {
+    await setEventFailed(conn, eventId, 'SP credentials not found');
+    return;
+  }
+
+  const reportId = details.report_id!;
+  const status   = await getSpReportStatus(creds, marketplaceId, reportId);
+
+  if (status.processingStatus === 'IN_QUEUE' || status.processingStatus === 'IN_PROGRESS') {
+    // Still processing — undo IN_PROGRESS, wait next cycle (no retry increment)
+    await setEventPending(conn, eventId);
+    logger.debug('SP report still processing', { userId, eventId, reportId });
+    return;
+  }
+
+  if (status.processingStatus === 'DONE' && status.reportDocumentId) {
+    const raw = await downloadSpReport(creds, marketplaceId, status.reportDocumentId);
+    const FE_IDS = new Set(['A19VAU5U5O7RUS','A1VC38T7YXB528','A39IBJ37TRP1C6']);
+    const NA_IDS = new Set(['ATVPDKIKX0DER','A2EUQ1WTGCTBG2','A1AM78C64UM0Y8','A2Q3Y263D00KWC']);
+    const region = NA_IDS.has(marketplaceId) ? 'NA' : FE_IDS.has(marketplaceId) ? 'FE' : 'EU';
+
+    const hasData = await saveSpApiReport(
+      conn,
+      details.report_name!,
+      raw,
+      eventId,
+      marketplaceId,
+      region,
+    );
+
+    if (hasData) {
+      await setEventDone(conn, eventId);
+      logger.info('SP report downloaded and saved', { userId, eventId, action: 'sp_download' });
+    } else {
+      await setEventNoData(conn, eventId);
+      logger.info('SP report returned NO_DATA', { userId, eventId });
+    }
+    return;
+  }
+
+  // FATAL or CANCELLED
+  logger.warn('SP report FATAL/CANCELLED', {
+    userId, eventId, reportId, status: status.processingStatus,
+  });
+  await setEventFailed(conn, eventId, `Amazon status: ${status.processingStatus}`);
+}
+
+// ─── ADV Report Download ──────────────────────────────────────────────────────
+
+async function handleAdvEvent(
+  conn: mysql.Connection,
+  userId: number,
+  eventId: number,
+  _eventName: string,
+  marketplaceId: string,
+  marketplace: string,
+  details: ParsedEventDetails,
+): Promise<void> {
+  const creds = await getAdvCredentials(conn, marketplaceId);
+  if (!creds) {
+    await setEventFailed(conn, eventId, 'ADV credentials not found');
+    return;
+  }
+
+  const reportId = details.report_id!;
+  const status   = await getAdvReportStatus(creds, reportId);
+
+  if (status.status === 'PENDING' || status.status === 'PROCESSING') {
+    // Still processing — undo IN_PROGRESS (no retry increment)
+    await setEventPending(conn, eventId);
+    logger.debug('ADV report still processing', { userId, eventId, reportId });
+    return;
+  }
+
+  if (status.status === 'COMPLETED') {
+    const downloadUrl = status.location ?? status.url;
+    if (!downloadUrl) {
+      await setEventFailed(conn, eventId, 'COMPLETED but no download URL');
+      return;
+    }
+
+    const data = await downloadAdvReport(downloadUrl);
+
+    const isSearchTerm = details.is_search_term === true || details.is_search_term === 1
+      || details.is_search_term === 'true' || details.is_search_term === '1';
+    const recordType = isSearchTerm ? 'search_term' : details.record_type!;
+
+    const hasData = data.length > 0 && await saveAdvData(
+      conn,
+      details.campaign_type!,
+      recordType,
+      data,
+      eventId,
+      marketplace,
+      marketplaceId,
+      creds.profile_id,
+    );
+
+    if (hasData) {
+      await setEventDone(conn, eventId);
+      logger.info('ADV report downloaded and saved', {
+        userId, eventId, action: 'adv_download', rows: data.length,
+      });
+    } else {
+      await setEventNoData(conn, eventId);
+      logger.info('ADV report returned NO_DATA', { userId, eventId });
+    }
+    return;
+  }
+
+  // FAILED
+  logger.warn('ADV report FAILED', { userId, eventId, reportId, status: status.status });
+  await setEventFailed(conn, eventId, `Amazon ADV status: ${status.status}`);
+}
+
+// ─── Per-user downloader ──────────────────────────────────────────────────────
+
+async function processUserDownloader(
+  userId: number,
+  dbName: string,
+  dbHost: string,
+  dbUser: string,
+  dbPass: string,
+): Promise<number> {
+  let conn: mysql.Connection | null = null;
+  try {
+    conn = await connectUserDb(dbHost, dbUser, dbPass, dbName);
+
+    const eventTypes = [SP_REPORT, ADVERTISING_REPORT];
+
+    for (const eventType of eventTypes) {
+      const events = await getPhase2Events(conn, eventType, MAX_PER_USER);
+      if (!events.length) continue;
+
+      for (const event of events) {
+        let details: ParsedEventDetails;
+        try { details = JSON.parse(event.event_details || '{}'); }
+        catch {
+          logger.error('Malformed event_details — skipping', { userId, eventId: event.id });
+          await setEventFailed(conn, event.id, 'Malformed event_details JSON').catch(() => {});
+          continue;
+        }
+
+        if (!details.report_id) {
+          logger.warn('Phase 2 event has no report_id — skipping', { userId, eventId: event.id });
+          continue;
+        }
+
+        await setEventInProgress(conn, event.id);
+
+        try {
+          if (eventType === SP_REPORT) {
+            await handleSpEvent(
+              conn, userId, event.id, event.event_name,
+              event.marketplace_id, event.marketplace, details,
+            );
+          } else if (eventType === ADVERTISING_REPORT) {
+            await handleAdvEvent(
+              conn, userId, event.id, event.event_name,
+              event.marketplace_id, event.marketplace, details,
+            );
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
+
+          // savers roll back their own transactions on error and rethrow — no manual ROLLBACK needed
+          try {
+            await setEventFailed(conn, event.id, msg.substring(0, 500));
+            await logError(conn, event.id, event.event_name, msg);
+          } catch (cleanupErr) {
+            logger.error('Cleanup after error also failed', {
+              userId, eventId: event.id, error: String(cleanupErr),
+            });
+          }
+        }
+
+        await sleep(200);
+      }
+    }
+
+    return await getPendingCount(conn);
+
+  } finally {
+    if (conn) await conn.end();
+  }
+}
+
+// ─── Public runner ────────────────────────────────────────────────────────────
+
+export async function runReportDownloader(): Promise<void> {
+  logger.info('Downloader cycle started', { action: 'downloader_start' });
+
+  const masterPool = getMasterPool();
+  let users: Awaited<ReturnType<typeof getUsersWithPendingReports>>;
+
+  try {
+    users = await getUsersWithPendingReports(masterPool);
+  } catch (err) {
+    logger.error('Failed to fetch users from master DB', {
+      action: 'downloader_start', error: String(err),
+    });
+    return;
+  }
+
+  if (!users.length) {
+    logger.info('No users with pending reports', { action: 'downloader_start' });
+    return;
+  }
+
+  const masterHost = process.env.DB_HOST     || '';
+  const masterUser = process.env.DB_USER     || '';
+  const masterPass = process.env.DB_PASSWORD || '';
+
+  logger.info('Downloader dispatching workers', {
+    users: users.length, workers: WORKER_COUNT,
+  });
+
+  await withWorkers(users, WORKER_COUNT, async (user) => {
+    const dbHost = user.hostname || masterHost;
+    const dbUser = user.username || masterUser;
+    const dbPass = user.password || masterPass;
+
+    try {
+      const pendingCount = await processUserDownloader(
+        user.id, user.db_name, dbHost, dbUser, dbPass,
+      );
+      await updateMasterPendingReports(masterPool, user.id, pendingCount);
+    } catch (err) {
+      logger.error('Downloader failed for user', {
+        userId: user.id, db: user.db_name, error: String(err),
+      });
+    }
+  });
+
+  logger.info('Downloader cycle complete', { action: 'downloader_done', users: users.length });
+}

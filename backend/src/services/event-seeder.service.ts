@@ -74,6 +74,7 @@ const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: strin
   { event_type: ADV_REPORT, event_name: 'SP Targets' },
   { event_type: ADV_REPORT, event_name: 'SP Product Ads' },
   { event_type: ADV_REPORT, event_name: 'SP Advertised ASINs' },
+  { event_type: ADV_REPORT, event_name: 'SP Placement' },
   { event_type: ADV_REPORT, event_name: 'SB Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SB Keywords' },
   { event_type: ADV_REPORT, event_name: 'SB Search Term' },
@@ -123,6 +124,10 @@ const ADV_MAP: AdvEntry[] = [
   {
     match: /\bsp\b.*(asins?|advertised)|sponsored_products.*(asins?|advertised)/i,
     campaign_type: 'SPONSORED_PRODUCTS', record_type: 'asins',
+  },
+  {
+    match: /\bsp\b.*placement|sponsored_products.*placement/i,
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'campaignPlacement',
   },
 
   // ── Sponsored Brands ───────────────────────────────────────────────────────
@@ -308,10 +313,12 @@ export const eventSeederService = {
       marketplace,
       region,
       profile_id:          credentialType === 'Advertising-API' ? (profileId ?? null) : null,
-      update_daily_days:   3,
+      // New user: seed 30 days of history immediately.
+      // Daily cron: idempotency skips existing dates → only adds yesterday each day.
+      previous_days:       30,
+      previous_status:     'active',
+      update_daily_days:   1,
       update_daily_status: 'active',
-      previous_days:       0,
-      previous_status:     'inactive',
     }));
 
     const inserted = await eventSeederRepository

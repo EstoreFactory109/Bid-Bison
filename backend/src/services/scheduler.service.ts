@@ -4,6 +4,7 @@ import {
   ruleEvaluationQueue,
   reportSyncQueue,
   campaignSyncQueue,
+  targetingSyncQueue,
   seederQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
@@ -141,14 +142,20 @@ async function scheduleCampaignSync(
 ): Promise<void> {
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
-      await campaignSyncQueue.add(
-        'sync-campaigns',
-        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
-        {
-          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
-          repeat: { pattern: '0 9 * * *' }, // daily at 9 AM (matches PHP schedule)
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+
+      // Daily cron at 9 AM
+      await campaignSyncQueue.add('sync-campaigns', jobData, {
+        jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
+        repeat: { pattern: '0 9 * * *' },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
+
+      // Immediate one-shot on every startup so all_campaign_list is never stale
+      // after a cold start or Redis outage. jobId includes date to allow one re-run per day.
+      const today = new Date().toISOString().slice(0, 10);
+      await campaignSyncQueue.add('sync-campaigns', jobData, {
+        jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:init:${user.id}:${marketplace_id}:${today}`,
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate campaign-sync job: ${err.message}`));
     }
   }
 }
@@ -196,8 +203,28 @@ async function scheduleReportSync(
   }
 }
 
+async function scheduleTargetingSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    const jobData = { userId: user.id, dbName: user.db_name };
+
+    // Daily 3 AM rebuild — after ts_pipeline has finished downloading reports
+    await targetingSyncQueue.add('sync-targeting', jobData, {
+      jobId: makeDailyJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'daily'),
+      repeat: { pattern: '0 3 * * *' },
+    }).catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
+
+    // Immediate rebuild on startup (once per day)
+    const today = new Date().toISOString().slice(0, 10);
+    await targetingSyncQueue.add('sync-targeting', jobData, {
+      jobId: `${QUEUE_NAMES.TARGETING_SYNC}:init:${user.id}:${today}`,
+    }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate targeting-sync job: ${err.message}`));
+  }
+}
+
 /**
- * Register a daily 01:00 AM job that seeds `system_event_processes` rows
+ * Register a daily 05:00 AM job that seeds `system_event_processes` rows
  * from each user's `user_data_scheduler` config.
  *
  * This replaces the PHP scheduler-seeder layer:
@@ -223,7 +250,7 @@ async function scheduleEventSeeding(): Promise<void> {
       {},
       {
         jobId:  'daily-event-seeder',
-        repeat: { pattern: '0 1 * * *' }, // 01:00 AM daily — before ADV scheduler picks up
+        repeat: { pattern: '0 1 * * *' }, // 01:00 AM daily
       },
     )
     .catch((err: Error) =>
@@ -247,8 +274,9 @@ export const schedulerService = {
       scheduleRecommendationGeneration(users),
       scheduleRuleEvaluation(users),
       scheduleCampaignSync(users),
-      scheduleReportSync(users),   // wire report-sync normalisation worker
-      scheduleEventSeeding(),      // seed system_event_processes from user_data_scheduler
+      scheduleReportSync(users),
+      scheduleTargetingSync(users),
+      scheduleEventSeeding(),
     ]);
 
     logger.info('scheduler: all recurring jobs registered');
@@ -283,9 +311,18 @@ export const schedulerService = {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id),
           repeat: { pattern: '0 5 * * *' },
         }),
+        // Daily 9 AM repeat
         campaignSyncQueue.add('sync-campaigns', base, {
           jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id),
           repeat: { pattern: '0 9 * * *' },
+        }),
+        // Immediate one-shot so new user sees campaign data without waiting until 9 AM
+        campaignSyncQueue.add('sync-campaigns', base, {
+          jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:onboard:${userId}:${marketplace_id}`,
+        }),
+        // Immediate targeting list rebuild for new user
+        targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+          jobId: `${QUEUE_NAMES.TARGETING_SYNC}:onboard:${userId}`,
         }),
         // report-sync: one job per ad-type so each can fail/retry independently
         ...adTypes.map(adType =>
