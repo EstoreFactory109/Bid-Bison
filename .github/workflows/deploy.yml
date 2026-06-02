@@ -4,24 +4,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      deploy_lambdas:
-        description: 'Deploy Lambda functions'
-        type: boolean
-        default: true
-      deploy_ec2:
-        description: 'Deploy EC2 containers'
-        type: boolean
-        default: true
 
 env:
   AWS_REGION: us-east-1
   ECR_REGISTRY: 698869861001.dkr.ecr.us-east-1.amazonaws.com
 
 jobs:
-  # ── Build & Push EC2 images ─────────────────────────────────────────────────
-  build-ec2:
-    name: Build EC2 Images
+  # ── Build & Push all images to ECR ─────────────────────────────────────────
+  build:
+    name: Build Images
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.tag.outputs.sha }}
@@ -73,101 +64,23 @@ jobs:
             ${{ env.ECR_REGISTRY }}/backend:latest
             ${{ env.ECR_REGISTRY }}/backend:${{ steps.tag.outputs.sha }}
 
-      - name: Build & push schedulers
+      - name: Build & push ts_pipeline
         uses: docker/build-push-action@v6
         with:
-          context: ./scripts/schedulers
+          context: ./ts_pipeline
           push: true
           no-cache: true
           platforms: linux/amd64
           provenance: false
           tags: |
-            ${{ env.ECR_REGISTRY }}/schedulers:latest
-            ${{ env.ECR_REGISTRY }}/schedulers:${{ steps.tag.outputs.sha }}
+            ${{ env.ECR_REGISTRY }}/ts-pipeline:latest
+            ${{ env.ECR_REGISTRY }}/ts-pipeline:${{ steps.tag.outputs.sha }}
 
-  # ── Build & Deploy Lambda functions ─────────────────────────────────────────
-  deploy-lambdas:
-    name: Deploy Lambda Functions
+  # ── Deploy to EC2 ───────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to EC2
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' || inputs.deploy_lambdas }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # ── Report download Lambdas (built from scripts/report download/) ────────
-      - name: Build & deploy report_download_adv
-        working-directory: ./scripts/report download
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/report_download_adv:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE -f report_download_adv/Dockerfile --push .
-          aws lambda update-function-code --function-name report_download_adv \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-      - name: Build & deploy report_download_sp
-        working-directory: ./scripts/report download
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/report_download_sp:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE -f report_download_sp/Dockerfile --push .
-          aws lambda update-function-code --function-name report_download_sp \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-      - name: Build & deploy report_request
-        working-directory: ./scripts/report download
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/report_request:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE -f report_request/Dockerfile --push .
-          aws lambda update-function-code --function-name report_request \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-      - name: Build & deploy report_download_adv_day_parting
-        working-directory: ./scripts/report download
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/report_download_adv_day_parting:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE -f report_download_adv_day_parting/Dockerfile --push .
-          aws lambda update-function-code --function-name report_download_adv_day_parting \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-      # ── New flow Lambdas (each has its own build context) ───────────────────
-      - name: Build & deploy process_adv_logs
-        working-directory: ./scripts/New flow/process_adv_logs
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/process_adv_logs:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE --push .
-          aws lambda update-function-code --function-name process_adv_logs \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-      - name: Build & deploy process_adv_users
-        working-directory: ./scripts/New flow/process_adv_users
-        run: |
-          IMAGE=${{ env.ECR_REGISTRY }}/process_adv_users:latest
-          docker buildx build --no-cache --platform linux/amd64 --provenance=false \
-            -t $IMAGE --push .
-          aws lambda update-function-code --function-name process_adv_users \
-            --region ${{ env.AWS_REGION }} --image-uri $IMAGE
-
-  # ── Deploy EC2 containers ────────────────────────────────────────────────────
-  deploy-ec2:
-    name: Deploy EC2 Containers
-    runs-on: ubuntu-latest
-    needs: build-ec2
-    if: ${{ github.event_name == 'push' || inputs.deploy_ec2 }}
+    needs: build
     steps:
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3
@@ -185,19 +98,23 @@ jobs:
             # Pull latest images
             sudo docker pull 698869861001.dkr.ecr.us-east-1.amazonaws.com/client:latest
             sudo docker pull 698869861001.dkr.ecr.us-east-1.amazonaws.com/backend:latest
-            sudo docker pull 698869861001.dkr.ecr.us-east-1.amazonaws.com/schedulers:latest
+            sudo docker pull 698869861001.dkr.ecr.us-east-1.amazonaws.com/ts-pipeline:latest
 
             # Ensure Docker network exists
             sudo docker network create bidbison 2>/dev/null || true
 
-            # Ensure Redis is running
-            if ! sudo docker ps --format '{{.Names}}' | grep -q "^redis$"; then
-              sudo docker run -d --name redis --network bidbison --restart unless-stopped redis:7-alpine
-            fi
+            # ── Client ─────────────────────────────────────────────────────────
+            sudo docker stop client 2>/dev/null || true
+            sudo docker rm   client 2>/dev/null || true
+            sudo docker run -d \
+              --name client \
+              -p 3001:80 \
+              --restart unless-stopped \
+              698869861001.dkr.ecr.us-east-1.amazonaws.com/client:latest
 
-            # Restart backend
+            # ── Backend ────────────────────────────────────────────────────────
             sudo docker stop backend 2>/dev/null || true
-            sudo docker rm backend 2>/dev/null || true
+            sudo docker rm   backend 2>/dev/null || true
             sudo docker run -d \
               --name backend \
               --network bidbison \
@@ -206,23 +123,15 @@ jobs:
               --restart unless-stopped \
               698869861001.dkr.ecr.us-east-1.amazonaws.com/backend:latest
 
-            # Restart client
-            sudo docker stop client 2>/dev/null || true
-            sudo docker rm client 2>/dev/null || true
+            # ── TS Pipeline ────────────────────────────────────────────────────
+            sudo docker stop ts-pipeline 2>/dev/null || true
+            sudo docker rm   ts-pipeline 2>/dev/null || true
             sudo docker run -d \
-              --name client \
-              -p 3001:80 \
-              --restart unless-stopped \
-              698869861001.dkr.ecr.us-east-1.amazonaws.com/client:latest
-
-            # Restart schedulers
-            sudo docker stop schedulers 2>/dev/null || true
-            sudo docker rm schedulers 2>/dev/null || true
-            sudo docker run -d \
-              --name schedulers \
+              --name ts-pipeline \
+              --network bidbison \
               --env-file ~/global.env \
               --restart unless-stopped \
-              698869861001.dkr.ecr.us-east-1.amazonaws.com/schedulers:latest
+              698869861001.dkr.ecr.us-east-1.amazonaws.com/ts-pipeline:latest
 
             # Cleanup dangling images
             sudo docker image prune -f
