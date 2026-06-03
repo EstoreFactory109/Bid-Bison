@@ -317,7 +317,7 @@ export const eventSeederService = {
       // Daily cron: idempotency skips existing dates → only adds yesterday each day.
       previous_days:       30,
       previous_status:     'active',
-      update_daily_days:   1,
+      update_daily_days:   7,
       update_daily_status: 'active',
     }));
 
