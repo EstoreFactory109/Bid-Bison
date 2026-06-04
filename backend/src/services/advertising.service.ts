@@ -1207,12 +1207,20 @@ export const advertisingService = {
         } else {
           results = await client.createCampaign(campPayload) as never;
         }
-        campaignId = results[0]?.campaignId;
+        const first = results[0] ?? {};
+        const code = String(first['code'] ?? '');
+        if (code && code !== 'SUCCESS') {
+          const details = String(first['details'] ?? first['description'] ?? code);
+          throw new Error(`Amazon rejected campaign: ${details}`);
+        }
+        campaignId = first['campaignId'] as string | undefined;
+        if (!campaignId) throw new Error('Amazon did not return a campaignId — campaign may be missing required fields');
         campEvent.status    = 'applied';
         campEvent.new_value = { campaignId, ...campPayload };
       } catch (err) {
         campEvent.status = 'failed';
         campEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
+        throw err;
       }
     }
 
