@@ -1923,12 +1923,11 @@ export const advertisingService = {
       };
     }
     const raw = await client.createPortfolio(payload);
-    console.log('[createPortfolio] Amazon response:', JSON.stringify(raw));
-    // Amazon may return: {portfolioId} | {portfolios:[{portfolioId}]} | [{portfolioId}]
+    // Amazon response: { portfolios: { success: [{ portfolioId }], error: [] } }
     const raw2 = raw as Record<string, unknown>;
-    const firstItem = (raw2['portfolios'] as Record<string, unknown>[] | undefined)?.[0]
-      ?? (Array.isArray(raw) ? (raw as Record<string, unknown>[])[0] : raw2);
-    const pid = firstItem?.['portfolioId'];
+    const portfoliosObj = raw2['portfolios'] as Record<string, unknown> | undefined;
+    const successList = (portfoliosObj?.['success'] as Record<string, unknown>[] | undefined) ?? [];
+    const pid = successList[0]?.['portfolioId'];
     if (pid) {
       await advertisingRepository.upsertPortfolio(dbName, {
         portfolio_id: String(pid),
