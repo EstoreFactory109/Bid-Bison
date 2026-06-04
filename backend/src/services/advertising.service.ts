@@ -1207,7 +1207,7 @@ export const advertisingService = {
         } else {
           results = await client.createCampaign(campPayload) as never;
         }
-        const first = results[0] ?? {};
+        const first = (results[0] ?? {}) as Record<string, unknown>;
         const code = String(first['code'] ?? '');
         if (code && code !== 'SUCCESS') {
           const details = String(first['details'] ?? first['description'] ?? code);
