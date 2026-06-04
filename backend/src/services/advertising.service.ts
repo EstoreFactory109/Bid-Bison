@@ -1922,8 +1922,13 @@ export const advertisingService = {
         policy: body.policy ?? 'dateRange',
       };
     }
-    const result = await client.createPortfolio(payload);
-    const pid = (result as Record<string, unknown>)['portfolioId'];
+    const raw = await client.createPortfolio(payload);
+    console.log('[createPortfolio] Amazon response:', JSON.stringify(raw));
+    // Amazon may return: {portfolioId} | {portfolios:[{portfolioId}]} | [{portfolioId}]
+    const raw2 = raw as Record<string, unknown>;
+    const firstItem = (raw2['portfolios'] as Record<string, unknown>[] | undefined)?.[0]
+      ?? (Array.isArray(raw) ? (raw as Record<string, unknown>[])[0] : raw2);
+    const pid = firstItem?.['portfolioId'];
     if (pid) {
       await advertisingRepository.upsertPortfolio(dbName, {
         portfolio_id: String(pid),
