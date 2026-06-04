@@ -27,7 +27,7 @@ const SponsoredTV = (props) => {
   const [totalPage, setTotalPage] = useState(1);
 
   const [all_data, set_all_data] = useState({
-    campaign_ad_type: "SD",
+    campaign_ad_type: "SPONSORED_TV",
     state: "PAUSED",
     name: "",
     start_date: dayjs()?.format("YYYY-MM-DD"),
@@ -72,7 +72,7 @@ const SponsoredTV = (props) => {
 
   const GetTargetingList = async (filters) => {
     if (dummyDropDownTargetList?.status) {
-      set_targeting_list(dummyDropDownTargetList?.data?.records);
+      set_targeting_list(dummyDropDownTargetList?.data?.records as any);
       setTotalPage(dummyDropDownTargetList?.data?.pagination?.totalCount);
     } else {
       DisplayNotification("error", "Error", dummyDropDownTargetList?.message);

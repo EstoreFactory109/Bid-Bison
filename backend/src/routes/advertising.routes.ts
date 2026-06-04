@@ -253,5 +253,8 @@ router.post("/advertising/check-product-targeting-by-asin", authMiddleware, (req
 router.post("/advertising/check-product-by-asin", authMiddleware, (req, res) =>
   advertisingController.checkProductByAsin(req, res),
 );
+router.post("/advertising/get-ad-group-list", authMiddleware, (req, res) =>
+  advertisingController.getAdGroupListForCreation(req, res),
+);
 
 export default router;
