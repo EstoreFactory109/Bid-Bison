@@ -427,13 +427,11 @@ export class AmazonAdvertisingClient {
   }
 
   async createPortfolio(payload: Record<string, unknown>): Promise<unknown> {
-    const result = await this.post<unknown[]>('/portfolios', [payload]);
-    return Array.isArray(result) ? result[0] : result;
+    return this.post<unknown>('/portfolios', payload);
   }
 
   async updatePortfolio(payload: Record<string, unknown>): Promise<unknown> {
-    const result = await this.put<unknown[]>('/portfolios', [payload]);
-    return Array.isArray(result) ? result[0] : result;
+    return this.put<unknown>('/portfolios', payload);
   }
 
   async getBudgetRecommendedEvents(campaignId: string): Promise<unknown> {
