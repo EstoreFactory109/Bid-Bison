@@ -17,7 +17,8 @@ import {
   dummyDropDownTargetList,
 } from "../../../../../config/select-dropdown-list";
 
-const SponsoredTV = () => {
+const SponsoredTV = (props) => {
+  const { setMode, selected_marketplace } = props;
   const [selectedStep, setSelectedStep] = useState("step1");
   const [product_list, set_product_list] = useState([]);
   const [selected_product_list, set_selected_product_list] = useState([]);
@@ -78,7 +79,44 @@ const SponsoredTV = () => {
     }
   };
 
-  return <div>Sponsored TV</div>;
+  const [loading, set_loading] = useState(false);
+
+  const CreateSTVCampaign = async () => {
+    if (!all_data?.name) {
+      DisplayNotification("error", "Error", "Campaign name is required");
+      return;
+    }
+    if (!all_data?.daily_budget || Number(all_data?.daily_budget) <= 0) {
+      DisplayNotification("error", "Error", "Daily budget must be greater than 0");
+      return;
+    }
+    if (!selected_marketplace) {
+      DisplayNotification("error", "Error", "No marketplace selected");
+      return;
+    }
+    set_loading(true);
+    const response = await MakeApiCall(
+      "advertising/create-campaign",
+      "post",
+      {
+        marketplace_id: selected_marketplace,
+        campaign_data: {
+          ...all_data,
+          campaign_ad_type: "SPONSORED_DISPLAY",
+          budget: Number(all_data?.daily_budget),
+        },
+        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+      },
+      true
+    );
+    set_loading(false);
+    if (response?.status) {
+      DisplayNotification("success", "Success", "Sponsored TV campaign created successfully");
+      setMode?.("campaign-list");
+    } else {
+      DisplayNotification("error", "Error", response?.message || "Failed to create campaign");
+    }
+  };
 
   return (
     <>
@@ -155,12 +193,20 @@ const SponsoredTV = () => {
 
             <div>
               {selectedStep == "step5" && (
-                <button type="button" className="btn btn-primary fs-7 fw-bold">
-                  <span className="indicator-label">Launch Campaign</span>
-                  <span className="indicator-progress">
-                    Please wait...
-                    <span className="spinner-border spinner-border-sm align-middle ms-2" />
-                  </span>
+                <button
+                  type="button"
+                  className="btn btn-primary fs-7 fw-bold"
+                  disabled={loading}
+                  onClick={CreateSTVCampaign}
+                >
+                  {loading ? (
+                    <span className="indicator-progress">
+                      Please wait...
+                      <span className="spinner-border spinner-border-sm align-middle ms-2" />
+                    </span>
+                  ) : (
+                    <span className="indicator-label">Launch Campaign</span>
+                  )}
                 </button>
               )}
 

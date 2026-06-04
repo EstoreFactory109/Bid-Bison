@@ -5,6 +5,8 @@ import {
   reportSyncQueue,
   campaignSyncQueue,
   targetingSyncQueue,
+  daypartingExecutionQueue,
+  keywordHarvestingQueue,
   seederQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
@@ -203,6 +205,38 @@ async function scheduleReportSync(
   }
 }
 
+async function scheduleKeywordHarvesting(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    for (const { marketplace_id } of user.marketplaces) {
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id, mode: 'dry_run' };
+
+      // 06:00 AM daily — after fresh search-term report data lands (pipeline finishes ~3-5 AM)
+      await keywordHarvestingQueue.add('harvest-keywords', jobData, {
+        jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${user.id}:${marketplace_id}`,
+        repeat: { pattern: '0 6 * * *' },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add keyword-harvesting job: ${err.message}`));
+    }
+  }
+}
+
+async function scheduleDayparting(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    for (const { marketplace_id } of user.marketplaces) {
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+
+      // Run at the start of every hour — day-parting windows are hour-aligned
+      await daypartingExecutionQueue.add('execute-dayparting', jobData, {
+        jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${user.id}:${marketplace_id}`,
+        repeat: { pattern: '0 * * * *' },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add dayparting job: ${err.message}`));
+    }
+  }
+}
+
 async function scheduleTargetingSync(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -276,6 +310,8 @@ export const schedulerService = {
       scheduleCampaignSync(users),
       scheduleReportSync(users),
       scheduleTargetingSync(users),
+      scheduleDayparting(users),
+      scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
     ]);
 
@@ -336,6 +372,18 @@ export const schedulerService = {
           ),
         ),
       ]);
+
+      // Keyword harvesting: daily 6AM for new user
+      await keywordHarvestingQueue.add('harvest-keywords',
+        { userId, dbName, marketplaceId: marketplace_id, mode: 'dry_run' },
+        { jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${userId}:${marketplace_id}`, repeat: { pattern: '0 6 * * *' } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add keyword-harvesting job: ${err.message}`));
+
+      // Day-parting: hourly execution for new user
+      await daypartingExecutionQueue.add('execute-dayparting',
+        { userId, dbName, marketplaceId: marketplace_id },
+        { jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${userId}:${marketplace_id}`, repeat: { pattern: '0 * * * *' } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add dayparting job: ${err.message}`));
 
       logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
     }

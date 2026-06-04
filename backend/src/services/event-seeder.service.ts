@@ -317,7 +317,7 @@ export const eventSeederService = {
       // Daily cron: idempotency skips existing dates → only adds yesterday each day.
       previous_days:       30,
       previous_status:     'active',
-      update_daily_days:   1,
+      update_daily_days:   7,
       update_daily_status: 'active',
     }));
 
@@ -399,7 +399,11 @@ export const eventSeederService = {
       if (!cfg.event_type || !cfg.event_name || !cfg.marketplace_id) continue;
 
       const dates    = buildDateRange(cfg);
-      const existing = await eventSeederRepository.getExistingEventDates(dbName, cfg.id, dates);
+      // Advertising reports: only block in-flight dates so DONE dates are
+      // re-seeded daily — Amazon's attribution window updates past 7 days.
+      // SP-API reports: strict skip (no re-download needed).
+      const activeOnly = cfg.event_type === ADV_REPORT;
+      const existing = await eventSeederRepository.getExistingEventDates(dbName, cfg.id, dates, activeOnly);
       const missing  = dates.filter((d) => !existing.has(d));
 
       if (!missing.length) continue;

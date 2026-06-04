@@ -19,4 +19,4 @@ Thumbs.db
 # Dependencies
 node_modules/
 
-*.md
+export/

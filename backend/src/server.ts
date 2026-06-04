@@ -9,6 +9,8 @@ import './workers/rule-evaluation.worker.js';
 import './workers/report-sync.worker.js';
 import './workers/campaign-sync.worker.js';
 import './workers/targeting-sync.worker.js';
+import './workers/dayparting-execution.worker.js';
+import './workers/keyword-harvesting.worker.js';
 import './workers/campaign-execution.worker.js';
 import './workers/event-seeder.worker.js';     // seeds system_event_processes from user_data_scheduler
 

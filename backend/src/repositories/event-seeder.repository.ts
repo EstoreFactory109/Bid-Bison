@@ -120,10 +120,18 @@ export const eventSeederRepository = {
     dbName: string,
     schedulerConfigId: number,
     dates: string[],
+    // For advertising reports we only block dates that are actively in-flight
+    // (PENDING / IN_PROGRESS) so DONE dates get re-seeded with fresh Amazon data.
+    // For SP-API reports we keep the original strict behaviour.
+    activeOnly = false,
   ): Promise<Set<string>> {
     if (!dates.length) return new Set();
     const pool = getTenantPool(dbName);
     const ph = dates.map(() => '?').join(',');
+
+    const statusFilter = activeOnly
+      ? `AND event_status IN ('PENDING','IN_PROGRESS')`
+      : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
 
     const [rows] = await pool
       .query<RowDataPacket[]>(
@@ -131,7 +139,7 @@ export const eventSeederRepository = {
          FROM   system_event_processes
          WHERE  user_data_scheduler_id = ?
            AND  event_date IN (${ph})
-           AND  NOT (event_status = 'FAILED' AND retry_count >= 3)`,
+           ${statusFilter}`,
         [schedulerConfigId, ...dates],
       )
       .catch(() => [[] as RowDataPacket[], null]);

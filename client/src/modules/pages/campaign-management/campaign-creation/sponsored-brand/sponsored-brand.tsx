@@ -9,8 +9,10 @@ import SBSteps from "./lib/steps";
 import dayjs from "dayjs";
 import { DefaultPerPage, DisplayNotification } from "../../../../../config";
 import { dummyProductList } from "../../../../../config/select-dropdown-list";
+import { MakeApiCall } from "../../../../../apis/make-api-call";
 
-const SponsoredBrand = () => {
+const SponsoredBrand = (props) => {
+  const { setMode, selected_marketplace } = props;
   const [selectedStep, setSelectedStep] = useState("step1");
   const [product_list, set_product_list] = useState([]);
   const [selected_product_list, set_selected_product_list] = useState([]);
@@ -63,9 +65,49 @@ const SponsoredBrand = () => {
   const [manual_sub_targeting_type, set_manual_sub_targeting_type] =
     useState("keyword_targeting");
 
+  const [loading, set_loading] = useState(false);
+
   useEffect(() => {
     GetProductList(all_filters);
   }, []);
+
+  const CreateSBCampaign = async () => {
+    if (!all_data?.name) {
+      DisplayNotification("error", "Error", "Campaign name is required");
+      return;
+    }
+    if (!all_data?.daily_budget || Number(all_data?.daily_budget) <= 0) {
+      DisplayNotification("error", "Error", "Daily budget must be greater than 0");
+      return;
+    }
+    if (!selected_marketplace) {
+      DisplayNotification("error", "Error", "No marketplace selected");
+      return;
+    }
+
+    set_loading(true);
+    const response = await MakeApiCall(
+      "advertising/create-campaign",
+      "post",
+      {
+        marketplace_id: selected_marketplace,
+        campaign_data: {
+          ...all_data,
+          campaign_ad_type: "SPONSORED_BRANDS",
+          budget: Number(all_data?.daily_budget),
+        },
+        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+      },
+      true
+    );
+    set_loading(false);
+    if (response?.status) {
+      DisplayNotification("success", "Success", "Sponsored Brands campaign created successfully");
+      setMode?.("campaign-list");
+    } else {
+      DisplayNotification("error", "Error", response?.message || "Failed to create campaign");
+    }
+  };
 
   const GetProductList = async (filters) => {
     if (dummyProductList?.status) {
@@ -180,13 +222,17 @@ const SponsoredBrand = () => {
               <button
                 type="button"
                 className="btn btn-primary fs-7 fw-bold"
-                data-kt-stepper-action="submit"
+                disabled={loading}
+                onClick={CreateSBCampaign}
               >
-                <span className="indicator-label">Launch Campaign</span>
-                <span className="indicator-progress">
-                  Please wait...
-                  <span className="spinner-border spinner-border-sm align-middle ms-2" />
-                </span>
+                {loading ? (
+                  <span className="indicator-progress">
+                    Please wait...
+                    <span className="spinner-border spinner-border-sm align-middle ms-2" />
+                  </span>
+                ) : (
+                  <span className="indicator-label">Launch Campaign</span>
+                )}
               </button>
               <button
                 type="button"

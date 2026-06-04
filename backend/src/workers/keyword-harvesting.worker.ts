@@ -1,0 +1,376 @@
+/**
+ * keyword-harvesting.worker.ts
+ *
+ * Implements the "search_term" rule type automation.
+ *
+ * For each active rule of type 'search_term':
+ *   1. Fetch 30-day aggregate metrics for every search term in the
+ *      configured campaigns (from sp_search_term_report).
+ *   2. Evaluate the rule's criteria (ACoS, ROAS, sales, clicks, etc.).
+ *   3. Skip search terms that already exist as keywords in the campaign
+ *      OR were already harvested today (dedup guard).
+ *   4. Create the qualifying search terms as ENABLED keywords via Amazon
+ *      Advertising API (default EXACT match; rule can override via filtered_by).
+ *   5. If move_to_negative_targeting_ids is set: also add the term as a
+ *      NEGATIVE_EXACT keyword in those campaigns (stops wasted spend on broad).
+ *   6. Log every action in adv_applied_rule_logs.
+ *
+ * Runs daily at 06:00 AM — after fresh report data lands.
+ */
+
+import { Worker }                          from 'bullmq';
+import type { Pool, RowDataPacket }         from 'mysql2/promise';
+import { redisConnection }                  from '../queues/redis.js';
+import { getTenantPool }                    from '../lib/tenant-db.js';
+import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.client.js';
+import { QUEUE_NAMES }                      from '../lib/queue.js';
+import { evaluateRule }                     from '../utils/rule-engine.util.js';
+import { logger }                           from '../utils/logger.js';
+import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
+
+// ─── helpers ─────────────────────────────────────────────────────────────────
+
+function safeJson<T>(v: unknown, fb: T): T {
+  if (!v) return fb;
+  if (typeof v !== 'string') return v as T;
+  try { return JSON.parse(v) as T; } catch { return fb; }
+}
+
+function lookback(days = 30): { start: string; end: string } {
+  const end   = new Date();
+  end.setDate(end.getDate() - 1);
+  const start = new Date(end);
+  start.setDate(start.getDate() - (days - 1));
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { start: fmt(start), end: fmt(end) };
+}
+
+function today(): string { return new Date().toISOString().slice(0, 10); }
+
+// ─── dedup guard ──────────────────────────────────────────────────────────────
+
+async function alreadyHarvestedToday(
+  pool: Pool,
+  ruleId: number,
+  marketplaceId: string,
+): Promise<Set<string>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT keyword_text FROM adv_applied_rule_logs
+     WHERE rule_id = ? AND marketplace_id = ? AND DATE(created_at) = ?
+       AND rule_type = 'search_term'`,
+    [ruleId, marketplaceId, today()],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  return new Set((rows as RowDataPacket[]).map(r => String(r['keyword_text'] ?? '').toLowerCase()));
+}
+
+// ─── existing keyword check ───────────────────────────────────────────────────
+
+async function getExistingKeywords(
+  pool: Pool,
+  campaignId: string,
+  marketplaceId: string,
+): Promise<Set<string>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT LOWER(keyword) AS kw FROM all_targeting_list
+     WHERE campaign_id = ? AND marketplace_id = ?
+       AND keyword IS NOT NULL AND keyword != ''`,
+    [campaignId, marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  return new Set((rows as RowDataPacket[]).map(r => String(r['kw'] ?? '')));
+}
+
+// ─── log helper ───────────────────────────────────────────────────────────────
+
+async function writeLog(
+  pool: Pool,
+  p: {
+    ruleId: number; masterId: number; marketplaceId: string;
+    campaignId: string; campaignName: string;
+    adGroupId: string; adGroupName: string;
+    keywordText: string; matchType: string;
+    bid: number;
+    displayText: string; remark?: string;
+    status: string;
+  },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO adv_applied_rule_logs
+       (date, rule_type, rule_id, master_rule_id, advertising_type,
+        campaign_id, campaign_name, ad_group_id, ad_group_name,
+        keyword_text, match_type, new_bid,
+        display_change_text, remark, marketplace_id, status, created_at, updated_at)
+     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, NOW(),NOW())`,
+    [
+      today(), 'search_term', p.ruleId, p.masterId, 'SPONSORED_PRODUCTS',
+      p.campaignId, p.campaignName, p.adGroupId, p.adGroupName,
+      p.keywordText, p.matchType, p.bid,
+      p.displayText, p.remark ?? null,
+      p.marketplaceId, p.status,
+    ],
+  ).catch(e => logger.warn(`keyword-harvest: log insert failed: ${e.message}`));
+}
+
+// ─── harvest execution per sub-rule ──────────────────────────────────────────
+
+async function executeHarvestRule(
+  pool: Pool,
+  data: RuleEvaluationJobData,
+  masterId: number,
+  sub: Record<string, unknown>,
+  start: string,
+  end: string,
+): Promise<void> {
+  const ruleId       = Number(sub['id']);
+  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
+  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
+  const negTargetIds = safeJson<string[]>(sub['move_to_negative_targeting_ids'], []);
+  const negType      = String(sub['move_to_negative_targeting_type'] ?? 'NEGATIVE_EXACT');
+  const campaignIds  = Object.keys(campaignList).filter(Boolean);
+
+  if (!criteria.length || !campaignIds.length) return;
+
+  // Determine target match type (EXACT default, overridable via filtered_by)
+  const matchTypeOverride = filteredBy.find(f => f.field === 'match_type')?.value?.toUpperCase();
+  const targetMatchType   = (['EXACT', 'PHRASE', 'BROAD'].includes(matchTypeOverride ?? ''))
+    ? matchTypeOverride! : 'EXACT';
+
+  const harvestedToday = await alreadyHarvestedToday(pool, ruleId, data.marketplaceId);
+
+  // ── Fetch search term metrics per campaign ──
+  const campaignPh = campaignIds.map(() => '?').join(',');
+  const [stRows] = await pool.query<RowDataPacket[]>(
+    `SELECT
+       search_term, MAX(keyword) AS keyword, MAX(keyword_id) AS keyword_id,
+       campaign_id, MAX(campaign_name) AS campaign_name,
+       MAX(ad_group_id) AS ad_group_id, MAX(ad_group_name) AS ad_group_name,
+       IFNULL(SUM(impressions),0) AS impressions,
+       IFNULL(SUM(clicks),0)      AS clicks,
+       ROUND(IFNULL(SUM(cost),0),2)    AS spend,
+       ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+       IFNULL(SUM(purchases7d),0) AS orders,
+       ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)       AS roas,
+       ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)        AS cpc,
+       ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
+       ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr
+     FROM sp_search_term_report
+     WHERE marketplace_id = ? AND campaign_id IN (${campaignPh})
+       AND report_date BETWEEN ? AND ?
+       AND search_term IS NOT NULL AND search_term != ''
+     GROUP BY search_term, campaign_id
+     HAVING SUM(impressions) > 0`,
+    [data.marketplaceId, ...campaignIds, start, end],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const searchTerms = stRows as RowDataPacket[];
+  if (!searchTerms.length) return;
+
+  // ── Build existing-keyword lookup per campaign ──
+  const existingMap = new Map<string, Set<string>>();
+  for (const cid of campaignIds) {
+    existingMap.set(cid, await getExistingKeywords(pool, cid, data.marketplaceId));
+  }
+
+  const toCreate:   Array<{ campaign_id: string; ad_group_id: string; keyword_text: string; match_type: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number; state: 'ENABLED' }> = [];
+  const toNegative: Array<{ campaign_id: string; ad_group_id?: string; keyword_text: string; match_type: string }> = [];
+  let evaluated = 0, matched = 0;
+
+  for (const st of searchTerms) {
+    evaluated++;
+    const term       = String(st['search_term'] ?? '').trim();
+    const campaignId = String(st['campaign_id'] ?? '');
+    const termKey    = term.toLowerCase();
+
+    if (!term) continue;
+    if (harvestedToday.has(termKey)) continue; // already harvested today
+
+    const existing = existingMap.get(campaignId) ?? new Set();
+    if (existing.has(termKey)) continue; // already a keyword in this campaign
+
+    const metrics = {
+      impressions: Number(st['impressions'] ?? 0),
+      clicks:      Number(st['clicks'] ?? 0),
+      spend:       Number(st['spend'] ?? 0),
+      sales:       Number(st['sales'] ?? 0),
+      orders:      Number(st['orders'] ?? 0),
+      acos:        Number(st['acos'] ?? 0),
+      roas:        Number(st['roas'] ?? 0),
+      cpc:         Number(st['cpc'] ?? 0),
+      ctr:         Number(st['ctr'] ?? 0),
+      cvr:         Number(st['cvr'] ?? 0),
+    };
+
+    const result = evaluateRule({ criteria: criteria as never }, metrics);
+    if (!result.passed) continue;
+
+    matched++;
+    const adGroupId   = String(st['ad_group_id'] ?? '');
+    const campaignName= String(st['campaign_name'] ?? '');
+    const adGroupName = String(st['ad_group_name'] ?? '');
+
+    // Bid = average CPC from search term data, floored at $0.02
+    const suggestedBid = Math.max(Number(st['cpc'] ?? 0.02), 0.02);
+    const bid          = Math.round(suggestedBid * 100) / 100;
+
+    const displayText = `Harvest "${term}" as ${targetMatchType} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`;
+
+    toCreate.push({
+      campaign_id:  campaignId,
+      ad_group_id:  adGroupId,
+      keyword_text: term,
+      match_type:   targetMatchType as 'EXACT' | 'PHRASE' | 'BROAD',
+      bid,
+      state:        'ENABLED' as const,
+    });
+
+    // Negative keywords in exclusion campaigns
+    const safeNegType = (['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'].includes(negType)
+      ? negType : 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+    for (const negCid of negTargetIds) {
+      toNegative.push({
+        campaign_id:  negCid,
+        keyword_text: term,
+        match_type:   safeNegType,
+      });
+    }
+
+    // Log regardless of mode (apply in live only)
+    await writeLog(pool, {
+      ruleId, masterId, marketplaceId: data.marketplaceId,
+      campaignId, campaignName, adGroupId, adGroupName,
+      keywordText: term, matchType: targetMatchType, bid,
+      displayText,
+      status: data.mode === 'live' ? 'success' : 'dry_run',
+    });
+
+    // Add to existing set so we don't create duplicates within this batch
+    existing.add(termKey);
+  }
+
+  // ── Apply via Amazon API ──
+  if (data.mode === 'live') {
+    if (toCreate.length) {
+      try {
+        const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+        const results = await client.createKeywords(toCreate);
+        const failed  = results.filter(r => r.code !== 'SUCCESS').length;
+        if (failed > 0) {
+          logger.warn(`keyword-harvest: ${failed}/${toCreate.length} keyword creates failed ruleId=${ruleId}`);
+        }
+        logger.info(
+          `keyword-harvest: created ${toCreate.length - failed} keywords ruleId=${ruleId} userId=${data.userId}`,
+        );
+      } catch (err) {
+        logger.error(
+          `keyword-harvest: Amazon create failed ruleId=${ruleId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (toNegative.length) {
+      try {
+        const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+        await client.createNegativeKeywords(toNegative as unknown as import('../types/advertising.types.js').CreateNegativeKeywordItem[]);
+        logger.info(
+          `keyword-harvest: added ${toNegative.length} negative keywords ruleId=${ruleId}`,
+        );
+      } catch (err) {
+        logger.warn(
+          `keyword-harvest: negative keyword create failed ruleId=${ruleId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  logger.info(
+    `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
+    `creates=${toCreate.length} negatives=${toNegative.length} ` +
+    `mode=${data.mode} userId=${data.userId}`,
+  );
+}
+
+// ─── main job ─────────────────────────────────────────────────────────────────
+
+async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> {
+  const { start, end } = lookback(30);
+  const pool = getTenantPool(data.dbName);
+
+  const masterWhere = data.masterRuleId
+    ? 'marketplace_id = ? AND deleted_at IS NULL AND id = ? AND rule_type = "search_term"'
+    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND rule_type = "search_term"';
+  const masterParams = data.masterRuleId
+    ? [data.marketplaceId, data.masterRuleId]
+    : [data.marketplaceId];
+
+  const [masterRows] = await pool.query<RowDataPacket[]>(
+    `SELECT id, name FROM master_rule_data WHERE ${masterWhere}`,
+    masterParams,
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const masters = masterRows as RowDataPacket[];
+  if (!masters.length) return;
+
+  for (const master of masters) {
+    const masterId = Number(master['id']);
+
+    const [subRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, rule_type, criteria,
+              campaign_list, filtered_by,
+              move_to_negative_targeting_type,
+              move_to_negative_targeting_ids,
+              exclude_campaigns
+       FROM rule_management
+       WHERE master_rule_id = ? AND rule_type = 'search_term'
+         AND deleted_at IS NULL AND rule_status = 'ACTIVE'`,
+      [masterId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    for (const sub of subRows as RowDataPacket[]) {
+      try {
+        await executeHarvestRule(pool, data, masterId, sub as Record<string, unknown>, start, end);
+      } catch (err) {
+        logger.error(
+          `keyword-harvest: sub-rule ${sub['id']} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+}
+
+// ─── worker ───────────────────────────────────────────────────────────────────
+
+// Keyword harvesting uses the same RULE_EVALUATION queue but is triggered
+// by a separate daily job (06:00 AM) so search_term rules run independently
+// of bid/budget rules (05:00 AM).
+
+const HARVEST_QUEUE = 'keyword-harvesting';
+
+let lastError = '';
+
+const keywordHarvestingWorker = new Worker<RuleEvaluationJobData>(
+  HARVEST_QUEUE,
+  async (job) => { await runKeywordHarvesting(job.data); },
+  { connection: redisConnection, concurrency: 2, autorun: false },
+);
+
+keywordHarvestingWorker.on('completed', (job) => {
+  logger.info(`keyword-harvesting completed jobId=${job.id} userId=${job.data.userId} mode=${job.data.mode}`);
+});
+
+keywordHarvestingWorker.on('failed', (job, err) => {
+  logger.error(`keyword-harvesting failed jobId=${job?.id}: ${err.message}`);
+});
+
+keywordHarvestingWorker.on('error', (err) => {
+  const text = err.message || String(err);
+  if (text === lastError) return;
+  lastError = text;
+  logger.error(`keyword-harvesting worker error: ${text}`);
+});
+
+void keywordHarvestingWorker.run().catch((err) => {
+  logger.error(`keyword-harvesting worker failed to start: ${String(err)}`);
+});
+
+export { keywordHarvestingWorker };

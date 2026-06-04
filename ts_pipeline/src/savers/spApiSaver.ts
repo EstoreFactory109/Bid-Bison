@@ -84,6 +84,16 @@ function parseTsv(
 
 // ─── Generic TSV save ─────────────────────────────────────────────────────────
 
+/** Returns the set of column names that actually exist in a table. */
+async function getTableColumns(conn: mysql.Connection, table: string): Promise<Set<string>> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [table],
+  ).catch(() => [[] as mysql.RowDataPacket[], null]);
+  return new Set((rows as mysql.RowDataPacket[]).map(r => String(r['COLUMN_NAME'])));
+}
+
 async function saveTsv(
   conn: mysql.Connection,
   table: string,
@@ -105,6 +115,17 @@ async function saveTsv(
     updated_at:               now,
   })) as Record<string, unknown>[];
 
+  // Only insert columns that actually exist in the table — future-proofs against
+  // Amazon adding new fields to a report without us updating the schema first.
+  const existingCols = await getTableColumns(conn, table);
+  const allCols      = Object.keys(enriched[0]);
+  const cols         = allCols.filter(c => existingCols.has(c));
+
+  if (!cols.length) {
+    logger.warn(`saveTsv: no matching columns for table ${table} — skipping insert`);
+    return;
+  }
+
   // Delete existing rows for same marketplace + date range before inserting
   const dates = [...new Set(rows.map(r => r.date ?? r.purchase_date ?? r.last_update_date ?? '').filter(Boolean))];
   await conn.beginTransaction();
@@ -116,7 +137,6 @@ async function saveTsv(
       );
     }
 
-    const cols = Object.keys(enriched[0]);
     const placeholders = `(${cols.map(() => '?').join(', ')})`;
     const sql = `INSERT IGNORE INTO \`${table}\` (${cols.map(c => `\`${c}\``).join(', ')}) VALUES ${placeholders}`;
 
