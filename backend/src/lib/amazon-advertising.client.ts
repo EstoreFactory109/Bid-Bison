@@ -217,8 +217,22 @@ export class AmazonAdvertisingClient {
 
   // ── Wave 8: Campaign / Ad-group creation & bulk mutation ───────────────────
 
-  async createCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+  async createCampaign(payload: Record<string, unknown>): Promise<unknown> {
+    // SP v3 API — budget is nested, no campaignType field
+    const v3: Record<string, unknown> = {
+      name:          payload['name'],
+      state:         payload['state'],
+      targetingType: payload['targetingType'],
+      startDate:     payload['startDate'],
+      budget: {
+        budgetType: payload['budgetType'] ?? 'DAILY',
+        budget:     payload['budget'],
+      },
+    };
+    if (payload['endDate'])    v3['endDate']    = payload['endDate'];
+    if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
+    if (payload['bidding'])    v3['bidding']    = payload['bidding'];
+    return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spCampaigns.v3+json');
   }
 
   async createSBCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
@@ -241,8 +255,8 @@ export class AmazonAdvertisingClient {
     return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
   }
 
-  async createSPAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
+  async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spAdGroups.v3+json');
   }
 
   async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {

@@ -1199,20 +1199,26 @@ export const advertisingService = {
 
     if (!isDryRun) {
       try {
-        let results: { campaignId?: string; code?: string }[];
+        let rawResult: unknown;
         if (adType === 'SPONSORED_BRANDS') {
-          results = await client.createSBCampaign(campPayload) as never;
+          rawResult = await client.createSBCampaign(campPayload);
         } else if (adType === 'SPONSORED_DISPLAY') {
-          results = await client.createSDCampaign(campPayload) as never;
+          rawResult = await client.createSDCampaign(campPayload);
         } else {
-          results = await client.createCampaign(campPayload) as never;
+          rawResult = await client.createCampaign(campPayload);
         }
-        const first = (results[0] ?? {}) as Record<string, unknown>;
-        const code = String(first['code'] ?? '');
-        if (code && code !== 'SUCCESS') {
-          const details = String(first['details'] ?? first['description'] ?? code);
+        // v3 response: { campaigns: { success: [{ campaignId }], error: [] } }
+        // v2 response: [{ campaignId, code }]
+        const r = rawResult as Record<string, unknown>;
+        const v3obj = r['campaigns'] as Record<string, unknown> | undefined;
+        const successList = (v3obj?.['success'] as Record<string, unknown>[] | undefined)
+          ?? (Array.isArray(rawResult) ? (rawResult as Record<string, unknown>[]) : []);
+        const errorList = (v3obj?.['error'] as Record<string, unknown>[] | undefined) ?? [];
+        if (errorList.length && !successList.length) {
+          const details = String(errorList[0]?.['details'] ?? errorList[0]?.['message'] ?? 'Unknown error');
           throw new Error(`Amazon rejected campaign: ${details}`);
         }
+        const first = successList[0] ?? {};
         campaignId = first['campaignId'] as string | undefined;
         if (!campaignId) throw new Error('Amazon did not return a campaignId — campaign may be missing required fields');
         campEvent.status    = 'applied';
@@ -1239,16 +1245,21 @@ export const advertisingService = {
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
         try {
-          let agResults: { adGroupId?: string }[];
+          let agRaw: unknown;
           if (adType === 'SPONSORED_BRANDS') {
-            agResults = await client.createSBAdGroup(agPayload) as never;
+            agRaw = await client.createSBAdGroup(agPayload);
           } else if (adType === 'SPONSORED_DISPLAY') {
-            agResults = await client.createSDAdGroup(agPayload) as never;
+            agRaw = await client.createSDAdGroup(agPayload);
           } else {
-            agResults = await client.createSPAdGroup(agPayload) as never;
+            agRaw = await client.createSPAdGroup(agPayload);
           }
+          // v3: { adGroups: { success: [{ adGroupId }] } } | v2: [{ adGroupId }]
+          const agR = agRaw as Record<string, unknown>;
+          const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
+            ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
+          const adGroupId = agSuccess[0]?.['adGroupId'] as string | undefined;
           agEvent.status    = 'applied';
-          agEvent.new_value = { adGroupId: agResults[0]?.adGroupId, ...agPayload };
+          agEvent.new_value = { adGroupId, ...agPayload };
         } catch (err) {
           agEvent.status = 'failed';
           agEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
