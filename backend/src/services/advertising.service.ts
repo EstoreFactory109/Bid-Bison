@@ -1676,6 +1676,13 @@ export const advertisingService = {
   // ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
 
   async getBidSuggestions(userId: string, q: BidSuggestionsQuery) {
+    const emptyResponse = {
+      bids_by_targeting_group: [] as ReturnType<typeof normalizeSuggestedBid>[],
+      default_bid: { suggested_bid: 0.75, range_start: 0.02, range_end: 100 },
+    };
+
+    if (!q.ad_group_id) return emptyResponse;
+
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
 
@@ -1692,10 +1699,14 @@ export const advertisingService = {
       targets = [{ type: q.targeting_expression_type }];
     }
 
-    const raw = await client.getBidSuggestions(q.ad_group_id ?? '', targets);
+    const raw = await client.getBidSuggestions(q.ad_group_id, targets);
     const suggestions = (Array.isArray(raw) ? raw : ((raw as Record<string, unknown>)['bidRecommendations'] ?? [])) as Record<string, unknown>[];
+    const normalized = suggestions.map(s => normalizeSuggestedBid(s));
 
-    return suggestions.map(s => normalizeSuggestedBid(s));
+    return {
+      bids_by_targeting_group: normalized,
+      default_bid: normalized[0] ?? emptyResponse.default_bid,
+    };
   },
 
   // ── Wave 8: Product Analytics ──────────────────────────────────────────────
