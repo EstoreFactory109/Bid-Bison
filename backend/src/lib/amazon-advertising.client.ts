@@ -232,7 +232,7 @@ export class AmazonAdvertisingClient {
     if (payload['endDate'])    v3['endDate']    = payload['endDate'];
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
     if (payload['bidding'])    v3['bidding']    = payload['bidding'];
-    return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spCampaigns.v3+json');
+    return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
   }
 
   async createSBCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
@@ -256,7 +256,7 @@ export class AmazonAdvertisingClient {
   }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spAdGroups.v3+json');
+    return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spadgroup.v3+json');
   }
 
   async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
