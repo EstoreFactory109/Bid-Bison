@@ -1941,7 +1941,7 @@ export const advertisingService = {
         marketplace_id: body.marketplace_id,
       });
     }
-    return result;
+    return raw;
   },
 
   async updatePortfolio(userId: string, body: UpdatePortfolioRequest) {
