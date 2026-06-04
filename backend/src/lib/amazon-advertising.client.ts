@@ -241,6 +241,10 @@ export class AmazonAdvertisingClient {
     return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
   }
 
+  async createSPAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
+  }
+
   async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
     return this.put<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
   }
@@ -423,12 +427,12 @@ export class AmazonAdvertisingClient {
   }
 
   async createPortfolio(payload: Record<string, unknown>): Promise<unknown> {
-    const result = await this.post<unknown[]>('/v1/portfolios', [payload]);
+    const result = await this.post<unknown[]>('/portfolios', [payload]);
     return Array.isArray(result) ? result[0] : result;
   }
 
   async updatePortfolio(payload: Record<string, unknown>): Promise<unknown> {
-    const result = await this.put<unknown[]>('/v1/portfolios', [payload]);
+    const result = await this.put<unknown[]>('/portfolios', [payload]);
     return Array.isArray(result) ? result[0] : result;
   }
 

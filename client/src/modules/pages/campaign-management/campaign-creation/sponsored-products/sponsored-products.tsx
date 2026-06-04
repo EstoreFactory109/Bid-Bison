@@ -174,11 +174,11 @@ const SponsoredProducts = (props) => {
     );
     if (response?.status) {
       set_loading(false);
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", (response?.data as any)?.message || "Campaign created successfully");
       setMode("campaign-list");
     } else {
       set_loading(false);
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Failed to create campaign");
     }
   };
 

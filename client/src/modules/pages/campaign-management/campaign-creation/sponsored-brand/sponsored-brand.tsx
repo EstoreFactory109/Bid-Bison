@@ -102,7 +102,7 @@ const SponsoredBrand = (props) => {
     );
     set_loading(false);
     if (response?.status) {
-      DisplayNotification("success", "Success", "Sponsored Brands campaign created successfully");
+      DisplayNotification("success", "Success", (response?.data as any)?.message || "Sponsored Brands campaign created successfully");
       setMode?.("campaign-list");
     } else {
       DisplayNotification("error", "Error", response?.message || "Failed to create campaign");
