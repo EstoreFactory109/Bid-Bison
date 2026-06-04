@@ -103,9 +103,9 @@ const CampaignCreation = (props) => {
           selected_currency_sign={selected_currency_sign}
         />
       )}
-      {selectedType === "sb" && <SponsoredBrand setMode={setMode} />}
-      {selectedType === "sd" && <SponsoredDisplay setMode={setMode} />}
-      {selectedType === "stv" && <SponsoredTV setMode={setMode} />}
+      {selectedType === "sb" && <SponsoredBrand setMode={setMode} selected_marketplace={selected_marketplace} selected_currency_sign={selected_currency_sign} />}
+      {selectedType === "sd" && <SponsoredDisplay setMode={setMode} selected_marketplace={selected_marketplace} selected_currency_sign={selected_currency_sign} />}
+      {selectedType === "stv" && <SponsoredTV setMode={setMode} selected_marketplace={selected_marketplace} selected_currency_sign={selected_currency_sign} />}
     </CampaignWrapper>
   );
 };

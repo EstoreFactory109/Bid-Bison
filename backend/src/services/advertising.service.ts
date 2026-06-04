@@ -1149,40 +1149,106 @@ export const advertisingService = {
 
   async createCampaign(userId: string, body: CreateCampaignRequest): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
-    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
-    const mode = isDryRun ? 'dry_run' : 'live';
-    const history = initMutationHistory(userId, body.marketplace_id, mode);
 
-    const validation = validateCreateCampaign(body as unknown as Record<string, unknown>);
-    if (!validation.valid) throw new Error(validation.errors.join('; '));
+    // Support both flat format {campaign_name, budget} and the nested format
+    // the frontend actually sends: {campaign_data: {name, daily_budget, ...}, ad_groups_data: [...]}
+    const raw         = body as unknown as Record<string, unknown>;
+    const cd          = (raw['campaign_data'] as Record<string, unknown>) ?? raw;
+    const marketplaceId = String(body.marketplace_id ?? '');
 
-    const payload = {
-      name:          body.campaign_name,
-      campaignType:  body.ad_type ?? 'SPONSORED_PRODUCTS',
-      targetingType: body.targeting_type ?? 'MANUAL',
-      state:         body.state ?? 'ENABLED',
-      dailyBudget:   body.budget,
-      startDate:     body.start_date,
-      endDate:       body.end_date,
-      bidding:       body.bid_strategy ? { strategy: body.bid_strategy } : undefined,
-      portfolioId:   body.portfolio_id,
+    const campaignName = String(cd['campaign_name'] ?? cd['name'] ?? body.campaign_name ?? '');
+    const adType       = String(cd['campaign_ad_type'] ?? cd['ad_type'] ?? body.ad_type ?? 'SPONSORED_PRODUCTS').toUpperCase();
+    const budget       = Number(cd['daily_budget'] ?? cd['budget'] ?? body.budget ?? 0);
+    const state        = String(cd['state'] ?? body.state ?? 'ENABLED');
+    const startDate    = String(cd['start_date'] ?? body.start_date ?? '').replace(/-/g, '');
+    const endDate      = cd['end_date'] ? String(cd['end_date']).replace(/-/g, '') : undefined;
+    const portfolioId  = String(cd['portfolio_id'] ?? body.portfolio_id ?? '') || undefined;
+    const targetingType= String(cd['targeting_type'] ?? body.targeting_type ?? 'MANUAL');
+    const bidStrategy  = String(cd['bidding_strategy'] ?? body.bid_strategy ?? '') || undefined;
+    const isDryRun     = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode         = isDryRun ? 'dry_run' : 'live';
+
+    if (!campaignName) throw new Error('campaign name is required');
+    if (!marketplaceId) throw new Error('marketplace_id is required');
+    if (!budget || budget <= 0) throw new Error('budget must be greater than 0');
+
+    const history = initMutationHistory(userId, marketplaceId, mode);
+    const client  = new AmazonAdvertisingClient(dbName, marketplaceId);
+
+    // ── Campaign ──────────────────────────────────────────────────────────────
+    const campPayload: Record<string, unknown> = {
+      name:    campaignName,
+      state,
+      budget,
+      budgetType:   'DAILY',
+      startDate:    startDate || new Date().toISOString().slice(0, 10).replace(/-/g, ''),
+      ...(endDate   && { endDate }),
+      ...(portfolioId && { portfolioId }),
     };
 
-    const event = createAuditEvent('campaign', 'new', 'CREATE', null, payload as Record<string, unknown>, mode);
+    // SP-specific fields
+    if (adType === 'SPONSORED_PRODUCTS') {
+      campPayload['campaignType']  = 'sponsoredProducts';
+      campPayload['targetingType'] = targetingType;
+      if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
+    }
+
+    const campEvent = createAuditEvent('campaign', campaignName, 'CREATE', null, campPayload, mode);
+
+    let campaignId: string | undefined;
 
     if (!isDryRun) {
       try {
-        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const result = await client.createCampaign(payload as Record<string, unknown>);
-        event.status = 'applied';
-        event.new_value = { ...payload, api_result: result };
+        let results: { campaignId?: string; code?: string }[];
+        if (adType === 'SPONSORED_BRANDS') {
+          results = await client.createSBCampaign(campPayload) as never;
+        } else if (adType === 'SPONSORED_DISPLAY') {
+          results = await client.createSDCampaign(campPayload) as never;
+        } else {
+          results = await client.createCampaign(campPayload) as never;
+        }
+        campaignId = results[0]?.campaignId;
+        campEvent.status    = 'applied';
+        campEvent.new_value = { campaignId, ...campPayload };
       } catch (err) {
-        event.status = 'failed';
-        event.error = err instanceof Error ? err.message : 'Amazon API error';
+        campEvent.status = 'failed';
+        campEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
       }
     }
 
-    history.actions.push(event);
+    history.actions.push(campEvent);
+
+    // ── Ad groups (if provided) ────────────────────────────────────────────────
+    const adGroupsData = (raw['ad_groups_data'] as Record<string, unknown>[]) ?? [];
+    if (!isDryRun && campaignId && adGroupsData.length) {
+      for (const ag of adGroupsData) {
+        const agPayload: Record<string, unknown> = {
+          campaignId,
+          name:       String(ag['name'] ?? 'Ad Group 1'),
+          state:      String(ag['state'] ?? 'ENABLED'),
+          defaultBid: Number(ag['default_bid'] ?? 0.02),
+        };
+
+        const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
+        try {
+          let agResults: { adGroupId?: string }[];
+          if (adType === 'SPONSORED_BRANDS') {
+            agResults = await client.createSBAdGroup(agPayload) as never;
+          } else if (adType === 'SPONSORED_DISPLAY') {
+            agResults = await client.createSDAdGroup(agPayload) as never;
+          } else {
+            agResults = await client.updateAdGroup({ ...agPayload, adGroupId: undefined }) as never;
+          }
+          agEvent.status    = 'applied';
+          agEvent.new_value = { adGroupId: agResults[0]?.adGroupId, ...agPayload };
+        } catch (err) {
+          agEvent.status = 'failed';
+          agEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
+        }
+        history.actions.push(agEvent);
+      }
+    }
+
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
