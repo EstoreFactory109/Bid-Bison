@@ -360,7 +360,10 @@ export class AmazonAdvertisingClient {
   }
 
   async getNegativeTargetingBrandSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/negativeTargets/brands/recommendations', payload);
+    // v2/sp/negativeTargets/brands/recommendations is deprecated — use brand search instead
+    const keyword = String(payload['keyword'] ?? '');
+    if (!keyword) return [];
+    return this.get<unknown>('/v1/brands/search', { keyword, matchType: 'BROAD' });
   }
 
   async getNegativeTargetingBrandSearch(params?: Record<string, string>): Promise<unknown> {
