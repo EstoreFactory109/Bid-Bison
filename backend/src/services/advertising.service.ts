@@ -1902,14 +1902,15 @@ export const advertisingService = {
   async createPortfolio(userId: string, body: CreatePortfolioRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const toAmazonDate = (d?: string) => d ? d.replace(/-/g, '') : undefined;
     const payload: Record<string, unknown> = { name: body.name };
     if (body.state) payload['state'] = body.state;
-    if (body.amount !== undefined) {
+    if (body.amount !== undefined && body.policy !== 'NO_CAP') {
       payload['budget'] = {
-        amount: body.amount,
-        currencyCode: body.currency_code ?? 'USD',
-        startDate: body.start_date,
-        endDate: body.end_date,
+        amount: Number(body.amount),
+        currencyCode: body.currency_code || 'USD',
+        startDate: toAmazonDate(body.start_date),
+        endDate: toAmazonDate(body.end_date),
         policy: body.policy ?? 'dateRange',
       };
     }
@@ -1933,14 +1934,15 @@ export const advertisingService = {
   async updatePortfolio(userId: string, body: UpdatePortfolioRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const toAmazonDate = (d?: string) => d ? d.replace(/-/g, '') : undefined;
     const payload: Record<string, unknown> = { portfolioId: body.portfolio_id, name: body.name };
     if (body.state) payload['state'] = body.state;
-    if (body.amount !== undefined) {
+    if (body.amount !== undefined && body.policy !== 'NO_CAP') {
       payload['budget'] = {
-        amount: body.amount,
-        currencyCode: body.currency_code ?? 'USD',
-        startDate: body.start_date,
-        endDate: body.end_date,
+        amount: Number(body.amount),
+        currencyCode: body.currency_code || 'USD',
+        startDate: toAmazonDate(body.start_date),
+        endDate: toAmazonDate(body.end_date),
         policy: body.policy ?? 'dateRange',
       };
     }
