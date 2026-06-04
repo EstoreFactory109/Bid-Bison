@@ -1186,8 +1186,8 @@ export const advertisingService = {
       ...(portfolioId && { portfolioId }),
     };
 
-    // SP-specific fields
-    if (adType === 'SPONSORED_PRODUCTS') {
+    // SP-specific fields (frontend sends 'SP', normalize to match)
+    if (adType === 'SPONSORED_PRODUCTS' || adType === 'SP') {
       campPayload['campaignType']  = 'sponsoredProducts';
       campPayload['targetingType'] = targetingType;
       if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
@@ -1237,7 +1237,7 @@ export const advertisingService = {
           } else if (adType === 'SPONSORED_DISPLAY') {
             agResults = await client.createSDAdGroup(agPayload) as never;
           } else {
-            agResults = await client.updateAdGroup({ ...agPayload, adGroupId: undefined }) as never;
+            agResults = await client.createSPAdGroup(agPayload) as never;
           }
           agEvent.status    = 'applied';
           agEvent.new_value = { adGroupId: agResults[0]?.adGroupId, ...agPayload };

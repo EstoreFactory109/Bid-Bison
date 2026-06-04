@@ -474,7 +474,8 @@ export const advertisingController = {
       const data = await advertisingService.createCampaign(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Campaign created.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      console.error('[createCampaign error]', err);
+      const msg = err instanceof Error ? err.message : String(err) || 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
     }
   },
