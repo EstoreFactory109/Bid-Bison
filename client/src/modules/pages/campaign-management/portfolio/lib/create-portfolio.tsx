@@ -24,8 +24,8 @@ export default function ({ show, onHide, data, marketplace_id }) {
   const [sending, setSending] = useState(false);
   const [portfolioData, setPortfolioData] = useState({
     name: "",
-    state: "", // ENABLED or PAUSED
-    //"amount": "",
+    state: "",
+    amount: "",
     start_date: dayjs()?.format("YYYY-MM-DD"),
     end_date: dayjs().add(30, "d")?.format("YYYY-MM-DD"),
     currency_code: "",
@@ -62,11 +62,11 @@ export default function ({ show, onHide, data, marketplace_id }) {
     if (response?.status) {
       setSending(false);
       message.destroy();
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.message || "Portfolio saved successfully");
       onHide();
     } else {
       message.destroy();
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Failed to save portfolio");
       setSending(false);
     }
   };
@@ -174,34 +174,27 @@ export default function ({ show, onHide, data, marketplace_id }) {
                   <DatePicker
                     format={DateFormat}
                     onChange={(date) => {
-                      console.log(date, "date");
-                      setPortfolioDataValue({
-                        ...portfolioData,
-                        start_date: date,
-                      });
+                      setPortfolioDataValue("start_date", date?.format("YYYY-MM-DD") ?? "");
                     }}
                     style={{ width: "100%" }}
                     size="large"
                     className="ant_common_input form-control"
                     value={dayjs(portfolioData?.start_date)}
-                    getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                    getPopupContainer={(triggerNode) => triggerNode.parentElement as HTMLElement}
                   />
                 </div>
                 <div className="col-6">
                   <label className="fs-6 fw-bold mb-2 required">End Date</label>
                   <DatePicker
                     format={DateFormat}
-                    onChange={(date, dateString) => {
-                      setPortfolioDataValue({
-                        ...portfolioData,
-                        end_date: date,
-                      });
+                    onChange={(date) => {
+                      setPortfolioDataValue("end_date", date?.format("YYYY-MM-DD") ?? "");
                     }}
                     style={{ width: "100%" }}
                     size="large"
                     className="ant_common_input form-control"
                     value={dayjs(portfolioData?.end_date)}
-                    getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                    getPopupContainer={(triggerNode) => triggerNode.parentElement as HTMLElement}
                   />
                 </div>
               </div>
@@ -211,14 +204,14 @@ export default function ({ show, onHide, data, marketplace_id }) {
         <Modal.Footer>
           <button
             type="button"
-            class="btn btn-light-danger fs-7"
+            className="btn btn-light-danger fs-7"
             onClick={onHide}
           >
             Close
           </button>
           <button
             type="button"
-            class="btn btn-primary fs-7"
+            className="btn btn-primary fs-7"
             onClick={() => {
               setSending(true);
               console.log(portfolioData, "-portfolioData");

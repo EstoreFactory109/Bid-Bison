@@ -62,11 +62,11 @@ export default function ({ show, onHide, data, marketplace_id }) {
     if (response?.status) {
       setSending(false);
       message.destroy();
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.message || "Portfolio saved successfully");
       onHide();
     } else {
       message.destroy();
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Failed to save portfolio");
       setSending(false);
     }
   };

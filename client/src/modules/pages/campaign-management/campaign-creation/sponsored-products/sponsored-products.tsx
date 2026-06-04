@@ -113,8 +113,8 @@ const SponsoredProducts = (props) => {
     );
     if (response?.status) {
       set_product_loading(false);
-      set_product_list(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      set_product_list((response?.data as any)?.records);
+      setTotalPage((response?.data as any)?.pagination?.totalCount);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -174,7 +174,7 @@ const SponsoredProducts = (props) => {
     );
     if (response?.status) {
       set_loading(false);
-      DisplayNotification("success", "Success", (response?.data as any)?.message || "Campaign created successfully");
+      DisplayNotification("success", "Success", response?.message || "Campaign created successfully");
       setMode("campaign-list");
     } else {
       set_loading(false);

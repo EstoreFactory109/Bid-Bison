@@ -34,7 +34,8 @@ export const MakeApiCall = async <T = unknown>(
   });
 
   if (result.status) {
-    return { status: true, data: result.data };
+    const msg = (result.data as Record<string, unknown> | null)?.['message'] as string | undefined;
+    return { status: true, data: result.data, message: msg };
   } else {
     return { status: false, message: (result as ApiFailure).message };
   }
