@@ -234,4 +234,24 @@ router.post("/advertising/bid-suggestions", authMiddleware, (req, res) =>
   advertisingController.getBidSuggestions(req, res),
 );
 
+// ── Legacy URL aliases — client uses short paths missing /new-campaign-creation/ prefix ─
+router.post("/advertising/get-negative-targeting-brand-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getNegativeTargetingBrandSuggestions(req, res),
+);
+router.get("/advertising/get-negative-targeting-brand-search", authMiddleware, (req, res) =>
+  advertisingController.getNegativeTargetingBrandSearch(req, res),
+);
+router.post("/advertising/get-product-targeting-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getProductTargetingSuggestions(req, res),
+);
+router.post("/advertising/get-categories-targeting-suggestions", authMiddleware, (req, res) =>
+  advertisingController.getCategoryTargetingSuggestions(req, res),
+);
+router.post("/advertising/check-product-targeting-by-asin", authMiddleware, (req, res) =>
+  advertisingController.checkProductTargetingByAsin(req, res),
+);
+router.post("/advertising/check-product-by-asin", authMiddleware, (req, res) =>
+  advertisingController.checkProductByAsin(req, res),
+);
+
 export default router;
