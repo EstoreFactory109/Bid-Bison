@@ -701,6 +701,27 @@ export interface CreateBillingPortalRequest {
 
 export interface CancelSubscriptionRequest {
   at_period_end?: boolean;
+  /** Client (React) field name for at_period_end */
+  cancel_at_period_end?: boolean;
+  /** Sent by the client; informational — the user's own subscription is resolved server-side */
+  subscription_id?: string;
+  /** Cancellation reason chosen by the user (logged) */
+  reason?: string;
+}
+
+/** Plan list item shaped for the React subscription page */
+export interface FormattedPlan {
+  id: number;
+  name: string;
+  stripe_price_id: string;
+  billing_interval: string;
+  billing_interval_description: string;
+  price: number;
+  formatted_price: string;
+  currency: string;
+  trial_period_days: number;
+  has_trial: boolean;
+  features: string[];
 }
 
 export interface CheckoutSessionResult {
@@ -1344,28 +1365,56 @@ export interface BudgetRecommendedEventsRequest {
 
 // ── Wave 9: Subscription extras ──────────────────────────────────────────────
 
+/**
+ * Subscription details in the legacy (PHP server) shape the React client
+ * consumes: top-level has_active_plan / next_billing_date / user_data plus a
+ * nested subscription_details block.
+ */
 export interface SubscriptionDetailsResult {
-  subscription_id: string | null;
-  customer_id: string | null;
+  has_active_plan: boolean;
+  plan_id: string | null;
+  plan_name: string | null;
+  description: string | null;
   status: SubscriptionStatus | null;
-  plan_name: PlanName | null;
-  current_period_start: number | null;
-  current_period_end: number | null;
-  trial_start: number | null;
-  trial_end: number | null;
-  cancel_at_period_end: boolean;
+  price: string | null;
   amount: number | null;
   currency: string | null;
+  billing_interval: string | null;
+  next_billing_date: string | null;
+  cancel_at_period_end: boolean;
+  user_data: Record<string, unknown> | null;
+  subscription_details: {
+    id: string;
+    stripe_subscription_id: string;
+    status: SubscriptionStatus;
+    billing_interval: string | null;
+    current_period_start: number | null;
+    current_period_end: number | null;
+    trial_start: number | null;
+    trial_end: number | null;
+    canceled_at: number | null;
+    cancel_at_period_end: boolean;
+    amount: number | null;
+    currency: string | null;
+  } | null;
 }
 
 export interface ChangePlanRequest {
-  price_id: string;
+  price_id?: string;
+  /** Client (React) field name for price_id */
+  new_plan_id?: string;
+  billing_interval?: string;
+  prorate?: boolean;
 }
 
 export interface SelectPlanRequest {
-  price_id: string;
-  success_url: string;
-  cancel_url: string;
+  price_id?: string;
+  /** Client (React) field name for price_id */
+  plan_id?: string;
+  /** Sent by the client; ignored — trial days are resolved from the env plan */
+  trial_days?: number;
+  success_url?: string;
+  cancel_url?: string;
 }
 
 // AI recommendations

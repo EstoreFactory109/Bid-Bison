@@ -28,7 +28,9 @@ function generateToken(user: { id: number; email: string }): string {
   );
 }
 
-function toPublic(user: User): UserPublic {
+// Exported so subscription responses can reuse the exact same sanitization
+// when returning `user_data` (e.g. after checkout / cancel / details).
+export function toPublic(user: User): UserPublic {
   const {
     password: _p,
     verification_code: _vc,

@@ -32,11 +32,30 @@ function serviceError(res: Response, err: unknown): void {
   res.status(status).json({ message });
 }
 
+const FRONTEND_FALLBACK_URL = 'https://members.bidbison.com';
+
+/** Base URL of the requesting frontend (for Stripe Checkout redirects). */
+function frontendBaseUrl(req: Request): string {
+  const origin = req.headers.origin;
+  if (origin) return origin.replace(/\/$/, '');
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      return new URL(referer).origin;
+    } catch {
+      /* fall through */
+    }
+  }
+  return FRONTEND_FALLBACK_URL;
+}
+
 export const subscriptionController = {
   async getPlans(req: Request, res: Response): Promise<void> {
     try {
       const plans = await subscriptionService.getPlans();
-      res.json({ data: plans });
+      // Bare array — the React client expects the response body itself to be
+      // the plan list (legacy PHP contract)
+      res.json(plans);
     } catch (err) {
       serviceError(res, err);
     }
@@ -151,9 +170,16 @@ export const subscriptionController = {
         return;
       }
       const body = req.body as CancelSubscriptionRequest;
-      const atPeriodEnd = body.at_period_end !== false;
-      await subscriptionService.cancelSubscription(userId, dbName, atPeriodEnd);
-      res.json({ message: 'Subscription cancelled successfully' });
+      // Client sends `cancel_at_period_end`; legacy API callers `at_period_end`.
+      // Default is true (keep access until the paid period ends).
+      const atPeriodEnd = (body.cancel_at_period_end ?? body.at_period_end) !== false;
+      const result = await subscriptionService.cancelSubscription(userId, dbName, atPeriodEnd, body.reason);
+      // user_data carries the fresh stripe_status back into the client's localStorage
+      res.json({
+        status: true,
+        message: 'Subscription cancelled successfully',
+        user_data: result.user_data,
+      });
     } catch (err) {
       serviceError(res, err);
     }
@@ -196,7 +222,9 @@ export const subscriptionController = {
       const dbName = await getUserDbName(userId);
       if (!dbName) { res.status(404).json({ message: 'User database not provisioned' }); return; }
       const result = await subscriptionService.getSubscriptionDetails(userId, dbName);
-      res.json({ data: result });
+      // Top-level body — the client reads body.has_active_plan / body.user_data;
+      // note body.status is the SUBSCRIPTION status (displayed as a badge)
+      res.json({ message: 'Subscription details retrieved', ...result });
     } catch (err) {
       serviceError(res, err);
     }
@@ -220,9 +248,13 @@ export const subscriptionController = {
       const dbName = await getUserDbName(userId);
       if (!dbName) { res.status(404).json({ message: 'User database not provisioned' }); return; }
       const body = req.body as ChangePlanRequest;
-      if (!body.price_id) { res.status(400).json({ message: 'price_id is required' }); return; }
+      // Client sends `new_plan_id`; API callers may send `price_id`
+      if (!body.new_plan_id && !body.price_id) {
+        res.status(400).json({ message: 'new_plan_id (or price_id) is required' });
+        return;
+      }
       await subscriptionService.changePlan(userId, dbName, body);
-      res.json({ message: 'Plan changed successfully' });
+      res.json({ status: true, message: 'Plan changed successfully' });
     } catch (err) {
       serviceError(res, err);
     }
@@ -233,9 +265,20 @@ export const subscriptionController = {
       const userId = req.user!.id;
       const email = req.user!.email;
       const body = req.body as SelectPlanRequest;
-      if (!body.price_id || !body.success_url || !body.cancel_url) {
-        res.status(400).json({ message: 'price_id, success_url, cancel_url are required' }); return;
+
+      // The React client sends `plan_id`; API callers may send `price_id`
+      const priceId = body.plan_id || body.price_id;
+      if (!priceId) {
+        res.status(400).json({ message: 'plan_id (or price_id) is required' });
+        return;
       }
+
+      // Redirect URLs default to the requesting frontend's checkout pages
+      const base = frontendBaseUrl(req);
+      const successUrl =
+        body.success_url ?? `${base}/subscription/checkout-success?session_id={CHECKOUT_SESSION_ID}`;
+      const cancelUrl = body.cancel_url ?? `${base}/subscription/checkout-cancel`;
+
       const id = parseUserId(userId);
       if (!id) {
         res.status(401).json({ message: 'Invalid user' });
@@ -243,8 +286,14 @@ export const subscriptionController = {
       }
       const rows = await db.select({ name: users.name }).from(users).where(eq(users.id, id)).limit(1);
       const name = rows[0]?.name ?? email;
-      const result = await subscriptionService.selectPlan(userId, email, name, body);
-      res.json({ data: result });
+      const result = await subscriptionService.selectPlan(userId, email, name, priceId, successUrl, cancelUrl);
+      // Top-level checkout_url — the client redirects to body.checkout_url
+      res.json({
+        status: true,
+        message: 'Checkout session created successfully',
+        checkout_url: result.url,
+        session_id: result.session_id,
+      });
     } catch (err) {
       serviceError(res, err);
     }

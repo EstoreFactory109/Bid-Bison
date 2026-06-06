@@ -165,7 +165,8 @@ Total endpoints: 190
 | 156 | GET    | /api/v1/subscription/upcoming-invoice                                          | Bearer token; query/path params as needed                                | JSON                                       | Calls subscriptionController.getUpcomingInvoice                  | src/routes/subscription.routes.ts     | Route -> authMiddleware -> subscriptionController.getUpcomingInvoice                  | Subscription/billing workflow         |
 | 157 | POST   | /api/v1/subscription/update-payment-method                                     | Bearer token; JSON body as needed                                        | JSON                                       | Calls subscriptionController.updatePaymentMethod                 | src/routes/subscription.routes.ts     | Route -> authMiddleware -> subscriptionController.updatePaymentMethod                 | Subscription/billing workflow         |
 | 158 | GET    | /api/v1/subscription/usage                                                     | Bearer token; query/path params as needed                                | JSON                                       | Calls subscriptionController.getUsage                            | src/routes/subscription.routes.ts     | Route -> authMiddleware -> subscriptionController.getUsage                            | Subscription/billing workflow         |
-| 159 | POST   | /api/v1/subscription/webhook                                                   | JSON body as needed; raw application/json body + Stripe signature header | JSON                                       | Calls subscriptionController.webhook                             | src/routes/subscription.routes.ts     | Route -> raw body parser -> subscriptionController.webhook                            | Subscription/billing workflow         |
+| 159 | POST   | /api/v1/subscription/webhook                                                   | Raw application/json body + Stripe-Signature header                      | JSON                                       | Calls subscriptionController.webhook                             | src/app/app.ts                        | Route (pre-JSON-parser) -> raw body parser -> subscriptionController.webhook          | Subscription/billing workflow         |
+| 159b| POST   | /stripe/webhook                                                                | Raw application/json body + Stripe-Signature header                      | JSON                                       | Alias of /api/v1/subscription/webhook (matches STRIPE_ENDPOINT_URL) | src/app/app.ts                     | Route (pre-JSON-parser) -> raw body parser -> subscriptionController.webhook          | Subscription/billing workflow         |
 | 160 | GET    | /api/v1/targeting/keyword-list                                                 | Bearer token; query/path params as needed                                | JSON                                       | Calls advertisingController.getTargetingKeywordList              | src/routes/targeting.routes.ts        | Route -> authMiddleware -> advertisingController.getTargetingKeywordList              | Advertising optimization workflow     |
 | 161 | GET    | /api/v1/targeting/keyword-search-term                                          | Bearer token; query/path params as needed                                | JSON                                       | Calls advertisingController.getTargetingSearchTermList           | src/routes/targeting.routes.ts        | Route -> authMiddleware -> advertisingController.getTargetingSearchTermList           | Advertising optimization workflow     |
 | 162 | GET    | /api/v1/targeting/product-search-term                                          | Bearer token; query/path params as needed                                | JSON                                       | Calls advertisingController.getTargetingProductSearchTermList    | src/routes/targeting.routes.ts        | Route -> authMiddleware -> advertisingController.getTargetingProductSearchTermList    | Advertising optimization workflow     |
@@ -199,3 +200,36 @@ Total endpoints: 190
 | 190 | GET    | /health/workers                                                                | query/path params as needed                                              | JSON                                       | Runs inline route logic                                          | src/routes/health.routes.ts           | Route -> inline-handler                                                               | Health/observability workflow         |
 
 
+
+## Stripe subscription contract (env-driven plans)
+
+Two purchasable packages are defined by environment variables (not DB rows):
+
+| Plan | Env vars | Trial |
+| --- | --- | --- |
+| Pro | `STRIPE_PRO_PRICE_ID`, `STRIPE_PRO_PRODUCT_ID` | 14 days (card collected & authenticated at checkout, $0 due today, auto-charged at trial end) |
+| Management | `STRIPE_MANAGEMENT_PRICE_ID`, `STRIPE_MANAGEMENT_PRODUCT_ID` | none (charged immediately) |
+
+The registry (`src/lib/stripe-plans.ts`) mirrors both plans into the `subscription_plans` table on first use so webhook handlers resolve `plan_id` FKs. Only these two price IDs are accepted by checkout/select-plan/change-plan.
+
+### users.stripe_status (main DB)
+
+Simplified status written from Stripe events (`mapUserStripeStatus` in `src/services/subscription.service.ts`):
+
+| Event | stripe_status |
+| --- | --- |
+| Purchase completed (active **or** trialing) | `active` |
+| Cancel scheduled at period end | `canceling` |
+| Subscription ended / immediate cancel (e.g. during trial) | `inactive` |
+| Payment failed / unpaid | `past_due` |
+
+The tenant-DB `user_subscriptions.status` keeps the raw Stripe status (`trialing`, `active`, `canceled`, …).
+
+### Endpoint shapes used by the React client (legacy PHP contract)
+
+- `GET /api/v1/subscription/plans` → bare JSON array: `[{ id, name, stripe_price_id, billing_interval, billing_interval_description, price, formatted_price, currency, trial_period_days, has_trial, features[] }]`
+- `POST /api/v1/subscription/select-plan` — body `{ plan_id }` (or `price_id`; `success_url`/`cancel_url` optional, default to the requesting origin's `/subscription/checkout-success|cancel` pages) → `{ status, message, checkout_url, session_id }`
+- `GET /api/v1/subscription/details` (alias `/current-subscription`) → top-level `{ has_active_plan, plan_id, plan_name, description, status, price, amount, currency, billing_interval, next_billing_date, cancel_at_period_end, user_data, subscription_details{...} }`
+- `POST /api/v1/subscription/cancel-subscription` (alias `/cancel`) — body `{ cancel_at_period_end?, reason?, subscription_id? }` (defaults to period-end cancel) → `{ status, message, user_data }`
+- `POST /api/v1/subscription/change-plan` — body `{ new_plan_id }` (or `price_id`), `prorate?` → `{ status, message }`; tenant DB synced inline, no webhook wait
+- `POST /stripe/webhook` and `POST /api/v1/subscription/webhook` — registered **before** `express.json()` so the raw body reaches Stripe signature verification

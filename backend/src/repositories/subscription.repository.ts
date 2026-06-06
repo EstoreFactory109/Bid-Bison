@@ -3,6 +3,7 @@ import { users, subscriptionPlans } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { parseUserId } from '../lib/user-id.js';
+import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
   SubscriptionPlan,
@@ -41,6 +42,53 @@ async function getPlanById(id: number): Promise<SubscriptionPlan | null> {
   return (rows[0] as SubscriptionPlan) ?? null;
 }
 
+/** Insert-or-update a plan row keyed by stripe_price_id (env-plan mirroring). */
+async function upsertPlanByStripePrice(data: {
+  name: string;
+  stripe_price_id: string;
+  stripe_product_id: string;
+  description?: string | null;
+  price_monthly?: string | null;
+  price_yearly?: string | null;
+  currency?: string;
+  billing_interval?: string | null;
+  trial_period_days?: number;
+  features?: string | null;
+  is_active?: boolean;
+  sort_order?: number;
+}): Promise<void> {
+  const existing = await getPlanByStripePrice(data.stripe_price_id);
+  const now = Math.floor(Date.now() / 1000);
+  if (existing) {
+    await db
+      .update(subscriptionPlans)
+      .set({
+        name: data.name,
+        stripe_product_id: data.stripe_product_id,
+        price_monthly: data.price_monthly ?? null,
+        price_yearly: data.price_yearly ?? null,
+        currency: data.currency ?? 'USD',
+        billing_interval: data.billing_interval ?? null,
+        trial_period_days: data.trial_period_days ?? 0,
+        features: data.features ?? existing.features,
+        is_active: data.is_active !== false,
+        sort_order: data.sort_order ?? 0,
+        updated_at: now,
+      })
+      .where(eq(subscriptionPlans.id, existing.id));
+  } else {
+    await insertPlan(data);
+  }
+}
+
+/** Full main-DB user row (for building sanitized user_data responses). */
+async function getUserRow(userId: string | number): Promise<Record<string, unknown> | null> {
+  const id = parseUserId(userId);
+  if (id === null) return null;
+  const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  return (rows[0] as Record<string, unknown> | undefined) ?? null;
+}
+
 async function getUserStripeInfo(
   userId: string | number,
 ): Promise<{ stripe_id: string | null; stripe_status: string | null } | null> {
@@ -75,10 +123,89 @@ async function updateUserStripeStatus(userId: string | number, stripeStatus: str
 
 // ── Tenant DB (pool queries) ──────────────────────────────────────────────────
 
+// Tenant subscription tables are self-provisioned (CREATE TABLE IF NOT EXISTS)
+// because existing tenant databases predate them and tenant migrations only
+// run at signup provisioning. Cached per dbName for the process lifetime.
+const tenantTablesEnsured = new Set<string>();
+
+async function ensureTenantTables(dbName: string): Promise<void> {
+  if (tenantTablesEnsured.has(dbName)) return;
+  const pool = getTenantPool(dbName);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_subscriptions (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id VARCHAR(50) NOT NULL,
+      plan_id INT NOT NULL,
+      stripe_subscription_id VARCHAR(100) NOT NULL,
+      stripe_customer_id VARCHAR(100) NOT NULL,
+      status VARCHAR(50) NOT NULL,
+      current_period_start INT NULL,
+      current_period_end INT NULL,
+      trial_start INT NULL,
+      trial_end INT NULL,
+      cancel_at_period_end TINYINT(1) NOT NULL DEFAULT 0,
+      canceled_at INT NULL,
+      billing_interval VARCHAR(20) NULL,
+      amount DECIMAL(12,2) NULL,
+      currency VARCHAR(10) NULL,
+      metadata TEXT NULL,
+      created_at INT NOT NULL,
+      updated_at INT NOT NULL,
+      UNIQUE KEY uq_user_subs_stripe_id (stripe_subscription_id),
+      KEY idx_user_subs_user_id (user_id),
+      KEY idx_user_subs_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS subscription_invoices (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id VARCHAR(50) NOT NULL,
+      subscription_id INT NOT NULL,
+      stripe_invoice_id VARCHAR(100) NOT NULL,
+      stripe_payment_intent_id VARCHAR(100) NULL,
+      number VARCHAR(100) NULL,
+      amount_due INT NOT NULL DEFAULT 0,
+      amount_paid INT NOT NULL DEFAULT 0,
+      currency VARCHAR(10) NULL,
+      status VARCHAR(50) NOT NULL,
+      billing_reason VARCHAR(100) NULL,
+      due_date INT NULL,
+      paid_at INT NULL,
+      metadata TEXT NULL,
+      created_at INT NOT NULL,
+      updated_at INT NOT NULL,
+      UNIQUE KEY uq_sub_invoices_stripe_id (stripe_invoice_id),
+      KEY idx_sub_invoices_user_id (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS subscription_usage (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id VARCHAR(50) NOT NULL,
+      subscription_id INT NOT NULL,
+      feature VARCHAR(100) NOT NULL,
+      usage_count INT NOT NULL DEFAULT 0,
+      \`limit\` INT NOT NULL DEFAULT 0,
+      period_start INT NULL,
+      period_end INT NULL,
+      created_at INT NOT NULL,
+      updated_at INT NOT NULL,
+      UNIQUE KEY uq_sub_usage_user_feature (user_id, feature),
+      KEY idx_sub_usage_user_id (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  tenantTablesEnsured.add(dbName);
+}
+
 async function getSubscription(
   dbName: string,
   userId: string,
 ): Promise<UserSubscriptionRecord | null> {
+  await ensureTenantTables(dbName).catch(() => {});
   const pool = getTenantPool(dbName);
   const result = await pool
     .query<RowDataPacket[]>(
@@ -110,6 +237,7 @@ async function upsertSubscription(
     metadata?: string | null;
   },
 ): Promise<number | null> {
+  await ensureTenantTables(dbName).catch(() => {});
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   const result = await pool
@@ -151,7 +279,10 @@ async function upsertSubscription(
         now,
       ],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.error(`subscription upsert failed for db=${dbName}: ${String(err)}`);
+      return null;
+    });
   return result ? result[0].insertId : null;
 }
 
@@ -206,6 +337,7 @@ async function saveInvoice(
     metadata?: string | null;
   },
 ): Promise<void> {
+  await ensureTenantTables(dbName).catch(() => {});
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   await pool
@@ -268,6 +400,7 @@ async function upsertUsage(
     period_end: number;
   },
 ): Promise<void> {
+  await ensureTenantTables(dbName).catch(() => {});
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   await pool
@@ -357,9 +490,11 @@ export const subscriptionRepository = {
   getPlanByStripePrice,
   getPlanById,
   getUserStripeInfo,
+  getUserRow,
   updateUserStripeInfo,
   updateUserStripeStatus,
   insertPlan,
+  upsertPlanByStripePrice,
   // Tenant DB
   getSubscription,
   upsertSubscription,

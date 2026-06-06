@@ -45,8 +45,18 @@ export class StripeClient {
       line_items: [{ price: params.priceId, quantity: 1 }],
       success_url: params.successUrl,
       cancel_url: params.cancelUrl,
+      // Always collect & authenticate the card, even when a trial means $0 is
+      // due today — required so the subscription can auto-charge at trial end.
+      payment_method_collection: 'always',
       ...(params.trialPeriodDays
-        ? { subscription_data: { trial_period_days: params.trialPeriodDays } }
+        ? {
+            subscription_data: {
+              trial_period_days: params.trialPeriodDays,
+              trial_settings: {
+                end_behavior: { missing_payment_method: 'cancel' },
+              },
+            },
+          }
         : {}),
     });
   }
@@ -69,6 +79,16 @@ export class StripeClient {
     return stripe.subscriptions.retrieve(subscriptionId);
   }
 
+  async listSubscriptions(customerId: string): Promise<Stripe.Subscription[]> {
+    const stripe = getStripe();
+    const result = await stripe.subscriptions.list({
+      customer: customerId,
+      status: 'all',
+      limit: 10,
+    });
+    return result.data;
+  }
+
   async cancelSubscription(
     subscriptionId: string,
     atPeriodEnd: boolean,
@@ -88,6 +108,7 @@ export class StripeClient {
   async updateSubscription(
     subscriptionId: string,
     priceId: string,
+    prorate = true,
   ): Promise<Stripe.Subscription> {
     const stripe = getStripe();
     const sub = await stripe.subscriptions.retrieve(subscriptionId);
@@ -95,13 +116,23 @@ export class StripeClient {
     if (!itemId) throw new Error('No subscription item found');
     return stripe.subscriptions.update(subscriptionId, {
       items: [{ id: itemId, price: priceId }],
-      proration_behavior: 'create_prorations',
+      proration_behavior: prorate ? 'create_prorations' : 'none',
     });
   }
 
   async getInvoice(invoiceId: string): Promise<Stripe.Invoice> {
     const stripe = getStripe();
     return stripe.invoices.retrieve(invoiceId);
+  }
+
+  async getPrice(priceId: string): Promise<Stripe.Price> {
+    const stripe = getStripe();
+    return stripe.prices.retrieve(priceId);
+  }
+
+  async getProduct(productId: string): Promise<Stripe.Product> {
+    const stripe = getStripe();
+    return stripe.products.retrieve(productId);
   }
 
   async listPrices(productId?: string): Promise<Stripe.Price[]> {

@@ -11,6 +11,7 @@ import ruleRoutes from '../routes/rule.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
 import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
+import { subscriptionController } from '../controllers/subscription.controller.js';
 import adminRoutes from '../routes/admin.routes.js';
 import healthRoutes from '../routes/health.routes.js';
 import aiRoutes from '../routes/ai.routes.js';
@@ -66,6 +67,14 @@ app.use(
     optionsSuccessStatus: 200,  // IE11 / older browser compatibility
   }),
 );
+
+// ── Stripe webhooks — MUST be registered before express.json() ───────────────
+// Signature verification needs the raw request body; the global JSON parser
+// would consume it first. `/stripe/webhook` matches the endpoint configured in
+// the Stripe dashboard (STRIPE_ENDPOINT_URL); the /api/v1 path is kept too.
+const stripeWebhookRaw = express.raw({ type: 'application/json' });
+app.post('/stripe/webhook', stripeWebhookRaw, subscriptionController.webhook);
+app.post('/api/v1/subscription/webhook', stripeWebhookRaw, subscriptionController.webhook);
 
 // 16 MB body limit guards against oversized payloads that could spike memory or cause OOM.
 app.use(express.json({ limit: '16mb' }));
