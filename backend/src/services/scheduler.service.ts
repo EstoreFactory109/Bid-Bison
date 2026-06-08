@@ -156,7 +156,7 @@ async function scheduleCampaignSync(
       // after a cold start or Redis outage. jobId includes date to allow one re-run per day.
       const today = new Date().toISOString().slice(0, 10);
       await campaignSyncQueue.add('sync-campaigns', jobData, {
-        jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:init:${user.id}:${marketplace_id}:${today}`,
+        jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_init_${user.id}_${marketplace_id}_${today}`,
       }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate campaign-sync job: ${err.message}`));
     }
   }
@@ -252,7 +252,7 @@ async function scheduleTargetingSync(
     // Immediate rebuild on startup (once per day)
     const today = new Date().toISOString().slice(0, 10);
     await targetingSyncQueue.add('sync-targeting', jobData, {
-      jobId: `${QUEUE_NAMES.TARGETING_SYNC}:init:${user.id}:${today}`,
+      jobId: `${QUEUE_NAMES.TARGETING_SYNC}_init_${user.id}_${today}`,
     }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate targeting-sync job: ${err.message}`));
   }
 }

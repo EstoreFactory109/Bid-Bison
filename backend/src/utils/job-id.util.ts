@@ -1,7 +1,7 @@
 export function makeJobId(queue: string, userId: string, type: string, suffix?: string): string {
   const parts = [queue, userId, type];
   if (suffix) parts.push(suffix);
-  return parts.join(':');
+  return parts.join('_');
 }
 
 export function makeDailyJobId(queue: string, userId: string, type: string, date?: string): string {
@@ -23,5 +23,5 @@ export function makeMarketplaceJobId(
 ): string {
   const parts = [queue, userId, marketplaceId, type];
   if (suffix) parts.push(suffix);
-  return parts.join(':');
+  return parts.join('_');
 }
