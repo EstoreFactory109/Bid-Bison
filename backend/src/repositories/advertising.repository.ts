@@ -674,7 +674,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR
        FROM sb_campaigns_report
        WHERE ${buildConds()}
-       GROUP BY campaign_name ORDER BY report_date DESC`,
+       GROUP BY campaign_id ORDER BY report_date DESC`,
       baseP,
     ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -687,7 +687,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR
        FROM sd_campaigns_report
        WHERE ${buildConds()}
-       GROUP BY campaign_name ORDER BY report_date DESC`,
+       GROUP BY campaign_id ORDER BY report_date DESC`,
       baseP,
     ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -760,7 +760,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
               ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage,
               IFNULL(SUM(viewable_impressions),0) AS viewable_impressions
-       ${buildBase('sb_campaigns_report')} GROUP BY campaign_name`,
+       ${buildBase('sb_campaigns_report')} GROUP BY campaign_id`,
       baseP(),
     ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -781,7 +781,7 @@ export const advertisingRepository = {
               IFNULL(SUM(detail_page_views),0) AS detail_page_views,
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
               ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage
-       ${buildBase('sd_campaigns_report')} GROUP BY campaign_name`,
+       ${buildBase('sd_campaigns_report')} GROUP BY campaign_id`,
       baseP(),
     ).catch(() => [[] as RowDataPacket[], null]);
 
