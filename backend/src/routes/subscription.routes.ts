@@ -1,4 +1,4 @@
-import { Router, raw } from 'express';
+import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { subscriptionController } from '../controllers/subscription.controller.js';
 
@@ -8,13 +8,9 @@ const router = Router();
 // GET /api/v1/subscription/plans
 router.get('/subscription/plans', subscriptionController.getPlans);
 
-// Stripe webhook — raw body required for signature verification
-// POST /api/v1/subscription/webhook
-router.post(
-  '/subscription/webhook',
-  raw({ type: 'application/json' }),
-  subscriptionController.webhook,
-);
+// NOTE: the Stripe webhook (POST /api/v1/subscription/webhook and the
+// /stripe/webhook alias) is registered directly in app/app.ts BEFORE the
+// global express.json() middleware — signature verification needs the raw body.
 
 // ── Authenticated ─────────────────────────────────────────────────────────────
 // POST /api/v1/subscription/checkout

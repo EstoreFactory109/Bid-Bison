@@ -1,9 +1,12 @@
 import { stripeClient } from '../lib/stripe.client.js';
+import { getEnvPlanByPriceId, getFormattedPlans, ensureDbPlans } from '../lib/stripe-plans.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { normalizePlanName, getPlanModules, getPlanFeatures, getPlanLimits } from '../utils/plan-access.util.js';
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
+import { toPublic } from './auth.service.js';
 import { logger } from '../utils/logger.js';
 import type Stripe from 'stripe';
+import type { User } from '../models/user.model.js';
 import type {
   PlanName,
   SubscriptionStatus,
@@ -13,9 +16,9 @@ import type {
   SubscriptionStatusResult,
   UsageSummaryResult,
   PlanCapabilitiesResult,
+  FormattedPlan,
   SubscriptionPlan,
   SubscriptionDetailsResult,
-  SelectPlanRequest,
   ChangePlanRequest,
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
@@ -31,10 +34,46 @@ function computeNextPeriod(anchor: number, interval: BillingInterval): number {
   return Math.floor(d.getTime() / 1000);
 }
 
+/**
+ * Map a Stripe subscription to the simplified `users.stripe_status` value:
+ *  - purchased (active or trialing)      → 'active'
+ *  - cancellation scheduled (period end) → 'canceling'
+ *  - ended / immediately cancelled       → 'inactive'
+ *  - payment problems                    → 'past_due'
+ */
+function mapUserStripeStatus(stripeSub: Pick<Stripe.Subscription, 'status' | 'cancel_at_period_end'>): string {
+  if (stripeSub.cancel_at_period_end && (stripeSub.status === 'active' || stripeSub.status === 'trialing')) {
+    return 'canceling';
+  }
+  switch (stripeSub.status) {
+    case 'active':
+    case 'trialing':
+      return 'active';
+    case 'canceled':
+    case 'incomplete_expired':
+      return 'inactive';
+    case 'past_due':
+    case 'unpaid':
+      return 'past_due';
+    default:
+      return stripeSub.status;
+  }
+}
+
+/** Sanitized main-DB user row for `user_data` responses (same shape as login). */
+async function getPublicUserData(userId: string | number): Promise<Record<string, unknown> | null> {
+  const row = await subscriptionRepository.getUserRow(userId);
+  if (!row) return null;
+  return toPublic(row as unknown as User) as unknown as Record<string, unknown>;
+}
+
 // ── Plans ─────────────────────────────────────────────────────────────────────
 
-async function getPlans(): Promise<SubscriptionPlan[]> {
-  return subscriptionRepository.getPlans();
+async function getPlans(): Promise<FormattedPlan[]> {
+  // Mirror the env-defined PRO / MANAGEMENT plans into the DB (idempotent),
+  // then serve them with live Stripe pricing.
+  await ensureDbPlans();
+  return getFormattedPlans();
 }
 
 // ── Checkout ──────────────────────────────────────────────────────────────────
@@ -47,6 +86,28 @@ async function createCheckoutSession(
   successUrl: string,
   cancelUrl: string,
 ): Promise<CheckoutSessionResult> {
+  // Only the env-defined packages (PRO / MANAGEMENT) are purchasable
+  const envPlan = getEnvPlanByPriceId(priceId);
+  if (!envPlan) {
+    throw Object.assign(new Error('Invalid plan selected'), { statusCode: 400 });
+  }
+
+  // Keep the DB plan mirror fresh so webhook FK lookups resolve
+  await ensureDbPlans();
+
+  // Guard against double subscriptions
+  const userRow = await subscriptionRepository.getUserRow(userId);
+  const dbName = (userRow?.['db_name'] as string | null) ?? null;
+  if (dbName) {
+    const existing = await subscriptionRepository.getSubscription(dbName, userId);
+    if (existing && (existing.status === 'active' || existing.status === 'trialing')) {
+      throw Object.assign(
+        new Error('You already have an active subscription. Use change plan instead.'),
+        { statusCode: 400 },
+      );
+    }
+  }
+
   // Ensure Stripe customer exists
   let stripeCustomerId: string;
   const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
@@ -59,15 +120,15 @@ async function createCheckoutSession(
     await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
   }
 
-  // Resolve trial days from plan record
-  const plan = await subscriptionRepository.getPlanByStripePrice(priceId);
-
+  // Trial days come from the env plan definition (PRO = 14, MANAGEMENT = 0).
+  // The card is always collected & authenticated at checkout; with a trial,
+  // $0 is due today and Stripe auto-charges when the trial ends.
   const session = await stripeClient.createCheckoutSession({
     customerId: stripeCustomerId,
     priceId,
     successUrl,
     cancelUrl,
-    trialPeriodDays: plan?.trial_period_days ?? 0,
+    trialPeriodDays: envPlan.trialPeriodDays,
   });
 
   return { url: session.url ?? '', session_id: session.id };
@@ -158,31 +219,42 @@ async function cancelSubscription(
   userId: string,
   dbName: string,
   atPeriodEnd = true,
-): Promise<void> {
+  reason?: string,
+): Promise<{ user_data: Record<string, unknown> | null }> {
   const sub = await subscriptionRepository.getSubscription(dbName, userId);
   if (!sub) throw Object.assign(new Error('No active subscription'), { statusCode: 404 });
   if (sub.status === 'canceled') {
     throw Object.assign(new Error('Subscription is already cancelled'), { statusCode: 400 });
   }
 
+  if (reason) {
+    logger.info(`subscription cancel: userId=${userId} reason="${reason}"`);
+  }
+
   await stripeClient.cancelSubscription(sub.stripe_subscription_id, atPeriodEnd);
 
   if (atPeriodEnd) {
+    // Access continues until the paid period ends; the webhook flips the user
+    // to 'inactive' when Stripe actually deletes the subscription.
     await subscriptionRepository.updateSubscriptionStatus(
       dbName,
       sub.stripe_subscription_id,
       sub.status,
       { cancel_at_period_end: true, canceled_at: nowUnix() },
     );
+    await subscriptionRepository.updateUserStripeStatus(userId, 'canceling');
   } else {
+    // Immediate cancel (e.g. during trial) — user becomes inactive right away
     await subscriptionRepository.updateSubscriptionStatus(
       dbName,
       sub.stripe_subscription_id,
       'canceled',
       { cancel_at_period_end: false, canceled_at: nowUnix() },
     );
-    await subscriptionRepository.updateUserStripeStatus(userId, 'canceled');
+    await subscriptionRepository.updateUserStripeStatus(userId, 'inactive');
   }
+
+  return { user_data: await getPublicUserData(userId) };
 }
 
 async function reactivateSubscription(userId: string, dbName: string): Promise<void> {
@@ -199,6 +271,8 @@ async function reactivateSubscription(userId: string, dbName: string): Promise<v
     sub.status,
     { cancel_at_period_end: false, canceled_at: null },
   );
+  // Scheduled cancellation removed — user is fully active again
+  await subscriptionRepository.updateUserStripeStatus(userId, 'active');
 }
 
 // ── Webhook handling ──────────────────────────────────────────────────────────
@@ -281,6 +355,16 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
 
   // Update stripe_status from session
   await subscriptionRepository.updateUserStripeInfo(ctx.userId, customerId, 'active');
+
+  // Sync the full subscription right away rather than waiting for the
+  // customer.subscription.created event (also covers a missed event)
+  try {
+    const stripeSub = await stripeClient.getSubscription(subscriptionId);
+    await syncSubscriptionFromStripe(ctx, stripeSub);
+  } catch (err) {
+    logger.warn(`webhook checkout.session.completed: subscription sync failed (will rely on subscription.created): ${String(err)}`);
+  }
+
   logger.info(`webhook: checkout completed userId=${ctx.userId} subscriptionId=${subscriptionId}`);
 }
 
@@ -291,16 +375,33 @@ async function handleSubscriptionUpsert(stripeSub: Stripe.Subscription): Promise
     logger.warn(`webhook subscription upsert: no user found for customer=${customerId}`);
     return;
   }
+  await syncSubscriptionFromStripe(ctx, stripeSub);
+}
 
-  const priceId = stripeSub.items.data[0]?.price?.id ?? '';
+/**
+ * Persist a Stripe subscription into the tenant DB and update the simplified
+ * `users.stripe_status`. Shared by webhook handlers and inline plan changes.
+ */
+async function syncSubscriptionFromStripe(
+  ctx: { userId: string; dbName: string },
+  stripeSub: Stripe.Subscription,
+): Promise<void> {
+  const customerId = stripeSub.customer as string;
+  const item = stripeSub.items.data[0];
+  const priceId = item?.price?.id ?? '';
+
+  await ensureDbPlans();
   const plan = await subscriptionRepository.getPlanByStripePrice(priceId);
   const planId = plan?.id ?? 1;
 
   const status = stripeSub.status as SubscriptionStatus;
-  const interval = (stripeSub.items.data[0]?.price?.recurring?.interval ?? 'month') as BillingInterval;
+  const interval = (item?.price?.recurring?.interval ?? 'month') as BillingInterval;
 
-  const periodStart = stripeSub.billing_cycle_anchor;
-  const periodEnd = computeNextPeriod(periodStart, interval);
+  // Billing periods live on the subscription item in current API versions.
+  // During a trial the period equals the trial window, so period_end is the
+  // date of the first real charge.
+  const periodStart = item?.current_period_start ?? stripeSub.billing_cycle_anchor;
+  const periodEnd = item?.current_period_end ?? computeNextPeriod(periodStart, interval);
 
   await subscriptionRepository.upsertSubscription(ctx.dbName, {
     user_id: ctx.userId,
@@ -314,11 +415,13 @@ async function handleSubscriptionUpsert(stripeSub: Stripe.Subscription): Promise
     trial_end: stripeSub.trial_end ?? null,
     cancel_at_period_end: stripeSub.cancel_at_period_end,
     billing_interval: interval,
-    amount: String(stripeSub.items.data[0]?.price?.unit_amount ?? 0),
+    amount: String(item?.price?.unit_amount ?? 0),
     currency: stripeSub.currency,
   });
 
-  await subscriptionRepository.updateUserStripeStatus(ctx.userId, status);
+  // Simplified status on the main users table: purchase (active OR trialing)
+  // → 'active'; scheduled cancel → 'canceling'; ended → 'inactive'.
+  await subscriptionRepository.updateUserStripeStatus(ctx.userId, mapUserStripeStatus(stripeSub));
 
   // Seed initial usage rows for the new plan
   if (plan) {
@@ -354,7 +457,8 @@ async function handleSubscriptionDeleted(stripeSub: Stripe.Subscription): Promis
     'canceled',
     { cancel_at_period_end: false, canceled_at: nowUnix() },
   );
-  await subscriptionRepository.updateUserStripeStatus(ctx.userId, 'canceled');
+  // Tenant row keeps the raw Stripe status; the user-facing flag is 'inactive'
+  await subscriptionRepository.updateUserStripeStatus(ctx.userId, 'inactive');
   logger.info(`webhook: subscription deleted userId=${ctx.userId}`);
 }
 
@@ -415,35 +519,100 @@ async function getSubscriptionDetails(
   userId: string,
   dbName: string,
 ): Promise<SubscriptionDetailsResult> {
-  const sub = await subscriptionRepository.getSubscription(dbName, userId);
-  if (!sub) {
-    return {
-      subscription_id: null,
-      customer_id: null,
-      status: null,
-      plan_name: null,
-      current_period_start: null,
-      current_period_end: null,
-      trial_start: null,
-      trial_end: null,
-      cancel_at_period_end: false,
-      amount: null,
-      currency: null,
-    };
+  let sub = await subscriptionRepository.getSubscription(dbName, userId);
+
+  // Self-heal: if the local DB has no live subscription (e.g. the user just
+  // returned from checkout and the webhook hasn't landed yet, or an event was
+  // missed), check Stripe directly and sync the result.
+  const isLive = (s: typeof sub): boolean =>
+    !!s && (s.status === 'active' || s.status === 'trialing' || s.status === 'past_due');
+  if (!isLive(sub)) {
+    const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+    if (stripeInfo?.stripe_id) {
+      try {
+        const stripeSubs = await stripeClient.listSubscriptions(stripeInfo.stripe_id);
+        const live = stripeSubs
+          .filter((s) => s.status === 'active' || s.status === 'trialing')
+          .sort((a, b) => b.created - a.created)[0];
+        if (live) {
+          logger.info(`details: syncing subscription ${live.id} from Stripe for userId=${userId} (webhook not yet processed)`);
+          await syncSubscriptionFromStripe({ userId, dbName }, live);
+          sub = await subscriptionRepository.getSubscription(dbName, userId);
+        }
+      } catch (err) {
+        logger.warn(`details: Stripe fallback lookup failed for userId=${userId}: ${String(err)}`);
+      }
+    }
   }
+
+  // Fetched after the Stripe sync so user_data carries the fresh stripe_status
+  const userData = await getPublicUserData(userId);
+
+  const emptyResult: SubscriptionDetailsResult = {
+    has_active_plan: false,
+    plan_id: null,
+    plan_name: null,
+    description: null,
+    status: null,
+    price: null,
+    amount: null,
+    currency: null,
+    billing_interval: null,
+    next_billing_date: null,
+    cancel_at_period_end: false,
+    user_data: userData,
+    subscription_details: null,
+  };
+
+  if (!sub) return emptyResult;
+
+  // Only a live subscription counts as an active plan (a scheduled cancel is
+  // still live until the period actually ends)
+  if (sub.status !== 'active' && sub.status !== 'trialing' && sub.status !== 'past_due') {
+    return emptyResult;
+  }
+
   const plan = await subscriptionRepository.getPlanById(sub.plan_id);
+
+  // Tenant rows store the amount in cents (Stripe unit_amount)
+  const amount = sub.amount !== null && sub.amount !== undefined ? Number(sub.amount) / 100 : null;
+  const currency = (sub.currency ?? 'usd').toUpperCase();
+  const price =
+    amount !== null
+      ? currency === 'USD' ? `$${amount.toFixed(2)}` : `${amount.toFixed(2)} ${currency}`
+      : null;
+
+  const nextBillingDate = sub.current_period_end
+    ? new Date(sub.current_period_end * 1000).toISOString().slice(0, 10)
+    : null;
+
   return {
-    subscription_id: sub.stripe_subscription_id,
-    customer_id: sub.stripe_customer_id,
+    has_active_plan: true,
+    plan_id: plan?.stripe_price_id ?? null,
+    plan_name: plan?.name ?? null,
+    description: plan?.description ?? null,
     status: sub.status,
-    plan_name: normalizePlanName(plan?.name),
-    current_period_start: sub.current_period_start,
-    current_period_end: sub.current_period_end,
-    trial_start: sub.trial_start ?? null,
-    trial_end: sub.trial_end ?? null,
+    price,
+    amount,
+    currency,
+    billing_interval: sub.billing_interval ?? null,
+    next_billing_date: nextBillingDate,
     cancel_at_period_end: Boolean(sub.cancel_at_period_end),
-    amount: sub.amount ? Number(sub.amount) : null,
-    currency: sub.currency,
+    user_data: userData,
+    subscription_details: {
+      id: sub.stripe_subscription_id,
+      stripe_subscription_id: sub.stripe_subscription_id,
+      status: sub.status,
+      billing_interval: sub.billing_interval ?? null,
+      current_period_start: sub.current_period_start ?? null,
+      current_period_end: sub.current_period_end ?? null,
+      trial_start: sub.trial_start ?? null,
+      trial_end: sub.trial_end ?? null,
+      canceled_at: sub.canceled_at ?? null,
+      cancel_at_period_end: Boolean(sub.cancel_at_period_end),
+      amount,
+      currency,
+    },
   };
 }
 
@@ -471,9 +640,27 @@ async function changePlan(
   dbName: string,
   body: ChangePlanRequest,
 ): Promise<void> {
+  const priceId = body.new_plan_id || body.price_id || '';
+  const envPlan = getEnvPlanByPriceId(priceId);
+  if (!envPlan) {
+    throw Object.assign(new Error('Invalid plan selected'), { statusCode: 400 });
+  }
+
   const sub = await subscriptionRepository.getSubscription(dbName, userId);
   if (!sub) throw Object.assign(new Error('No active subscription'), { statusCode: 404 });
-  await stripeClient.updateSubscription(sub.stripe_subscription_id, body.price_id);
+  if (sub.status !== 'active' && sub.status !== 'trialing') {
+    throw Object.assign(new Error('No active subscription to change'), { statusCode: 400 });
+  }
+
+  const updated = await stripeClient.updateSubscription(
+    sub.stripe_subscription_id,
+    priceId,
+    body.prorate !== false,
+  );
+
+  // Sync immediately so the client's follow-up details fetch reflects the new
+  // plan without waiting for the customer.subscription.updated webhook.
+  await syncSubscriptionFromStripe({ userId, dbName }, updated);
 }
 
 // ── Select plan (checkout session alias) ─────────────────────────────────────
@@ -482,9 +669,11 @@ async function selectPlan(
   userId: string,
   email: string,
   name: string,
-  body: SelectPlanRequest,
+  priceId: string,
+  successUrl: string,
+  cancelUrl: string,
 ): Promise<CheckoutSessionResult> {
-  return createCheckoutSession(userId, email, name, body.price_id, body.success_url, body.cancel_url);
+  return createCheckoutSession(userId, email, name, priceId, successUrl, cancelUrl);
 }
 
 // ── Check plan ID ─────────────────────────────────────────────────────────────
@@ -492,6 +681,7 @@ async function selectPlan(
 async function checkPlanId(
   priceId: string,
 ): Promise<{ exists: boolean; plan: SubscriptionPlan | null }> {
+  await ensureDbPlans();
   const plan = await subscriptionRepository.getPlanByStripePrice(priceId);
   return { exists: !!plan, plan: plan ?? null };
 }
