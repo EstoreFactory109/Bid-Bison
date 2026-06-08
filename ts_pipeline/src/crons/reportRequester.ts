@@ -163,7 +163,10 @@ async function processUserRequester(
             await setEventFailed(conn, event.id, `${status}: ${JSON.stringify(body ?? msg).substring(0, 300)}`);
           } else {
             // Transient (5xx, timeout) — leave PENDING, don't burn a retry
-            logger.warn('Transient error — leaving PENDING', { userId, eventId: event.id, status, error: msg });
+            logger.warn('Transient error — leaving PENDING', {
+              userId, eventId: event.id, status, error: msg,
+              amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
+            });
           }
 
           try {
