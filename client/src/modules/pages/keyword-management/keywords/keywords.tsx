@@ -410,7 +410,7 @@ const Keywords = (props) => {
                           label: "Sponsored Display",
                           value: "SPONSORED_DISPLAY",
                         },
-                        { label: "Sponsored Brand", value: "SPONSORED_BRAND" },
+                        { label: "Sponsored Brand", value: "SPONSORED_BRANDS" },
                         { label: "Sponsored TV", value: "SPONSORED_TV" },
                       ]}
                       className="w-200px"

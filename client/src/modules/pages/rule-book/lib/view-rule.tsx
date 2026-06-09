@@ -414,7 +414,7 @@ export default function (props) {
                                                     "SPONSORED_DISPLAY"
                                                   ? "green"
                                                   : ec?.campaign_type ===
-                                                    "SPONSORED_BRAND"
+                                                    "SPONSORED_BRANDS"
                                                   ? "geekblue"
                                                   : "purple"
                                               }
@@ -467,7 +467,7 @@ export default function (props) {
                                     ? "gold"
                                     : cl?.campaign_type === "SPONSORED_DISPLAY"
                                     ? "green"
-                                    : cl?.campaign_type === "SPONSORED_BRAND"
+                                    : cl?.campaign_type === "SPONSORED_BRANDS"
                                     ? "geekblue"
                                     : "purple"
                                 }

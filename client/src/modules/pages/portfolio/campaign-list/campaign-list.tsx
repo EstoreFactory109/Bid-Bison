@@ -170,7 +170,7 @@ const CampaignList = (props) => {
                 ? "gold"
                 : text === "SPONSORED_DISPLAY"
                 ? "green"
-                : text === "SPONSORED_BRAND"
+                : text === "SPONSORED_BRANDS"
                 ? "geekblue"
                 : "purple"
             }

@@ -657,9 +657,18 @@ export const advertisingService = {
     );
 
     // Enrich with all_campaign_list data
+    // Normalize short codes (SP/SB/SD) to the full names stored in all_campaign_list
+    const adTypeNorm: Record<string, string> = {
+      SP: 'SPONSORED_PRODUCTS', SB: 'SPONSORED_BRANDS', SD: 'SPONSORED_DISPLAY',
+      SPONSORED_PRODUCTS: 'SPONSORED_PRODUCTS', SPONSORED_BRANDS: 'SPONSORED_BRANDS',
+      SPONSORED_DISPLAY: 'SPONSORED_DISPLAY',
+    };
+    const normalizedAdType = q.advertising_type
+      ? (adTypeNorm[(q.advertising_type).toUpperCase()] ?? q.advertising_type)
+      : undefined;
     const allMeta = await advertisingRepository.listAllCampaignsMeta(dbName, {
       marketplace_id: q.marketplace_id,
-      ad_type: q.advertising_type,
+      ad_type: normalizedAdType,
     });
     const metaMap = new Map<string, Record<string,unknown>>();
     for (const r of allMeta as Record<string,unknown>[]) {
