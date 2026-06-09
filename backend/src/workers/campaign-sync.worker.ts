@@ -56,9 +56,9 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 type AdTypeEntry = { adType: string; path: string; acceptType: string; method: 'get' | 'post' };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',      acceptType: 'application/vnd.spCampaign.v3+json',   method: 'get'  },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns/list', acceptType: 'application/vnd.sbcampaign.v3+json',   method: 'post' },
-  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns/list', acceptType: 'application/vnd.sdCampaign.v3+json',   method: 'post' },
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',  acceptType: 'application/vnd.spCampaign.v3+json',  method: 'get' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns',  acceptType: 'application/vnd.sbcampaign.v3+json',  method: 'get' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',  acceptType: 'application/vnd.sdCampaign.v3+json',  method: 'get' },
 ];
 
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {

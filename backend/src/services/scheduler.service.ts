@@ -354,11 +354,11 @@ export const schedulerService = {
         }),
         // Immediate one-shot so new user sees campaign data without waiting until 9 AM
         campaignSyncQueue.add('sync-campaigns', base, {
-          jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}:onboard:${userId}:${marketplace_id}`,
+          jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_onboard_${userId}_${marketplace_id}`,
         }),
         // Immediate targeting list rebuild for new user
         targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
-          jobId: `${QUEUE_NAMES.TARGETING_SYNC}:onboard:${userId}`,
+          jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_${userId}`,
         }),
         // report-sync: one job per ad-type so each can fail/retry independently
         ...adTypes.map(adType =>
