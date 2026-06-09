@@ -399,11 +399,13 @@ export const advertisingService = {
     const curMatchRows = [
       ...(adTypes.has('SP') ? cur.spByMatchType as Record<string, unknown>[] : []),
       ...(adTypes.has('SB') ? cur.sbByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('SD') ? cur.sdByMatchType as Record<string, unknown>[] : []),
       ...(adTypes.has('ST') ? cur.stByMatchType as Record<string, unknown>[] : []),
     ];
     const prevMatchRows = [
       ...(adTypes.has('SP') ? prev.spByMatchType as Record<string, unknown>[] : []),
       ...(adTypes.has('SB') ? prev.sbByMatchType as Record<string, unknown>[] : []),
+      ...(adTypes.has('SD') ? prev.sdByMatchType as Record<string, unknown>[] : []),
       ...(adTypes.has('ST') ? prev.stByMatchType as Record<string, unknown>[] : []),
     ];
     const curGraphRows = [
@@ -487,7 +489,9 @@ export const advertisingService = {
         ...(adTypes.has('SD') ? m.sd as Record<string,unknown>[] : []),
       ];
 
-      const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','CPC','SPC','CTR','CVR','ROAS','ACoS','ACoS_percentage','ad_sales_percentage'];
+      // Only sum raw metrics; ratios are recalculated after merging to avoid
+      // incorrect results when summing ROAS/ACoS across ad types for the same date.
+      const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','ad_sales_percentage'];
       const byDate = new Map<string, Record<string,unknown>>();
       for (const row of allRows) {
         const d = String(row['report_date'] ?? '');
@@ -501,27 +505,30 @@ export const advertisingService = {
       return Array.from(byDate.values())
         .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
         .map(row => {
-          const d = String(row['report_date']);
+          const d          = String(row['report_date']);
           const spend      = Number(row['spend'] ?? 0);
           const adSales    = Number(row['sales'] ?? 0);
+          const clicks     = Number(row['clicks'] ?? 0);
+          const impressions = Number(row['impressions'] ?? 0);
+          const unitOrdered = Number(row['unit_ordered'] ?? 0);
           const orderSales = orderByDate.get(d) ?? 0;
           const totalSales = adSales + orderSales;
-          const tacos      = totalSales > 0 ? Math.round((spend / totalSales) * 10000) / 100 : 0;
+          const r2 = (n: number) => Math.round(n * 100) / 100;
           return {
             report_date:        d,
-            impressions:        Number(row['impressions'] ?? 0),
-            clicks:             Number(row['clicks'] ?? 0),
-            unit_ordered:       Number(row['unit_ordered'] ?? 0),
+            impressions,
+            clicks,
+            unit_ordered:       unitOrdered,
             sales:              adSales,
             spend,
-            CPC:                Number(row['CPC'] ?? 0),
-            SPC:                Number(row['SPC'] ?? 0),
-            CTR:                Number(row['CTR'] ?? 0),
-            CVR:                Number(row['CVR'] ?? 0),
-            roas:               Number(row['ROAS'] ?? 0),
-            acos:               Number(row['ACoS'] ?? 0),
-            ACoS_percentage:    Number(row['ACoS_percentage'] ?? 0),
-            TACoS:              tacos,
+            CPC:                clicks > 0       ? r2(spend / clicks)           : 0,
+            SPC:                clicks > 0       ? r2(adSales / clicks)          : 0,
+            CTR:                impressions > 0  ? r2((clicks / impressions) * 100) : 0,
+            CVR:                clicks > 0       ? r2((unitOrdered / clicks) * 100) : 0,
+            roas:               spend > 0        ? r2(adSales / spend)           : 0,
+            acos:               adSales > 0      ? r2(spend / adSales)           : 0,
+            ACoS_percentage:    adSales > 0      ? r2((spend / adSales) * 100)   : 0,
+            TACoS:              totalSales > 0   ? r2((spend / totalSales) * 100) : 0,
             ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
           } satisfies DailyTrendPoint;
         });

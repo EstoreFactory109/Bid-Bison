@@ -77,7 +77,9 @@ export function buildMatchTypeBlock(rows: Record<string, unknown>[]): MatchTypeP
 export function mergeGraphDataByDate(
   rows: Record<string, unknown>[],
 ): Record<string, unknown>[] {
-  const sumKeys = ['impressions', 'clicks', 'unit_ordered', 'sales', 'spend', 'CPO', 'CPC', 'ROAS', 'ACoS', 'ACoS_percentage'];
+  // Only sum raw metrics; CPO/CPC/ROAS/ACoS are recalculated after merging to avoid
+  // incorrect results when averaging ratios across ad types (e.g. SUM(ROAS) is meaningless).
+  const sumKeys = ['impressions', 'clicks', 'unit_ordered', 'sales', 'spend'];
   const byDate = new Map<string, Record<string, unknown>>();
 
   for (const row of rows) {
@@ -91,7 +93,20 @@ export function mergeGraphDataByDate(
     }
   }
 
-  return Array.from(byDate.values()).sort(
-    (a, b) => String(a['report_date']).localeCompare(String(b['report_date'])),
-  );
+  return Array.from(byDate.values())
+    .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
+    .map(entry => {
+      const spend       = Number(entry['spend'] ?? 0);
+      const sales       = Number(entry['sales'] ?? 0);
+      const clicks      = Number(entry['clicks'] ?? 0);
+      const unitOrdered = Number(entry['unit_ordered'] ?? 0);
+      return {
+        ...entry,
+        CPO:             unitOrdered > 0 ? r2(spend / unitOrdered) : 0,
+        CPC:             clicks > 0      ? r2(spend / clicks)      : 0,
+        ROAS:            spend > 0       ? r2(sales / spend)       : 0,
+        ACoS:            sales > 0       ? r2(spend / sales)       : 0,
+        ACoS_percentage: sales > 0       ? r2((spend / sales) * 100) : 0,
+      };
+    });
 }

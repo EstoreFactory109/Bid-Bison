@@ -428,6 +428,7 @@ export const advertisingRepository = {
   ): Promise<{
     spByMatchType: RowDataPacket[];
     sbByMatchType: RowDataPacket[];
+    sdByMatchType: RowDataPacket[];
     stByMatchType: RowDataPacket[];
     spGraph: RowDataPacket[];
     sbGraph: RowDataPacket[];
@@ -439,6 +440,7 @@ export const advertisingRepository = {
     const mtCond  = matchTypes?.length ? 'AND match_type IN (?)' : '';
     const mtParam = matchTypes?.length ? [matchTypes] : [];
     const dateP   = [marketplaceId, startDate, endDate];
+
 
     const matchTypeSELECT_SP = `SELECT match_type,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
@@ -483,11 +485,27 @@ export const advertisingRepository = {
       [...dateP, ...mtParam],
     ).catch(() => [[] as RowDataPacket[], null]);
 
+    // sb_targeting_report is empty until ts_pipeline populates it; use sb_campaigns_report totals
     const [sbByMatchType] = await pool.query<RowDataPacket[]>(
-      `${matchTypeSELECT_SBST} FROM sb_targeting_report
-       WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}
-       GROUP BY match_type`,
-      [...dateP, ...mtParam],
+      `SELECT 'SB' AS match_type,
+        ROUND(IFNULL(SUM(cost),0),2) AS spend,
+        ROUND(IFNULL(SUM(sales),0),2) AS sales,
+        ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
+        ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS
+       FROM sb_campaigns_report
+       WHERE marketplace_id=? AND report_date BETWEEN ? AND ?`,
+      dateP,
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    const [sdByMatchType] = await pool.query<RowDataPacket[]>(
+      `SELECT 'SD' AS match_type,
+        ROUND(IFNULL(SUM(cost),0),2) AS spend,
+        ROUND(IFNULL(SUM(sales),0),2) AS sales,
+        ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
+        ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS
+       FROM sd_campaigns_report
+       WHERE marketplace_id=? AND report_date BETWEEN ? AND ?`,
+      dateP,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     const [stByMatchType] = await pool.query<RowDataPacket[]>(
@@ -529,6 +547,7 @@ export const advertisingRepository = {
     return {
       spByMatchType: spByMatchType as RowDataPacket[],
       sbByMatchType: sbByMatchType as RowDataPacket[],
+      sdByMatchType: sdByMatchType as RowDataPacket[],
       stByMatchType: stByMatchType as RowDataPacket[],
       spGraph: spGraph as RowDataPacket[],
       sbGraph: sbGraph as RowDataPacket[],
