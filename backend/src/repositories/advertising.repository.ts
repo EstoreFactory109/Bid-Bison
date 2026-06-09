@@ -305,7 +305,7 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
               ROUND(IFNULL(SUM(sales)/100,0),2) AS ad_sales_percentage
-       FROM sb_targeting_report
+       FROM sb_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
@@ -326,7 +326,7 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
               ROUND(IFNULL(SUM(sales)/100,0),2) AS ad_sales_percentage
-       FROM sd_targeting_report
+       FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
@@ -381,7 +381,7 @@ export const advertisingRepository = {
 
     const sbCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_name) AS cnt FROM sb_targeting_report
+        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM sb_campaigns_report
          WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?`, p,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
@@ -397,8 +397,8 @@ export const advertisingRepository = {
 
     const sdCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_name) AS cnt FROM sd_targeting_report
-         WHERE ad_keyword_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?`, p,
+        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM sd_campaigns_report
+         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?`, p,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
@@ -505,15 +505,15 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     const [sbGraph] = await pool.query<RowDataPacket[]>(
-      `${graphSELECT_SBSDST} FROM sb_targeting_report
-       WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}
+      `${graphSELECT_SBSDST} FROM sb_campaigns_report
+       WHERE marketplace_id=? AND report_date BETWEEN ? AND ?
        GROUP BY report_date ORDER BY report_date DESC`,
-      [...dateP, ...mtParam],
+      dateP,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     // SD has no match_type column — graph data only, no match_type filter
     const [sdGraph] = await pool.query<RowDataPacket[]>(
-      `${graphSELECT_SBSDST} FROM sd_targeting_report
+      `${graphSELECT_SBSDST} FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?
        GROUP BY report_date ORDER BY report_date DESC`,
       dateP,
