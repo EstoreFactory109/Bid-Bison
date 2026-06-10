@@ -315,7 +315,7 @@ export const advertisingRepository = {
       `SELECT report_date,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              IFNULL(SUM(units_sold),0) AS unit_ordered,
+              IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
