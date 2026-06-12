@@ -171,7 +171,8 @@ async function processUserRequester(
             msg.includes('Profile not found')     || msg.includes('reportTypeId is unknown') ||
             bodyStr.includes('reporttypeid is unknown') ||
             bodyStr.includes('invalid groupby')         ||
-            bodyStr.includes('configuration invalid');
+            bodyStr.includes('configuration invalid')   ||
+            bodyStr.includes('includes invalid values'); // invalid column or groupby value
 
           if (isUnsupportedAdType) {
             // Expected — account doesn't use this ad type; not a pipeline failure
