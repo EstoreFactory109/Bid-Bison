@@ -3,7 +3,7 @@ import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, resetStuckEvents, hasInProgressEvent,
-  getPhase1Events, saveReportId, setEventFailed,
+  getPhase1Events, saveReportId, setEventFailed, setEventNoData,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
@@ -149,6 +149,21 @@ async function processUserRequester(
           }
 
           const bodyStr = JSON.stringify(body ?? '').toLowerCase();
+
+          // "Ad type not supported on this profile" — Amazon returns 400/401 with
+          // a body that references adProduct + not available/enabled/access.
+          // These are NOT real errors: the account simply doesn't run that ad type.
+          // Mark NO_DATA (not FAILED) so the UI shows nothing rather than a gap,
+          // and the seeder doesn't re-queue them every day indefinitely.
+          const isUnsupportedAdType =
+            eventType === ADVERTISING_REPORT && (
+              bodyStr.includes('does not have access to adproduct') ||
+              bodyStr.includes('adproduct is not available')        ||
+              bodyStr.includes('adproduct not available')           ||
+              (bodyStr.includes('adproduct') && bodyStr.includes('not enabled')) ||
+              bodyStr.includes('not enabled for this profile')
+            );
+
           const isPermanent =
             status === 401 || status === 403 ||
             msg.includes('not authorized')        || msg.includes('invalid_client') ||
@@ -158,7 +173,15 @@ async function processUserRequester(
             bodyStr.includes('invalid groupby')         ||
             bodyStr.includes('configuration invalid');
 
-          if (isPermanent) {
+          if (isUnsupportedAdType) {
+            // Expected — account doesn't use this ad type; not a pipeline failure
+            logger.info('ADV ad type not supported on profile — marking NO_DATA', {
+              userId, eventId: event.id,
+              campaignType: details.campaign_type,
+              amazonResponse: JSON.stringify(body).substring(0, 300),
+            });
+            await setEventNoData(conn, event.id);
+          } else if (isPermanent) {
             // Log Amazon's actual response body to diagnose the real reason
             logger.error('Permanent error — marking FAILED', {
               userId, eventId: event.id, status, error: msg,
