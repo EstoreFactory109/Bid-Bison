@@ -419,11 +419,44 @@ export const eventSeederService = {
     const configs = await eventSeederRepository.getActiveConfigs(dbName);
     if (!configs.length) return 0;
 
+    // Pre-fetch active campaign ad types once per marketplace (one query each).
+    // Used below to skip ADV events for ad types the profile doesn't support.
+    // An empty Set means all_campaign_list has no rows yet (first onboarding),
+    // so the gate is skipped and all ad types are allowed during the initial run.
+    const adTypeCache = new Map<string, Set<string>>();
+    for (const cfg of configs) {
+      if (cfg.event_type === ADV_REPORT && cfg.marketplace_id && !adTypeCache.has(cfg.marketplace_id)) {
+        adTypeCache.set(
+          cfg.marketplace_id,
+          await eventSeederRepository
+            .getActiveCampaignAdTypes(dbName, cfg.marketplace_id)
+            .catch(() => new Set<string>()),
+        );
+      }
+    }
+
     let inserted = 0;
 
     for (const cfg of configs) {
       // Skip incomplete / misconfigured rows
       if (!cfg.event_type || !cfg.event_name || !cfg.marketplace_id) continue;
+
+      // Gate: skip ADV events for campaign types not active on this profile.
+      // Prevents SD / SBV / SB events being seeded for accounts that only use
+      // SP — Amazon returns a permanent 400 for unsupported ad types, which
+      // the pipeline marks as FAILED and the UI surfaces as a data gap.
+      // The gate is bypassed when all_campaign_list is empty (first onboarding
+      // before the campaign-list sync has run) so the initial backfill isn't lost.
+      if (cfg.event_type === ADV_REPORT) {
+        const activeAdTypes = adTypeCache.get(cfg.marketplace_id) ?? new Set<string>();
+        if (activeAdTypes.size > 0) {
+          const details      = resolveAdvDetails(cfg.event_name, '', '');
+          const campaignType = normAdType(String(details['campaign_type'] ?? ''));
+          if (GATEABLE_CAMPAIGN_TYPES.has(campaignType) && !activeAdTypes.has(campaignType)) {
+            continue;
+          }
+        }
+      }
 
       const dates    = buildDateRange(cfg);
       // Advertising reports: only block in-flight dates so DONE dates are
