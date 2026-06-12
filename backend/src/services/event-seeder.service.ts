@@ -439,6 +439,11 @@ export const eventSeederService = {
       logger.info(`eventSeeder: userId=${userId} +${inserted} events → pending_reports synced`);
     }
 
+    // Flip previous_status 'active' → 'inactive' so the 30-day historical
+    // backfill only fires once (at onboarding).  Nightly runs then use only
+    // the update_daily_days=7 rolling window.  No-op if already inactive.
+    await eventSeederRepository.deactivatePreviousStatus(dbName);
+
     return inserted;
   },
 };

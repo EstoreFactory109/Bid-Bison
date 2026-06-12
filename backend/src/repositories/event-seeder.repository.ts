@@ -285,6 +285,33 @@ export const eventSeederRepository = {
   },
 
   /**
+   * Flip `previous_status` from 'active' → 'inactive' for all scheduler
+   * configs in this tenant DB.
+   *
+   * Called after every `seedForUser` run so the 30-day historical backfill
+   * only fires once (at onboarding).  Subsequent nightly runs use only the
+   * `update_daily_days` rolling window.  Safe to call repeatedly — already-
+   * inactive rows are untouched.
+   */
+  async deactivatePreviousStatus(dbName: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now  = Math.floor(Date.now() / 1000);
+    await pool
+      .query(
+        `UPDATE user_data_scheduler
+         SET    previous_status = 'inactive',
+                updated_at      = ?
+         WHERE  previous_status = 'active'`,
+        [now],
+      )
+      .catch((err: Error) =>
+        logger.warn('eventSeederRepository.deactivatePreviousStatus failed', {
+          dbName, error: err.message,
+        }),
+      );
+  },
+
+  /**
    * Re-sync `users.pending_reports` on the master DB to the actual count of
    * PENDING + IN_PROGRESS events in the tenant DB.
    *
