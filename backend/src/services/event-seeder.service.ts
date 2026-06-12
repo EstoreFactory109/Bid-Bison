@@ -433,11 +433,13 @@ export const eventSeederService = {
     }
 
     if (inserted > 0) {
-      // Re-sync the authoritative pending_reports count so the Python scheduler
-      // gate opens on the very next cycle (instead of waiting for Lambda callback).
-      await eventSeederRepository.syncPendingReportsCount(userId, dbName);
-      logger.info(`eventSeeder: userId=${userId} +${inserted} events → pending_reports synced`);
+      logger.info(`eventSeeder: userId=${userId} +${inserted} events`);
     }
+
+    // Always re-sync so pending_reports on master DB reflects the true queue
+    // depth — even when 0 new events were inserted the count may be non-zero
+    // from a previous seed run, and the pipeline gate requires it to be > 0.
+    await eventSeederRepository.syncPendingReportsCount(userId, dbName);
 
     // Flip previous_status 'active' → 'inactive' so the 30-day historical
     // backfill only fires once (at onboarding).  Nightly runs then use only

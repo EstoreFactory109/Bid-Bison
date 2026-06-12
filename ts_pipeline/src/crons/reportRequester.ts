@@ -148,11 +148,15 @@ async function processUserRequester(
             break;
           }
 
+          const bodyStr = JSON.stringify(body ?? '').toLowerCase();
           const isPermanent =
             status === 401 || status === 403 ||
-            msg.includes('not authorized') || msg.includes('invalid_client') ||
-            msg.includes('invalid_grant')  || msg.includes('token has been revoked') ||
-            msg.includes('Profile not found') || msg.includes('reportTypeId is unknown');
+            msg.includes('not authorized')        || msg.includes('invalid_client') ||
+            msg.includes('invalid_grant')         || msg.includes('token has been revoked') ||
+            msg.includes('Profile not found')     || msg.includes('reportTypeId is unknown') ||
+            bodyStr.includes('reporttypeid is unknown') ||
+            bodyStr.includes('invalid groupby')         ||
+            bodyStr.includes('configuration invalid');
 
           if (isPermanent) {
             // Log Amazon's actual response body to diagnose the real reason
