@@ -277,15 +277,11 @@ const Dashboard = () => {
       true
     );
     if (response?.status) {
-      const OriginalData = response?.data?.data?.advertising_all_data;
-      const chartxAxis = OriginalData?.map((d, i) => {
-        return d?.report_date;
-      });
+      const OriginalData = (response?.data?.data?.advertising_all_data ?? []).slice().sort((a, b) => (a?.report_date > b?.report_date ? 1 : -1));
+      const chartxAxis = OriginalData?.map((d) => d?.report_date);
 
-      const PrevData = response?.data?.data?.advertising_all_prev_data;
-      const chartPrevxAxis = PrevData?.map((d, i) => {
-        return d?.report_date;
-      });
+      const PrevData = (response?.data?.data?.advertising_all_prev_data ?? []).slice().sort((a, b) => (a?.report_date > b?.report_date ? 1 : -1));
+      const chartPrevxAxis = PrevData?.map((d) => d?.report_date);
 
       const seriesData = filters?.matrics?.map((a, j) => {
         const seriesName =
