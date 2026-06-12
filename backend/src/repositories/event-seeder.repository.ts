@@ -285,6 +285,34 @@ export const eventSeederRepository = {
   },
 
   /**
+   * Return a set of normalised (lowercase, underscores stripped) ad-type
+   * strings for every campaign type found in `all_campaign_list` for the
+   * given marketplace, e.g. {'sponsoredproducts','sponsoredbrands'}.
+   *
+   * Normalisation means both 'SPONSORED_DISPLAY' and 'sponsoredDisplay'
+   * become 'sponsoreddisplay', so the comparison is format-agnostic.
+   *
+   * Returns an empty Set when the table has no rows yet (first onboarding
+   * before the campaign-list sync has run).  Callers treat an empty result
+   * as "allow all ad types" so the initial backfill is not blocked.
+   */
+  async getActiveCampaignAdTypes(
+    dbName:        string,
+    marketplaceId: string,
+  ): Promise<Set<string>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool
+      .query<RowDataPacket[]>(
+        `SELECT DISTINCT LOWER(REPLACE(ad_type, '_', '')) AS t
+         FROM all_campaign_list
+         WHERE marketplace_id = ?`,
+        [marketplaceId],
+      )
+      .catch(() => [[] as RowDataPacket[], null]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['t'] ?? '')));
+  },
+
+  /**
    * Flip `previous_status` from 'active' → 'inactive' for all scheduler
    * configs in this tenant DB.
    *

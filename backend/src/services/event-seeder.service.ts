@@ -174,6 +174,33 @@ const ADV_MAP: AdvEntry[] = [
   },
 ];
 
+// ── Ad-type gate helpers ──────────────────────────────────────────────────────
+
+/**
+ * Normalise an ad-type / campaign-type string to lowercase with underscores
+ * stripped so 'SPONSORED_DISPLAY' and 'sponsoredDisplay' both become
+ * 'sponsoreddisplay'.  Used to compare ADV_MAP campaign_type values against
+ * all_campaign_list.ad_type values regardless of how Amazon formatted them.
+ */
+function normAdType(s: string): string {
+  return s.toLowerCase().replace(/_/g, '');
+}
+
+/**
+ * Campaign types that are only available on certain Amazon profiles.
+ * When all_campaign_list is populated and none of these types are present the
+ * seeder must NOT create events for them — Amazon returns a permanent 400
+ * error ("ad type not supported on this profile") which is then stored as a
+ * FAILED event, causing UI data gaps.
+ *
+ * SPONSORED_PRODUCTS is excluded because every advertising account supports it.
+ */
+const GATEABLE_CAMPAIGN_TYPES = new Set([
+  'sponsoredbrands',
+  'sponsoredbrandsvideo',
+  'sponsoreddisplay',
+]);
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /**
