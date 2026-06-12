@@ -142,10 +142,13 @@ interface SubmitResult {
 type FinalResult = 'saved' | 'no_data' | 'skipped' | 'failed';
 
 async function processMarketplace(
-  conn:          mysql.Connection,
-  mc:            MarketplaceCred,
-  date:          string,
-  stats:         Record<FinalResult, number>,
+  dbHost:  string,
+  dbUser:  string,
+  dbPass:  string,
+  dbName:  string,
+  mc:      MarketplaceCred,
+  date:    string,
+  stats:   Record<FinalResult, number>,
 ): Promise<void> {
 
   // Manual backfill: attempt all 15 report types regardless of all_campaign_list.
@@ -288,15 +291,23 @@ async function processMarketplace(
 
         if (!data.length) {
           console.log(`   ○  ${entry.spec.label} — no data for this date`);
-          await markEventsSettled(conn, mc.marketplaceId, date, entry.spec.label, 'NO_DATA');
+          // Fresh connection — polling can exceed MySQL wait_timeout
+          const noDataConn = await connectUserDb(dbHost, dbUser, dbPass, dbName);
+          try {
+            await markEventsSettled(noDataConn, mc.marketplaceId, date, entry.spec.label, 'NO_DATA');
+          } finally {
+            await noDataConn.end().catch(() => {});
+          }
           stats.no_data++;
           continue;
         }
 
         const recordType = entry.spec.isSearchTerm ? 'search_term' : entry.spec.recordType;
+        // Fresh connection per save — polling (up to 10 min) kills long-lived connections
+        const saveConn = await connectUserDb(dbHost, dbUser, dbPass, dbName);
         try {
           const saved = await saveAdvData(
-            conn,
+            saveConn,
             entry.spec.campaignType,
             recordType,
             data,
@@ -308,7 +319,7 @@ async function processMarketplace(
 
           if (saved) {
             console.log(`   ✅  ${entry.spec.label} — ${data.length} rows saved`);
-            await markEventsSettled(conn, mc.marketplaceId, date, entry.spec.label, 'DONE');
+            await markEventsSettled(saveConn, mc.marketplaceId, date, entry.spec.label, 'DONE');
             stats.saved++;
           } else {
             console.log(`   ✗  ${entry.spec.label} — save returned false`);
@@ -318,6 +329,8 @@ async function processMarketplace(
           const msg = err instanceof Error ? err.message : String(err);
           console.log(`   ✗  ${entry.spec.label} — save error: ${msg.substring(0, 120)}`);
           stats.failed++;
+        } finally {
+          await saveConn.end().catch(() => {});
         }
       }
     }
@@ -364,24 +377,25 @@ async function main() {
   const user = process.env.DB_USER     ?? '';
   const pass = process.env.DB_PASSWORD ?? '';
 
-  const conn = await connectUserDb(host, user, pass, dbName);
+  // Short-lived connection just for fetching credentials — closed before polling starts
+  const credsConn = await connectUserDb(host, user, pass, dbName);
+  const marketplaces = await getAllAdvCreds(credsConn);
+  await credsConn.end().catch(() => {});
+
+  if (!marketplaces.length) {
+    console.error('No Advertising-API credentials found for this user.');
+    await closeMasterPool();
+    process.exit(1);
+  }
 
   const stats: Record<FinalResult, number> = { saved: 0, no_data: 0, skipped: 0, failed: 0 };
 
   try {
-    const marketplaces = await getAllAdvCreds(conn);
-    if (!marketplaces.length) {
-      console.error('No Advertising-API credentials found for this user.');
-      process.exit(1);
-    }
-
     for (const mc of marketplaces) {
       console.log(`\n▶ Marketplace: ${mc.marketplace || mc.marketplaceId}  (profile: ${mc.creds.profile_id})`);
-      await processMarketplace(conn, mc, date, stats);
+      await processMarketplace(host, user, pass, dbName, mc, date, stats);
     }
-
   } finally {
-    await conn.end();
     await closeMasterPool();
   }
 
