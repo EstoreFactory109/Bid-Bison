@@ -277,11 +277,11 @@ const Dashboard = () => {
       true
     );
     if (response?.status) {
-      const OriginalData = (response?.data?.data?.advertising_all_data ?? []).slice().sort((a, b) => (a?.report_date > b?.report_date ? 1 : -1));
-      const chartxAxis = OriginalData?.map((d) => d?.report_date);
+      const OriginalData = (response?.data?.data?.advertising_all_data ?? []).slice().sort((a, b) => new Date(a?.report_date).getTime() - new Date(b?.report_date).getTime());
+      const chartxAxis = OriginalData?.map((d) => new Date(d?.report_date).toLocaleDateString("en-US", { month: "short", day: "2-digit", timeZone: "UTC" }));
 
-      const PrevData = (response?.data?.data?.advertising_all_prev_data ?? []).slice().sort((a, b) => (a?.report_date > b?.report_date ? 1 : -1));
-      const chartPrevxAxis = PrevData?.map((d) => d?.report_date);
+      const PrevData = (response?.data?.data?.advertising_all_prev_data ?? []).slice().sort((a, b) => new Date(a?.report_date).getTime() - new Date(b?.report_date).getTime());
+      const chartPrevxAxis = PrevData?.map((d) => new Date(d?.report_date).toLocaleDateString("en-US", { month: "short", day: "2-digit", timeZone: "UTC" }));
 
       const seriesData = filters?.matrics?.map((a, j) => {
         const seriesName =
