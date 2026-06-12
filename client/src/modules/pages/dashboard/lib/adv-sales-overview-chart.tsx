@@ -302,8 +302,48 @@ export default function (props) {
 
         <div className="card-body py-2">
           {dailyPerformanceTrendChartLoading ? (
-            <div className="d-flex justify-content-center my-5">
-              <Skeleton.Node active />
+            <div style={{ height: 480, display: "flex", flexDirection: "column", gap: 0, padding: "8px 4px 4px" }}>
+              {/* Bars + grid */}
+              <div style={{ flex: 1, display: "flex", alignItems: "flex-end", gap: 5, position: "relative", paddingBottom: 2 }}>
+                {[55,78,42,88,63,70,48,66,82,52,74,58,68,44,76,60,85,50,65,72].map((h, i) => (
+                  <div key={i} style={{ flex: 1, display: "flex", gap: 2, alignItems: "flex-end", height: "100%" }}>
+                    <div style={{ flex: 1, height: `${h}%` }}>
+                      <Skeleton.Node active style={{ width: "100%", height: "100%", borderRadius: "3px 3px 0 0" }}>
+                        <span />
+                      </Skeleton.Node>
+                    </div>
+                    <div style={{ flex: 1, height: `${Math.round(h * 0.58)}%` }}>
+                      <Skeleton.Node active style={{ width: "100%", height: "100%", borderRadius: "3px 3px 0 0" }}>
+                        <span />
+                      </Skeleton.Node>
+                    </div>
+                    <div style={{ flex: 1, height: `${Math.round(h * 0.75)}%` }}>
+                      <Skeleton.Node active style={{ width: "100%", height: "100%", borderRadius: "3px 3px 0 0" }}>
+                        <span />
+                      </Skeleton.Node>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {/* X-axis baseline */}
+              <div style={{ height: 1, background: chartGrid, margin: "0 0 6px" }} />
+              {/* X-axis labels */}
+              <div style={{ display: "flex", gap: 5 }}>
+                {Array(20).fill(0).map((_, i) => (
+                  <div key={i} style={{ flex: 1 }}>
+                    <Skeleton.Input active size="small" style={{ width: "100%", height: 8, minWidth: "unset" }} />
+                  </div>
+                ))}
+              </div>
+              {/* Legend */}
+              <div style={{ display: "flex", justifyContent: "center", gap: 20, paddingTop: 14 }}>
+                {colorHashCodes.map((color, i) => (
+                  <div key={i} style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                    <div style={{ width: 10, height: 10, borderRadius: "50%", background: color, opacity: 0.35, flexShrink: 0 }} />
+                    <Skeleton.Input active size="small" style={{ width: 58, height: 9 }} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : chartSeries?.length != 0 && chartXAxis?.length != 0 ? (
             <div id="line-chart" ref={chartRef}></div>
