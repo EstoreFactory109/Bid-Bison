@@ -1,0 +1,425 @@
+import { Button, Popconfirm, Select, Table, Tag, Tooltip } from "antd";
+import React, { useContext, useEffect, useState } from "react";
+import { MakeApiCall } from "../../../apis/make-api-call";
+import { GlobalContext } from "../../../commonContext";
+import {
+  DisplayNotification,
+  GetMarketplaceDropdown,
+  GetMarketplaceList,
+} from "../../../config";
+import SetupStrategyModal from "./lib/setup-strategy-modal";
+import PreviewModal from "./lib/preview-modal";
+
+/**
+ * AI Strategies page.
+ * Lets a user pick one of the ready-made bid presets ("AI Strategies"), apply it to a
+ * campaign with a single Target ACoS input, preview the dry-run impact, then activate it.
+ * Reuses the existing rule engine via the /rule-presets/* backend endpoints.
+ */
+const AiStrategies = () => {
+  const contextValue = useContext(GlobalContext);
+
+  const [allowApi, setAllowApi] = useState(false);
+
+  const [presets, setPresets] = useState([]);
+  const [presetsLoading, setPresetsLoading] = useState(true);
+
+  const [marketplaceList, setMarketplaceList] = useState([]);
+  const [selectedMarketplace, setSelectedMarketplace] = useState(null);
+  const [marketplaceName, setMarketplaceName] = useState("");
+  const [currencyList, setCurrencyList] = useState({});
+  const [currencySign, setCurrencySign] = useState("$");
+
+  // Campaigns cached per ad type ({ SPONSORED_PRODUCTS: [...], SPONSORED_BRANDS: [...] })
+  const [campaignsByType, setCampaignsByType] = useState({});
+
+  const [strategies, setStrategies] = useState([]);
+  const [strategiesLoading, setStrategiesLoading] = useState(true);
+
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [selectedPreset, setSelectedPreset] = useState(null);
+
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewMasterId, setPreviewMasterId] = useState(null);
+
+  useEffect(() => {
+    const userDataRaw = localStorage.getItem("user_data");
+    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const stripeStatus = userData?.stripe_status;
+    const isAllowed =
+      stripeStatus === "trialing" ||
+      stripeStatus === "active" ||
+      stripeStatus === "canceling";
+
+    setAllowApi(isAllowed);
+    if (!isAllowed) {
+      setPresetsLoading(false);
+      setStrategiesLoading(false);
+      return;
+    }
+
+    if (contextValue?.data?.user_type == 2 && !localStorage.getItem("sub_user_list")) {
+      setPresetsLoading(false);
+      setStrategiesLoading(false);
+      DisplayNotification("error", "Error", "User not found");
+      return;
+    }
+
+    GetPresets();
+    GetMarketplace();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextValue?.data?.selected_sub_user]);
+
+  const GetPresets = async () => {
+    setPresetsLoading(true);
+    const response = await MakeApiCall("rule-presets", "get", null, true);
+    if (response?.status) {
+      setPresets(response?.data?.data || []);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+    setPresetsLoading(false);
+  };
+
+  const GetMarketplace = async () => {
+    const marketplace = await GetMarketplaceDropdown();
+    if (marketplace?.marketplace_list?.length > 0) {
+      const first = marketplace?.marketplace_list[0];
+      setMarketplaceList(marketplace?.marketplace_list);
+      setSelectedMarketplace(first?.marketplace_id);
+      setMarketplaceName(first?.marketplace || first?.marketplace_name || "");
+      setCurrencyList(marketplace?.currency_list || {});
+      setCurrencySign(marketplace?.currency_list?.[first?.marketplace_id] || "$");
+      setCampaignsByType({});
+      GetCampaignList(first?.marketplace_id, "SPONSORED_PRODUCTS");
+      GetCampaignList(first?.marketplace_id, "SPONSORED_BRANDS");
+      GetStrategies(first?.marketplace_id);
+    } else {
+      setStrategiesLoading(false);
+    }
+  };
+
+  const onMarketplaceChange = (mid) => {
+    setSelectedMarketplace(mid);
+    const mp = marketplaceList.find((m) => m?.marketplace_id === mid);
+    setMarketplaceName(mp?.marketplace || mp?.marketplace_name || "");
+    setCurrencySign(currencyList?.[mid] || "$");
+    setCampaignsByType({});
+    GetCampaignList(mid, "SPONSORED_PRODUCTS");
+    GetCampaignList(mid, "SPONSORED_BRANDS");
+    GetStrategies(mid);
+  };
+
+  const GetCampaignList = async (marketplace_id, adType = "SPONSORED_PRODUCTS") => {
+    const response = await MakeApiCall(
+      `advertising/get-all-campaigns?campaign_type=${adType}&marketplace_id=${marketplace_id}`,
+      "get",
+      null,
+      true
+    );
+    const list = response?.status
+      ? Array.isArray(response?.data)
+        ? response?.data
+        : response?.data?.data || response?.data?.records || []
+      : [];
+    setCampaignsByType((prev) => ({ ...prev, [adType]: list }));
+    return list;
+  };
+
+  const GetStrategies = async (marketplace_id) => {
+    setStrategiesLoading(true);
+    const response = await MakeApiCall(
+      `rule-presets/active?marketplace_id=${marketplace_id}`,
+      "get",
+      null,
+      true
+    );
+    if (response?.status) {
+      setStrategies(response?.data?.records || []);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+    setStrategiesLoading(false);
+  };
+
+  const openSetup = async (preset) => {
+    if (!selectedMarketplace) {
+      DisplayNotification("error", "Error", "Please select a marketplace first.");
+      return;
+    }
+    const adType = preset?.ad_type || "SPONSORED_PRODUCTS";
+    // Lazy-load campaigns for this ad type if not already cached.
+    if (!campaignsByType[adType]) {
+      await GetCampaignList(selectedMarketplace, adType);
+    }
+    setSelectedPreset(preset);
+    setSetupOpen(true);
+  };
+
+  const onSetupSuccess = (newId, activated) => {
+    GetStrategies(selectedMarketplace);
+    if (newId && !activated) {
+      // Offer an immediate preview of what it would do
+      setPreviewMasterId(newId);
+      setPreviewOpen(true);
+    }
+  };
+
+  const setStatus = async (id, rule_status) => {
+    const response = await MakeApiCall(
+      `rule-presets/${id}/status`,
+      "patch",
+      { rule_status },
+      true
+    );
+    if (response?.status) {
+      DisplayNotification("success", "Success", response?.message);
+      GetStrategies(selectedMarketplace);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const deleteStrategy = async (id) => {
+    const response = await MakeApiCall(`rule-presets/${id}`, "delete", null, true);
+    if (response?.status) {
+      DisplayNotification("success", "Success", response?.message);
+      GetStrategies(selectedMarketplace);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const openPreview = (id) => {
+    setPreviewMasterId(id);
+    setPreviewOpen(true);
+  };
+
+  const strategyColumns = [
+    { title: "Strategy", dataIndex: "name", render: (t) => t || "-" },
+    {
+      title: "Status",
+      dataIndex: "rule_status",
+      render: (t) =>
+        t === "ACTIVE" ? (
+          <Tag color="green">Active</Tag>
+        ) : (
+          <Tag color="default">Paused</Tag>
+        ),
+    },
+    {
+      title: "Target ACoS",
+      dataIndex: "target_acos",
+      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
+    },
+    {
+      title: "Break-even",
+      dataIndex: "break_even",
+      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
+    },
+    {
+      title: "Campaign",
+      dataIndex: "campaign_list",
+      render: (cl) => {
+        try {
+          const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
+          const names = Object.values(obj || {});
+          return names?.length ? String(names[0]) : "-";
+        } catch (e) {
+          return "-";
+        }
+      },
+    },
+    {
+      title: "Actions",
+      render: (_t, r) => (
+        <div className="d-flex gap-2">
+          <Tooltip title="Preview dry-run impact">
+            <Button size="small" onClick={() => openPreview(r?.id)}>
+              Preview
+            </Button>
+          </Tooltip>
+          {r?.rule_status === "ACTIVE" ? (
+            <Button size="small" onClick={() => setStatus(r?.id, "INACTIVE")}>
+              Pause
+            </Button>
+          ) : (
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => setStatus(r?.id, "ACTIVE")}
+            >
+              Activate
+            </Button>
+          )}
+          <Popconfirm
+            title="Delete this strategy?"
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => deleteStrategy(r?.id)}
+          >
+            <Button size="small" danger>
+              Delete
+            </Button>
+          </Popconfirm>
+        </div>
+      ),
+    },
+  ];
+
+  const AD_TYPE_LABELS = {
+    SPONSORED_PRODUCTS: "Sponsored Products",
+    SPONSORED_BRANDS: "Sponsored Brands",
+    SPONSORED_DISPLAY: "Sponsored Display",
+  };
+  const adTypeGroups = ["SPONSORED_PRODUCTS", "SPONSORED_BRANDS", "SPONSORED_DISPLAY"]
+    .map((t) => ({
+      type: t,
+      label: AD_TYPE_LABELS[t],
+      items: presets.filter((p) => (p?.ad_type || "SPONSORED_PRODUCTS") === t),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const setupCampaignList =
+    campaignsByType[selectedPreset?.ad_type || "SPONSORED_PRODUCTS"] || [];
+
+  if (!allowApi) {
+    return (
+      <div className="container-fluid" id="kt_content_container">
+        <div className="card">
+          <div className="card-body text-center text-muted py-20">
+            An active subscription is required to use AI Strategies.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="container-fluid" id="kt_content_container">
+      <div className="row gy-5 g-xl-5">
+        {/* Header + marketplace picker */}
+        <div className="col-xxl-12">
+          <div className="card">
+            <div className="card-header border-0 d-flex align-items-center justify-content-between">
+              <div className="card-title d-flex flex-column">
+                <span className="fw-bold fs-3">AI Strategies</span>
+                <span className="text-muted fs-7">
+                  Pick a goal, enter your target ACoS, and let Bid Bison manage your bids.
+                </span>
+              </div>
+              <div className="card-toolbar">
+                <Select
+                  className="w-250px"
+                  size="large"
+                  placeholder="Select marketplace"
+                  options={GetMarketplaceList(marketplaceList)}
+                  value={selectedMarketplace}
+                  onChange={onMarketplaceChange}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Strategy cards — grouped by ad type */}
+        <div className="col-xxl-12">
+          {presetsLoading ? (
+            <div className="text-center py-10">
+              <div className="spinner-border text-primary" role="status" />
+            </div>
+          ) : (
+            adTypeGroups.map((group) => (
+              <div className="mb-8" key={group.type}>
+                <div className="fs-5 fw-bold text-gray-800 mb-3">
+                  {group.label}
+                </div>
+                <div className="row g-5">
+                  {group.items.map((p) => (
+                    <div className="col-md-6 col-xl-4" key={p?.key}>
+                      <div className="card h-100 border">
+                        <div className="card-body d-flex flex-column">
+                          <div className="d-flex align-items-center justify-content-between mb-2">
+                            <span className="fs-4 fw-bold">{p?.name}</span>
+                            {p?.recommended && <Tag color="gold">Recommended</Tag>}
+                          </div>
+                          <div className="fw-semibold text-gray-700 mb-2">
+                            {p?.tagline}
+                          </div>
+                          <div className="text-muted fs-7 mb-4 flex-grow-1">
+                            {p?.description}
+                          </div>
+                          <div className="d-flex align-items-center justify-content-between">
+                            <span className="text-muted fs-8">
+                              {p?.tiers?.length || 0} rules ·{" "}
+                              {p?.needs_break_even
+                                ? "needs break-even ACoS"
+                                : "needs target ACoS"}
+                            </span>
+                            <button
+                              className="btn btn-sm btn-primary fw-bold"
+                              onClick={() => openSetup(p)}
+                            >
+                              Set up
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Active strategies */}
+        <div className="col-xxl-12">
+          <div className="card">
+            <div className="card-header border-0">
+              <div className="card-title fw-bold fs-4">Your strategies</div>
+            </div>
+            <div className="card-body py-2">
+              <Table
+                rowKey={(r) => r?.id}
+                loading={strategiesLoading}
+                columns={strategyColumns}
+                dataSource={strategies}
+                pagination={{ pageSize: 10 }}
+                locale={{
+                  emptyText:
+                    "No AI Strategies yet. Pick a goal above to set one up.",
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {setupOpen && (
+        <SetupStrategyModal
+          show={setupOpen}
+          onHide={() => setSetupOpen(false)}
+          onSuccess={onSetupSuccess}
+          preset={selectedPreset}
+          marketplaceId={selectedMarketplace}
+          marketplaceName={marketplaceName}
+          campaignList={setupCampaignList}
+          currencySign={currencySign}
+        />
+      )}
+
+      {previewOpen && (
+        <PreviewModal
+          show={previewOpen}
+          onHide={() => setPreviewOpen(false)}
+          masterRuleId={previewMasterId}
+          marketplaceId={selectedMarketplace}
+          currencySign={currencySign}
+        />
+      )}
+    </div>
+  );
+};
+
+export default AiStrategies;

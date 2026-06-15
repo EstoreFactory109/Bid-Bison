@@ -16,6 +16,9 @@ const ATTR_MAP: Record<string, string> = {
   total_sales:         'sales',
   total_orders:        'orders',
   total_acos:          'acos',
+  // SB/SD AI Strategy signals — only present when the SB/SD bid workers compute them.
+  ntb_order_share:     'ntb_order_share',
+  cost_per_dpv:        'cost_per_dpv',
 };
 
 export function evaluateOperator(actual: number, operator: string, threshold: number): boolean {

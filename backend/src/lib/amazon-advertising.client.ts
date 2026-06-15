@@ -291,6 +291,20 @@ export class AmazonAdvertisingClient {
     return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', updates);
   }
 
+  // ── Sponsored Brands bid updates (AI Strategies — SB) ───────────────────────
+  async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sb/keywords', updates);
+  }
+
+  async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sb/targets', updates);
+  }
+
+  // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────
+  async bulkUpdateSdTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sd/targets', updates);
+  }
+
   // ── Product / category targeting ────────────────────────────────────────────
 
   async createProductTargets(targets: ProductTargetItem[]): Promise<AdApiUpdateResponse[]> {

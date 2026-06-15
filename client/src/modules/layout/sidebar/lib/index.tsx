@@ -1,4 +1,5 @@
 import advertisementReport from "./advertisement-report";
+import aiStrategies from "./ai-strategies";
 import applicationLogs from "./application-logs";
 import campaignManagement from "./campaign-management";
 import dashboard from "./dashboard";
@@ -28,6 +29,7 @@ const getSidebarPayload = () => {
     users: [
       ...dashboard,
       ...campaignManagement,
+      ...aiStrategies,
       ...ruleManagement,
       // ...masterTable,
       // ...productAnalytics,

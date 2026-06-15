@@ -1,4 +1,5 @@
 import AdvertisementReport from "../modules/pages/advertisement-report/advertisement-report";
+import AiStrategies from "../modules/pages/ai-strategies/ai-strategies";
 import CentralLog from "../modules/pages/application-logs/central-log";
 import SystemErrorLog from "../modules/pages/application-logs/system-error-log";
 import AdGroupList from "../modules/pages/campaign-analytics-details/ad_group";
@@ -135,6 +136,11 @@ export default [
   {
     path: "/application-logs/system-error-log",
     component: <SystemErrorLog />,
+    exact: true,
+  },
+  {
+    path: "/ai-strategies",
+    component: <AiStrategies />,
     exact: true,
   },
   {

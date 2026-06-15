@@ -8,6 +8,7 @@ import systemLogRoutes from '../routes/system-log.routes.js';
 import userSettingRoutes from '../routes/user-setting.routes.js';
 import advertisingRoutes from '../routes/advertising.routes.js';
 import ruleRoutes from '../routes/rule.routes.js';
+import rulePresetRoutes from '../routes/rule-preset.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
 import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
@@ -119,6 +120,9 @@ app.use('/api/v1', advertisingRoutes);
 
 // ── Rule management ───────────────────────────────────────────────────────
 app.use('/api/v1', ruleRoutes);
+
+// ── AI Strategies (ready-made rule presets) — additive, reuses the rule engine ─
+app.use('/api/v1', rulePresetRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
 app.use('/api/v1', recommendationRoutes);

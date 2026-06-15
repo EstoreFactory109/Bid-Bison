@@ -244,7 +244,9 @@ export type ConditionOperator = '>=' | '<=' | '>' | '<' | '=' | '!=';
 export type RuleAttribute =
   | 'acos' | 'roas' | 'spends' | 'sales' | 'cpc' | 'cvr'
   | 'unit_ordered' | 'clicks' | 'impressions' | 'ctr'
-  | 'ad_sales_percentage' | 'total_sales' | 'total_orders' | 'total_acos';
+  | 'ad_sales_percentage' | 'total_sales' | 'total_orders' | 'total_acos'
+  // SB/SD AI Strategy signals (computed only by the SB/SD bid workers)
+  | 'ntb_order_share' | 'cost_per_dpv';
 
 export interface RuleCondition {
   attribute: RuleAttribute;
