@@ -187,18 +187,21 @@ function normAdType(s: string): string {
 }
 
 /**
- * Campaign types that are only available on certain Amazon profiles.
- * When all_campaign_list is populated and none of these types are present the
- * seeder must NOT create events for them — Amazon returns a permanent 400
- * error ("ad type not supported on this profile") which is then stored as a
- * FAILED event, causing UI data gaps.
+ * Campaign types gated by all_campaign_list.
  *
- * SPONSORED_PRODUCTS is excluded because every advertising account supports it.
+ * Only SPONSORED_BRANDS is gated here because all_campaign_list is populated
+ * by the SP Exports API, which only surfaces SP and SB campaign types.
+ * SD and SBV are managed through the Advertising API and never appear in
+ * all_campaign_list, so gating them here would silently block all SD/SBV
+ * downloads for every user.
+ *
+ * SD and SBV self-regulate instead: if an account doesn't support them Amazon
+ * returns a 400, the event reaches retry_count >= 3 (permanently FAILED), and
+ * getExistingEventDates blocks that date from being re-seeded — no manual
+ * intervention needed and no infinite retry loop.
  */
 const GATEABLE_CAMPAIGN_TYPES = new Set([
   'sponsoredbrands',
-  'sponsoredbrandsvideo',
-  'sponsoreddisplay',
 ]);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -441,12 +444,11 @@ export const eventSeederService = {
       // Skip incomplete / misconfigured rows
       if (!cfg.event_type || !cfg.event_name || !cfg.marketplace_id) continue;
 
-      // Gate: skip ADV events for campaign types not active on this profile.
-      // Prevents SD / SBV / SB events being seeded for accounts that only use
-      // SP — Amazon returns a permanent 400 for unsupported ad types, which
-      // the pipeline marks as FAILED and the UI surfaces as a data gap.
-      // The gate is bypassed when all_campaign_list is empty (first onboarding
-      // before the campaign-list sync has run) so the initial backfill isn't lost.
+      // Gate: skip SB events for profiles that don't have SB campaigns.
+      // all_campaign_list is populated by the SP Exports API (SP + SB only).
+      // SD and SBV are NOT gated here — they self-regulate: unsupported types
+      // reach retry_count >= 3 and getExistingEventDates blocks re-seeding.
+      // Gate is bypassed when all_campaign_list is empty (first onboarding).
       if (cfg.event_type === ADV_REPORT) {
         const activeAdTypes = adTypeCache.get(cfg.marketplace_id) ?? new Set<string>();
         if (activeAdTypes.size > 0) {

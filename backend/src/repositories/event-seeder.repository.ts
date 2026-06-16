@@ -108,11 +108,16 @@ export const eventSeederRepository = {
 
   /**
    * Given a scheduler config ID and a list of candidate dates, return the
-   * subset of dates already covered by a non-permanently-failed event row.
+   * subset of dates already covered by an existing event row.
    *
-   * "Covered" means event_status is anything OTHER THAN a row where
-   * event_status = 'FAILED' AND retry_count >= 3.  A permanently-failed
-   * row should be re-seeded so we don't block data for that date forever.
+   * activeOnly = false (SP-API): blocks any non-permanently-failed row.
+   *   Permanently-failed rows ARE re-seeded so transient errors don't block
+   *   data forever.
+   *
+   * activeOnly = true (ADV): blocks in-flight rows (PENDING/IN_PROGRESS) so
+   *   DONE dates get re-seeded daily for attribution window updates, AND also
+   *   blocks permanently-failed rows (retry_count >= 3) so unsupported ad
+   *   types (e.g. SD on SP-only profiles) don't retry forever.
    *
    * Returns a Set<string> of 'YYYY-MM-DD' strings.
    */
@@ -130,7 +135,7 @@ export const eventSeederRepository = {
     const ph = dates.map(() => '?').join(',');
 
     const statusFilter = activeOnly
-      ? `AND event_status IN ('PENDING','IN_PROGRESS')`
+      ? `AND (event_status IN ('PENDING','IN_PROGRESS') OR (event_status = 'FAILED' AND retry_count >= 3))`
       : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
 
     const [rows] = await pool

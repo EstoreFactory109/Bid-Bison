@@ -526,7 +526,7 @@ export const advertisingService = {
             CTR:                impressions > 0  ? r2((clicks / impressions) * 100) : 0,
             CVR:                clicks > 0       ? r2((unitOrdered / clicks) * 100) : 0,
             roas:               spend > 0        ? r2(adSales / spend)           : 0,
-            acos:               adSales > 0      ? r2(spend / adSales)           : 0,
+            acos:               adSales > 0      ? r2((spend / adSales) * 100)   : 0,
             ACoS_percentage:    adSales > 0      ? r2((spend / adSales) * 100)   : 0,
             TACoS:              totalSales > 0   ? r2((spend / totalSales) * 100) : 0,
             ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
