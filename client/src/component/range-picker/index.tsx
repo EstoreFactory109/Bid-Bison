@@ -9,7 +9,7 @@ const { RangePicker } = DatePicker;
 // Data is always one day behind — cap all ranges at yesterday.
 const latestDate = dayjs().subtract(1, "d");
 
-const rangePresets = [
+export const rangePresets = [
   {
     label: "Today",
     value: [latestDate, latestDate],
@@ -69,8 +69,13 @@ const rangePresets = [
 ];
 
 const RangePickerESF = (props) => {
-  const { presets, id, value, ...rest } = props;
+  const { presets, id, value, onPresetSelect, ...rest } = props;
   const [isOpen, setIsOpen] = useState(false);
+
+  const activePresets = (presets || rangePresets).map((p) => ({
+    ...p,
+    ...(onPresetSelect && p.filterKey ? { onClick: () => onPresetSelect(p.filterKey) } : {}),
+  }));
 
   const getformat = (value) => {
     return moment(value).format("YYYY-MM-DD");
@@ -82,7 +87,7 @@ const RangePickerESF = (props) => {
       ?.getElementsByClassName("ant-picker-presets");
 
     if (element && isOpen) {
-      const isActive = (presets || rangePresets || [])
+      const isActive = (activePresets || [])
         ?.map((d) => {
           const presetsDates = d?.value;
           return {
@@ -110,7 +115,7 @@ const RangePickerESF = (props) => {
   return (
     <Wrapper>
       <RangePicker
-        presets={presets || rangePresets || []}
+        presets={activePresets}
         value={value}
         id={id}
         classNames={{ popup: { root: id } }}

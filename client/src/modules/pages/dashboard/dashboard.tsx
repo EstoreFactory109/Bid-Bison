@@ -8,7 +8,7 @@ import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import { DownloadPDF } from "../../../component/download-pdf/download-pdf";
-import RangePickerESF from "../../../component/range-picker";
+import RangePickerESF, { rangePresets } from "../../../component/range-picker";
 import {
   ConvertParams,
   DateFormat,
@@ -71,6 +71,9 @@ const Dashboard = () => {
     useState(false);
   // ---------------------------------------------------------------------------------------------------  Boolean State
 
+  // Tracks the filterKey of the last clicked preset so onChange can save it.
+  const lastPresetKeyRef = useRef<string | null>(null);
+
   const [all_filter, set_all_filters] = useState(() => {
     const latest = dayjs().subtract(1, "d");
     const defaults = {
@@ -92,37 +95,31 @@ const Dashboard = () => {
     };
     try {
       const saved = localStorage.getItem("dashboard_date_filter");
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (p.start_date && p.end_date && p.prev_start_date && p.prev_end_date) {
-          return {
-            ...defaults,
-            start_date: dayjs(p.start_date),
-            end_date: dayjs(p.end_date),
-            prev_start_date: dayjs(p.prev_start_date),
-            prev_end_date: dayjs(p.prev_end_date),
-          };
+      if (!saved) return defaults;
+      const p = JSON.parse(saved);
+
+      if (p.type === "preset" && p.key) {
+        // Re-compute the preset with today's latestDate so "This month" etc. stay fresh.
+        const preset = rangePresets.find((r) => r.filterKey === p.key);
+        if (preset) {
+          const [start, end] = preset.value as [dayjs.Dayjs, dayjs.Dayjs];
+          const diffDays = end.diff(start, "day") + 1;
+          const prevEnd   = start.subtract(1, "day");
+          const prevStart = prevEnd.subtract(diffDays - 1, "day");
+          return { ...defaults, start_date: start, end_date: end, prev_start_date: prevStart, prev_end_date: prevEnd };
         }
+      } else if (p.type === "custom" && p.start_date && p.end_date) {
+        return {
+          ...defaults,
+          start_date:      dayjs(p.start_date),
+          end_date:        dayjs(p.end_date),
+          prev_start_date: dayjs(p.prev_start_date),
+          prev_end_date:   dayjs(p.prev_end_date),
+        };
       }
     } catch {}
     return defaults;
   });
-
-  const saveDateFilter = (
-    start_date: dayjs.Dayjs,
-    end_date: dayjs.Dayjs,
-    prev_start_date: dayjs.Dayjs,
-    prev_end_date: dayjs.Dayjs,
-  ) => {
-    try {
-      localStorage.setItem("dashboard_date_filter", JSON.stringify({
-        start_date:      dayjs(start_date).format("YYYY-MM-DD"),
-        end_date:        dayjs(end_date).format("YYYY-MM-DD"),
-        prev_start_date: dayjs(prev_start_date).format("YYYY-MM-DD"),
-        prev_end_date:   dayjs(prev_end_date).format("YYYY-MM-DD"),
-      }));
-    } catch {}
-  };
 
   // ---------------------------------------------------------------------------------------------------  Static Data State
   const [isCapturing, setIsCapturing] = useState(false);
@@ -551,7 +548,15 @@ const Dashboard = () => {
                       filters_.start_date = next_start_date;
                       filters_.end_date = next_end_date;
                       set_all_filters({ ...filters_ });
-                      saveDateFilter(next_start_date, next_end_date, e?.[0], e?.[1]);
+                      try {
+                        localStorage.setItem("dashboard_date_filter", JSON.stringify({
+                          type: "custom",
+                          start_date:      dayjs(next_start_date).format("YYYY-MM-DD"),
+                          end_date:        dayjs(next_end_date).format("YYYY-MM-DD"),
+                          prev_start_date: dayjs(e?.[0]).format("YYYY-MM-DD"),
+                          prev_end_date:   dayjs(e?.[1]).format("YYYY-MM-DD"),
+                        }));
+                      } catch {}
 
                       const GraphCardpAiObj = {
                         ...all_filter,
@@ -591,6 +596,7 @@ const Dashboard = () => {
                     format={DateFormat}
                     value={[all_filter?.start_date, all_filter?.end_date]}
                     getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                    onPresetSelect={(key: string) => { lastPresetKeyRef.current = key; }}
                     onChange={(e) => {
                       const prev_start_date = dayjs(
                         getPreviousDateRange(e?.[0]?.$d, e?.[1]?.$d)
@@ -605,7 +611,21 @@ const Dashboard = () => {
                       filters_.prev_start_date = prev_start_date;
                       filters_.prev_end_date = prev_end_date;
                       set_all_filters({ ...filters_ });
-                      saveDateFilter(e?.[0], e?.[1], prev_start_date, prev_end_date);
+                      try {
+                        const presetKey = lastPresetKeyRef.current;
+                        lastPresetKeyRef.current = null;
+                        if (presetKey) {
+                          localStorage.setItem("dashboard_date_filter", JSON.stringify({ type: "preset", key: presetKey }));
+                        } else {
+                          localStorage.setItem("dashboard_date_filter", JSON.stringify({
+                            type: "custom",
+                            start_date:      dayjs(e?.[0]).format("YYYY-MM-DD"),
+                            end_date:        dayjs(e?.[1]).format("YYYY-MM-DD"),
+                            prev_start_date: dayjs(prev_start_date).format("YYYY-MM-DD"),
+                            prev_end_date:   dayjs(prev_end_date).format("YYYY-MM-DD"),
+                          }));
+                        }
+                      } catch {}
 
                       const GraphCardpAiObj = {
                         ...all_filter,
