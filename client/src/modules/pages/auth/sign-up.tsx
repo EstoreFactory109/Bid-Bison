@@ -157,16 +157,14 @@ function SignUp() {
                   </div>
                 </div>
 
-                <div className="row g-9 mb-5 align-items-center">
-                  <div className="col-md-6 fv-row my-7">
-                    {/* <label className={`fs-6 fw-bold mb-2 text-white required`}>
-                      First Name
-                    </label> */}
+                <div className="row g-5 mb-5 align-items-center">
+                  <div className="col-md-12 fv-row">
                     <Input
                       disabled={Object.entries(verifyUserData)?.length > 0}
                       className="ant_common_input auth-input"
-                      placeholder="Name"
+                      placeholder="Full Name"
                       size="large"
+                      style={{ height: '50px' }}
                       value={userInfo?.name}
                       onChange={(e) => {
                         setUserInfo({
@@ -176,15 +174,13 @@ function SignUp() {
                       }}
                     />
                   </div>
-                  <div className="col-md-6 fv-row my-7">
-                    {/* <label className={`fs-6 fw-bold mb-2 text-white required`}>
-                      Contact No
-                    </label> */}
+                  <div className="col-md-12 fv-row">
                     <Input
                       disabled={Object.entries(verifyUserData)?.length > 0}
                       className="ant_common_input auth-input"
                       placeholder="Contact No"
                       size="large"
+                      style={{ height: '50px' }}
                       value={userInfo?.contact_no}
                       onChange={(e) => {
                         setUserInfo({
@@ -194,18 +190,14 @@ function SignUp() {
                       }}
                     />
                   </div>
-                </div>
-                <div className="row g-9 mb-5 align-items-center">
-                  <div className="col-md-12 fv-row my-7">
-                    {/* <label className={`fs-6 fw-bold mb-2 text-white required`}>
-                      Email
-                    </label> */}
+                  <div className="col-md-12 fv-row">
                     <Input
                       type="text"
                       disabled={Object.entries(verifyUserData)?.length > 0}
                       className="ant_common_input auth-input"
                       placeholder="Email"
                       size="large"
+                      style={{ height: '50px' }}
                       value={userInfo?.email}
                       onChange={(e) => {
                         setUserInfo({
@@ -216,15 +208,13 @@ function SignUp() {
                     />
                   </div>
                   {Object.entries(verifyUserData)?.length === 0 && (
-                    <div className="col-md-12 fv-row mt-3 mb-7">
-                      {/* <label className={`fs-6 fw-bold mb-2 text-white required`}>
-                      Password
-                    </label> */}
+                    <div className="col-md-12 fv-row">
                       <Input.Password
                         className="ant_common_input auth-input"
                         disabled={isShowOTP}
                         placeholder="Password"
                         size="large"
+                        style={{ height: '50px' }}
                         autoComplete="new-password"
                         value={password}
                         onChange={(e) => {
