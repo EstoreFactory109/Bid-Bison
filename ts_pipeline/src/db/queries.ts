@@ -35,15 +35,16 @@ export async function resetStuckEvents(
   const typeClause = eventType ? `AND event_type = ${conn.escape(eventType)}` : '';
   const threshold  = Math.floor(stuckMinutes * 60);
 
+  // Do NOT increment retry_count here — that would eventually push events past the
+  // retry_count < 3 gate in getPhase1/2Events, permanently blocking them.
+  // retry_count is only incremented by setEventFailed (actual API errors).
   const [result] = await conn.execute<mysql.ResultSetHeader>(`
     UPDATE system_event_processes
     SET event_status  = 'PENDING',
-        retry_count   = retry_count + 1,
         note          = CONCAT(COALESCE(note, ''), ' | auto-reset from IN_PROGRESS at ', NOW()),
         updated_at    = UNIX_TIMESTAMP()
     WHERE event_status = 'IN_PROGRESS'
       AND updated_at   < UNIX_TIMESTAMP() - ${threshold}
-      AND retry_count  < 3
       ${typeClause}
   `);
   return result.affectedRows;

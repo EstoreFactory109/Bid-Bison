@@ -114,10 +114,11 @@ export const eventSeederRepository = {
    *   Permanently-failed rows ARE re-seeded so transient errors don't block
    *   data forever.
    *
-   * activeOnly = true (ADV): blocks in-flight rows (PENDING/IN_PROGRESS) so
-   *   DONE dates get re-seeded daily for attribution window updates, AND also
-   *   blocks permanently-failed rows (retry_count >= 3) so unsupported ad
-   *   types (e.g. SD on SP-only profiles) don't retry forever.
+   * activeOnly = true (ADV): blocks in-flight rows (PENDING/IN_PROGRESS) and
+   *   NO_DATA rows (Amazon said no data — re-seeding would just loop), plus
+   *   permanently-failed rows (retry_count >= 3), so DONE dates get re-seeded
+   *   daily for attribution window updates while unsupported/empty days stay
+   *   blocked.
    *
    * Returns a Set<string> of 'YYYY-MM-DD' strings.
    */
@@ -134,8 +135,11 @@ export const eventSeederRepository = {
     const pool = getTenantPool(dbName);
     const ph = dates.map(() => '?').join(',');
 
+    // NO_DATA is also blocked for ADV: Amazon marks unsupported ad types (e.g. SD on
+    // SP-only profiles) as NO_DATA in Phase 1. Without this, those dates would be
+    // re-seeded every night and loop forever.
     const statusFilter = activeOnly
-      ? `AND (event_status IN ('PENDING','IN_PROGRESS') OR (event_status = 'FAILED' AND retry_count >= 3))`
+      ? `AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3))`
       : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
 
     const [rows] = await pool
