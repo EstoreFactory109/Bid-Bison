@@ -97,6 +97,7 @@ export const userController = {
       const body   = req.body as {
         name?: string;
         contact_no?: string;
+        country_code?: string;
         user_type?: string;
         seller_name?: string;
         company_name?: string;

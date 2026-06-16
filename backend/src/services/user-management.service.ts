@@ -150,6 +150,7 @@ export const userManagementService = {
   async updateUser(id: string, input: {
     name?: string;
     contact_no?: string;
+    country_code?: string | null;
     user_type?: string;
     seller_name?: string;
     company_name?: string;
@@ -161,6 +162,7 @@ export const userManagementService = {
     await userManagementRepository.update(id, {
       name:         input.name,
       contact_no:   input.contact_no,
+      country_code: input.country_code,
       user_type:    input.user_type,
       seller_name:  input.seller_name,
       company_name: input.company_name,

@@ -77,40 +77,39 @@ export default function ({ show, onHide, data }) {
   const onSubmitUser = async () => {
     message.destroy();
     message.loading("Loading", 0);
-    const body = {
-      ...userData,
-      password: password,
-    };
-    if (userId) {
-      delete body.password;
-    }
-    const newSeller = selectedAgencyList
-      ?.map((d) => {
-        return d;
-      })
-      ?.join(",");
 
-    let formData = new FormData();
-    // formData.append("address", body?.address);
-    formData.append("contact_no", body?.contact_no);
-    formData.append("country_code", body?.country_code);
-    formData.append("name", body?.name);
-    formData.append("user_type", String(body?.user_type));
-    formData.append("seller_id", newSeller);
-    if (fileList?.[0]?.originFileObj) {
-      formData.append("photo", fileList?.[0]?.originFileObj);
+    const newSeller = selectedAgencyList?.join(",") ?? "";
+
+    let response;
+    if (userId) {
+      response = await MakeApiCall(
+        `user/${userId}`,
+        "post",
+        {
+          name: userData.name,
+          contact_no: userData.contact_no,
+          country_code: userData.country_code,
+          user_type: String(userData.user_type),
+          seller_id: newSeller,
+        },
+        true,
+        false
+      );
+    } else {
+      const formData = new FormData();
+      formData.append("contact_no", userData.contact_no ?? "");
+      if (userData.country_code) formData.append("country_code", userData.country_code);
+      formData.append("name", userData.name ?? "");
+      formData.append("user_type", String(userData.user_type));
+      formData.append("seller_id", newSeller);
+      if (fileList?.[0]?.originFileObj) {
+        formData.append("photo", fileList[0].originFileObj);
+      }
+      formData.append("email", userData.email ?? "");
+      formData.append("password", password);
+      response = await MakeApiCall("user", "post", formData, true, true);
     }
-    if (!userId) {
-      formData.append("email", body?.email);
-      formData.append("password", body?.password);
-    }
-    const response = await MakeApiCall(
-      userId ? `user/${userId}` : "user",
-      "post",
-      formData,
-      true,
-      true
-    );
+
     if (response?.status) {
       setSending(false);
       message.destroy();
