@@ -58,6 +58,7 @@ export const userRepository = {
     email: string;
     password: string;
     contact_no?: string | undefined;
+    country_code?: string | undefined;
     otpCode: number;
   }): Promise<User> {
     const existing = await this.findByEmail(data.email);
@@ -70,6 +71,7 @@ export const userRepository = {
           name:              data.name,
           password:          data.password,
           contact_no:        data.contact_no ?? null,
+          country_code:      data.country_code ?? null,
           email_verify:      0,
           verification_code: data.otpCode,
           updated_at:        now,
@@ -87,6 +89,7 @@ export const userRepository = {
         email:             data.email,
         password:          data.password,
         contact_no:        data.contact_no ?? null,
+        country_code:      data.country_code ?? null,
         user_type:         USER_TYPE.ROLE_SELLER,
         seller_name:       data.name,
         email_verify:      0,

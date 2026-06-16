@@ -70,10 +70,11 @@ export const authService = {
     if (otpCode === null) throw new Error('Failed to generate OTP');
 
     await userRepository.upsertPendingSignup({
-      name:     input.name,
-      email:    input.email,
-      password: hashedPassword,
-      contact_no: input.contact_no,
+      name:         input.name,
+      email:        input.email,
+      password:     hashedPassword,
+      contact_no:   input.contact_no,
+      country_code: input.country_code,
       otpCode,
     });
 

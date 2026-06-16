@@ -16,11 +16,12 @@ const MIN_PASSWORD_LEN = 6;
 
 export const authController = {
   async signup(req: Request, res: Response): Promise<void> {
-    const { name, email, password, contact_no } = req.body as {
+    const { name, email, password, contact_no, country_code } = req.body as {
       name?: string;
       email?: string;
       password?: string;
       contact_no?: string;
+      country_code?: string;
     };
 
     if (!name || !email || !password) {
@@ -37,7 +38,7 @@ export const authController = {
     }
 
     try {
-      const result = await authService.signup({ name, email, password, contact_no });
+      const result = await authService.signup({ name, email, password, contact_no, country_code });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send signup OTP';

@@ -12,7 +12,6 @@ import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../../config";
 import { AddUserWrapper } from "../style";
-const { Option } = Select;
 export default function ({ show, onHide, data }) {
   const [sending, setSending] = useState(false);
   const [userId, setUserId] = useState("");
@@ -20,6 +19,7 @@ export default function ({ show, onHide, data }) {
   const [confirm_pass, set_confirm_pass] = useState("");
   const [fileList, setFileList] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [countriesLoading, setCountriesLoading] = useState(true);
   const [currentUserList, setCurrentUserList] = useState([]);
   const [selectedAgencyList, setSelectedAgencyList] = useState([]);
   const [allCountry, setAllCountry] = useState([]);
@@ -67,10 +67,9 @@ export default function ({ show, onHide, data }) {
 
   const GetAllCountry = async () => {
     const response = await MakeApiCall(`countries`, `get`, null, true);
+    setCountriesLoading(false);
     if (response?.status) {
       setAllCountry(Array.isArray(response?.data) ? response.data : []);
-    } else {
-      DisplayNotification("error", "Error", response?.message);
     }
   };
 
@@ -243,51 +242,47 @@ export default function ({ show, onHide, data }) {
                       <Select
                         showSearch
                         size="large"
+                        loading={countriesLoading}
                         placeholder="+Code"
-                        optionLabelProp="label"
                         className="ant_common_input"
-                        style={{ width: "140px", flexShrink: 0 }}
+                        style={{ width: "145px", flexShrink: 0 }}
                         value={userData?.country_code}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        filterOption={(input, option) =>
-                          String(option?.search ?? "")
+                        filterOption={(input, option: any) =>
+                          `${option?.phone_code ?? ""} ${option?.country_name ?? ""} ${option?.value ?? ""}`
                             .toLowerCase()
                             .includes(input.toLowerCase())
                         }
+                        options={allCountry?.map((d) => ({
+                          value: d?.ISO2,
+                          phone_code: d?.phone_code,
+                          country_name: d?.country_name,
+                          flag_url: d?.flag_url,
+                          label: `+${d?.phone_code} ${d?.country_name}`,
+                        }))}
+                        labelRender={(props: any) => {
+                          const c = allCountry?.find((d) => d?.ISO2 === props.value);
+                          if (!c) return props.label ?? "+Code";
+                          return (
+                            <span style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                              <img src={c.flag_url} style={{ width: "16px", height: "16px", objectFit: "contain" }} />
+                              +{c.phone_code}
+                            </span>
+                          );
+                        }}
+                        optionRender={(option: any) => (
+                          <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <img src={option.data?.flag_url} style={{ width: "18px", height: "18px", objectFit: "contain" }} />
+                            <span>+{option.data?.phone_code}</span>
+                            <span style={{ color: "#888", fontSize: "12px" }}>{option.data?.country_name}</span>
+                          </span>
+                        )}
                         onChange={(e) => {
                           setUserDataValue("country_code", e);
                         }}
-                      >
-                        {allCountry?.map((d, i) => (
-                          <Option
-                            value={d?.ISO2}
-                            key={i}
-                            label={
-                              <span>
-                                <img
-                                  style={{ width: "16px", height: "16px", objectFit: "contain", marginRight: "4px" }}
-                                  src={d?.flag_url}
-                                  loading="lazy"
-                                />
-                                +{d?.phone_code}
-                              </span>
-                            }
-                            search={`${d?.phone_code} ${d?.country_name} ${d?.ISO2}`}
-                          >
-                            <img
-                              style={{ width: "18px", height: "18px", objectFit: "contain", marginRight: "6px" }}
-                              src={d?.flag_url}
-                              loading="lazy"
-                            />
-                            <span className="me-2">+{d?.phone_code}</span>
-                            <span style={{ color: "#888", fontSize: "13px" }}>
-                              {d?.country_name}
-                            </span>
-                          </Option>
-                        ))}
-                      </Select>
+                      />
                       <Input
                         type="text"
                         className="ant_common_input form-control"

@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
-import { Alert, Input } from "antd";
+import { Alert, Input, Select } from "antd";
 import { hasAuthToken } from "../../../core/auth/tokenStorage";
 
 type VerifyUserStored = {
@@ -24,6 +24,9 @@ function SignUp() {
   const [isShowOTP, setIsShowOTP] = useState(false);
   const [verifyUserData, setVerifyUserData] = useState<VerifyUserStored>({});
   const [optValue, setOtpValue] = useState("");
+  const [allCountry, setAllCountry] = useState<any[]>([]);
+  const [countriesLoading, setCountriesLoading] = useState(true);
+  const [countryCode, setCountryCode] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState({
     name: "",
     email: "",
@@ -42,6 +45,12 @@ function SignUp() {
       });
       setUserID(data?.id ?? "");
     }
+    MakeApiCall("countries", "get", null, false).then((res: any) => {
+      setCountriesLoading(false);
+      if (res?.status && Array.isArray(res?.data)) {
+        setAllCountry(res.data);
+      }
+    });
   }, []);
 
   const submit = async () => {
@@ -49,6 +58,7 @@ function SignUp() {
     const response = await MakeApiCall("sign-up", "post", {
       ...userInfo,
       password: password,
+      country_code: countryCode,
     });
     if (response?.status) {
       setIsShowOTP(true);
@@ -175,20 +185,59 @@ function SignUp() {
                     />
                   </div>
                   <div className="col-md-12 fv-row">
-                    <Input
-                      disabled={Object.entries(verifyUserData)?.length > 0}
-                      className="ant_common_input auth-input"
-                      placeholder="Contact No"
-                      size="large"
-                      style={{ height: '50px' }}
-                      value={userInfo?.contact_no}
-                      onChange={(e) => {
-                        setUserInfo({
-                          ...userInfo,
-                          contact_no: e.target.value,
-                        });
-                      }}
-                    />
+                    <div className="d-flex gap-2" style={{ height: '50px' }}>
+                      <Select
+                        showSearch
+                        size="large"
+                        loading={countriesLoading}
+                        placeholder="+Code"
+                        disabled={Object.entries(verifyUserData)?.length > 0}
+                        className="ant_common_input auth-input"
+                        style={{ width: "145px", flexShrink: 0, height: '50px' }}
+                        value={countryCode}
+                        filterOption={(input, option: any) =>
+                          `${option?.phone_code ?? ""} ${option?.country_name ?? ""} ${option?.value ?? ""}`
+                            .toLowerCase()
+                            .includes(input.toLowerCase())
+                        }
+                        options={allCountry.map((d) => ({
+                          value: d?.ISO2,
+                          phone_code: d?.phone_code,
+                          country_name: d?.country_name,
+                          flag_url: d?.flag_url,
+                          label: `+${d?.phone_code} ${d?.country_name}`,
+                        }))}
+                        labelRender={(props: any) => {
+                          const c = allCountry.find((d) => d?.ISO2 === props.value);
+                          if (!c) return props.label ?? "+Code";
+                          return (
+                            <span style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                              <img src={c.flag_url} style={{ width: "16px", height: "16px", objectFit: "contain" }} />
+                              +{c.phone_code}
+                            </span>
+                          );
+                        }}
+                        optionRender={(option: any) => (
+                          <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <img src={option.data?.flag_url} style={{ width: "18px", height: "18px", objectFit: "contain" }} />
+                            <span>+{option.data?.phone_code}</span>
+                            <span style={{ color: "#888", fontSize: "12px" }}>{option.data?.country_name}</span>
+                          </span>
+                        )}
+                        onChange={(val) => setCountryCode(val)}
+                      />
+                      <Input
+                        disabled={Object.entries(verifyUserData)?.length > 0}
+                        className="ant_common_input auth-input"
+                        placeholder="Phone number"
+                        size="large"
+                        style={{ flex: 1, height: '50px' }}
+                        value={userInfo?.contact_no}
+                        onChange={(e) => {
+                          setUserInfo({ ...userInfo, contact_no: e.target.value });
+                        }}
+                      />
+                    </div>
                   </div>
                   <div className="col-md-12 fv-row">
                     <Input

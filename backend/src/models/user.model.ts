@@ -24,6 +24,7 @@ export interface SignupInput {
   email: string;
   password: string;
   contact_no?: string | undefined;
+  country_code?: string | undefined;
 }
 
 export interface LoginInput {
