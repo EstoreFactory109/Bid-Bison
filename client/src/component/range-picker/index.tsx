@@ -5,25 +5,29 @@ import dayjs from "dayjs";
 import { Wrapper } from "./style";
 
 const { RangePicker } = DatePicker;
+
+// Data is always one day behind — cap all ranges at yesterday.
+const latestDate = dayjs().subtract(1, "d");
+
 const rangePresets = [
   {
     label: "Today",
-    value: [dayjs(), dayjs()],
+    value: [latestDate, latestDate],
     filterKey: "today",
   },
   {
     label: "Yesterday",
-    value: [dayjs().add(-1, "d"), dayjs().add(-1, "d")],
+    value: [latestDate.subtract(1, "d"), latestDate.subtract(1, "d")],
     filterKey: "yesterday",
   },
   {
     label: "Last 7 days",
-    value: [dayjs().subtract(7, "days"), dayjs()],
+    value: [latestDate.subtract(6, "d"), latestDate],
     filterKey: "last_7_days",
   },
   {
     label: "This week",
-    value: [dayjs().startOf("week"), dayjs()],
+    value: [dayjs().startOf("week"), latestDate],
     filterKey: "this_week",
   },
   {
@@ -36,12 +40,12 @@ const rangePresets = [
   },
   {
     label: "Last 30 days",
-    value: [dayjs().add(-30, "d"), dayjs()],
+    value: [latestDate.subtract(29, "d"), latestDate],
     filterKey: "last_30_days",
   },
   {
     label: "This month",
-    value: [dayjs().startOf("month"), dayjs()],
+    value: [dayjs().startOf("month"), latestDate],
     filterKey: "this_month",
   },
   {
@@ -54,12 +58,12 @@ const rangePresets = [
   },
   {
     label: "Year to date",
-    value: [dayjs().startOf("year"), dayjs()],
+    value: [dayjs().startOf("year"), latestDate],
     filterKey: "year_to_date",
   },
   {
     label: "Life Time",
-    value: [dayjs("2020-01-01"), dayjs()],
+    value: [dayjs("2020-01-01"), latestDate],
     filterKey: "life_time",
   },
 ];
@@ -112,6 +116,7 @@ const RangePickerESF = (props) => {
         classNames={{ popup: { root: id } }}
         onOpenChange={() => setIsOpen(!isOpen)}
         size="large"
+        disabledDate={(current) => current && current > latestDate.endOf("day")}
         {...rest}
       />
     </Wrapper>
