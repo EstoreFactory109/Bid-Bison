@@ -59,7 +59,7 @@ export default function ({ show, onHide, data }) {
     );
     if (response?.status) {
       setLoading(false);
-      setCurrentUserList(response?.data as any[]);
+      setCurrentUserList(Array.isArray(response?.data) ? response.data : []);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -68,7 +68,7 @@ export default function ({ show, onHide, data }) {
   const GetAllCountry = async () => {
     const response = await MakeApiCall(`countries`, `get`, null, true);
     if (response?.status) {
-      setAllCountry(response?.data as any[]);
+      setAllCountry(Array.isArray(response?.data) ? response.data : []);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
