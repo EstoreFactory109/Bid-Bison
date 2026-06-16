@@ -179,6 +179,17 @@ export async function getPendingCount(conn: mysql.Connection): Promise<number> {
   return Number((rows[0] as { cnt: number }).cnt);
 }
 
+export async function resetInProgressEvents(conn: mysql.Connection): Promise<number> {
+  const now = Math.floor(Date.now() / 1000);
+  const [result] = await conn.execute<mysql.ResultSetHeader>(
+    `UPDATE system_event_processes
+     SET event_status = 'PENDING', updated_at = ?
+     WHERE event_status = 'IN_PROGRESS'`,
+    [now],
+  );
+  return (result as mysql.ResultSetHeader).affectedRows;
+}
+
 export async function logError(
   conn: mysql.Connection,
   eventId: number,
