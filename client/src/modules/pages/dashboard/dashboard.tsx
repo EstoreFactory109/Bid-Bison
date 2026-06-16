@@ -71,23 +71,58 @@ const Dashboard = () => {
     useState(false);
   // ---------------------------------------------------------------------------------------------------  Boolean State
 
-  const [all_filter, set_all_filters] = useState({
-    match_type: [
-      "EXACT",
-      "PHRASE",
-      "BROAD",
-      "TARGETING_EXPRESSION_PREDEFINED",
-      "TARGETING_EXPRESSION",
-    ],
-    matrics: ["roas", "spend", "sales", "acos"],
-    advertising_type: ["SP", "SB", "SD", "ST"],
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-    prev_start_date: dayjs().add(-60, "d"),
-    prev_end_date: dayjs().add(-30, "d"),
-    request_type: "Current",
-    marketplace_id: null,
+  const [all_filter, set_all_filters] = useState(() => {
+    const latest = dayjs().subtract(1, "d");
+    const defaults = {
+      match_type: [
+        "EXACT",
+        "PHRASE",
+        "BROAD",
+        "TARGETING_EXPRESSION_PREDEFINED",
+        "TARGETING_EXPRESSION",
+      ],
+      matrics: ["roas", "spend", "sales", "acos"],
+      advertising_type: ["SP", "SB", "SD", "ST"],
+      start_date: latest.subtract(29, "d"),
+      end_date: latest,
+      prev_start_date: latest.subtract(59, "d"),
+      prev_end_date: latest.subtract(30, "d"),
+      request_type: "Current",
+      marketplace_id: null,
+    };
+    try {
+      const saved = localStorage.getItem("dashboard_date_filter");
+      if (saved) {
+        const p = JSON.parse(saved);
+        if (p.start_date && p.end_date && p.prev_start_date && p.prev_end_date) {
+          return {
+            ...defaults,
+            start_date: dayjs(p.start_date),
+            end_date: dayjs(p.end_date),
+            prev_start_date: dayjs(p.prev_start_date),
+            prev_end_date: dayjs(p.prev_end_date),
+          };
+        }
+      }
+    } catch {}
+    return defaults;
   });
+
+  const saveDateFilter = (
+    start_date: dayjs.Dayjs,
+    end_date: dayjs.Dayjs,
+    prev_start_date: dayjs.Dayjs,
+    prev_end_date: dayjs.Dayjs,
+  ) => {
+    try {
+      localStorage.setItem("dashboard_date_filter", JSON.stringify({
+        start_date:      dayjs(start_date).format("YYYY-MM-DD"),
+        end_date:        dayjs(end_date).format("YYYY-MM-DD"),
+        prev_start_date: dayjs(prev_start_date).format("YYYY-MM-DD"),
+        prev_end_date:   dayjs(prev_end_date).format("YYYY-MM-DD"),
+      }));
+    } catch {}
+  };
 
   // ---------------------------------------------------------------------------------------------------  Static Data State
   const [isCapturing, setIsCapturing] = useState(false);
@@ -516,6 +551,7 @@ const Dashboard = () => {
                       filters_.start_date = next_start_date;
                       filters_.end_date = next_end_date;
                       set_all_filters({ ...filters_ });
+                      saveDateFilter(next_start_date, next_end_date, e?.[0], e?.[1]);
 
                       const GraphCardpAiObj = {
                         ...all_filter,
@@ -569,6 +605,7 @@ const Dashboard = () => {
                       filters_.prev_start_date = prev_start_date;
                       filters_.prev_end_date = prev_end_date;
                       set_all_filters({ ...filters_ });
+                      saveDateFilter(e?.[0], e?.[1], prev_start_date, prev_end_date);
 
                       const GraphCardpAiObj = {
                         ...all_filter,
