@@ -818,7 +818,7 @@ const ManageUser = () => {
                             ))
                           ) : (
                             <tr>
-                              <td colSpan={11}>
+                              <td colSpan={9}>
                                 <NoData type="new" />
                               </td>
                             </tr>
