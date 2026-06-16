@@ -44,7 +44,7 @@ export const userManagementRepository = {
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
     const offset = (page - 1) * size;
 
-    const conditions = [isNull(users.deleted_at)];
+    const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
     if (opts.search) {
       conditions.push(
         or(
