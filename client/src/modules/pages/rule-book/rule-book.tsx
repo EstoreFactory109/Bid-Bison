@@ -118,7 +118,13 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      setPortfolioList(response?.data);
+      // all-portfolios returns { success, message, data: [...] }; older builds returned a
+      // bare array. Normalize to an array so the modal's portfolioList?.map never receives
+      // an object (which would throw "map is not a function" — ?. does not guard wrong types).
+      const list = Array.isArray(response?.data)
+        ? response?.data
+        : response?.data?.data || [];
+      setPortfolioList(list);
     } else {
       setPortfolioList([]);
       DisplayNotification("error", "Error", response?.message);

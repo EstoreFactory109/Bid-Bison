@@ -733,12 +733,6 @@ function AddRuleBookModal(props) {
           </div>
           <div style={{ height: "500px", overflow: "auto" }}>
             {basicInfo?.map((d, i) => {
-              console.log(
-                basicInfo,
-                d?.filtered_by?.campaign_list,
-                "--------------------------- basicInfo"
-              );
-
               return (
                 <div
                   style={{
