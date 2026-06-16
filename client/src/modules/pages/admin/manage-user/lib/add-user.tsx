@@ -252,32 +252,37 @@ export default function ({ show, onHide, data }) {
                           triggerNode.parentNode
                         }
                         filterOption={(input, option: any) =>
-                          `${option?.phone_code ?? ""} ${option?.country_name ?? ""} ${option?.value ?? ""}`
+                          `${option?.phone_code ?? ""} ${option?.name ?? ""} ${option?.value ?? ""}`
                             .toLowerCase()
                             .includes(input.toLowerCase())
                         }
-                        options={allCountry?.map((d) => ({
-                          value: d?.ISO2,
+                        options={allCountry?.map((d: any) => ({
+                          value: d?.code,
                           phone_code: d?.phone_code,
-                          country_name: d?.country_name,
-                          flag_url: d?.flag_url,
-                          label: `+${d?.phone_code} ${d?.country_name}`,
+                          name: d?.name,
+                          label: `+${d?.phone_code} ${d?.name}`,
                         }))}
                         labelRender={(props: any) => {
-                          const c = allCountry?.find((d) => d?.ISO2 === props.value);
+                          const c = allCountry?.find((d: any) => d?.code === props.value);
                           if (!c) return props.label ?? "+Code";
                           return (
                             <span style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                              <img src={c.flag_url} style={{ width: "16px", height: "16px", objectFit: "contain" }} />
+                              <img
+                                src={`https://flagcdn.com/w20/${(c.code as string).toLowerCase()}.png`}
+                                style={{ width: "16px", height: "12px", objectFit: "cover" }}
+                              />
                               +{c.phone_code}
                             </span>
                           );
                         }}
                         optionRender={(option: any) => (
                           <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <img src={option.data?.flag_url} style={{ width: "18px", height: "18px", objectFit: "contain" }} />
+                            <img
+                              src={`https://flagcdn.com/w20/${(option.data?.value as string ?? "").toLowerCase()}.png`}
+                              style={{ width: "18px", height: "13px", objectFit: "cover" }}
+                            />
                             <span>+{option.data?.phone_code}</span>
-                            <span style={{ color: "#888", fontSize: "12px" }}>{option.data?.country_name}</span>
+                            <span style={{ color: "#888", fontSize: "12px" }}>{option.data?.name}</span>
                           </span>
                         )}
                         onChange={(e) => {
