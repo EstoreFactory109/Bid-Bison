@@ -1,5 +1,4 @@
 import {
-  Checkbox,
   Input,
   Radio,
   Select,
@@ -8,10 +7,10 @@ import {
   Upload,
   message,
 } from "antd";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
-import { DisplayNotification, PhotoUrl } from "../../../../../config";
+import { DisplayNotification } from "../../../../../config";
 import { AddUserWrapper } from "../style";
 const { Option } = Select;
 export default function ({ show, onHide, data }) {
@@ -36,7 +35,7 @@ export default function ({ show, onHide, data }) {
   useEffect(() => {
     if (data?.id) {
       setUserId(data?.id);
-      setSelectedAgencyList(data?.seller_ids);
+      setSelectedAgencyList(Array.isArray(data?.seller_ids) ? data?.seller_ids : []);
       setUserData({
         ...userData,
         name: data?.name,
@@ -59,15 +58,8 @@ export default function ({ show, onHide, data }) {
       true
     );
     if (response?.status) {
-      const newList = response?.data?.map((d) => {
-        return {
-          ...d,
-          key: d?.id,
-          title: d?.name,
-        };
-      });
       setLoading(false);
-      setCurrentUserList(response?.data);
+      setCurrentUserList(response?.data as any[]);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -76,7 +68,7 @@ export default function ({ show, onHide, data }) {
   const GetAllCountry = async () => {
     const response = await MakeApiCall(`countries`, `get`, null, true);
     if (response?.status) {
-      setAllCountry(response?.data);
+      setAllCountry(response?.data as any[]);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -103,7 +95,7 @@ export default function ({ show, onHide, data }) {
     formData.append("contact_no", body?.contact_no);
     formData.append("country_code", body?.country_code);
     formData.append("name", body?.name);
-    formData.append("user_type", body?.user_type);
+    formData.append("user_type", String(body?.user_type));
     formData.append("seller_id", newSeller);
     if (fileList?.[0]?.originFileObj) {
       formData.append("photo", fileList?.[0]?.originFileObj);
@@ -162,7 +154,7 @@ export default function ({ show, onHide, data }) {
                         <Upload
                           listType="picture-card"
                           fileList={fileList}
-                          maxCount="1"
+                          maxCount={1}
                           accept=".png, .jpg, .jpeg"
                           onChange={(e) => {
                             handleChange(e);
@@ -234,7 +226,7 @@ export default function ({ show, onHide, data }) {
                       type="text"
                       className="ant_common_input form-control d-flex"
                       size="large"
-                      disabled={userId}
+                      disabled={!!userId}
                       value={userData?.email}
                       onChange={(e) => {
                         !userId && setUserDataValue("email", e.target.value);
@@ -389,7 +381,7 @@ export default function ({ show, onHide, data }) {
                         borderRadius: "8px",
                       }}
                     >
-                      <Skeleton active block />
+                      <Skeleton active />
                     </div>
                     <div className="col-2"></div>
                     <div
@@ -399,26 +391,19 @@ export default function ({ show, onHide, data }) {
                         borderRadius: "8px",
                       }}
                     >
-                      <Skeleton active block />
+                      <Skeleton active />
                     </div>
                   </div>
                 ) : (
                   userData?.user_type === 2 && (
                     <Transfer
                       className="mt-5"
-                      dataSource={currentUserList?.map((d) => {
-                        return {
-                          key: d?.id,
-                          title: (
-                            <>
-                              <div className="fw-bold">{d?.name}</div>
-                              <span>{d?.email}</span>
-                            </>
-                          ),
-                          name: d?.name,
-                          email: d?.email,
-                        };
-                      })}
+                      dataSource={currentUserList?.map((d) => ({
+                        key: d?.id,
+                        title: d?.name ?? "",
+                        name: d?.name,
+                        email: d?.email,
+                      }))}
                       showSearch
                       filterOption={(input, option) =>
                         (option?.name ?? "")
@@ -434,7 +419,12 @@ export default function ({ show, onHide, data }) {
                       onChange={setSelectedAgencyList}
                       oneWay={true}
                       showSelectAll={false}
-                      render={(item) => item.title}
+                      render={(item: any) => (
+                        <>
+                          <div className="fw-bold">{item.name}</div>
+                          <span>{item.email}</span>
+                        </>
+                      )}
                       locale={{
                         itemUnit: "Seller", // Changes "item" to "user" in singular form
                         itemsUnit: "Sellers", // Changes "items" to "users" in plural form
@@ -567,14 +557,14 @@ export default function ({ show, onHide, data }) {
         <Modal.Footer>
           <button
             type="button"
-            class="btn btn-light fs-7"
+            className="btn btn-light fs-7"
             onClick={onHide}
           >
             Close
           </button>
           <button
             type="button"
-            class="btn btn-primary fs-7"
+            className="btn btn-primary fs-7"
             onClick={() => {
               if (password !== confirm_pass) {
                 message.destroy();
