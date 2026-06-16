@@ -772,27 +772,20 @@ const ManageUser = () => {
                                   </span>
                                 </td>
 
-                                {/* Assigned Users */}
-                                <td className="fw-bold">
-                                  {d?.seller_ids?.length ?? 0}
-                                </td>
-
-                                {/* Created at */}
+                                {/* Dates */}
                                 <td>
-                                  {d?.created_at
-                                    ? moment(
-                                        new Date(d.created_at * 1000)
-                                      ).format("MMM DD, YYYY hh:mm A")
-                                    : "-"}
-                                </td>
-
-                                {/* Updated at */}
-                                <td>
-                                  {d?.updated_at
-                                    ? moment(
-                                        new Date(d.updated_at * 1000)
-                                      ).format("MMM DD, YYYY hh:mm A")
-                                    : "-"}
+                                  {d?.created_at && (
+                                    <div style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
+                                      <span>Joined </span>
+                                      <strong>{moment(new Date(d.created_at * 1000)).format("MMM D, YYYY")}</strong>
+                                    </div>
+                                  )}
+                                  {d?.updated_at && (
+                                    <div style={{ fontSize: "12px", marginTop: "2px" }} title={moment(new Date(d.updated_at * 1000)).format("MMM D, YYYY hh:mm A")}>
+                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Active </span>
+                                      <strong>{moment(new Date(d.updated_at * 1000)).fromNow()}</strong>
+                                    </div>
+                                  )}
                                 </td>
 
                                 {/* Actions */}
