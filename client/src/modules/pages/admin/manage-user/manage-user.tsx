@@ -538,7 +538,7 @@ const ManageUser = () => {
                             <th className="w-75px text-center index-col">#</th>
                             <th className="min-w-200px">Name</th>
                             <th className="min-w-125px">User Type</th>
-                            <th className="min-w-125px">Mobile No</th>
+                            <th className="min-w-125px">Contact No</th>
                             <th className="min-w-175px">Switch User</th>
                             <th
                               className="min-w-175px sortable-col"
@@ -637,10 +637,8 @@ const ManageUser = () => {
                                 )}
                               </div>
                             </th>
-                            <th className="min-w-175px">Assigned User</th>
-                            <th className="min-w-175px">Created at</th>
                             <th
-                              className="min-w-175px sortable-col"
+                              className="min-w-150px sortable-col"
                               data-active={
                                 sortState.key === "updated_at"
                                   ? "true"
@@ -648,7 +646,7 @@ const ManageUser = () => {
                               }
                               onClick={() => onSortToggle("updated_at")}
                             >
-                              Updated at{" "}
+                              Dates{" "}
                               <span className="sort-indicator">
                                 {getSortIndicator("updated_at")}
                               </span>
