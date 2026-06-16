@@ -239,46 +239,50 @@ export default function ({ show, onHide, data }) {
                     <label className="fs-6 fw-bold mb-2 required">
                       Contact Number
                     </label>
-                    <div className="d-flex" style={{ width: "100%" }}>
+                    <div className="d-flex gap-2" style={{ width: "100%" }}>
                       <Select
-                        loading={false}
-                        className="me-2"
-                        variant="filled"
                         showSearch
                         size="large"
-                        placeholder="Select Country"
+                        placeholder="+Code"
+                        optionLabelProp="label"
+                        className="ant_common_input"
+                        style={{ width: "140px", flexShrink: 0 }}
+                        value={userData?.country_code}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        style={{ width: "300px" }}
-                        value={userData?.country_code}
+                        filterOption={(input, option) =>
+                          String(option?.search ?? "")
+                            .toLowerCase()
+                            .includes(input.toLowerCase())
+                        }
                         onChange={(e) => {
                           setUserDataValue("country_code", e);
                         }}
                       >
                         {allCountry?.map((d, i) => (
-                          <Option value={d?.ISO2} key={i}>
+                          <Option
+                            value={d?.ISO2}
+                            key={i}
+                            label={
+                              <span>
+                                <img
+                                  style={{ width: "16px", height: "16px", objectFit: "contain", marginRight: "4px" }}
+                                  src={d?.flag_url}
+                                  loading="lazy"
+                                />
+                                +{d?.phone_code}
+                              </span>
+                            }
+                            search={`${d?.phone_code} ${d?.country_name} ${d?.ISO2}`}
+                          >
                             <img
-                              style={{
-                                width: "20px",
-                                height: "20px",
-                                objectFit: "contain",
-                              }}
+                              style={{ width: "18px", height: "18px", objectFit: "contain", marginRight: "6px" }}
                               src={d?.flag_url}
                               loading="lazy"
-                              // className="me-1"
-                            />{" "}
+                            />
                             <span className="me-2">+{d?.phone_code}</span>
-                            <span
-                              className="country_name"
-                              style={{
-                                color: "#777",
-                                fontSize: "16px",
-                                fontWeight: 400,
-                                fontFamily: '"Lato", sans-serif',
-                                marginRight: "6px",
-                              }}
-                            >
+                            <span style={{ color: "#888", fontSize: "13px" }}>
                               {d?.country_name}
                             </span>
                           </Option>
@@ -286,8 +290,10 @@ export default function ({ show, onHide, data }) {
                       </Select>
                       <Input
                         type="text"
-                        className="ant_common_input form-control d-flex"
+                        className="ant_common_input form-control"
                         size="large"
+                        style={{ flex: 1 }}
+                        placeholder="Phone number"
                         value={userData?.contact_no}
                         onChange={(e) => {
                           setUserDataValue("contact_no", e.target.value);
