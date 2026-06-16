@@ -47,8 +47,9 @@ function SignUp() {
     }
     MakeApiCall("countries", "get", null, false).then((res: any) => {
       setCountriesLoading(false);
-      if (res?.status && Array.isArray(res?.data)) {
-        setAllCountry(res.data);
+      if (res?.status) {
+        const list = (res.data as any)?.countries;
+        if (Array.isArray(list)) setAllCountry(list);
       }
     });
   }, []);

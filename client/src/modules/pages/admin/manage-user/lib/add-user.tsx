@@ -69,7 +69,8 @@ export default function ({ show, onHide, data }) {
     const response = await MakeApiCall(`countries`, `get`, null, true);
     setCountriesLoading(false);
     if (response?.status) {
-      setAllCountry(Array.isArray(response?.data) ? response.data : []);
+      const list = (response.data as any)?.countries;
+      setAllCountry(Array.isArray(list) ? list : []);
     }
   };
 
