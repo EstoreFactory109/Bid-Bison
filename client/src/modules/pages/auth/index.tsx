@@ -187,14 +187,14 @@ function Login() {
                   />
                 </div>
 
-                <div className="fv-row mb-3 position-relative">
-                  <Input
-                    type="password"
+                <div className="fv-row mb-3">
+                  <Input.Password
                     id="password"
                     placeholder="Password"
                     name="password"
+                    size="large"
                     autoComplete="off"
-                    className="form-control h-60px bg-transparent auth-input"
+                    className="ant_common_input auth-input h-60px bg-transparent"
                     onChange={(e) => {
                       setUserInfo({ ...userInfo, password: e.target.value });
                     }}
