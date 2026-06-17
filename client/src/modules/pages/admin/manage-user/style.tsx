@@ -378,16 +378,22 @@ export const Wrapper = styled.div`
   ───────────────────────────────────────────────────────────────── */
   @media (max-width: 991px) {
     .manage-user-scroll-area {
-      max-height: calc(100vh - 260px);
+      /* Mobile: content padding is 70px, toolbar ~100px, card overhead ~150px, footer ~77px */
+      max-height: calc(100vh - 400px);
+      min-height: 220px;
     }
     .manage-user-card.card {
-      min-height: calc(100vh - 160px);
+      min-height: calc(100vh - 260px);
     }
   }
   @media (max-width: 576px) {
     .manage-user-scroll-area {
-      max-height: calc(100vh - 230px);
+      max-height: calc(100vh - 420px);
+      min-height: 200px;
       border-radius: 0.5rem;
+    }
+    .manage-user-card.card {
+      min-height: calc(100vh - 280px);
     }
   }
 `;
