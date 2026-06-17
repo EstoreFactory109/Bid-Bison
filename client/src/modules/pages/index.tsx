@@ -90,10 +90,11 @@ const PageIndex = () => {
 
   useLayoutEffect(() => {
     function updateSize() {
-      setSidebarToggle(window.innerWidth < 992);
+      if (window.innerWidth >= 992) {
+        setSidebarToggle(false);
+      }
     }
     window.addEventListener("resize", updateSize);
-    updateSize();
     return () => window.removeEventListener("resize", updateSize);
   }, []);
 
