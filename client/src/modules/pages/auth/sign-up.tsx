@@ -56,8 +56,16 @@ function SignUp() {
 
   const submit = async () => {
     setLoading(true);
+    const trimmedPhone = (userInfo.contact_no ?? "").trim();
+    const selectedCountry = allCountry.find((c: any) => c?.code === countryCode);
+    const mergedContactNo = selectedCountry?.phone_code && trimmedPhone
+      ? (trimmedPhone.startsWith(`+${selectedCountry.phone_code}`)
+          ? trimmedPhone
+          : `+${selectedCountry.phone_code} ${trimmedPhone}`)
+      : trimmedPhone;
     const response = await MakeApiCall("sign-up", "post", {
       ...userInfo,
+      contact_no: mergedContactNo,
       password: password,
       country_code: countryCode,
     });

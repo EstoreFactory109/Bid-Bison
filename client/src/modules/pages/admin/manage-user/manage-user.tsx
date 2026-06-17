@@ -27,6 +27,23 @@ import {
   setSubUserToken,
 } from "../../../../core/auth/tokenStorage";
 
+// ── Phone code lookup (ISO → dial prefix) ─────────────────────────────────
+const PHONE_CODES: Record<string, string> = {
+  AF:'93',AU:'61',BD:'880',BR:'55',CA:'1',CN:'86',EG:'20',FR:'33',DE:'49',
+  IN:'91',ID:'62',IT:'39',JP:'81',MX:'52',NL:'31',NZ:'64',NG:'234',PK:'92',
+  PH:'63',PL:'48',RU:'7',SA:'966',SG:'65',ZA:'27',KR:'82',ES:'34',SE:'46',
+  TR:'90',AE:'971',GB:'44',US:'1',VN:'84',
+};
+
+const formatContactNo = (contactNo: string | null | undefined, countryCode: string | null | undefined): string => {
+  if (!contactNo) return "-";
+  if (!countryCode) return contactNo;
+  const phoneCode = PHONE_CODES[String(countryCode).toUpperCase()];
+  if (!phoneCode) return contactNo;
+  const prefix = `+${phoneCode}`;
+  return contactNo.startsWith(prefix) ? contactNo : `${prefix} ${contactNo}`;
+};
+
 // ── Types ──────────────────────────────────────────────────────────────────
 
 type SortKey = "updated_at" | "pending_reports" | "stripe_status";
@@ -716,8 +733,8 @@ const ManageUser = () => {
                                 {/* User Type */}
                                 <td>{getUserTypeLabel(d?.user_type)}</td>
 
-                                {/* Mobile */}
-                                <td>{d?.contact_no || "-"}</td>
+                                {/* Contact No */}
+                                <td>{formatContactNo(d?.contact_no, d?.country_code)}</td>
 
                                 {/* Switch */}
                                 <td>

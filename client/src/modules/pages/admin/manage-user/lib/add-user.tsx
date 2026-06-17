@@ -74,11 +74,22 @@ export default function ({ show, onHide, data }) {
     }
   };
 
+  const buildMergedContactNo = (contactNo: any, isoCode: any): string => {
+    const trimmed = String(contactNo ?? "").trim();
+    if (!isoCode) return trimmed;
+    const country = allCountry.find((c: any) => c?.code === isoCode);
+    if (!country?.phone_code) return trimmed;
+    const prefix = `+${country.phone_code}`;
+    if (!trimmed) return "";
+    return trimmed.startsWith(prefix) ? trimmed : `${prefix} ${trimmed}`;
+  };
+
   const onSubmitUser = async () => {
     message.destroy();
     message.loading("Loading", 0);
 
     const newSeller = selectedAgencyList?.join(",") ?? "";
+    const mergedContactNo = buildMergedContactNo(userData.contact_no, userData.country_code);
 
     let response;
     if (userId) {
@@ -87,7 +98,7 @@ export default function ({ show, onHide, data }) {
         "post",
         {
           name: userData.name,
-          contact_no: userData.contact_no,
+          contact_no: mergedContactNo,
           country_code: userData.country_code,
           user_type: String(userData.user_type),
           seller_id: newSeller,
@@ -97,7 +108,7 @@ export default function ({ show, onHide, data }) {
       );
     } else {
       const formData = new FormData();
-      formData.append("contact_no", userData.contact_no ?? "");
+      formData.append("contact_no", mergedContactNo);
       if (userData.country_code) formData.append("country_code", userData.country_code);
       formData.append("name", userData.name ?? "");
       formData.append("user_type", String(userData.user_type));
