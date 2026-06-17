@@ -135,8 +135,7 @@ export const Wrapper = styled.div`
   .manage-user-card.card {
     display: flex;
     flex-direction: column;
-    /* 300px = header(85) + toolbar(115) + footer+margins(100) */
-    min-height: calc(100vh - 300px);
+    min-height: calc(100vh - 200px);
   }
 
   .manage-user-card-body.card-body {
@@ -165,9 +164,8 @@ export const Wrapper = styled.div`
   ───────────────────────────────────────────────────────────────── */
   .manage-user-scroll-area {
     flex: 1;
-    min-height: 260px;
-    /* 450px = above-card(220) + card-header(80) + card-padding(20) + pagination(50) + below(80) */
-    max-height: calc(100vh - 450px);
+    min-height: 300px;
+    max-height: calc(100vh - 290px);
     overflow: auto;
     border-radius: 0.65rem;
     border: 1px solid var(--color-border);
@@ -212,10 +210,18 @@ export const Wrapper = styled.div`
     font-weight: 700;
   }
 
+  /* Tighter column padding */
+  .manage-user-table th,
+  .manage-user-table td {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
+
   /* Row defaults */
   .manage-user-row td {
     color: var(--color-text-primary);
     vertical-align: middle;
+    white-space: nowrap;
   }
   .manage-user-row {
     transition: background-color 0.15s ease;
@@ -223,6 +229,7 @@ export const Wrapper = styled.div`
   .manage-user-row:hover {
     background: var(--color-hover-bg) !important;
   }
+
 
   /* ─────────────────────────────────────────────────────────────────
      Sort controls
@@ -378,22 +385,16 @@ export const Wrapper = styled.div`
   ───────────────────────────────────────────────────────────────── */
   @media (max-width: 991px) {
     .manage-user-scroll-area {
-      /* Mobile: content padding is 70px, toolbar ~100px, card overhead ~150px, footer ~77px */
-      max-height: calc(100vh - 400px);
-      min-height: 220px;
+      max-height: calc(100vh - 260px);
     }
     .manage-user-card.card {
-      min-height: calc(100vh - 260px);
+      min-height: calc(100vh - 160px);
     }
   }
   @media (max-width: 576px) {
     .manage-user-scroll-area {
-      max-height: calc(100vh - 420px);
-      min-height: 200px;
+      max-height: calc(100vh - 230px);
       border-radius: 0.5rem;
-    }
-    .manage-user-card.card {
-      min-height: calc(100vh - 280px);
     }
   }
 `;

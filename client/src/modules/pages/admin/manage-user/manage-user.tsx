@@ -725,7 +725,7 @@ const ManageUser = () => {
                                       <span className="text-gray-900 mb-1 fw-bolder gotham_black">
                                         {d?.name || "-"}
                                       </span>
-                                      <span>{d?.email || "-"}</span>
+                                      <span style={{ fontSize: "11px" }}>{d?.email || "-"}</span>
                                     </div>
                                   </div>
                                 </td>
