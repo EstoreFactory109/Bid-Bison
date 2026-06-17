@@ -129,6 +129,12 @@ export const Wrapper = styled.div`
     color: var(--color-text-muted) !important;
   }
 
+  /* Reduce page left/right padding */
+  #kt_content_container {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+
   /* ─────────────────────────────────────────────────────────────────
      Page layout — card fills the viewport column with flex
   ───────────────────────────────────────────────────────────────── */
