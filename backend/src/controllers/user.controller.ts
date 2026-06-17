@@ -105,7 +105,7 @@ export const userController = {
       };
 
       const user = await userManagementService.updateUser(id, body);
-      res.status(200).json(user);
+      res.status(200).json({ status: true, message: 'User updated successfully.', data: user });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
       if (message === 'User not found') {

@@ -124,7 +124,7 @@ export default function ({ show, onHide, data }) {
     if (response?.status) {
       setSending(false);
       message.destroy();
-      DisplayNotification("success", "Success", response?.message);
+      DisplayNotification("success", "Success", response?.message ?? "User updated successfully.");
       onHide();
     } else {
       message.destroy();
