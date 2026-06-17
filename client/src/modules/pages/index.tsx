@@ -326,10 +326,10 @@ const PageIndex = () => {
                 <div
                   onClick={() => setSidebarToggle(false)}
                   style={{
-                    background: "#00000033",
-                    position: "absolute",
+                    background: "rgba(0,0,0,0.45)",
+                    position: "fixed",
                     inset: 0,
-                    zIndex: "100",
+                    zIndex: 1049,
                   }}
                 />
               )}

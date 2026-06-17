@@ -762,5 +762,90 @@ export const GlobalStyle = createGlobalStyle`
     border-bottom: 1px solid #e5e7eb !important;
     background-color: #ffffff;
   }
+
+  /* ── Responsive: Tablet & Mobile (≤ 991px) ──────────────────────────── */
+  @media (max-width: 991.98px) {
+
+    /* Sidebar: show as off-canvas when .sm-new-drawer is active */
+    #kt_aside.sm-new-drawer {
+      display: flex !important;
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      height: 100vh !important;
+      width: 280px !important;
+      z-index: 1050 !important;
+      overflow-y: auto !important;
+      box-shadow: 6px 0 32px rgba(0, 0, 0, 0.42) !important;
+    }
+
+    /* Header: full width — overrides inline left:320px set at mount */
+    #kt_header {
+      left: 0 !important;
+      right: 0 !important;
+      border-radius: 0 !important;
+    }
+
+    /* Wrapper: top padding offsets the fixed header */
+    #kt_wrapper {
+      padding-top: 70px !important;
+    }
+
+    /* Tables: horizontal scroll with touch momentum */
+    .ant-table-wrapper {
+      overflow-x: auto !important;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    /* Modals: fit within mobile viewport */
+    .ant-modal {
+      max-width: calc(100vw - 16px) !important;
+      margin: 8px auto !important;
+    }
+    .ant-modal-content {
+      padding: 16px !important;
+    }
+
+    /* Cards: tighter padding on mobile */
+    .card-body {
+      padding: 1rem !important;
+    }
+
+    /* Auth: allow vertical scroll, remove max-height clamp */
+    .auth-shell {
+      overflow-y: auto !important;
+      align-items: flex-start !important;
+      min-height: 100vh !important;
+    }
+    .auth-card {
+      max-height: none !important;
+      margin: 12px auto !important;
+      width: calc(100% - 24px) !important;
+      max-width: 100% !important;
+    }
+    .reset-card {
+      margin: 12px auto !important;
+      width: calc(100% - 24px) !important;
+      max-width: 100% !important;
+    }
+
+    /* Form rows in auth: reduce gutter */
+    .auth-card .row.g-5 {
+      --bs-gutter-y: 0.75rem;
+    }
+
+    /* Footer: tighter spacing */
+    .footer {
+      padding: 10px 16px !important;
+      text-align: center;
+    }
+  }
+
+  /* Tablet: sidebar slightly wider */
+  @media (min-width: 576px) and (max-width: 991.98px) {
+    #kt_aside.sm-new-drawer {
+      width: 300px !important;
+    }
+  }
 `;
 
