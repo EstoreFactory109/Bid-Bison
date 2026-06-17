@@ -786,11 +786,6 @@ export const GlobalStyle = createGlobalStyle`
       border-radius: 0 !important;
     }
 
-    /* Wrapper: top padding offsets the fixed header */
-    #kt_wrapper {
-      padding-top: 70px !important;
-    }
-
     /* Tables: horizontal scroll with touch momentum */
     .ant-table-wrapper {
       overflow-x: auto !important;

@@ -135,8 +135,8 @@ export const Wrapper = styled.div`
   .manage-user-card.card {
     display: flex;
     flex-direction: column;
-    /* Allow card to stretch close to viewport */
-    min-height: calc(100vh - 200px);
+    /* 300px = header(85) + toolbar(115) + footer+margins(100) */
+    min-height: calc(100vh - 300px);
   }
 
   .manage-user-card-body.card-body {
@@ -165,10 +165,9 @@ export const Wrapper = styled.div`
   ───────────────────────────────────────────────────────────────── */
   .manage-user-scroll-area {
     flex: 1;
-    /* Generous minimum so the table is always usable */
-    min-height: 300px;
-    /* Hard cap: leaves room for header + toolbar + card-header + pagination */
-    max-height: calc(100vh - 290px);
+    min-height: 260px;
+    /* 450px = above-card(220) + card-header(80) + card-padding(20) + pagination(50) + below(80) */
+    max-height: calc(100vh - 450px);
     overflow: auto;
     border-radius: 0.65rem;
     border: 1px solid var(--color-border);
