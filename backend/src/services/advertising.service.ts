@@ -1431,8 +1431,11 @@ export const advertisingService = {
             results = await client.bulkUpdateSBCampaigns(groupPayloads);
           } else if (adType === 'SPONSORED_DISPLAY') {
             results = await client.bulkUpdateSDCampaigns(groupPayloads);
+          } else if (adType === 'SPONSORED_TV' || adType === 'MULTIMEDIA') {
+            results = await client.bulkUpdateTVCampaigns(groupPayloads);
           } else {
-            results = await client.bulkUpdateCampaigns(groupPayloads);
+            // SPONSORED_PRODUCTS and anything else → SP v3
+            results = await client.bulkUpdateSPCampaigns(groupPayloads);
           }
           items.forEach((x, j) => resultMap.set(x.idx, results[j] ?? null));
         } catch (err) {

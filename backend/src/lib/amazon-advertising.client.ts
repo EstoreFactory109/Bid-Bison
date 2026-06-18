@@ -189,37 +189,73 @@ export class AmazonAdvertisingClient {
 
   // ── Mutation helpers ────────────────────────────────────────────────────────
 
+  // ── Shared response normalizer ──────────────────────────────────────────────
+  // Handles both v2 array format [{ code, campaignId }] and
+  // v3 wrapped format { campaigns: { success: [], error: [] } }
+  private normalizeUpdateResponse(raw: unknown): AdApiUpdateResponse[] {
+    if (Array.isArray(raw)) return raw as AdApiUpdateResponse[];
+    const w = raw as any;
+    if (w?.campaigns) {
+      const out: AdApiUpdateResponse[] = [];
+      for (const s of w.campaigns?.success ?? []) {
+        out.push({ code: 'SUCCESS', campaignId: s.campaignId } as AdApiUpdateResponse);
+      }
+      for (const e of w.campaigns?.error ?? []) {
+        out.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId } as AdApiUpdateResponse);
+      }
+      return out;
+    }
+    return [];
+  }
+
   async updateCampaign(payload: CampaignUpdatePayload): Promise<AdApiUpdateResponse[]> {
     // SP v3 — replaces deprecated PUT /v2/sp/campaigns
     const v3Body: Record<string, unknown> = { campaignId: payload.campaignId };
-    if (payload.state)  v3Body.state  = payload.state;
+    if (payload.state)            v3Body.state   = payload.state;
     if ((payload as any).name)    v3Body.name    = (payload as any).name;
-    if (payload.budget) v3Body.budget = payload.budget;
+    if (payload.budget)           v3Body.budget  = payload.budget;
     if ((payload as any).endDate) v3Body.endDate = (payload as any).endDate;
     if ((payload as any).bidding) v3Body.bidding = (payload as any).bidding;
 
-    type V3CampaignResponse = {
-      campaigns: {
-        success: Array<{ campaignId: string; index: number }>;
-        error:   Array<{ campaignId: string; code: string; details: string; index: number }>;
-      };
-    };
-
-    const raw = await this.put<V3CampaignResponse>(
+    const raw = await this.put(
       '/sp/campaigns',
       { campaigns: [v3Body] },
       'application/vnd.spCampaign.v3+json',
     );
+    return this.normalizeUpdateResponse(raw);
+  }
 
-    // Normalize to AdApiUpdateResponse[] so callers don't need to change
-    const results: AdApiUpdateResponse[] = [];
-    for (const s of raw?.campaigns?.success ?? []) {
-      results.push({ code: 'SUCCESS', campaignId: s.campaignId } as AdApiUpdateResponse);
-    }
-    for (const e of raw?.campaigns?.error ?? []) {
-      results.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId } as AdApiUpdateResponse);
-    }
-    return results;
+  // SP bulk update — v3 wraps all payloads in one request
+  async bulkUpdateSPCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const campaigns = payloads.map(p => {
+      const v3: Record<string, unknown> = { campaignId: p.campaignId };
+      if (p.state)            v3.state   = p.state;
+      if ((p as any).name)    v3.name    = (p as any).name;
+      if (p.budget)           v3.budget  = p.budget;
+      if ((p as any).endDate) v3.endDate = (p as any).endDate;
+      if ((p as any).bidding) v3.bidding = (p as any).bidding;
+      return v3;
+    });
+    const raw = await this.put('/sp/campaigns', { campaigns }, 'application/vnd.spCampaign.v3+json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
+  // SB (Sponsored Brands) — v3 under /sb/campaigns
+  async bulkUpdateSBCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const raw = await this.put('/sb/campaigns', payloads, 'application/json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
+  // SD (Sponsored Display) — v3 under /sd/campaigns
+  async bulkUpdateSDCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const raw = await this.put('/sd/campaigns', payloads, 'application/json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
+  // Sponsored TV — /tv/campaigns
+  async bulkUpdateTVCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const raw = await this.put('/tv/campaigns', payloads, 'application/json');
+    return this.normalizeUpdateResponse(raw);
   }
 
   async pauseCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
@@ -266,32 +302,21 @@ export class AmazonAdvertisingClient {
   }
 
   async createSBCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sb/campaigns', [payload]);
+    return this.post<AdApiUpdateResponse[]>('/sb/campaigns', [payload]);
   }
 
   async createSDCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sd/campaigns', [payload]);
+    return this.post<AdApiUpdateResponse[]>('/sd/campaigns', [payload]);
   }
 
   async createSBAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sb/adGroups', [payload]);
+    return this.post<AdApiUpdateResponse[]>('/sb/adGroups', [payload]);
   }
 
   async createSDAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/v2/sd/adGroups', [payload]);
+    return this.post<AdApiUpdateResponse[]>('/sd/adGroups', [payload]);
   }
 
-  async bulkUpdateCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
-  }
-
-  async bulkUpdateSBCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sb/campaigns', payloads);
-  }
-
-  async bulkUpdateSDCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sd/campaigns', payloads);
-  }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
     return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spadgroup.v3+json');
