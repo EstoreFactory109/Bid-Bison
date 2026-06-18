@@ -2403,4 +2403,38 @@ export const advertisingRepository = {
       [filterJson, Math.floor(Date.now() / 1000), userId],
     ).catch(() => null);
   },
+
+  async getCampaignAdTypes(
+    dbName: string,
+    campaignIds: string[],
+  ): Promise<Array<{ campaign_id: string; ad_type: string }>> {
+    if (!campaignIds.length) return [];
+    const pool = getTenantPool(dbName);
+    const placeholders = campaignIds.map(() => '?').join(',');
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, ad_type FROM all_campaign_list WHERE campaign_id IN (${placeholders})`,
+      campaignIds,
+    );
+    return (rows as RowDataPacket[]).map(r => ({
+      campaign_id: String(r['campaign_id']),
+      ad_type: String(r['ad_type'] ?? 'SPONSORED_PRODUCTS'),
+    }));
+  },
+
+  async bulkUpdateCampaignStates(
+    dbName: string,
+    updates: Array<{ campaign_id: string; state: string }>,
+  ): Promise<void> {
+    if (!updates.length) return;
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await Promise.all(
+      updates.map(({ campaign_id, state }) =>
+        pool.query(
+          `UPDATE all_campaign_list SET state = ?, updated_at = ? WHERE campaign_id = ?`,
+          [state, now, campaign_id],
+        ),
+      ),
+    );
+  },
 };

@@ -392,29 +392,35 @@ const CampaignList = (props) => {
       `advertising/update-bulk-campaign`,
       `put`,
       {
-        ids: campaignList,
-        campaign_status: state,
+        marketplace_id: selected_marketplace,
+        campaigns: campaignList.map((id: string) => ({ campaign_id: id, state })),
       },
       true
     );
+    const refreshFilters = {
+      ...all_filters,
+      order_column: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+      start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+      end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
+    };
     if (response?.status) {
-      GetCampaignList({
-        ...all_filters,
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-      });
+      const mutStatus = response?.data?.status;
+      const affected = response?.data?.affected_count ?? 0;
+      const failed = response?.data?.failed_count ?? 0;
+      if (mutStatus === "failed") {
+        DisplayNotification("error", "Failed", "Campaign update failed on Amazon. Please try again.");
+      } else if (mutStatus === "partial") {
+        DisplayNotification("warning", "Partial", `${affected} campaign(s) updated, ${failed} failed on Amazon.`);
+      } else {
+        DisplayNotification("success", "Updated", `Campaign ${state === "ENABLED" ? "enabled" : "paused"} successfully.`);
+      }
+      GetCampaignList(refreshFilters);
     } else {
-      GetCampaignList({
-        ...all_filters,
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-      });
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Failed to update campaign.");
+      GetCampaignList(refreshFilters);
     }
+    setUpdatingCampaignStatus(false);
   };
   const items = [
     {
@@ -1666,7 +1672,7 @@ const CampaignList = (props) => {
                         (pagination.current - 1) * pagination.pageSize,
                         pagination.current * pagination.pageSize
                       )}
-                      rowKey="key"
+                      rowKey="campaign_id"
                       loading={loading}
                       pagination={false}
                       onChange={handleTableChange}
@@ -1771,7 +1777,7 @@ const CampaignList = (props) => {
                       }}
                       fixed="top"
                       dataSource={list}
-                      rowKey="key"
+                      rowKey="campaign_id"
                       loading={loading}
                       pagination={true}
                       setSortFilters={setSortFilters}

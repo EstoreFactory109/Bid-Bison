@@ -255,6 +255,14 @@ export class AmazonAdvertisingClient {
     return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', payloads);
   }
 
+  async bulkUpdateSBCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sb/campaigns', payloads);
+  }
+
+  async bulkUpdateSDCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sd/campaigns', payloads);
+  }
+
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
     return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spadgroup.v3+json');
   }

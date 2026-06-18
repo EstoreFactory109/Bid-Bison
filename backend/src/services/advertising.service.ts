@@ -49,6 +49,7 @@ import type {
   ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
   TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
   BudgetRecommendedEventsRequest,
+  AdApiUpdateResponse,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -1366,23 +1367,63 @@ export const advertisingService = {
     }));
 
     if (!isDryRun) {
+      // Look up ad_type for each campaign so we can route to the right Amazon endpoint
+      const adTypeMap = new Map<string, string>();
       try {
-        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const results = await client.bulkUpdateCampaigns(payloads);
-        for (let i = 0; i < body.campaigns.length; i++) {
-          const event = createAuditEvent(
-            'campaign', body.campaigns[i]!.campaign_id, 'BULK_UPDATE', null,
-            { ...payloads[i]!, api_result: results[i] ?? null }, mode,
-          );
-          history.actions.push(event);
+        const adTypeRows = await advertisingRepository.getCampaignAdTypes(
+          dbName, body.campaigns.map(c => c.campaign_id),
+        );
+        for (const row of adTypeRows) adTypeMap.set(row.campaign_id, row.ad_type);
+      } catch { /* fall through — will default to SP */ }
+
+      // Group payloads by ad_type
+      const groups: Record<string, Array<{ idx: number; payload: typeof payloads[0] }>> = {};
+      for (let i = 0; i < body.campaigns.length; i++) {
+        const adType = adTypeMap.get(body.campaigns[i]!.campaign_id) ?? 'SPONSORED_PRODUCTS';
+        (groups[adType] ??= []).push({ idx: i, payload: payloads[i]! });
+      }
+
+      // Results indexed by original array position
+      const resultMap = new Map<number, AdApiUpdateResponse | null>();
+
+      const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+
+      for (const [adType, items] of Object.entries(groups)) {
+        try {
+          const groupPayloads = items.map(x => x.payload);
+          let results: AdApiUpdateResponse[];
+          if (adType === 'SPONSORED_BRANDS') {
+            results = await client.bulkUpdateSBCampaigns(groupPayloads);
+          } else if (adType === 'SPONSORED_DISPLAY') {
+            results = await client.bulkUpdateSDCampaigns(groupPayloads);
+          } else {
+            results = await client.bulkUpdateCampaigns(groupPayloads);
+          }
+          items.forEach((x, j) => resultMap.set(x.idx, results[j] ?? null));
+        } catch (err) {
+          items.forEach(x => resultMap.set(x.idx, { code: 'ERROR', details: err instanceof Error ? err.message : 'Amazon API error' }));
         }
-      } catch (err) {
-        for (const c of body.campaigns) {
-          const event = createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode);
+      }
+
+      const successfulUpdates: Array<{ campaign_id: string; state: string }> = [];
+      for (let i = 0; i < body.campaigns.length; i++) {
+        const apiResult = resultMap.get(i) ?? null;
+        const amazonOk = !apiResult || String(apiResult.code).toUpperCase() === 'SUCCESS';
+        const event = createAuditEvent(
+          'campaign', body.campaigns[i]!.campaign_id, 'BULK_UPDATE', null,
+          { ...payloads[i]!, api_result: apiResult }, mode,
+        );
+        if (!amazonOk) {
           event.status = 'failed';
-          event.error = err instanceof Error ? err.message : 'Amazon API error';
-          history.actions.push(event);
+          event.error = apiResult?.details ?? apiResult?.code ?? 'Amazon rejected the update';
         }
+        history.actions.push(event);
+        if (amazonOk && body.campaigns[i]!.state) {
+          successfulUpdates.push({ campaign_id: body.campaigns[i]!.campaign_id, state: body.campaigns[i]!.state! });
+        }
+      }
+      if (successfulUpdates.length) {
+        await advertisingRepository.bulkUpdateCampaignStates(dbName, successfulUpdates);
       }
     } else {
       for (const c of body.campaigns) {
