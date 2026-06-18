@@ -18,6 +18,7 @@ import moment from "moment";
 import { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
+import { CampaignRowAutomationCell } from "./lib/campaign-row-automation";
 import NoDataTable from "../../../../component/no-data-table";
 import Pagination from "../../../../component/pagination";
 import {
@@ -497,10 +498,10 @@ const CampaignList = (props) => {
   }, [selectedCampaign]);
 
   useEffect(() => {
-    if (aiToggle && selected_marketplace && !ruleOptions.length) {
+    if (selected_marketplace && !ruleOptions.length) {
       GetRulesAndStrategies();
     }
-  }, [aiToggle, selected_marketplace]);
+  }, [selected_marketplace]);
   const defaultColumns = [
     {
       title: () => {
@@ -616,6 +617,23 @@ const CampaignList = (props) => {
       },
     },
   ];
+  // ── Per-row automation column (isolated — remove this block + import to disable) ──
+  const automationColumns = [
+    {
+      title: "AI Strategies & Rules",
+      key: "ai_strategies_rules_col",
+      width: 280,
+      render: (_: any, record: any) => (
+        <CampaignRowAutomationCell
+          campaign={record}
+          options={ruleOptions}
+          optionsLoading={ruleOptionsLoading}
+          marketplace_id={selected_marketplace}
+        />
+      ),
+    },
+  ];
+
   const actionColumns = [
     {
       title: "Action",
@@ -1658,6 +1676,7 @@ const CampaignList = (props) => {
                         ...columns?.filter((d) =>
                           selectedFilterCheckbox?.includes(d?.dataIndex)
                         ),
+                        ...automationColumns,
                         ...actionColumns,
                       ]) as any}
                       sticky={{
@@ -1766,6 +1785,7 @@ const CampaignList = (props) => {
                         ...columns?.filter((d) =>
                           selectedFilterCheckbox?.includes(d?.dataIndex)
                         ),
+                        ...automationColumns,
                         ...actionColumns,
                       ]}
                       sticky={{
