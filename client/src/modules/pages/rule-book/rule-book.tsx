@@ -18,7 +18,16 @@ import CampaignModal from "./lib/campaign-modal";
 import DateWiseActionlogModal from "./lib/date-wise-actionlog-modal";
 import ActionLogModal from "./lib/action-log-modal";
 import ViewRule from "./lib/view-rule";
+import AiStrategies from "../ai-strategies/ai-strategies";
+
+const TABS = [
+  { key: "ai-strategies", label: "AI Strategies" },
+  { key: "rule-book", label: "Rule Book" },
+] as const;
+type TabKey = (typeof TABS)[number]["key"];
+
 const RuleBook = () => {
+  const [activeTab, setActiveTab] = useState<TabKey>("ai-strategies");
   const contextValue = useContext(GlobalContext);
 
   const [dropdownList, setDropdownList] = useState({});
@@ -608,7 +617,49 @@ const RuleBook = () => {
   return (
     <>
       <div className="container-fluid" id="kt_content_container">
-        <div className="row gy-5 g-xl-5">
+        {/* Tab toggle */}
+        <div style={{ marginBottom: "16px" }}>
+          <div
+            style={{
+              display: "inline-flex",
+              background: "var(--color-surface-raised)",
+              borderRadius: "10px",
+              padding: "4px",
+              border: "1px solid var(--color-border)",
+              gap: "2px",
+            }}
+          >
+            {TABS.map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                style={{
+                  padding: "7px 22px",
+                  borderRadius: "7px",
+                  border: "none",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  transition: "all 0.18s",
+                  background:
+                    activeTab === tab.key
+                      ? "var(--color-primary)"
+                      : "transparent",
+                  color:
+                    activeTab === tab.key
+                      ? "#fff"
+                      : "var(--color-text-secondary)",
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {activeTab === "ai-strategies" && <AiStrategies embedded />}
+
+        {activeTab === "rule-book" && <div className="row gy-5 g-xl-5">
           <div className="col-xxl-12">
             <div className="card card-xxl-stretch mb-5 mb-xl-8">
               <div className="card-header border-0">
@@ -712,7 +763,7 @@ const RuleBook = () => {
               </div>
             </div>
           </div>
-        </div>
+        </div>}
 
         {campaignView && (
           <CampaignModal

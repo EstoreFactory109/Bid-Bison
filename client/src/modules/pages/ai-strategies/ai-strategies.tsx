@@ -16,7 +16,7 @@ import PreviewModal from "./lib/preview-modal";
  * campaign with a single Target ACoS input, preview the dry-run impact, then activate it.
  * Reuses the existing rule engine via the /rule-presets/* backend endpoints.
  */
-const AiStrategies = () => {
+const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const contextValue = useContext(GlobalContext);
 
   const [allowApi, setAllowApi] = useState(false);
@@ -284,19 +284,22 @@ const AiStrategies = () => {
     campaignsByType[selectedPreset?.ad_type || "SPONSORED_PRODUCTS"] || [];
 
   if (!allowApi) {
-    return (
-      <div className="container-fluid" id="kt_content_container">
-        <div className="card">
-          <div className="card-body text-center text-muted py-20">
-            An active subscription is required to use AI Strategies.
-          </div>
+    const noAccessCard = (
+      <div className="card">
+        <div className="card-body text-center text-muted py-20">
+          An active subscription is required to use AI Strategies.
         </div>
+      </div>
+    );
+    return embedded ? noAccessCard : (
+      <div className="container-fluid" id="kt_content_container">
+        {noAccessCard}
       </div>
     );
   }
 
-  return (
-    <div className="container-fluid" id="kt_content_container">
+  const inner = (
+    <>
       <div className="row gy-5 g-xl-5">
         {/* Header + marketplace picker */}
         <div className="col-xxl-12">
@@ -418,6 +421,12 @@ const AiStrategies = () => {
           currencySign={currencySign}
         />
       )}
+    </>
+  );
+
+  return embedded ? inner : (
+    <div className="container-fluid" id="kt_content_container">
+      {inner}
     </div>
   );
 };
