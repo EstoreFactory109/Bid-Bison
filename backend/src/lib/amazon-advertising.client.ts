@@ -171,15 +171,16 @@ export class AmazonAdvertisingClient {
     return resp.json() as Promise<T>;
   }
 
-  async put<T = unknown>(path: string, body: unknown): Promise<T> {
+  async put<T = unknown>(path: string, body: unknown, contentType?: string): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
     const resp = await fetch(url.toString(), {
       method: 'PUT',
-      headers: await this.headers(cred),
+      headers: await this.headers(cred, contentType),
       body: JSON.stringify(body),
     });
-    if (!resp.ok) {
+    // v3 endpoints return 207 Multi-Status on partial success — that is still "ok"
+    if (!resp.ok && resp.status !== 207) {
       const text = await resp.text();
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
     }
@@ -189,7 +190,36 @@ export class AmazonAdvertisingClient {
   // ── Mutation helpers ────────────────────────────────────────────────────────
 
   async updateCampaign(payload: CampaignUpdatePayload): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [payload]);
+    // SP v3 — replaces deprecated PUT /v2/sp/campaigns
+    const v3Body: Record<string, unknown> = { campaignId: payload.campaignId };
+    if (payload.state)  v3Body.state  = payload.state;
+    if ((payload as any).name)    v3Body.name    = (payload as any).name;
+    if (payload.budget) v3Body.budget = payload.budget;
+    if ((payload as any).endDate) v3Body.endDate = (payload as any).endDate;
+    if ((payload as any).bidding) v3Body.bidding = (payload as any).bidding;
+
+    type V3CampaignResponse = {
+      campaigns: {
+        success: Array<{ campaignId: string; index: number }>;
+        error:   Array<{ campaignId: string; code: string; details: string; index: number }>;
+      };
+    };
+
+    const raw = await this.put<V3CampaignResponse>(
+      '/sp/campaigns',
+      { campaigns: [v3Body] },
+      'application/vnd.spCampaign.v3+json',
+    );
+
+    // Normalize to AdApiUpdateResponse[] so callers don't need to change
+    const results: AdApiUpdateResponse[] = [];
+    for (const s of raw?.campaigns?.success ?? []) {
+      results.push({ code: 'SUCCESS', campaignId: s.campaignId } as AdApiUpdateResponse);
+    }
+    for (const e of raw?.campaigns?.error ?? []) {
+      results.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId } as AdApiUpdateResponse);
+    }
+    return results;
   }
 
   async pauseCampaign(campaignId: string): Promise<AdApiUpdateResponse[]> {
@@ -349,10 +379,8 @@ export class AmazonAdvertisingClient {
     campaignId: string,
     adjustments: Array<{ predicate: string; percentage: number }>,
   ): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/campaigns', [{
-      campaignId,
-      bidding: { adjustments },
-    }]);
+    // Route through updateCampaign so it goes to the v3 endpoint
+    return this.updateCampaign({ campaignId, bidding: { adjustments } } as any);
   }
 
   // ── Bid suggestions ─────────────────────────────────────────────────────────
