@@ -406,9 +406,10 @@ const CampaignList = (props) => {
       end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
     };
     if (response?.status) {
-      const mutStatus = response?.data?.status;
-      const affected = response?.data?.affected_count ?? 0;
-      const failed = response?.data?.failed_count ?? 0;
+      const mutData = (response?.data ?? {}) as any;
+      const mutStatus = mutData?.status;
+      const affected = mutData?.affected_count ?? 0;
+      const failed = mutData?.failed_count ?? 0;
       if (mutStatus === "failed") {
         DisplayNotification("error", "Failed", "Campaign update failed on Amazon. Please try again.");
       } else if (mutStatus === "partial") {
