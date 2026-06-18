@@ -18,7 +18,7 @@ export default [
             <span className="bullet bullet-dot" />
           </span>
         ),
-        label: GetLinks("/automation/rule-book", "Rule Book"),
+        label: GetLinks("/automation/rule-book", "AI Strategies & Rules"),
       },
       {
         key: "/automation/day-parting",

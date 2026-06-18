@@ -9,7 +9,7 @@ export default [
         <i className="ki-outline ki-gear  fs-1"></i>
       </span>
     ),
-    label: GetLinks("/setting", "Setting"),
+    label: GetLinks("/setting", "Settings"),
   },
   // {
   //   key: "/setting",
