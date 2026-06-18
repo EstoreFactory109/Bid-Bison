@@ -506,7 +506,14 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateCampaign(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Campaign updated.', data });
+      const mut = data as any;
+      // If Amazon rejected every action, surface the error instead of silently succeeding
+      if (mut?.failed_count > 0 && mut?.affected_count === 0) {
+        const reason = mut?.actions?.[0]?.error || 'Amazon rejected the update';
+        res.status(400).json({ success: false, message: reason, data });
+        return;
+      }
+      res.status(200).json({ success: true, message: 'Campaign updated successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

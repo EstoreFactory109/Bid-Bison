@@ -1353,13 +1353,13 @@ export const advertisingService = {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
         const result = await client.updateCampaign(payload as Parameters<typeof client.updateCampaign>[0]);
-        event.status = 'applied';
-        event.new_value = { ...payload, api_result: result };
-
-        // Write state change to DB on confirmed Amazon success
-        if (body.state) {
-          const successItems = (result as AdApiUpdateResponse[]).filter((r: AdApiUpdateResponse) => r.code === 'SUCCESS');
-          if (successItems.length > 0) {
+        console.log('[updateCampaign] Amazon response:', JSON.stringify(result));
+        const successItems = (result as AdApiUpdateResponse[]).filter((r: AdApiUpdateResponse) => r.code === 'SUCCESS');
+        if (successItems.length > 0) {
+          event.status = 'applied';
+          event.new_value = { ...payload, api_result: result };
+          // Write confirmed state change to DB
+          if (body.state) {
             try {
               await advertisingRepository.bulkUpdateCampaignStates(dbName, [{
                 campaign_id: body.campaign_id,
@@ -1367,10 +1367,16 @@ export const advertisingService = {
               }]);
             } catch { /* non-fatal — sync worker will reconcile */ }
           }
+        } else {
+          // Amazon returned a non-SUCCESS code (e.g. INVALID_ARGUMENT, NOT_FOUND)
+          event.status = 'failed';
+          event.error = (result as any)?.[0]?.description || (result as any)?.[0]?.code || 'Amazon did not confirm success';
+          console.warn('[updateCampaign] Amazon non-success:', JSON.stringify(result));
         }
       } catch (err) {
         event.status = 'failed';
         event.error = err instanceof Error ? err.message : 'Amazon API error';
+        console.error('[updateCampaign] Amazon call threw:', err);
       }
     }
 
