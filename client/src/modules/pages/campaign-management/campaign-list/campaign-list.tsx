@@ -1348,11 +1348,11 @@ const CampaignList = (props) => {
           {/*begin::Tables Widget 9*/}
           <div className="card card-xxl-stretch mb-5 mb-xl-8">
             {/*begin::Header*/}
-            <div className="card-header border-0">
-              <div className="d-flex flex-stack flex-wrap gap-4 p-2">
+            <div className="card-header border-0" style={{ flexWrap: "nowrap" }}>
+              <div className="d-flex align-items-center gap-2 p-2">
                 <div className="position-relative me-2">
                   <Input
-                    style={{ width: "300px" }}
+                    style={{ width: "220px" }}
                     prefix={
                       <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                     }
