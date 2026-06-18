@@ -363,6 +363,7 @@ function AddRuleBookModal(props) {
 
     // Validate details object
     if (!details?.name) return showError("Please enter master rule name");
+    if (!details?.rule_type) return showError("Please select rule type");
     if (!details?.rule_mode) return showError("Please enter rule mode");
     if (!details?.schedule_type) return showError("Please enter schedule type");
 
@@ -383,7 +384,7 @@ function AddRuleBookModal(props) {
       for (const bi of basicInfo) {
         if (!bi?.rule_name) return showError("Please enter sub rule name");
         if (!bi?.rule_type) return showError(`Please enter sub rule type`);
-        if (bi?.filtered_by?.campaign_list?.length === 0)
+        if (!bi?.filtered_by?.campaign_list?.length)
           return showError(
             `Please select campaign of sub rule - ${bi?.rule_name}`
           );
@@ -497,7 +498,7 @@ function AddRuleBookModal(props) {
     <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
       <Modal.Header closeButton>
         <Modal.Title>
-          {rule_details?.id ? "Edit Rule Bok" : "Add Rule Book"}
+          {rule_details?.id ? "Edit Rule Book" : "Add Rule Book"}
         </Modal.Title>
       </Modal.Header>
       <Modal.Body>
@@ -572,6 +573,28 @@ function AddRuleBookModal(props) {
                 />
               </div>
             </div> */}
+            <div className="col-12 col-md-4">
+              <div className="position-relative mr-4">
+                <label className="fw-bolder mb-1 text-primary">
+                  Rule Type <span className="text-danger">*</span>
+                </label>
+                <Select
+                  style={{ width: "100%" }}
+                  placeholder="Select Rule Type"
+                  size="large"
+                  options={[
+                    { label: "Bid", value: "bid" },
+                    { label: "Search Term", value: "search_term" },
+                    { label: "Budget", value: "budget" },
+                  ]}
+                  value={details?.rule_type}
+                  onChange={(e) => {
+                    setDetails({ ...details, rule_type: e });
+                  }}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                />
+              </div>
+            </div>
             <div className="col-12 col-md-4">
               <div className="position-relative mr-4">
                 <label className="fw-bolder mb-1 text-primary">Rule Mode</label>
@@ -2350,14 +2373,14 @@ function AddRuleBookModal(props) {
       <Modal.Footer>
         <button
           type="button"
-          class="btn btn-light-danger fs-7"
+          className="btn btn-light-danger fs-7"
           onClick={onHide}
         >
           Close
         </button>
         <button
           type="button"
-          class="btn btn-primary fs-7"
+          className="btn btn-primary fs-7"
           disabled={sending}
           onClick={() => {
             const data = {
