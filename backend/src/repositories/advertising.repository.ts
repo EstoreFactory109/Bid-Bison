@@ -843,7 +843,8 @@ export const advertisingRepository = {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy, budget_type,
               start_date, end_date, budget_amount, targeting_settings, portfolio_id,
-              marketplace_id, profile_id
+              marketplace_id, profile_id,
+              top_of_search_placement, product_pages_placement
        FROM all_campaign_list
        ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -870,7 +871,8 @@ export const advertisingRepository = {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy, budget_type,
               start_date, end_date, budget_amount, targeting_settings, portfolio_id,
-              marketplace_id, profile_id
+              marketplace_id, profile_id,
+              top_of_search_placement, product_pages_placement
        FROM all_campaign_list ${where}`,
       params,
     );
