@@ -317,54 +317,56 @@ export default function ({
                   size="large"
                 />
               </div>
-            </div>
 
-            {/* AI Strategies & Rules */}
-            <div className="border-top pt-5 mt-2">
-              <label className="fw-bold fs-6 mb-3 d-block">AI Strategies &amp; Rules</label>
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <Switch checked={autoOn} onChange={(v) => { setAutoOn(v); if (!v) setAutoSelected(null); }} />
-                {autoOn && (
-                  <>
-                    <Select
-                      size="large"
-                      style={{ flex: 1 }}
-                      placeholder="Select a strategy or rule…"
-                      loading={automationOptionsLoading}
-                      value={autoSelected?.value ?? null}
-                      onChange={(val) =>
-                        setAutoSelected(filteredAutoOptions.find((o) => o.value === val) ?? null)
-                      }
-                      options={[
-                        {
-                          label: "AI Strategies",
-                          options: filteredAutoOptions
-                            .filter((o) => o.kind === "preset")
-                            .map((o) => ({ value: o.value, label: o.label })),
-                        },
-                        {
-                          label: "My Rules",
-                          options: filteredAutoOptions
-                            .filter((o) => o.kind === "rule")
-                            .map((o) => ({ value: o.value, label: o.label })),
-                        },
-                      ]}
-                      allowClear
-                      onClear={() => setAutoSelected(null)}
-                    />
-                    <Tooltip title={!autoSelected ? "Choose a strategy or rule first" : ""}>
-                      <span>
-                        <button
-                          className="btn btn-primary"
-                          disabled={autoApplying || !autoSelected}
-                          onClick={handleAutoApply}
-                        >
-                          {autoApplying ? "Applying…" : "Apply"}
-                        </button>
-                      </span>
-                    </Tooltip>
-                  </>
-                )}
+              {/* AI Strategies & Rules — inline beside Product Pages */}
+              <div className="col-8 mb-5">
+                <label className="fw-bold fs-6 d-block mb-2">AI Strategies &amp; Rules</label>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <Switch checked={autoOn} onChange={(v) => { setAutoOn(v); if (!v) setAutoSelected(null); }} />
+                  {autoOn && (
+                    <>
+                      <Select
+                        size="large"
+                        style={{ flex: 1, minWidth: 0 }}
+                        placeholder="Select a strategy or rule…"
+                        loading={automationOptionsLoading}
+                        value={autoSelected?.value ?? null}
+                        getPopupContainer={(t) => (t.closest(".modal-body") as HTMLElement) ?? document.body}
+                        onChange={(val) =>
+                          setAutoSelected(filteredAutoOptions.find((o) => o.value === val) ?? null)
+                        }
+                        options={[
+                          {
+                            label: "AI Strategies",
+                            options: filteredAutoOptions
+                              .filter((o) => o.kind === "preset")
+                              .map((o) => ({ value: o.value, label: o.label })),
+                          },
+                          {
+                            label: "My Rules",
+                            options: filteredAutoOptions
+                              .filter((o) => o.kind === "rule")
+                              .map((o) => ({ value: o.value, label: o.label })),
+                          },
+                        ]}
+                        allowClear
+                        onClear={() => setAutoSelected(null)}
+                      />
+                      <Tooltip title={!autoSelected ? "Choose a strategy or rule first" : ""}>
+                        <span>
+                          <button
+                            className="btn btn-primary"
+                            style={{ flexShrink: 0 }}
+                            disabled={autoApplying || !autoSelected}
+                            onClick={handleAutoApply}
+                          >
+                            {autoApplying ? "Applying…" : "Apply"}
+                          </button>
+                        </span>
+                      </Tooltip>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           </ConfigProvider>
