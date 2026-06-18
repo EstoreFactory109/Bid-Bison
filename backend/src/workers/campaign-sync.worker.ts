@@ -18,15 +18,24 @@ interface AmazonCampaign {
   targetingType?: string;
 }
 
-function parseCampaignListPayload(raw: unknown): unknown[] {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === 'object' && Array.isArray((raw as { campaigns?: unknown }).campaigns)) {
-    return (raw as { campaigns: unknown[] }).campaigns;
-  }
-  return [];
+interface RawListResponse {
+  campaigns?: unknown[];
+  nextToken?: string;
 }
 
-/** Normalize v2 list item (budget may be a nested object). */
+function parseListResponse(raw: unknown): { items: unknown[]; nextToken?: string } {
+  if (Array.isArray(raw)) return { items: raw };
+  if (raw && typeof raw === 'object') {
+    const r = raw as RawListResponse;
+    return {
+      items: Array.isArray(r.campaigns) ? r.campaigns : [],
+      nextToken: r.nextToken ?? undefined,
+    };
+  }
+  return { items: [] };
+}
+
+/** Normalize campaign list item — budget may be a nested object (v3). */
 function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null {
   const campaignId = String(row['campaignId'] ?? row['campaign_id'] ?? '');
   if (!campaignId) return null;
@@ -42,24 +51,66 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
   }
   return {
     campaignId,
-    name:           row['name'] as string | undefined,
-    state:          row['state'] as string | undefined,
+    name:          row['name'] as string | undefined,
+    state:         row['state'] as string | undefined,
     budget,
-    budgetType:     budgetType ?? (row['budgetType'] as string | undefined),
-    portfolioId:  row['portfolioId'] as string | undefined,
-    startDate:      row['startDate'] as string | undefined,
-    endDate:        row['endDate'] as string | undefined,
-    targetingType:  row['targetingType'] as string | undefined,
+    budgetType:    budgetType ?? (row['budgetType'] as string | undefined),
+    portfolioId:   row['portfolioId'] as string | undefined,
+    startDate:     row['startDate'] as string | undefined,
+    endDate:       row['endDate'] as string | undefined,
+    targetingType: row['targetingType'] as string | undefined,
   };
 }
 
-type AdTypeEntry = { adType: string; path: string; acceptType: string; method: 'get' | 'post' };
+type AdTypeEntry = { adType: string; path: string; acceptType: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',  acceptType: 'application/vnd.spCampaign.v3+json',  method: 'get' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns',  acceptType: 'application/vnd.sbcampaign.v3+json',  method: 'get' },
-  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',  acceptType: 'application/vnd.sdCampaign.v3+json',  method: 'get' },
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',  acceptType: 'application/vnd.spCampaign.v3+json' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns',  acceptType: 'application/vnd.sbcampaign.v3+json' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',  acceptType: 'application/vnd.sdCampaign.v3+json' },
 ];
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 100; // safety cap — 100 pages × 100 = 10,000 campaigns max
+
+async function fetchAllCampaigns(
+  client: AmazonAdvertisingClient,
+  entry: AdTypeEntry,
+  userId: string,
+): Promise<unknown[]> {
+  const all: unknown[] = [];
+  let nextToken: string | undefined;
+  let page = 0;
+
+  do {
+    const params: Record<string, string> = {
+      stateFilter: 'enabled,paused,archived',
+      count: String(PAGE_SIZE),
+    };
+    if (nextToken) params['nextToken'] = nextToken;
+
+    const raw = await client.get<unknown>(entry.path, params, entry.acceptType)
+      .catch((err: Error) => {
+        logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
+        return null;
+      });
+
+    if (!raw) break;
+
+    const { items, nextToken: next } = parseListResponse(raw);
+    all.push(...items);
+    nextToken = next;
+    page++;
+
+    logger.info(`campaign-sync: ${entry.adType} page ${page} fetched ${items.length} campaigns (total so far: ${all.length}) userId=${userId}`);
+
+    // If we got fewer results than the page size, we've reached the last page
+    if (items.length < PAGE_SIZE) break;
+
+  } while (nextToken && page < MAX_PAGES);
+
+  return all;
+}
 
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
@@ -76,16 +127,7 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   let totalUpserted = 0;
 
   for (const entry of AD_TYPE_ENTRIES) {
-    const raw = await (entry.method === 'get'
-      ? client.get<unknown>(entry.path, { stateFilter: 'enabled,paused,archived', count: '100' }, entry.acceptType)
-      : client.post<unknown>(entry.path, { stateFilter: ['enabled', 'paused', 'archived'], maxResults: 100 }, entry.acceptType)
-    ).catch((err: Error) => {
-      logger.warn(`campaign-sync: ${entry.adType} fetch failed userId=${data.userId}: ${err.message}`);
-      return null;
-    });
-
-    if (!raw) continue;
-    const rows = parseCampaignListPayload(raw);
+    const rows = await fetchAllCampaigns(client, entry, data.userId);
     let upserted = 0;
 
     for (const item of rows) {
@@ -114,7 +156,7 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
         logger.warn(`campaign-sync: insert error userId=${data.userId} ${entry.adType}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    logger.info(`campaign-sync: upserted ${upserted} ${entry.adType} campaigns userId=${data.userId}`);
+    logger.info(`campaign-sync: upserted ${upserted} / ${rows.length} ${entry.adType} campaigns userId=${data.userId}`);
     totalUpserted += upserted;
   }
 
@@ -124,7 +166,6 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
 let lastError = '';
 
 function isInfraFailure(message: string): boolean {
-  // DB or network host unreachable — infra problem, not an app bug
   return message.includes('ENOTFOUND') || message.includes('ECONNREFUSED');
 }
 
@@ -146,7 +187,6 @@ campaignSyncWorker.on('completed', (job) => {
 
 campaignSyncWorker.on('failed', (job, err) => {
   if (isInfraFailure(err.message)) {
-    // DB / network unreachable — infra issue, not a code bug; log at WARN not ERROR
     logger.warn(`campaign-sync skipped (DB unreachable) jobId=${job?.id} userId=${job?.data.userId}: ${err.message}`);
     return;
   }
