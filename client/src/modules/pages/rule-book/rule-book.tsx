@@ -130,9 +130,8 @@ const RuleBook = () => {
       // all-portfolios returns { success, message, data: [...] }; older builds returned a
       // bare array. Normalize to an array so the modal's portfolioList?.map never receives
       // an object (which would throw "map is not a function" — ?. does not guard wrong types).
-      const list = Array.isArray(response?.data)
-        ? response?.data
-        : response?.data?.data || [];
+      const raw = response?.data as any;
+      const list = Array.isArray(raw) ? raw : raw?.data || [];
       setPortfolioList(list);
     } else {
       setPortfolioList([]);
@@ -148,9 +147,10 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
+      const d = response?.data as any;
       setLoading(false);
-      setRuleList(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      setRuleList(d?.records);
+      setTotalPage(d?.pagination?.totalCount);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -185,10 +185,11 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      setAllCampaignList(response?.data || []);
+      const campaignData = response?.data as any;
+      setAllCampaignList(campaignData || []);
       setAllCampaignListLoading(false);
 
-      const newArray = response?.data?.map((d) => {
+      const newArray = (campaignData as any[])?.map((d) => {
         return {
           campaign_type: d?.campaign_type,
           campaign_id: d?.campaign_id,
@@ -577,7 +578,7 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      const data = response?.data?.map((d) => {
+      const data = (response?.data as any[])?.map((d) => {
         const newObj = d?.ad_group_list?.map((al) => {
           return {
             ...al,
@@ -609,7 +610,7 @@ const RuleBook = () => {
       //   ...d,
       //   campaign_type: "SPONSORED_PRODUCTS",
       // }));
-      setKeywordList(response?.data);
+      setKeywordList(response?.data as any);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -668,7 +669,7 @@ const RuleBook = () => {
                     <Input
                       style={{ width: "250px" }}
                       prefix={
-                        <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                        <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                       }
                       placeholder="Search by Rule name"
                       size="large"
@@ -684,7 +685,7 @@ const RuleBook = () => {
                           ...all_filters,
                           page: 1,
                           "per-page": DefaultPerPage,
-                          name: e.target.value,
+                          name: (e.target as HTMLInputElement).value,
                         };
                         setLoading(true);
                         GetRuleManagementList(apiObj);
