@@ -997,6 +997,29 @@ export const advertisingService = {
     return { message: 'Rule updated successfully.' };
   },
 
+  async addCampaignsToRule(userId: string, ruleId: number, campaigns: Record<string, string>) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    const existing: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse((master as Record<string, unknown>)['campaign_list'] as string || '{}');
+      if (typeof parsed === 'object' && parsed !== null) Object.assign(existing, parsed);
+    } catch { /* ignore */ }
+
+    const merged = { ...existing, ...campaigns };
+    const mergedJson = JSON.stringify(merged);
+
+    await advertisingRepository.updateMasterRule(dbName, ruleId, { campaign_list: mergedJson });
+    await advertisingRepository.updateSubRulesCampaignList(dbName, ruleId, mergedJson);
+
+    return {
+      message: `${Object.keys(campaigns).length} campaign(s) added to rule.`,
+      campaign_count: Object.keys(merged).length,
+    };
+  },
+
   async deleteRule(userId: string, ruleId: number) {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);

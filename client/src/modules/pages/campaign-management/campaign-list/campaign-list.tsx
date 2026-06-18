@@ -5,10 +5,13 @@ import {
   Dropdown,
   Input,
   message,
+  Modal,
+  Select,
   Switch,
   Table,
   Tag,
   theme,
+  Tooltip,
 } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
@@ -128,6 +131,15 @@ const CampaignList = (props) => {
     portfolio_id: null,
   });
 
+  // ── Automation bar state ─────────────────────────────────────────
+  const [aiToggle, setAiToggle] = useState(false);
+  const [ruleOptions, setRuleOptions] = useState<any[]>([]);
+  const [ruleOptionsLoading, setRuleOptionsLoading] = useState(false);
+  const [selectedRule, setSelectedRule] = useState<any>(null);
+  const [applying, setApplying] = useState(false);
+  const [applyModalOpen, setApplyModalOpen] = useState(false);
+  const [applyForm, setApplyForm] = useState({ targetAcos: "", breakEven: "" });
+
   useEffect(() => {
     localStorage.setItem("token_type", "");
     // Determine if API calls are allowed based on user_data.stripe_status
@@ -228,6 +240,153 @@ const CampaignList = (props) => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
+  // ── Automation bar helpers ────────────────────────────────────────
+  const GetRulesAndStrategies = async () => {
+    if (!selected_marketplace) return;
+    setRuleOptionsLoading(true);
+    const [rulesResp, presetsResp] = await Promise.all([
+      MakeApiCall(`rule-management/get-rules?marketplace_id=${selected_marketplace}&per-page=100`, "get", null, true),
+      MakeApiCall("rule-presets", "get", null, true),
+    ]);
+    const opts: any[] = [];
+    if (presetsResp?.status) {
+      const presets = (presetsResp?.data as any)?.data || [];
+      presets.forEach((p: any) => {
+        opts.push({
+          value: `preset::${p.key}`,
+          label: `[AI] ${p.name}`,
+          group: "AI Strategies",
+          adType: p.ad_type || "SPONSORED_PRODUCTS",
+          needsBreakEven: !!p.needs_break_even,
+          raw: p,
+          kind: "preset",
+        });
+      });
+    }
+    if (rulesResp?.status) {
+      const rules = (rulesResp?.data as any)?.records || [];
+      rules
+        .filter((r: any) => r.rule_mode !== "AI_STRATEGY")
+        .forEach((r: any) => {
+          opts.push({
+            value: `rule::${r.id}`,
+            label: `[Rule] ${r.name}`,
+            group: "My Rules",
+            adType: null,
+            needsBreakEven: false,
+            raw: r,
+            kind: "rule",
+          });
+        });
+    }
+    setRuleOptions(opts);
+    setRuleOptionsLoading(false);
+  };
+
+  const getSelectedAdTypes = (): Set<string> => {
+    const types = new Set<string>();
+    for (const id of selectedCampaign) {
+      const camp = list.find((c: any) => c.campaign_id === id) as any;
+      if (camp?.ad_type) types.add(String(camp.ad_type).toUpperCase());
+    }
+    return types;
+  };
+
+  const filteredRuleOptions = (() => {
+    if (!ruleOptions.length) return [];
+    const selTypes = getSelectedAdTypes();
+    return ruleOptions.filter((opt) => {
+      if (!opt.adType) return true; // custom rules always shown
+      if (!selTypes.size) return true; // nothing selected → show all
+      return selTypes.has(String(opt.adType).toUpperCase());
+    });
+  })();
+
+  const handleApply = () => {
+    if (!selectedRule) return;
+    const selTypes = getSelectedAdTypes();
+    const ruleAdType = selectedRule.adType ? String(selectedRule.adType).toUpperCase() : null;
+
+    // Determine which selected campaigns are applicable
+    const applicableCampaigns = selectedCampaign
+      .map((id: string) => list.find((c: any) => c.campaign_id === id) as any)
+      .filter(Boolean)
+      .filter((c: any) => {
+        if (!ruleAdType) return true;
+        return String(c.ad_type || "").toUpperCase() === ruleAdType;
+      });
+
+    const skipped = selectedCampaign.length - applicableCampaigns.length;
+
+    if (!applicableCampaigns.length) {
+      const label = ruleAdType?.replace("SPONSORED_", "").replace("_", " ") || "this type";
+      DisplayNotification("error", "No match", `None of the selected campaigns are ${label} campaigns.`);
+      return;
+    }
+
+    if (selectedRule.kind === "preset") {
+      // AI Strategy preset — need target ACoS
+      setApplyModalOpen(true);
+    } else {
+      // Custom rule — apply directly
+      doApplyRule(applicableCampaigns, skipped);
+    }
+  };
+
+  const doApplyRule = async (applicableCampaigns: any[], skipped: number) => {
+    if (!selectedRule) return;
+    setApplying(true);
+    const ruleId = selectedRule.raw?.id;
+    const campaigns: Record<string, string> = {};
+    applicableCampaigns.forEach((c: any) => { campaigns[c.campaign_id] = c.campaign_name || c.campaign_id; });
+
+    const response = await MakeApiCall(`rule-management/${ruleId}/add-campaigns`, "post", { campaigns }, true);
+    setApplying(false);
+    if (response?.status) {
+      const skippedNote = skipped ? ` (${skipped} campaign(s) skipped — wrong type)` : "";
+      DisplayNotification("success", "Applied", `Rule applied to ${applicableCampaigns.length} campaign(s).${skippedNote}`);
+      setSelectedRule(null);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const doApplyPreset = async (applicableCampaigns: any[], skipped: number) => {
+    if (!selectedRule) return;
+    const targetAcos = Number(applyForm.targetAcos);
+    if (!targetAcos || targetAcos <= 0) {
+      DisplayNotification("error", "Error", "Please enter a valid Target ACoS.");
+      return;
+    }
+    if (selectedRule.needsBreakEven && (!applyForm.breakEven || Number(applyForm.breakEven) <= 0)) {
+      DisplayNotification("error", "Error", "This strategy requires a Break-even ACoS.");
+      return;
+    }
+    setApplying(true);
+    const campaigns = applicableCampaigns.map((c: any) => ({ campaign_id: c.campaign_id, campaign_name: c.campaign_name }));
+    const response = await MakeApiCall("rule-presets/bulk-apply", "post", {
+      preset_key: selectedRule.raw?.key,
+      marketplace_id: selected_marketplace,
+      campaigns,
+      target_acos: targetAcos,
+      break_even: applyForm.breakEven ? Number(applyForm.breakEven) : undefined,
+      activate: false,
+    }, true);
+    setApplying(false);
+    setApplyModalOpen(false);
+    setApplyForm({ targetAcos: "", breakEven: "" });
+    if (response?.status) {
+      const skippedNote = skipped ? ` (${skipped} skipped — wrong campaign type)` : "";
+      DisplayNotification("success", "Applied", `AI Strategy applied to ${applicableCampaigns.length} campaign(s).${skippedNote}`);
+      setSelectedRule(null);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const onPageNo = (page: number) => setPagination((prev) => ({ ...prev, current: page }));
+  const onPerPage = (size: number) => setPagination({ current: 1, pageSize: size });
+
   const SaveCampaignStatus = async (state, campaignList) => {
     const response = await MakeApiCall(
       `advertising/update-bulk-campaign`,
@@ -330,6 +489,12 @@ const CampaignList = (props) => {
       allIds.length > 0 && allIds.every((id) => selectedCampaign.includes(id));
     setIsAllCampaign(isAllSelected);
   }, [selectedCampaign]);
+
+  useEffect(() => {
+    if (aiToggle && selected_marketplace && !ruleOptions.length) {
+      GetRulesAndStrategies();
+    }
+  }, [aiToggle, selected_marketplace]);
   const defaultColumns = [
     {
       title: () => {
@@ -1218,6 +1383,104 @@ const CampaignList = (props) => {
                     }}
                   />
                 </div>
+
+                {/* ── Automation bar ── */}
+                <div className="d-flex align-items-center gap-2" style={{ flexWrap: "nowrap" }}>
+                  {/* Pill toggle */}
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      background: "var(--color-surface-raised)",
+                      border: "1px solid var(--color-border)",
+                      borderRadius: "10px",
+                      padding: "3px 8px 3px 3px",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        background: aiToggle ? "var(--color-primary)" : "transparent",
+                        color: aiToggle ? "#fff" : "var(--color-text-secondary)",
+                        padding: "4px 10px",
+                        borderRadius: "7px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        transition: "all 0.18s",
+                        cursor: "pointer",
+                        userSelect: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                      onClick={() => setAiToggle((v) => !v)}
+                    >
+                      <i className="ki-outline ki-rocket fs-7" style={{ marginRight: 1 }} />
+                      AI Strategies &amp; Rules
+                      <Switch
+                        size="small"
+                        checked={aiToggle}
+                        onClick={(_, e) => e.stopPropagation()}
+                        onChange={setAiToggle}
+                        style={{ marginLeft: 1, transform: "scale(0.9)" }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Dropdown — enabled only when AI toggle is ON */}
+                  <Select
+                    size="small"
+                    disabled={!aiToggle}
+                    loading={ruleOptionsLoading}
+                    placeholder="Select strategy / rule"
+                    style={{ width: 190, opacity: aiToggle ? 1 : 0.45, flexShrink: 0 }}
+                    value={selectedRule?.value ?? null}
+                    onChange={(val) => {
+                      const opt = filteredRuleOptions.find((o) => o.value === val);
+                      setSelectedRule(opt ?? null);
+                    }}
+                    options={[
+                      {
+                        label: "AI Strategies",
+                        options: filteredRuleOptions
+                          .filter((o) => o.kind === "preset")
+                          .map((o) => ({ value: o.value, label: o.label })),
+                      },
+                      {
+                        label: "My Rules",
+                        options: filteredRuleOptions
+                          .filter((o) => o.kind === "rule")
+                          .map((o) => ({ value: o.value, label: o.label })),
+                      },
+                    ]}
+                    allowClear
+                    onClear={() => setSelectedRule(null)}
+                  />
+
+                  {/* Apply button — always visible; tooltip explains why it's disabled */}
+                  <Tooltip
+                    title={
+                      !aiToggle
+                        ? "Enable AI Strategies & Rules to apply"
+                        : selectedCampaign.length === 0
+                        ? "Select at least one campaign to apply"
+                        : !selectedRule
+                        ? "Choose a strategy or rule from the dropdown"
+                        : ""
+                    }
+                  >
+                    <span style={{ flexShrink: 0 }}>
+                      <button
+                        className="btn btn-primary btn-sm fw-bold"
+                        disabled={applying || !aiToggle || !selectedRule || selectedCampaign.length === 0}
+                        onClick={handleApply}
+                      >
+                        {applying ? "Applying…" : "Apply"}
+                      </button>
+                    </span>
+                  </Tooltip>
+                </div>
               </div>
               <div className="card-toolbar">
                 <div className="position-relative me-2">
@@ -1403,19 +1666,13 @@ const CampaignList = (props) => {
                         y: "calc(100vh - 330px)",
                       }}
                       fixed="top"
-                      dataSource={list}
+                      dataSource={list.slice(
+                        (pagination.current - 1) * pagination.pageSize,
+                        pagination.current * pagination.pageSize
+                      )}
                       rowKey="key"
                       loading={loading}
-                      // pagination={pagination}
-                      pagination={PaginationConfig({
-                        page: pagination?.current,
-                        pageSize: pagination?.pageSize,
-                        totalPage,
-                        onChange: (e, f) => {
-                          // setPageSize(f);
-                          // setCurrentPage(e);
-                        },
-                      }) as any}
+                      pagination={false}
                       onChange={handleTableChange}
                       summary={() => (
                         <Table.Summary fixed>
@@ -1561,14 +1818,14 @@ const CampaignList = (props) => {
                   </>
                 )}
               </div>
-              {/* <Pagination
+              <Pagination
                 loading={loading || list?.length === 0}
-                pageSize={all_filters?.["per-page"]}
-                page={all_filters?.page}
-                totalPage={totalPage}
+                pageSize={pagination.pageSize}
+                page={pagination.current}
+                totalPage={list.length}
                 onPerPage={onPerPage}
                 onPageNo={onPageNo}
-              /> */}
+              />
             </div>
             {/*begin::Body*/}
           </div>
@@ -1576,6 +1833,57 @@ const CampaignList = (props) => {
         </div>
         {/*end::Col*/}
       </div>
+      {/* Apply AI Strategy modal */}
+      <Modal
+        open={applyModalOpen}
+        title={`Apply: ${selectedRule?.raw?.name || selectedRule?.label || ""}`}
+        onCancel={() => { setApplyModalOpen(false); setApplyForm({ targetAcos: "", breakEven: "" }); }}
+        onOk={() => {
+          const selTypes = getSelectedAdTypes();
+          const ruleAdType = selectedRule?.adType ? String(selectedRule.adType).toUpperCase() : null;
+          const applicableCampaigns = selectedCampaign
+            .map((id: string) => list.find((c: any) => c.campaign_id === id) as any)
+            .filter(Boolean)
+            .filter((c: any) => !ruleAdType || String(c.ad_type || "").toUpperCase() === ruleAdType);
+          const skipped = selectedCampaign.length - applicableCampaigns.length;
+          doApplyPreset(applicableCampaigns, skipped);
+        }}
+        okText={applying ? "Applying…" : "Apply"}
+        okButtonProps={{ disabled: applying, loading: applying }}
+        width={420}
+      >
+        <div className="mb-3">
+          <div className="text-muted fs-7 mb-3">
+            {selectedCampaign.length} campaign(s) selected
+            {selectedRule?.adType && ` · Strategy is for ${selectedRule.adType.replace("SPONSORED_", "").replace("_", " ")} campaigns only`}
+          </div>
+          <label className="form-label fw-semibold">Target ACoS (%)<span className="text-danger"> *</span></label>
+          <Input
+            type="number"
+            min={1}
+            max={200}
+            placeholder="e.g. 25"
+            value={applyForm.targetAcos}
+            onChange={(e) => setApplyForm((f) => ({ ...f, targetAcos: e.target.value }))}
+            suffix="%"
+          />
+        </div>
+        {selectedRule?.needsBreakEven && (
+          <div className="mb-3">
+            <label className="form-label fw-semibold">Break-even ACoS (%)<span className="text-danger"> *</span></label>
+            <Input
+              type="number"
+              min={1}
+              max={200}
+              placeholder="e.g. 40"
+              value={applyForm.breakEven}
+              onChange={(e) => setApplyForm((f) => ({ ...f, breakEven: e.target.value }))}
+              suffix="%"
+            />
+          </div>
+        )}
+      </Modal>
+
       {isOpenEditCampaign && (
         <CampaignEdit
           show={isOpenEditCampaign}

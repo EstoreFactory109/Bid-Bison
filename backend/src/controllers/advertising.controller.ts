@@ -319,6 +319,23 @@ export const advertisingController = {
     }
   },
 
+  // POST /api/v1/rule-management/:id/add-campaigns
+  async addCampaignsToRule(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleId = Number(req.params['id']);
+      const { campaigns } = req.body as { campaigns?: Record<string, string> };
+      if (!ruleId || !campaigns || typeof campaigns !== 'object' || Array.isArray(campaigns)) {
+        res.status(400).json({ success: false, message: 'Rule id and campaigns object {campaign_id: campaign_name} are required' });
+        return;
+      }
+      const data = await advertisingService.addCampaignsToRule(req.user!.id, ruleId, campaigns);
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(msg.includes('not found') ? 404 : 500).json({ success: false, message: msg });
+    }
+  },
+
   // PUT /api/v1/rule-management/update-status-rule/:id
   async updateRuleStatus(req: Request, res: Response): Promise<void> {
     try {

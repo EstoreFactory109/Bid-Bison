@@ -4,7 +4,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { rulePresetService, type ApplyPresetInput } from '../services/rule-preset.service.js';
+import { rulePresetService, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
 
 export const rulePresetController = {
   // GET /api/v1/rule-presets
@@ -109,6 +109,30 @@ export const rulePresetController = {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/rule-presets/bulk-apply
+  async bulkApplyPreset(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as BulkApplyPresetInput;
+      if (!body.preset_key || !body.marketplace_id || !Array.isArray(body.campaigns) || body.campaigns.length === 0) {
+        res.status(400).json({ success: false, message: 'preset_key, marketplace_id and campaigns[] are required' });
+        return;
+      }
+      if (body.target_acos === undefined || body.target_acos === null) {
+        res.status(400).json({ success: false, message: 'target_acos is required' });
+        return;
+      }
+      const data = await rulePresetService.bulkApplyPreset(req.user!.id, {
+        ...body,
+        target_acos: Number(body.target_acos),
+        break_even: body.break_even !== undefined ? Number(body.break_even) : undefined,
+      });
+      res.status(201).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
     }
   },
 };

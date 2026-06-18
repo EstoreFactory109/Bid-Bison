@@ -21,6 +21,9 @@ router.get('/rule-presets/active', authMiddleware, (req, res) =>
 router.post('/rule-presets/apply', authMiddleware, (req, res) =>
   rulePresetController.applyPreset(req, res),
 );
+router.post('/rule-presets/bulk-apply', authMiddleware, (req, res) =>
+  rulePresetController.bulkApplyPreset(req, res),
+);
 router.post('/rule-presets/:id/preview', authMiddleware, (req, res) =>
   rulePresetController.previewStrategy(req, res),
 );

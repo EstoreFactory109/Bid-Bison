@@ -107,25 +107,25 @@ export const DisplayNotification = (
       api.error({
         ...baseConfig,
         message: title || "Error",
-        style: { backgroundColor: "#ffb7b7", borderRadius: "7px" },
+        style: { backgroundColor: "#ef4444", borderRadius: "7px", color: "#fff" },
       });
     } else if (type === "success") {
       api.success({
         ...baseConfig,
         message: title || "Success",
-        style: { backgroundColor: "#cdefcb", borderRadius: "7px" },
+        style: { backgroundColor: "#22c55e", borderRadius: "7px", color: "#fff" },
       });
     } else if (type === "warning") {
       api.warning({
         ...baseConfig,
         message: title || "Warning",
-        style: { backgroundColor: "#fef5e6", borderRadius: "7px" },
+        style: { backgroundColor: "#f59e0b", borderRadius: "7px", color: "#fff" },
       });
     } else if (type === "info") {
       api.info({
         ...baseConfig,
         message: title || "Info",
-        style: { backgroundColor: "#d8e7ff", borderRadius: "7px" },
+        style: { backgroundColor: "#3b82f6", borderRadius: "7px", color: "#fff" },
       });
     }
   }, 500);

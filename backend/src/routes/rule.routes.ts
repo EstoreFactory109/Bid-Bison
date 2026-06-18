@@ -45,4 +45,8 @@ router.post("/rule-management/budget/get-recommended-events", authMiddleware, (r
   advertisingController.getBudgetRecommendedEvents(req, res),
 );
 
+router.post("/rule-management/:id/add-campaigns", authMiddleware, (req, res) =>
+  advertisingController.addCampaignsToRule(req, res),
+);
+
 export default router;

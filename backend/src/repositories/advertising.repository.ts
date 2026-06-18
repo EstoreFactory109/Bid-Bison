@@ -1074,6 +1074,14 @@ export const advertisingRepository = {
     );
   },
 
+  async updateSubRulesCampaignList(dbName: string, masterId: number, campaignListJson: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE rule_management SET campaign_list = ?, updated_at = NOW() WHERE master_rule_id = ? AND deleted_at IS NULL`,
+      [campaignListJson, masterId],
+    );
+  },
+
   async getAppliedRuleLogs(
     dbName: string,
     q: { marketplace_id?: string; rule_id?: string | number; master_rule_id?: string | number; rule_type?: string; campaign_id?: string; start_date?: string; end_date?: string },

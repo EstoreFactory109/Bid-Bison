@@ -42,6 +42,18 @@ export interface ApplyPresetInput {
   activate?: boolean;        // default false → created INACTIVE for preview-first flow
 }
 
+export interface BulkApplyPresetInput {
+  preset_key: string;
+  marketplace_id: string;
+  marketplace_name?: string;
+  campaigns: Array<{ campaign_id: string; campaign_name?: string }>;
+  target_acos: number;
+  break_even?: number;
+  bid_floor?: number;
+  bid_ceiling?: number;
+  activate?: boolean;
+}
+
 interface StrategyMeta {
   ai_strategy: true;
   preset_key: string;
@@ -259,6 +271,37 @@ export const rulePresetService = {
     if (!isAiStrategyMaster(master)) throw new Error('Strategy not found');
     await advertisingRepository.deleteMasterRule(dbName, masterRuleId);
     return { id: masterRuleId, message: 'Strategy deleted.' };
+  },
+
+  async bulkApplyPreset(userId: string, input: BulkApplyPresetInput) {
+    const applied: Array<{ campaign_id: string; master_id: number }> = [];
+    const failed: Array<{ campaign_id: string; error: string }> = [];
+
+    for (const camp of input.campaigns) {
+      try {
+        const result = await rulePresetService.applyPreset(userId, {
+          preset_key:      input.preset_key,
+          marketplace_id:  input.marketplace_id,
+          marketplace_name: input.marketplace_name,
+          campaign_id:     camp.campaign_id,
+          campaign_name:   camp.campaign_name,
+          target_acos:     input.target_acos,
+          break_even:      input.break_even,
+          bid_floor:       input.bid_floor,
+          bid_ceiling:     input.bid_ceiling,
+          activate:        input.activate,
+        });
+        applied.push({ campaign_id: camp.campaign_id, master_id: result.id });
+      } catch (err) {
+        failed.push({ campaign_id: camp.campaign_id, error: err instanceof Error ? err.message : 'Failed' });
+      }
+    }
+
+    const msg = failed.length
+      ? `Applied to ${applied.length} campaign(s). ${failed.length} failed.`
+      : `Applied to ${applied.length} campaign(s).`;
+
+    return { applied: applied.length, failed: failed.length, ids: applied.map(r => r.master_id), errors: failed, message: msg };
   },
 };
 
