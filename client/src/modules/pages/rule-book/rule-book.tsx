@@ -185,16 +185,15 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      const campaignData = response?.data as any;
-      setAllCampaignList(campaignData || []);
+      const raw = response?.data as any;
+      const campaignData: any[] = Array.isArray(raw) ? raw : (raw?.data || raw?.records || []);
+      setAllCampaignList(campaignData);
       setAllCampaignListLoading(false);
 
-      const newArray = (campaignData as any[])?.map((d) => {
-        return {
-          campaign_type: d?.campaign_type,
-          campaign_id: d?.campaign_id,
-        };
-      });
+      const newArray = campaignData.map((d) => ({
+        campaign_type: d?.campaign_type,
+        campaign_id: d?.campaign_id,
+      }));
       GetAdGroupList(newArray, marketplace_id);
       GetAllKeywordList(newArray);
     } else {

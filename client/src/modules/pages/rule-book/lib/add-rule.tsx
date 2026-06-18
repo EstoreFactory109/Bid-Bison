@@ -26,7 +26,7 @@ function AddRuleBookModal(props) {
   const {
     show,
     onHide,
-    campaign_list,
+    campaign_list: campaign_list_raw,
     adGroupList,
     keywordList,
     dropdownList,
@@ -36,6 +36,7 @@ function AddRuleBookModal(props) {
     onSuccess,
     portfolioList,
   } = props;
+  const campaign_list: any[] = Array.isArray(campaign_list_raw) ? campaign_list_raw : [];
   const { Panel } = Collapse;
   const [sending, setSending] = useState(false);
   const [CollapseKey, setCollapseKeyChange] = useState("");
@@ -84,7 +85,7 @@ function AddRuleBookModal(props) {
 
   const [basicInfo, setBasicInfo] = useState([defaultData]);
   useEffect(() => {
-    const newArray = campaign_list?.map((d) => {
+    const newArray = campaign_list.map((d) => {
       return {
         campaign_type: d?.campaign_type,
         campaign_id: d?.campaign_id,
