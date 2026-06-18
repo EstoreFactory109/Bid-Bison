@@ -800,6 +800,9 @@ export interface UpdateCampaignRequest {
   start_date?: string;
   end_date?: string;
   bid_strategy?: string;
+  top_of_search_placement?: number;
+  product_pages_placement?: number;
+  portfolio_id?: string;
   dry_run?: boolean | string;
 }
 

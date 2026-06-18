@@ -1279,8 +1279,8 @@ const CampaignList = (props) => {
     try { localStorage.setItem("campaign_list_columns", JSON.stringify(selectedFilterCheckbox)); } catch { /* ignore */ }
     message.loading("Saving...", 0);
     const response = await MakeApiCall(
-      `advertising/update-campaign-filter`,
-      `put`,
+      `advertising/new-campaign-creation/update-campaign-filter`,
+      `post`,
       {
         campaign_filter: selectedFilterCheckbox,
       },

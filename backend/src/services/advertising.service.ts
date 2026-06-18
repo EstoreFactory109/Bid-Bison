@@ -1324,21 +1324,50 @@ export const advertisingService = {
     });
     if (!validation.valid) throw new Error(validation.errors.join('; '));
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       campaignId: body.campaign_id,
-      ...(body.state  !== undefined && { state: body.state }),
-      ...(body.budget !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
-      ...(body.end_date !== undefined && { endDate: body.end_date }),
+      ...(body.campaign_name !== undefined && { name: body.campaign_name }),
+      ...(body.state         !== undefined && { state: body.state }),
+      ...(body.budget        !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
+      ...(body.end_date      !== undefined && { endDate: body.end_date }),
     };
+
+    // Build bidding object when strategy or placement adjustments are provided
+    if (body.bid_strategy || body.top_of_search_placement !== undefined || body.product_pages_placement !== undefined) {
+      const bidding: Record<string, unknown> = {};
+      if (body.bid_strategy) bidding.strategy = body.bid_strategy;
+      const adjustments: Array<{ predicate: string; percentage: number }> = [];
+      if (body.top_of_search_placement !== undefined) {
+        adjustments.push({ predicate: 'PLACEMENT_TOP', percentage: Number(body.top_of_search_placement) });
+      }
+      if (body.product_pages_placement !== undefined) {
+        adjustments.push({ predicate: 'PLACEMENT_PRODUCT_PAGE', percentage: Number(body.product_pages_placement) });
+      }
+      if (adjustments.length) bidding.adjustments = adjustments;
+      payload.bidding = bidding;
+    }
 
     const event = createAuditEvent('campaign', body.campaign_id, 'UPDATE', null, payload, mode);
 
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const result = await client.updateCampaign(payload);
+        const result = await client.updateCampaign(payload as Parameters<typeof client.updateCampaign>[0]);
         event.status = 'applied';
         event.new_value = { ...payload, api_result: result };
+
+        // Write state change to DB on confirmed Amazon success
+        if (body.state) {
+          const successItems = (result as AdApiUpdateResponse[]).filter((r: AdApiUpdateResponse) => r.code === 'SUCCESS');
+          if (successItems.length > 0) {
+            try {
+              await advertisingRepository.bulkUpdateCampaignStates(dbName, [{
+                campaign_id: body.campaign_id,
+                state: body.state,
+              }]);
+            } catch { /* non-fatal — sync worker will reconcile */ }
+          }
+        }
       } catch (err) {
         event.status = 'failed';
         event.error = err instanceof Error ? err.message : 'Amazon API error';
