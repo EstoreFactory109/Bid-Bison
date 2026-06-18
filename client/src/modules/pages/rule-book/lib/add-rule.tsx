@@ -72,6 +72,7 @@ function AddRuleBookModal(props) {
   const [details, setDetails] = useState({
     marketplace_id: selectedMarketplace,
     name: "",
+    rule_type: null as string | null, // bid | search_term | budget
     rule_mode: null, // auto-run, manual
     schedule_type: null,
     schedule_day: null,
@@ -95,6 +96,7 @@ function AddRuleBookModal(props) {
       const newData = {
         marketplace_id: selectedMarketplace,
         name: rule_details?.name,
+        rule_type: rule_details?.rule_type ?? null,
         rule_mode: rule_details?.rule_mode, // auto-run, manual
         schedule_type: rule_details?.schedule_type,
         schedule_day: rule_details?.schedule_day,

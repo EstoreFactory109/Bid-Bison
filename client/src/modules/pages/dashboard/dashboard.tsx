@@ -1,13 +1,10 @@
-import { FilePdfOutlined } from "@ant-design/icons";
+import { FileExcelOutlined } from "@ant-design/icons";
 import { message, Segmented, Select, Tooltip } from "antd";
 import dayjs from "dayjs";
-import html2canvas from "html2canvas";
-import jsPDF from "jspdf";
 import moment from "moment";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
-import { DownloadPDF } from "../../../component/download-pdf/download-pdf";
 import RangePickerESF, { rangePresets } from "../../../component/range-picker";
 import {
   ConvertParams,
@@ -23,7 +20,6 @@ import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
 const Dashboard = () => {
   const chartRef = useRef(null);
-  const fullPageRef = useRef(null);
   const contextValue = useContext(GlobalContext);
   const [matchTypeDataFilters, setMatchTypeDataFilters] = useState([]);
   const [selected_marketplace, set_selected_marketplace] = useState([]);
@@ -51,8 +47,6 @@ const Dashboard = () => {
   const [exportPerformanceTrendGraph, setExportPerformanceTrendGraph] =
     useState([]);
   const [activeKeywordList, setActiveKeywordList] = useState([]);
-  const targetingPDFRef = useRef();
-  const campaignPDFRef = useRef();
 
   // ---------------------------------------------------------------------------------------------------  Storage State
 
@@ -122,7 +116,6 @@ const Dashboard = () => {
   });
 
   // ---------------------------------------------------------------------------------------------------  Static Data State
-  const [isCapturing, setIsCapturing] = useState(false);
 
   useEffect(() => {
     localStorage.setItem("token_type", "");
@@ -407,55 +400,31 @@ const Dashboard = () => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
-  const boxStyle = isCapturing
-    ? {
-        borderRadius: "12px",
-        border: "1px dashed var(--color-border)",
-      }
-    : {
-        borderRadius: "12px",
-        border: "1px dashed var(--color-border)",
-        backgroundColor: "var(--color-app-bg)",
-      };
+  const boxStyle = {
+    borderRadius: "12px",
+    border: "1px dashed var(--color-border)",
+    backgroundColor: "var(--color-app-bg)",
+  };
 
-  const DownloadNewPDF = async (captureRef) => {
-    message.destroy();
-    message.loading("Exporting...", 0);
-    setTimeout(async () => {
-      if (captureRef.current) {
-        setIsCapturing(true);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        const canvas = await html2canvas(captureRef.current, {
-          scale: 2,
-        });
-        const image = canvas.toDataURL("image/png");
-
-        // Create an image object
-        const img = new Image();
-        img.crossOrigin = "Anonymous"; // Set crossOrigin to avoid CORS issues
-
-        // Load the image
-        img.onload = () => {
-          let width = img.width;
-          let height = img.height;
-
-          const pdf = new jsPDF({
-            orientation: height < width ? "landscape" : "portrait",
-            unit: "pt",
-            format: [(img.width / 96) * 72 + 20, (img.height / 96) * 72 + 20],
-          });
-          // Check if the image fits within the available space on the current page
-          pdf.addImage(img, "JPEG", 10, 10);
-          // pdf.addImage(img, "JPEG", 5, 10, width, height); // Adjust x, y, width, height as needed
-
-          pdf.save("image_to_pdf.pdf");
-          setIsCapturing(false);
-        };
-        img.src = image;
-      }
-      message.destroy();
-    }, 100);
+  const downloadCsv = (rows: Record<string, unknown>[], filename: string) => {
+    if (!rows?.length) { message.warning("No data to export."); return; }
+    const headers = Object.keys(rows[0]);
+    const lines = [
+      headers.join(","),
+      ...rows.map((r) =>
+        headers.map((h) => {
+          const v = r[h] ?? "";
+          const s = String(v);
+          return s.includes(",") || s.includes('"') || s.includes("\n")
+            ? `"${s.replace(/"/g, '""')}"` : s;
+        }).join(",")
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `${filename}.csv`; a.click();
+    URL.revokeObjectURL(url);
   };
 
   function getPreviousDateRange(startDateStr, endDateStr) {
@@ -856,20 +825,6 @@ const Dashboard = () => {
                     size="large"
                   />
                 </div>
-                <div className="position-relative">
-                  <span
-                    className="cursor-pointer me-5"
-                    onClick={() => {
-                      DownloadPDF(fullPageRef);
-                    }}
-                  >
-                    <Tooltip title="Download Full Page PDF" placement="bottom">
-                      <FilePdfOutlined
-                        style={{ color: "red", fontSize: "28px" }}
-                      />
-                    </Tooltip>
-                  </span>
-                </div>
               </div>
               <div className="card-toolbar">
                 {/* <span
@@ -883,7 +838,7 @@ const Dashboard = () => {
           </div>
         </div>
       </div>
-      <div ref={fullPageRef}>
+      <div>
         <div className="row gy-5 g-xl-5 px-0 mx-0">
           {selectedTab === "current" ? (
             <div className="col-xxl-12 px-0 mx-0 ">
@@ -992,7 +947,7 @@ const Dashboard = () => {
             </div>
           )}
         </div>
-        <div className="row gy-5 g-xl-5 px-0 mx-0 " ref={targetingPDFRef}>
+        <div className="row gy-5 g-xl-5 px-0 mx-0">
           <div className="col-xxl-12 px-0 mx-0">
             <div className="card card-xxl-stretch mb-5 mb-xl-5">
               <div className="card-header pt-5 border-bottom-0">
@@ -1004,14 +959,22 @@ const Dashboard = () => {
                   <span
                     className="d-flex align-items-center cursor-pointer me-5"
                     onClick={() => {
-                      DownloadPDF(targetingPDFRef);
+                      const td = targetingCardData as any;
+                      const rows = ["Keyword", "PAT", "Auto"].flatMap((type) =>
+                        ["Active", "InActive"].map((status) => ({
+                          Type: type,
+                          Status: status,
+                          Current: td?.[type]?.[status]?.current ?? 0,
+                          Previous: td?.[type]?.[status]?.prev ?? 0,
+                          Change: td?.[type]?.[status]?.change ?? 0,
+                          "Change %": td?.[type]?.[status]?.change_percentage ?? 0,
+                        }))
+                      );
+                      downloadCsv(rows, "targeting_summary");
                     }}
                   >
-                    <Tooltip title="Download PDF" placement="bottom">
-                      <FilePdfOutlined
-                        className="fs-1"
-                        style={{ color: "red" }}
-                      />
+                    <Tooltip title="Download CSV" placement="bottom">
+                      <FileExcelOutlined className="fs-1" style={{ color: "#4caf50" }} />
                     </Tooltip>
                   </span>
                 </div>
@@ -1061,9 +1024,8 @@ const Dashboard = () => {
           className="separator separator-dashed my-1"
           style={{ borderColor: "#333" }}
         />
-        <div className="row gy-5 g-xl-5 px-0 mx-0" ref={campaignPDFRef}>
+        <div className="row gy-5 g-xl-5 px-0 mx-0">
           <div className="col-xxl-12 px-0 mx-0">
-            {" "}
             <div className="card card-xxl-stretch mb-5 mb-xl-5 mt-5">
               <div className="card-header pt-5 border-bottom-0">
                 <label className="card-title align-items-start flex-column">
@@ -1071,18 +1033,22 @@ const Dashboard = () => {
                 </label>
 
                 <div className="card-toolbar">
-                  {" "}
                   <span
                     className="d-flex align-items-center cursor-pointer me-5"
                     onClick={() => {
-                      DownloadNewPDF(campaignPDFRef);
+                      const cd = activeCampaignCardData as any;
+                      const rows = ["SP", "SB", "SD", "ST"].map((type) => ({
+                        "Ad Type": type,
+                        "Current Count": cd?.[type]?.current_count ?? 0,
+                        "Previous Count": cd?.[type]?.prev_count ?? 0,
+                        Change: cd?.[type]?.change ?? 0,
+                        "Change %": cd?.[type]?.change_percentage ?? 0,
+                      }));
+                      downloadCsv(rows, "campaign_summary");
                     }}
                   >
-                    <Tooltip title="Download PDF" placement="bottom">
-                      <FilePdfOutlined
-                        className="fs-1"
-                        style={{ color: "red" }}
-                      />
+                    <Tooltip title="Download CSV" placement="bottom">
+                      <FileExcelOutlined className="fs-1" style={{ color: "#4caf50" }} />
                     </Tooltip>
                   </span>
                 </div>

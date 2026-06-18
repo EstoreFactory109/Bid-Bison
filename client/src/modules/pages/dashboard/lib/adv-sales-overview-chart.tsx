@@ -1,5 +1,4 @@
-import { FileExcelOutlined, FilePdfOutlined } from "@ant-design/icons";
-import { savePDF } from "@progress/kendo-react-pdf";
+import { FileExcelOutlined } from "@ant-design/icons";
 import { Segmented, Select, Skeleton, Tooltip, message } from "antd";
 import Highcharts from "highcharts";
 import React, { useEffect, useRef } from "react";
@@ -185,9 +184,6 @@ export default function (props) {
   }, [chartSeries, mode]);
 
   const chartRef = useRef(null);
-  const handleExportPDF = () => {
-    savePDF(chartRef.current, { paperSize: "auto", fileName: "chart.pdf" });
-  };
 
   const exportHeaderAmazon = [
     { value: "Date", type: String },
@@ -273,27 +269,11 @@ export default function (props) {
             />
             <div className="d-flex justify-content-end mb-0 ms-5">
               <span
-                className="d-flex align-items-center cursor-pointer me-5"
-                onClick={() => {
-                  handleExportPDF();
-                }}
-              >
-                <Tooltip title="Download PDF" placement="bottom">
-                  <FilePdfOutlined className="fs-1" style={{ color: "red" }} />
-                </Tooltip>
-              </span>
-              <span
                 className="d-flex align-items-center cursor-pointer"
-                onClick={() => {
-                  // handleExportPDF();
-                  downloadXlAmazon();
-                }}
+                onClick={() => { downloadXlAmazon(); }}
               >
                 <Tooltip title="Download Excel" placement="bottom">
-                  <FileExcelOutlined
-                    className="fs-1"
-                    style={{ color: "#4caf50" }}
-                  />
+                  <FileExcelOutlined className="fs-1" style={{ color: "#4caf50" }} />
                 </Tooltip>
               </span>
             </div>
