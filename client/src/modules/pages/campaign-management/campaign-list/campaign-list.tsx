@@ -59,7 +59,16 @@ const CampaignList = (props) => {
   };
 
   const contextValue = useContext(GlobalContext);
+  const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
+
+  const SYNC_COOLDOWN_KEY = "campaign_sync_until";
+  const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
+
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(() => {
+    const until = Number(localStorage.getItem(SYNC_COOLDOWN_KEY) ?? 0);
+    return Date.now() < until;
+  });
   const [isOpenColumConfig, setIsOpenColumnConfig] = useState(false);
   const [totalPage, setTotalPage] = useState(1);
   const [all_campaign_list, set_all_campaign_list] = useState([]);
@@ -1573,6 +1582,44 @@ const CampaignList = (props) => {
                     Filters <i className="ki-outline ki-filter fs-2 ms-1"></i>
                   </button>
                 </div>
+                {isAdmin && (
+                <div className="position-relative me-2">
+                  <Tooltip title={syncing ? "Sync in progress…" : "Pull latest campaigns from Amazon"}>
+                    <button
+                      className="btn btn-light-primary h-40px"
+                      disabled={syncing}
+                      onClick={async () => {
+                        setSyncing(true);
+                        localStorage.setItem(SYNC_COOLDOWN_KEY, String(Date.now() + SYNC_COOLDOWN_MS));
+                        const resp = await MakeApiCall(
+                          "advertising/campaigns/sync",
+                          "POST",
+                          { marketplace_id: selected_marketplace },
+                          true
+                        );
+                        if (resp?.status) {
+                          message.success("Sync started — campaigns will update in ~1 minute.");
+                          setTimeout(() => {
+                            setSyncing(false);
+                            localStorage.removeItem(SYNC_COOLDOWN_KEY);
+                          }, SYNC_COOLDOWN_MS);
+                        } else {
+                          setSyncing(false);
+                          localStorage.removeItem(SYNC_COOLDOWN_KEY);
+                          message.error(resp?.message || "Sync failed.");
+                        }
+                      }}
+                    >
+                      {syncing ? (
+                        <span className="spinner-border spinner-border-sm me-1" />
+                      ) : (
+                        <i className="ki-outline ki-arrows-circle fs-4 me-1" />
+                      )}
+                      Sync
+                    </button>
+                  </Tooltip>
+                </div>
+                )}
                 <div className="position-relative me-2">
                   <button
                     className="btn export-button h-40px"
@@ -1585,30 +1632,9 @@ const CampaignList = (props) => {
                       };
                       message.loading("Preparing export...", 0);
                       DownloadCsvUsingApi(
-                        `${ENDPOINT}advertising/campaigns/export${ConvertParams(
-                          data
-                        )}`,
+                        `${ENDPOINT}advertising/campaigns/export${ConvertParams(data)}`,
                         "campaign_list"
                       );
-
-                      // const userId = JSON.parse(
-                      //   contextValue?.data?.user_data
-                      // )?.id;
-                      // console.log(userId, "=userId");
-                      // const url = `https://api.bidbison.com/advertising/campaigns-analytics/campaign-report-export?id=${btoa(
-                      //   userId
-                      // )}${
-                      //   all_filters?.ad_type
-                      //     ? `&ad_type=${all_filters?.ad_type}`
-                      //     : ""
-                      // }${
-                      //   all_filters?.campaign_name
-                      //     ? `&campaign_name=${all_filters?.campaign_name}`
-                      //     : ""
-                      // }${
-                      //   all_filters?.state ? `&state=${all_filters?.state}` : ""
-                      // }&marketplace_id=${selected_marketplace}`;
-                      // downloadXlsxFile(url);
                     }}
                   >
                     <CloudUploadOutlined />

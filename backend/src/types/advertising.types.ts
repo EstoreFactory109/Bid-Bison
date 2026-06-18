@@ -532,9 +532,11 @@ export interface AdApiUpdateResponse {
 
 export interface CampaignUpdatePayload {
   campaignId: string;
+  name?: string;
   state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
   budget?: { budgetType: string; budget: number };
   endDate?: string;
+  bidding?: { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> };
 }
 
 export interface KeywordBidUpdatePayload {

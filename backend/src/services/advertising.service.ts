@@ -1,4 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
+import { campaignSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -50,6 +51,7 @@ import type {
   TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
   BudgetRecommendedEventsRequest,
   AdApiUpdateResponse,
+  CampaignUpdatePayload,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -869,6 +871,13 @@ export const advertisingService = {
     return rowsToCsv(rows, columns, headerLabels);
   },
 
+  async triggerCampaignSync(userId: string, marketplaceId: string): Promise<{ jobId: string }> {
+    const { dbName } = await requireDb(userId);
+    const jobId = `user_campaign_sync_${userId}_${marketplaceId}_${Date.now()}`;
+    await campaignSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId }, { jobId });
+    return { jobId };
+  },
+
   // ── Wave 5: Rule Management ───────────────────────────────────────────────
 
   getRuleDropDownData() {
@@ -1324,7 +1333,7 @@ export const advertisingService = {
     });
     if (!validation.valid) throw new Error(validation.errors.join('; '));
 
-    const payload: Record<string, unknown> = {
+    const payload: CampaignUpdatePayload = {
       campaignId: body.campaign_id,
       ...(body.campaign_name !== undefined && { name: body.campaign_name }),
       ...(body.state         !== undefined && { state: body.state }),
@@ -1334,8 +1343,6 @@ export const advertisingService = {
 
     // Build bidding object when strategy or placement adjustments are provided
     if (body.bid_strategy || body.top_of_search_placement !== undefined || body.product_pages_placement !== undefined) {
-      const bidding: Record<string, unknown> = {};
-      if (body.bid_strategy) bidding.strategy = body.bid_strategy;
       const adjustments: Array<{ predicate: string; percentage: number }> = [];
       if (body.top_of_search_placement !== undefined) {
         adjustments.push({ predicate: 'PLACEMENT_TOP', percentage: Number(body.top_of_search_placement) });
@@ -1343,16 +1350,19 @@ export const advertisingService = {
       if (body.product_pages_placement !== undefined) {
         adjustments.push({ predicate: 'PLACEMENT_PRODUCT_PAGE', percentage: Number(body.product_pages_placement) });
       }
-      if (adjustments.length) bidding.adjustments = adjustments;
-      payload.bidding = bidding;
+      payload.bidding = {
+        ...(body.bid_strategy && { strategy: body.bid_strategy }),
+        ...(adjustments.length && { adjustments }),
+      };
     }
 
-    const event = createAuditEvent('campaign', body.campaign_id, 'UPDATE', null, payload, mode);
+    const auditPayload: Record<string, unknown> = { ...payload };
+    const event = createAuditEvent('campaign', body.campaign_id, 'UPDATE', null, auditPayload, mode);
 
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const result = await client.updateCampaign(payload as Parameters<typeof client.updateCampaign>[0]);
+        const result = await client.updateCampaign(payload);
         console.log('[updateCampaign] Amazon response:', JSON.stringify(result));
         const successItems = (result as AdApiUpdateResponse[]).filter((r: AdApiUpdateResponse) => r.code === 'SUCCESS');
         if (successItems.length > 0) {
