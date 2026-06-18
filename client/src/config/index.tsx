@@ -259,6 +259,46 @@ export const GetMarketplaceList = (marketplaceList) =>
     };
   });
 
+export const DownloadCsvUsingApi = (url: string, filename: string) => {
+  const { token } = getAuthToken();
+  axios({
+    url,
+    method: "GET",
+    responseType: "blob",
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+    .then((response) => {
+      const blob: Blob = response.data;
+      if (blob.type.startsWith("text/csv")) {
+        const fileURL = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = fileURL;
+        link.download = `${filename}.csv`;
+        message.destroy();
+        message.success("File downloaded successfully");
+        link.click();
+        URL.revokeObjectURL(fileURL);
+      } else {
+        blob.text().then((text) => {
+          try {
+            const parsed = JSON.parse(text);
+            message.destroy();
+            message.error(parsed?.message || "Export failed");
+          } catch {
+            message.destroy();
+            message.error("Export failed");
+          }
+        });
+      }
+    })
+    .catch(() => {
+      message.destroy();
+      message.error("Error downloading file");
+    });
+};
+
 export const DownloadFileUsingApi = (url: string, filename: string) => {
   const { token } = getAuthToken();
   axios({

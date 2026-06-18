@@ -25,7 +25,7 @@ import {
   ConvertParams,
   DefaultPerPage,
   DisplayNotification,
-  DownloadFileUsingApi,
+  DownloadCsvUsingApi,
   ENDPOINT,
   GetMarketplaceDropdown,
   getArrayPayload,
@@ -1583,8 +1583,8 @@ const CampaignList = (props) => {
                         end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
                         marketplace_id: selected_marketplace,
                       };
-                      message.loading("Loading...", 0);
-                      DownloadFileUsingApi(
+                      message.loading("Preparing export...", 0);
+                      DownloadCsvUsingApi(
                         `${ENDPOINT}advertising/campaigns/export${ConvertParams(
                           data
                         )}`,

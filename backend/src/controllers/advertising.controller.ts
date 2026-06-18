@@ -227,6 +227,10 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as CampaignsListQuery;
       const csv = await advertisingService.exportCampaigns(req.user!.id, q);
+      if (!csv) {
+        res.status(404).json({ success: false, message: 'No campaigns found to export.' });
+        return;
+      }
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename="campaigns.csv"');
       res.status(200).send(csv);
