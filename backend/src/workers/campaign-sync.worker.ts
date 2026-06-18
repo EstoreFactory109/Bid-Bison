@@ -65,9 +65,9 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 type AdTypeEntry = { adType: string; path: string; acceptType: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',  acceptType: 'application/vnd.spCampaign.v3+json' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns',  acceptType: 'application/vnd.sbcampaign.v3+json' },
-  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',  acceptType: 'application/vnd.sdCampaign.v3+json' },
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',     acceptType: 'application/vnd.spCampaign.v3+json' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns',  acceptType: 'application/json' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',     acceptType: 'application/json' },
 ];
 
 const PAGE_SIZE = 100;

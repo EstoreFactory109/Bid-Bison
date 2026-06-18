@@ -81,9 +81,20 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   // Fall back to the typo key so we don't needlessly refresh tokens that are still
   // valid — avoids an extra LWA round-trip on every campaign-sync / rule-evaluation.
   const expiry = Number(cred['access_token_expiry'] ?? cred['access_token_exprity'] ?? 0);
-  if (expiry > now + 1800) {
-    // Token still valid for > 30 min — nothing to do
+
+  // LWA tokens always start with 'Atza|' and are 200+ chars.
+  // If the stored token is malformed, force a refresh even if the expiry is in the future.
+  const tokenLooksValid = typeof cred['access_token'] === 'string'
+    && String(cred['access_token']).startsWith('Atza|')
+    && String(cred['access_token']).length > 100;
+
+  if (expiry > now + 1800 && tokenLooksValid) {
+    // Token still valid for > 30 min and looks well-formed — nothing to do
     return;
+  }
+
+  if (!tokenLooksValid) {
+    logger.warn(`token-refresh: malformed access_token for ${data.credentialType} userId=${data.userId} marketplace=${data.marketplaceId} — forcing refresh`);
   }
 
   const body = new URLSearchParams({

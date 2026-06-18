@@ -49,11 +49,23 @@ export class AmazonAdvertisingClient {
     // Fall back to the typo key so already-valid tokens are not needlessly refreshed.
     const rawCred = cred as unknown as Record<string, unknown>;
     const expiry = Number(rawCred['access_token_expiry'] ?? rawCred['access_token_exprity'] ?? 0);
-    if (expiry && now < expiry) {
+
+    // LWA tokens always start with 'Atza|' and are 200+ chars.
+    // If the stored token is malformed (e.g. a 44-char base64 hash from a corrupted write),
+    // force a refresh even when the expiry hasn't passed — otherwise every API call 403s.
+    const tokenLooksValid = typeof cred.access_token === 'string'
+      && cred.access_token.startsWith('Atza|')
+      && cred.access_token.length > 100;
+
+    if (expiry && now < expiry && tokenLooksValid) {
       return cred.access_token;
     }
 
-    logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
+    if (!tokenLooksValid) {
+      logger.warn(`[token] malformed access_token for marketplace=${this.marketplaceId} — forcing refresh via refresh_token`);
+    } else {
+      logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
+    }
 
     // Use node:https with agent:false (new TCP connection per request) to avoid the
     // ECONNRESET that occurs when the shared undici/fetch pool reuses a connection that
