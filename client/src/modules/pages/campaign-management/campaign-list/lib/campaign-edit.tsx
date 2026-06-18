@@ -76,6 +76,8 @@ export default function ({
   const isPaused = campaignData.state === "PAUSED";
   const set = (key: string, value: any) =>
     setCampaignData((prev) => ({ ...prev, [key]: value }));
+  const modalContainer = (t: HTMLElement) =>
+    (t.closest(".modal-body") as HTMLElement) ?? document.body;
 
   // Automation helpers
   const campaignAdType = String(data?.ad_type || data?.advertising_type || "").toUpperCase();
@@ -198,6 +200,7 @@ export default function ({
                   style={{ width: "100%" }}
                   value={campaignData.state}
                   size="large"
+                  getPopupContainer={modalContainer}
                   onChange={(v) => set("state", v)}
                   options={[
                     { label: "Enabled", value: "ENABLED" },
@@ -253,6 +256,7 @@ export default function ({
                 <DatePicker
                   format={DateFormat}
                   disabled={isPaused}
+                  getPopupContainer={modalContainer}
                   onChange={(date) => set("end_date", date ? date.format("YYYY-MM-DD") : null)}
                   style={{ width: "100%" }}
                   size="large"
@@ -266,6 +270,7 @@ export default function ({
                 <Select
                   value={campaignData.bidding_strategy}
                   disabled={isPaused}
+                  getPopupContainer={modalContainer}
                   options={[
                     { label: "Dynamic bids-down only", value: "LEGACY_FOR_SALES" },
                     { label: "Dynamic bids-up and down", value: "AUTO_FOR_SALES" },
@@ -283,6 +288,7 @@ export default function ({
                   style={{ width: "100%" }}
                   size="large"
                   disabled={isPaused}
+                  getPopupContainer={modalContainer}
                   value={campaignData.portfolio_id}
                   placeholder="Select Portfolio"
                   onChange={(v) => set("portfolio_id", v)}
