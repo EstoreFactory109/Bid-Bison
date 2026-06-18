@@ -1884,19 +1884,19 @@ const CampaignList = (props) => {
           portfolioList={portfolioList}
           selected_marketplace={selected_marketplace}
           selected_currency_sign={selected_currency_sign}
+          automationOptions={ruleOptions}
+          automationOptionsLoading={ruleOptionsLoading}
+          onSuccess={() => {
+            GetCampaignList({
+              ...all_filters,
+              order_column: sortOrderColumns,
+              order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+              start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
+              end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
+            });
+          }}
           onHide={() => {
             setIsOpenEditCampaign(false);
-            // GetCampaignList({
-            //   ...all_filters,
-            //   order_column: sortOrderColumns,
-            //   order_value: sortFilters?.startsWith("-")
-            //     ? "SORT_ASC"
-            //     : "SORT_DESC",
-            //   start_date: moment(all_filters?.start_date?.$d).format(
-            //     "YYYY-MM-DD"
-            //   ),
-            //   end_date: moment(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-            // });
             set_edit_campaign_data({});
           }}
         />
