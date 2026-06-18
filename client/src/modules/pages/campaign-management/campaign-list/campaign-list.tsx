@@ -223,6 +223,7 @@ const CampaignList = (props) => {
       const payload = (response?.data as any)?.data ?? response?.data;
       if (payload?.campaign_filter) {
         setSelectedFilterCheckbox(payload.campaign_filter);
+        try { localStorage.setItem("campaign_list_columns", JSON.stringify(payload.campaign_filter)); } catch { /* ignore */ }
       }
       const tableData = payload?.records ?? payload?.table_data ?? [];
       setList(tableData);
@@ -1275,6 +1276,7 @@ const CampaignList = (props) => {
   //   }
   // };
   const SaveCampaignColumnConfig = async () => {
+    try { localStorage.setItem("campaign_list_columns", JSON.stringify(selectedFilterCheckbox)); } catch { /* ignore */ }
     message.loading("Saving...", 0);
     const response = await MakeApiCall(
       `advertising/update-campaign-filter`,
