@@ -73,7 +73,7 @@ const CampaignList = (props) => {
   const [updatingCampaignStatus, setUpdatingCampaignStatus] = useState(false);
   const [portfolioList, setPortfolioList] = useState([]);
   const [columnConfigLoading, setColumnConfigLoading] = useState(false);
-  const [selectedFilterCheckbox, setSelectedFilterCheckbox] = useState([
+  const DEFAULT_CAMPAIGN_COLUMNS = [
     "ad_type",
     "targeting_settings",
     "state",
@@ -98,7 +98,14 @@ const CampaignList = (props) => {
     "new_to_brand_sales",
     "new_to_brand_sales_percentage",
     "viewable_impressions",
-  ]);
+  ];
+  const [selectedFilterCheckbox, setSelectedFilterCheckbox] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("campaign_list_columns");
+      if (saved) return JSON.parse(saved) as string[];
+    } catch { /* ignore */ }
+    return DEFAULT_CAMPAIGN_COLUMNS;
+  });
 
   const [isOpenFilterDrawer, setIsOpenFilterDrawer] = useState(false);
   const [newFilter, setNewFilter] = useState({});
@@ -552,31 +559,6 @@ const CampaignList = (props) => {
                 });
               }}
             />
-            {text?.state !== "ARCHIVED" && (
-              <Switch
-                // disabled={updatingCampaignStatus}
-                className="ms-2"
-                checked={text?.state === "ENABLED" ? true : false}
-                onChange={(e) => {
-                  setUpdatingCampaignStatus(true);
-                  SaveCampaignStatus(e ? "ENABLED" : "PAUSED", [
-                    text?.campaign_id,
-                  ]);
-                  setList((prev) => {
-                    return prev.map((item) => {
-                      if (item?.campaign_id === text?.campaign_id) {
-                        return {
-                          ...item,
-                          state:
-                            text?.state === "ENABLED" ? "PAUSED" : "ENABLED",
-                        };
-                      }
-                      return item;
-                    });
-                  });
-                }}
-              />
-            )}
           </>
         );
       },
@@ -1504,20 +1486,6 @@ const CampaignList = (props) => {
                 </div>
               </div>
               <div className="card-toolbar">
-                <div className="position-relative me-2">
-                  <Dropdown
-                    menu={{
-                      items,
-                    }}
-                    placement="bottom"
-                    disabled={selectedCampaign?.length > 0 ? false : true}
-                    trigger={["click"]}
-                  >
-                    <button className="btn btn-light btn-sm ">
-                      Update Campaign
-                    </button>
-                  </Dropdown>
-                </div>
                 <div className="position-relative me-2">
                   <Dropdown
                     disabled={list?.length === 0 || loading || columnConfigLoading}
