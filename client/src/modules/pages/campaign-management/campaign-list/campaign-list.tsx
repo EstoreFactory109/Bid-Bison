@@ -1393,48 +1393,44 @@ const CampaignList = (props) => {
                       alignItems: "center",
                       background: "var(--color-surface-raised)",
                       border: "1px solid var(--color-border)",
-                      borderRadius: "10px",
-                      padding: "3px 8px 3px 3px",
+                      borderRadius: "8px",
+                      padding: "0 10px",
+                      height: "32px",
                       flexShrink: 0,
+                      cursor: "pointer",
+                      userSelect: "none",
                     }}
+                    onClick={() => setAiToggle((v) => !v)}
                   >
                     <div
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "5px",
-                        background: aiToggle ? "var(--color-primary)" : "transparent",
-                        color: aiToggle ? "#fff" : "var(--color-text-secondary)",
-                        padding: "4px 10px",
-                        borderRadius: "7px",
-                        fontSize: "12px",
+                        gap: "6px",
+                        color: "var(--color-text-secondary)",
+                        fontSize: "13px",
                         fontWeight: 600,
-                        transition: "all 0.18s",
-                        cursor: "pointer",
-                        userSelect: "none",
                         whiteSpace: "nowrap",
                       }}
-                      onClick={() => setAiToggle((v) => !v)}
                     >
-                      <i className="ki-outline ki-rocket fs-7" style={{ marginRight: 1 }} />
+                      <i className="ki-outline ki-rocket fs-6" />
                       AI Strategies &amp; Rules
                       <Switch
                         size="small"
                         checked={aiToggle}
                         onClick={(_, e) => e.stopPropagation()}
                         onChange={setAiToggle}
-                        style={{ marginLeft: 1, transform: "scale(0.9)" }}
                       />
                     </div>
                   </div>
 
                   {/* Dropdown — enabled only when AI toggle is ON */}
                   <Select
-                    size="small"
+                    size="middle"
                     disabled={!aiToggle}
                     loading={ruleOptionsLoading}
                     placeholder="Select strategy / rule"
-                    style={{ width: 190, opacity: aiToggle ? 1 : 0.45, flexShrink: 0 }}
+                    style={{ width: 200, opacity: aiToggle ? 1 : 0.45, flexShrink: 0 }}
                     value={selectedRule?.value ?? null}
                     onChange={(val) => {
                       const opt = filteredRuleOptions.find((o) => o.value === val);
