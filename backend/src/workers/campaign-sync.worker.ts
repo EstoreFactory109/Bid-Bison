@@ -62,12 +62,13 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
   };
 }
 
-type AdTypeEntry = { adType: string; path: string; acceptType: string };
+// method: 'POST' means use POST /path with JSON body (SB v4 uses this instead of GET with query params)
+type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST' };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',     acceptType: 'application/vnd.spCampaign.v3+json' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns',  acceptType: 'application/json' },
-  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',     acceptType: 'application/json' },
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',          acceptType: 'application/vnd.spCampaign.v3+json' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list',  acceptType: 'application/json', method: 'POST' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',          acceptType: 'application/json' },
 ];
 
 const PAGE_SIZE = 100;
@@ -83,17 +84,32 @@ async function fetchAllCampaigns(
   let page = 0;
 
   do {
-    const params: Record<string, string> = {
-      stateFilter: 'enabled,paused,archived',
-      count: String(PAGE_SIZE),
-    };
-    if (nextToken) params['nextToken'] = nextToken;
+    let raw: unknown;
 
-    const raw = await client.get<unknown>(entry.path, params, entry.acceptType)
-      .catch((err: Error) => {
-        logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
-        return null;
-      });
+    if (entry.method === 'POST') {
+      // SB v4: POST /sb/v4/campaigns/list with JSON body, uppercase state names, maxResults instead of count
+      const body: Record<string, unknown> = {
+        stateFilter: ['ENABLED', 'PAUSED', 'ARCHIVED'],
+        maxResults: PAGE_SIZE,
+      };
+      if (nextToken) body['nextToken'] = nextToken;
+      raw = await client.post<unknown>(entry.path, body, entry.acceptType)
+        .catch((err: Error) => {
+          logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
+          return null;
+        });
+    } else {
+      const params: Record<string, string> = {
+        stateFilter: 'enabled,paused,archived',
+        count: String(PAGE_SIZE),
+      };
+      if (nextToken) params['nextToken'] = nextToken;
+      raw = await client.get<unknown>(entry.path, params, entry.acceptType)
+        .catch((err: Error) => {
+          logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
+          return null;
+        });
+    }
 
     if (!raw) break;
 
