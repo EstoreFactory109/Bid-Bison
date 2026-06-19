@@ -458,6 +458,7 @@ export interface ReportSyncJobData {
   marketplaceId: string;
   adType: AdType;
   reportDate: string;
+  profile_id?: string;
   eventId?: number;
 }
 
@@ -1109,6 +1110,9 @@ export interface AdminSyncTriggerRequest {
   marketplaceId: string;
   dbName:        string;
   syncType:      'campaign' | 'token' | 'report' | 'recommendation' | 'rule';
+  profile_id?:   string;   // Advertising-API profile to target (omit = all profiles)
+  start_date?:   string;   // YYYY-MM-DD — report date range start (omit = yesterday)
+  end_date?:     string;   // YYYY-MM-DD — report date range end   (omit = yesterday)
 }
 
 export interface AdminTenantHealth {

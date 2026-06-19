@@ -30,6 +30,27 @@ import type {
 } from '../types/advertising.types.js';
 import type { RowDataPacket } from 'mysql2/promise';
 
+/** Returns every YYYY-MM-DD date from start through end (inclusive), capped at 90 days. */
+function buildDateRange(start?: string, end?: string): string[] {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yStr = yesterday.toISOString().slice(0, 10);
+
+  if (!start && !end) return [yStr];
+
+  const s = new Date(start ?? yStr);
+  const e = new Date(end   ?? yStr);
+  if (isNaN(s.getTime()) || isNaN(e.getTime()) || s > e) return [yStr];
+
+  const dates: string[] = [];
+  const cur = new Date(s);
+  while (cur <= e && dates.length < 90) {
+    dates.push(cur.toISOString().slice(0, 10));
+    cur.setDate(cur.getDate() + 1);
+  }
+  return dates;
+}
+
 export class AdminService {
 
   // ── Queue Operations ────────────────────────────────────────────────────────
@@ -104,21 +125,27 @@ export class AdminService {
         break;
 
       case 'report': {
-        // Enqueue an immediate report-sync job for every ad type so the
-        // report-sync worker normalises yesterday's downloaded data right away.
         const adTypes = ['SP', 'SB', 'SD'] as const;
+
+        // Build the list of dates to process.
+        // If start_date/end_date are provided use the range; otherwise default to yesterday.
+        const dates = buildDateRange(req.start_date, req.end_date);
+
         await Promise.all(
-          adTypes.map((adType) =>
-            reportSyncQueue.add(
-              'admin-trigger',
-              {
-                userId:        String(req.userId),
-                dbName:        req.dbName,
-                marketplaceId: req.marketplaceId,
-                adType,
-                reportDate:    '', // resolved to yesterday at execution time
-              },
-              { jobId: `${jobId}_${adType}` },
+          dates.flatMap((date) =>
+            adTypes.map((adType) =>
+              reportSyncQueue.add(
+                'admin-trigger',
+                {
+                  userId:        String(req.userId),
+                  dbName:        req.dbName,
+                  marketplaceId: req.marketplaceId,
+                  adType,
+                  reportDate:    date,
+                  profile_id:    req.profile_id,
+                },
+                { jobId: `${jobId}_${adType}_${date}` },
+              ),
             ),
           ),
         );

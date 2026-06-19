@@ -88,10 +88,15 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
     ).catch((err: Error) => logger.warn(`report-sync: failed to mark IN_PROGRESS eventId=${data.eventId}: ${err.message}`));
   }
 
-  // Fetch raw report rows for the given date and marketplace
+  // Fetch raw report rows for the given date, marketplace, and optional profile.
+  // profile_id filter lets admin trigger re-process data for one specific ad account.
+  const profileFilter = data.profile_id ? ' AND profile_id = ?' : '';
+  const queryParams: unknown[] = [data.marketplaceId, effectiveDate];
+  if (data.profile_id) queryParams.push(data.profile_id);
+
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?`,
-    [data.marketplaceId, effectiveDate],
+    `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?${profileFilter}`,
+    queryParams,
   ).catch((err: Error) => {
     logger.warn(`report-sync: failed to fetch rows for ${data.adType} userId=${data.userId}: ${err.message}`);
     return [[] as RowDataPacket[], null] as const;
@@ -103,7 +108,8 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
 
   logger.info(
     `report-sync: ${data.adType} ${effectiveDate} → ${normalised.length} rows ` +
-    `userId=${data.userId} marketplace=${data.marketplaceId}`,
+    `userId=${data.userId} marketplace=${data.marketplaceId}` +
+    (data.profile_id ? ` profile=${data.profile_id}` : ''),
   );
 
   // Deduplication: we rely on the source table already being authoritative.
