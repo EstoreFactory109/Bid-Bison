@@ -11,6 +11,7 @@ import {
   DateFormat,
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
   safeJsonParse,
 } from "../../../config";
@@ -165,7 +166,7 @@ const Dashboard = () => {
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
     if (marketplace?.marketplace_list?.length > 0) {
-      const marketplace_id = marketplace.marketplace_list[0].marketplace_id;
+      const marketplace_id = getPreferredMarketplaceId(marketplace.marketplace_list);
       set_marketplace_list(marketplace.marketplace_list);
       set_selected_marketplace(marketplace_id);
       set_currency_list(marketplace.currency_list);
