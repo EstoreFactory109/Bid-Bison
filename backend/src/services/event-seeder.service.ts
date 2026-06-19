@@ -37,6 +37,7 @@ import {
   type SeedEventRow,
   type DefaultSchedulerConfigRow,
 } from '../repositories/event-seeder.repository.js';
+import { campaignSyncQueue } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
 
 // ── Event-type string constants (mirror scripts/schedulers/constants.py) ──────
@@ -383,6 +384,17 @@ export const eventSeederService = {
     await this.seedForUser(userId, dbName).catch((err: Error) =>
       logger.warn(`eventSeeder: seedForUser after defaults failed userId=${userId}: ${err.message}`),
     );
+
+    // For Advertising-API: also trigger an immediate campaign list sync so
+    // all_campaign_list is populated right away instead of waiting for the 9 AM cron.
+    if (credentialType === 'Advertising-API') {
+      const jobId = `campaign-sync_connect_${userId}_${marketplaceId}_${Date.now()}`;
+      await campaignSyncQueue
+        .add('on-connect', { userId, dbName, marketplaceId }, { jobId })
+        .catch((err: Error) =>
+          logger.warn(`eventSeeder: campaignSync on-connect failed userId=${userId}: ${err.message}`),
+        );
+    }
   },
 
   /**
