@@ -23,6 +23,13 @@ interface RawListResponse {
   nextToken?: string;
 }
 
+// Amazon dates arrive as "20241201" (YYYYMMDD). MySQL DATE columns need "2024-12-01".
+function parseAmazonDate(d: unknown): string | null {
+  if (!d || typeof d !== 'string') return null;
+  if (/^\d{8}$/.test(d)) return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  return d; // already has dashes or other recognisable format
+}
+
 function parseListResponse(raw: unknown): { items: unknown[]; nextToken?: string } {
   if (Array.isArray(raw)) return { items: raw };
   if (raw && typeof raw === 'object') {
@@ -56,8 +63,8 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
     budget,
     budgetType:    budgetType ?? (row['budgetType'] as string | undefined),
     portfolioId:   row['portfolioId'] as string | undefined,
-    startDate:     row['startDate'] as string | undefined,
-    endDate:       row['endDate'] as string | undefined,
+    startDate:     parseAmazonDate(row['startDate']),
+    endDate:       parseAmazonDate(row['endDate']),
     targetingType: row['targetingType'] as string | undefined,
   };
 }
