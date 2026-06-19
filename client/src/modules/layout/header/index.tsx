@@ -26,6 +26,7 @@ const Header = (props) => {
   const [full_path, set_full_path] = useState([]);
   const [updatingSelectedUser, setUpdatingSelectedUser] = useState(false);
   const [accountList, setAccountList] = useState<AccountOption[]>([]);
+  const [accountSwitching, setAccountSwitching] = useState(false);
 
   useEffect(() => {
     const path_name = location.pathname.split("/");
@@ -47,17 +48,16 @@ const Header = (props) => {
     if (!(response as any)?.status) return;
     const list: any[] = (response as any)?.data?.list ?? [];
     const parsed: AccountOption[] = list
-      .filter((row: any) => row?.credential_type === "Advertising-API" || row?.credential_type === "SP-API")
+      .filter((row: any) => row?.credential_type === "Advertising-API")
       .map((row: any) => {
         let details: Record<string, any> = {};
         try { details = JSON.parse(row?.credential_details ?? "{}"); } catch { /* ignore */ }
         const profileId: string | null = details?.profile_id ?? row?.profile_id ?? null;
         const name: string =
           details?.seller_name || details?.name || row?.marketplace || "Unknown Account";
-        const typeLabel = row?.credential_type === "Advertising-API" ? "Ads" : "Seller";
         return {
           value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
-          label: `${name} (${typeLabel})`,
+          label: name,
           profile_id: profileId,
           credential_type: row?.credential_type,
           marketplace_id: row?.marketplace_id ?? null,
@@ -200,6 +200,7 @@ const Header = (props) => {
               <Select
                 style={{ minWidth: 200 }}
                 size="middle"
+                loading={accountSwitching}
                 value={(() => {
                   try {
                     const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
@@ -212,9 +213,11 @@ const Header = (props) => {
                   const stored = JSON.stringify(chosen);
                   localStorage.setItem("selected_account", stored);
                   contextValue?.updateCommonGlobalVal({ selected_account: stored });
+                  setAccountSwitching(true);
+                  setTimeout(() => setAccountSwitching(false), 1500);
                 }}
                 options={accountList.map((a) => ({ value: a.value, label: a.label }))}
-                suffixIcon={<ShopOutlined />}
+                suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
               />
             )}
           </div>
