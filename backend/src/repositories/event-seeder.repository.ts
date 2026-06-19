@@ -236,21 +236,25 @@ export const eventSeederRepository = {
     const pool = getTenantPool(dbName);
     const now  = Math.floor(Date.now() / 1000);
 
-    // Fetch already-existing rows for this marketplace in one query
+    // Fetch already-existing rows for this marketplace in one query.
+    // Include profile_id so two Advertising-API profiles on the same marketplace
+    // each get their own scheduler config rows (and their own 30-day backfill).
     const marketplaceId = configs[0]!.marketplace_id;
     const [existingRows] = await pool
       .query<RowDataPacket[]>(
-        `SELECT event_type, event_name FROM user_data_scheduler WHERE marketplace_id = ?`,
+        `SELECT event_type, event_name, profile_id FROM user_data_scheduler WHERE marketplace_id = ?`,
         [marketplaceId],
       )
       .catch(() => [[] as RowDataPacket[], null]);
 
     const existingSet = new Set(
-      (existingRows as RowDataPacket[]).map((r) => `${String(r['event_type'])}:${String(r['event_name'])}`),
+      (existingRows as RowDataPacket[]).map(
+        (r) => `${String(r['event_type'])}:${String(r['event_name'])}:${String(r['profile_id'] ?? '')}`,
+      ),
     );
 
     const toInsert = configs.filter(
-      (c) => !existingSet.has(`${c.event_type}:${c.event_name}`),
+      (c) => !existingSet.has(`${c.event_type}:${c.event_name}:${String(c.profile_id ?? '')}`),
     );
     if (!toInsert.length) return 0;
 
@@ -346,6 +350,61 @@ export const eventSeederRepository = {
           dbName, error: err.message,
         }),
       );
+  },
+
+  /**
+   * Set `previous_status = 'active'` for every scheduler config row belonging
+   * to the given marketplace / profile so the 30-day historical backfill fires
+   * again on the NEXT `seedForUser` call.
+   *
+   * Called whenever a user connects (or re-connects) an Amazon credential so
+   * every connect — not just the very first — triggers a 30-day backfill.
+   *
+   * For Advertising-API: pass a non-null `profileId` to scope the update to
+   * that profile's rows only.
+   * For SP-API: pass `profileId = null` to update rows where profile_id IS NULL.
+   */
+  async reactivateBackfillForProfile(
+    dbName:        string,
+    marketplaceId: string,
+    profileId?:    string | null,
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now  = Math.floor(Date.now() / 1000);
+
+    if (profileId) {
+      await pool
+        .query(
+          `UPDATE user_data_scheduler
+           SET    previous_status = 'active',
+                  previous_days   = 30,
+                  updated_at      = ?
+           WHERE  marketplace_id = ?
+             AND  profile_id = ?`,
+          [now, marketplaceId, profileId],
+        )
+        .catch((err: Error) =>
+          logger.warn('eventSeederRepository.reactivateBackfillForProfile failed', {
+            dbName, marketplaceId, profileId, error: err.message,
+          }),
+        );
+    } else {
+      await pool
+        .query(
+          `UPDATE user_data_scheduler
+           SET    previous_status = 'active',
+                  previous_days   = 30,
+                  updated_at      = ?
+           WHERE  marketplace_id = ?
+             AND  (profile_id IS NULL OR profile_id = '')`,
+          [now, marketplaceId],
+        )
+        .catch((err: Error) =>
+          logger.warn('eventSeederRepository.reactivateBackfillForProfile failed', {
+            dbName, marketplaceId, error: err.message,
+          }),
+        );
+    }
   },
 
   /**

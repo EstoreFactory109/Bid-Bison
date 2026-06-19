@@ -365,6 +365,20 @@ export const eventSeederService = {
       );
     }
 
+    // Re-enable 30-day backfill for this specific profile on every connect
+    // (new account OR re-connect). insertDefaultSchedulerConfigs is idempotent
+    // so reconnects skip insertion — we must explicitly reset previous_status
+    // back to 'active' so seedForUser picks up the full 30-day window again.
+    await eventSeederRepository
+      .reactivateBackfillForProfile(
+        dbName,
+        marketplaceId,
+        credentialType === 'Advertising-API' ? (profileId ?? null) : null,
+      )
+      .catch((err: Error) =>
+        logger.warn(`eventSeeder: reactivateBackfill failed userId=${userId}: ${err.message}`),
+      );
+
     // Seed events immediately — don't wait for the 01:00 AM cron
     await this.seedForUser(userId, dbName).catch((err: Error) =>
       logger.warn(`eventSeeder: seedForUser after defaults failed userId=${userId}: ${err.message}`),

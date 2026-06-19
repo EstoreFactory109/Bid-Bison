@@ -314,6 +314,7 @@ export const userSettingService = {
           is_cogs_consider:   0,
           profile_id:         profileId,
         });
+
       }
 
       // Seed default ADV scheduler configs + events for this profile immediately.
