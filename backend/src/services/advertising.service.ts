@@ -186,7 +186,7 @@ export const advertisingService = {
     const orderDir = body.order_value === 'SORT_ASC' ? 1 : -1;
 
     // Fetch fresh portfolios from Amazon API
-    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, body.profile_id);
     const apiResp = await client.post<{ portfolios?: AmazonPortfolio[] }>(
       '/portfolios/list',
       {},
@@ -196,7 +196,7 @@ export const advertisingService = {
 
     // Fetch campaign-level metrics grouped by portfolio_id
     const { campaigns, sp, sb, sd } = await advertisingRepository.getPortfolioCampaignMetrics(
-      dbName, body.marketplace_id, start_date, end_date,
+      dbName, body.marketplace_id, start_date, end_date, body.profile_id,
     );
 
     // Build campaign_id → metrics lookup (SP + SB + SD, each campaign belongs to one type)
@@ -1507,6 +1507,7 @@ export const advertisingService = {
       dbName,
       {
         marketplace_id:   (q['marketplace_id'] ?? '') as string,
+        profile_id:       q['profile_id'] as string | undefined,
         campaign_id:      q['campaign_id'] as string | undefined,
         campaign_state:   q['campaign_state'] as string | undefined,
         advertising_type: q['advertising_type'] as string | undefined,
@@ -1881,7 +1882,7 @@ export const advertisingService = {
     const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductAds(
       dbName,
-      { marketplace_id: q.marketplace_id, asin: q.asin, start_date, end_date },
+      { marketplace_id: q.marketplace_id, profile_id: q.profile_id, asin: q.asin, start_date, end_date },
       limit, offset,
     );
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };

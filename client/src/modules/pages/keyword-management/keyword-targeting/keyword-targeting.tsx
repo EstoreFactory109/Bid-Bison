@@ -46,7 +46,7 @@ const KeywordTargeting = (props) => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();

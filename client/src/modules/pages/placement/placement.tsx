@@ -15,10 +15,16 @@ import {
   GetMarketplaceList,
   NumberWithCommas,
   metrics_filter,
+  safeJsonParse,
 } from "../../../config";
 
 const PlacementReport = () => {
   const contextValue = useContext(GlobalContext);
+
+  const getProfileId = () => {
+    const acc = safeJsonParse(contextValue?.data?.selected_account);
+    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
+  };
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -105,7 +111,7 @@ const PlacementReport = () => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -127,6 +133,7 @@ const PlacementReport = () => {
       GetPlacementReportList({
         ...all_filters,
         marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        profile_id: getProfileId(),
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:

@@ -60,6 +60,7 @@ export interface AllCampaignsQuery {
 
 export interface PortfolioListQuery extends PaginationQuery, DateRangeQuery {
   marketplace_id: string;
+  profile_id?: string;
   search?: string;
   order_column?: string;
   order_value?: 'SORT_ASC' | 'SORT_DESC';
@@ -69,6 +70,7 @@ export interface PortfolioListQuery extends PaginationQuery, DateRangeQuery {
 
 export interface AdGroupListQuery extends DateRangeQuery {
   marketplace_id: string;
+  profile_id?: string;
   campaign_id?: string;
   campaign_name?: string;
   ad_group_name?: string;
@@ -889,6 +891,7 @@ export interface KeywordBidUpdateRequest {
 
 export interface KeywordTargetingQuery extends PaginationQuery, DateRangeQuery {
   marketplace_id: string;
+  profile_id?: string;
   campaign_id?: string;
   ad_group_id?: string;
   keyword?: string;
@@ -959,6 +962,7 @@ export interface BidSuggestionsQuery {
 // Product analytics
 export interface ProductAnalyticsQuery extends PaginationQuery, DateRangeQuery {
   marketplace_id: string;
+  profile_id?: string;
   asin?: string;
   sku?: string;
   state?: string;

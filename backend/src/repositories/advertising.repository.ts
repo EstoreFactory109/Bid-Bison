@@ -77,6 +77,7 @@ export const advertisingRepository = {
     marketplaceId: string,
     startDate: string,
     endDate: string,
+    profileId?: string,
   ): Promise<{
     campaigns: RowDataPacket[];
     sp: RowDataPacket[];
@@ -84,16 +85,21 @@ export const advertisingRepository = {
     sd: RowDataPacket[];
   }> {
     const pool = getTenantPool(dbName);
+    const profCond = profileId ? ' AND profile_id = ?' : '';
+
+    const campaignParams: unknown[] = [marketplaceId];
+    if (profileId) campaignParams.push(profileId);
 
     const [campaigns] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id, portfolio_id, ad_type, campaign_name
        FROM all_campaign_list
-       WHERE marketplace_id = ? AND portfolio_id IS NOT NULL
+       WHERE marketplace_id = ? AND portfolio_id IS NOT NULL${profCond}
        GROUP BY campaign_id, portfolio_id`,
-      [marketplaceId],
+      campaignParams,
     );
 
-    const reportParams = [startDate, endDate, marketplaceId];
+    const reportParams: unknown[] = [startDate, endDate, marketplaceId];
+    if (profileId) reportParams.push(profileId);
 
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id,
@@ -102,7 +108,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) as spend,
               ROUND(IFNULL(SUM(sales14d),0),2) as sales14d
        FROM sp_targeting_report
-       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?
+       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?${profCond}
        GROUP BY campaign_id`,
       reportParams,
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -114,7 +120,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) as spend,
               ROUND(IFNULL(SUM(sales),0),2) as sales14d
        FROM sb_campaigns_report
-       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?
+       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?${profCond}
        GROUP BY campaign_id`,
       reportParams,
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -126,7 +132,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) as spend,
               ROUND(IFNULL(SUM(sales),0),2) as sales14d
        FROM sd_campaigns_report
-       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?
+       WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?${profCond}
        GROUP BY campaign_id`,
       reportParams,
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -154,6 +160,7 @@ export const advertisingRepository = {
       baseParams.push(q.start_date, q.end_date);
     }
     if (q.marketplace_id) { baseConds.push('marketplace_id = ?'); baseParams.push(q.marketplace_id); }
+    if (q.profile_id)     { baseConds.push('profile_id = ?');     baseParams.push(q.profile_id); }
     if (q.campaign_id)    { baseConds.push('campaign_id = ?');    baseParams.push(q.campaign_id); }
     if (q.campaign_name)  { baseConds.push('campaign_name LIKE ?'); baseParams.push(`%${q.campaign_name}%`); }
 
@@ -1444,7 +1451,7 @@ export const advertisingRepository = {
 
   async listKeywords(
     dbName: string,
-    q: { marketplace_id: string; campaign_id?: string; ad_group_id?: string; keyword?: string; match_type?: string; start_date?: string; end_date?: string },
+    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; ad_group_id?: string; keyword?: string; match_type?: string; start_date?: string; end_date?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1452,6 +1459,7 @@ export const advertisingRepository = {
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
+    if (q.profile_id)  { conds.push('profile_id = ?');  params.push(q.profile_id); }
     if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
     if (q.ad_group_id) { conds.push('ad_group_id = ?'); params.push(q.ad_group_id); }
     if (q.keyword)     { conds.push('keyword LIKE ?');  params.push(`%${q.keyword}%`); }
@@ -1666,7 +1674,7 @@ export const advertisingRepository = {
 
   async listProductAds(
     dbName: string,
-    q: { marketplace_id: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1674,6 +1682,7 @@ export const advertisingRepository = {
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
+    if (q.profile_id)  { conds.push('profile_id = ?');         params.push(q.profile_id); }
     if (q.campaign_id) { conds.push('campaign_id = ?');        params.push(q.campaign_id); }
     if (q.asin)        { conds.push('advertised_asin LIKE ?'); params.push(`%${q.asin}%`); }
     if (q.start_date && q.end_date) {
@@ -1708,7 +1717,7 @@ export const advertisingRepository = {
 
   async listPlacementReport(
     dbName: string,
-    q: { marketplace_id: string; campaign_id?: string; campaign_state?: string; advertising_type?: string; search?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; campaign_state?: string; advertising_type?: string; search?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1717,6 +1726,7 @@ export const advertisingRepository = {
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
+    if (q.profile_id)      { conds.push('profile_id = ?');                  params.push(q.profile_id); }
     if (q.campaign_id)     { conds.push('campaign_id = ?');                 params.push(q.campaign_id); }
     if (q.campaign_state)  { conds.push('campaign_status = ?');             params.push(q.campaign_state); }
     if (q.search)          { conds.push('placement_classification LIKE ?'); params.push(`%${q.search}%`); }
@@ -1853,12 +1863,13 @@ export const advertisingRepository = {
 
   async listPortfolioCampaigns(
     dbName: string,
-    q: { marketplace_id: string; portfolio_id?: string },
+    q: { marketplace_id: string; profile_id?: string; portfolio_id?: string },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
+    if (q.profile_id)   { conds.push('profile_id = ?');    params.push(q.profile_id); }
     if (q.portfolio_id) { conds.push('portfolio_id = ?'); params.push(q.portfolio_id); }
     else                { conds.push('portfolio_id IS NOT NULL'); }
 

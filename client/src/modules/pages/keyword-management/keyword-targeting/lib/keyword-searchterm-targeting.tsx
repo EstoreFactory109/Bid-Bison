@@ -16,6 +16,14 @@ const KeywordSearchTerm = (props) => {
     currency,
   } = props;
   const contextValue = useContext(GlobalContext);
+
+  const getProfileId = () => {
+    try {
+      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
+      return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
+    } catch { return undefined; }
+  };
+
   const [adGroupList, setAdGroupList] = useState([]);
   const [campaignlist, setCampaignList] = useState([]);
   const [autoCampaignList, setAutoCampaignList] = useState([]);
@@ -66,11 +74,12 @@ const KeywordSearchTerm = (props) => {
           "YYYY-MM-DD"
         ),
         marketplace_id: selected_marketplace,
+        profile_id: getProfileId(),
       };
       GetSearchtermlist(data);
       GetAllCampaigns(campaign_filters);
     }
-  }, [selected_marketplace]);
+  }, [selected_marketplace, (contextValue as any)?.data?.selected_account]);
 
   const GetSearchtermlist = async (data) => {
     setLoading(true);
