@@ -4,6 +4,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import type { RowDataPacket } from 'mysql2/promise';
 import type { CampaignSyncJobData } from '../types/advertising.types.js';
 
 interface AmazonCampaign {
@@ -142,7 +143,6 @@ async function fetchAllCampaigns(
 }
 
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
-  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   const pool = getTenantPool(data.dbName);
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -153,57 +153,80 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
     [data.marketplaceId],
   ).catch(() => null);
 
-  let totalUpserted = 0;
+  // Fetch all Advertising-API profiles for this marketplace.
+  // COALESCE handles legacy rows where profile_id column is NULL but the value
+  // is stored inside credential_details JSON (saved before the column was populated).
+  const [credRows] = await pool.query<RowDataPacket[]>(
+    `SELECT COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) AS profile_id
+     FROM user_credentials
+     WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?`,
+    [data.marketplaceId],
+  );
 
-  for (const entry of AD_TYPE_ENTRIES) {
-    const rows = await fetchAllCampaigns(client, entry, data.userId);
-    let upserted = 0;
+  const profiles = credRows
+    .map(r => String(r['profile_id'] ?? ''))
+    .filter(Boolean);
 
-    for (const item of rows) {
-      const c = normalizeListItem(item as Record<string, unknown>);
-      if (!c) continue;
-      try {
-        // UPDATE first — works even without a UNIQUE KEY on campaign_id.
-        // The all_campaign_list schema has no UNIQUE constraint so ON DUPLICATE KEY
-        // would never trigger (autoincrement PK always gets a new id → no conflict).
-        const [upd] = await pool.query(
-          `UPDATE all_campaign_list
-           SET campaign_name=?, state=?, budget_amount=?, budget_type=?,
-               portfolio_id=?, start_date=?, end_date=?, targeting_settings=?,
-               ad_type=?, updated_at=?
-           WHERE campaign_id=? AND marketplace_id=?`,
-          [
-            c.name ?? null, c.state ?? null, c.budget ?? null, c.budgetType ?? null,
-            c.portfolioId ?? null, c.startDate ?? null, c.endDate ?? null,
-            c.targetingType ?? null, entry.adType, nowSec,
-            c.campaignId, data.marketplaceId,
-          ],
-        );
-        if ((upd as { affectedRows: number }).affectedRows === 0) {
-          // Row doesn't exist yet — insert it
-          await pool.query(
-            `INSERT INTO all_campaign_list
-               (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id,
-                start_date, end_date, targeting_settings, marketplace_id, ad_type, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
-              c.budgetType ?? null, c.portfolioId ?? null,
-              c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
-              data.marketplaceId, entry.adType, nowSec, nowSec,
-            ],
-          );
-        }
-        upserted++;
-      } catch (e) {
-        logger.warn(`campaign-sync: upsert error userId=${data.userId} ${entry.adType} campaignId=${c.campaignId}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    logger.info(`campaign-sync: upserted ${upserted} / ${rows.length} ${entry.adType} campaigns userId=${data.userId}`);
-    totalUpserted += upserted;
+  if (!profiles.length) {
+    logger.info(`campaign-sync: no Advertising-API credentials for marketplace=${data.marketplaceId} userId=${data.userId}`);
+    return;
   }
 
-  logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId}`);
+  let totalUpserted = 0;
+
+  for (const profileId of profiles) {
+    const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId, profileId);
+    logger.info(`campaign-sync: syncing profileId=${profileId} marketplace=${data.marketplaceId} userId=${data.userId}`);
+
+    for (const entry of AD_TYPE_ENTRIES) {
+      const rows = await fetchAllCampaigns(client, entry, data.userId);
+      let upserted = 0;
+
+      for (const item of rows) {
+        const c = normalizeListItem(item as Record<string, unknown>);
+        if (!c) continue;
+        try {
+          // UPDATE first — filter by profile_id so two accounts on the same marketplace
+          // never overwrite each other's campaigns.
+          const [upd] = await pool.query(
+            `UPDATE all_campaign_list
+             SET campaign_name=?, state=?, budget_amount=?, budget_type=?,
+                 portfolio_id=?, start_date=?, end_date=?, targeting_settings=?,
+                 ad_type=?, updated_at=?
+             WHERE campaign_id=? AND marketplace_id=? AND profile_id=?`,
+            [
+              c.name ?? null, c.state ?? null, c.budget ?? null, c.budgetType ?? null,
+              c.portfolioId ?? null, c.startDate ?? null, c.endDate ?? null,
+              c.targetingType ?? null, entry.adType, nowSec,
+              c.campaignId, data.marketplaceId, profileId,
+            ],
+          );
+          if ((upd as { affectedRows: number }).affectedRows === 0) {
+            await pool.query(
+              `INSERT INTO all_campaign_list
+                 (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id,
+                  start_date, end_date, targeting_settings, marketplace_id, profile_id, ad_type,
+                  created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
+                c.budgetType ?? null, c.portfolioId ?? null,
+                c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
+                data.marketplaceId, profileId, entry.adType, nowSec, nowSec,
+              ],
+            );
+          }
+          upserted++;
+        } catch (e) {
+          logger.warn(`campaign-sync: upsert error userId=${data.userId} profileId=${profileId} ${entry.adType} campaignId=${c.campaignId}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      logger.info(`campaign-sync: upserted ${upserted}/${rows.length} ${entry.adType} profileId=${profileId} userId=${data.userId}`);
+      totalUpserted += upserted;
+    }
+  }
+
+  logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId} profiles=${profiles.length}`);
 }
 
 let lastError = '';

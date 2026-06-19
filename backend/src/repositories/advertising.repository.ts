@@ -814,7 +814,7 @@ export const advertisingRepository = {
   // Paginated campaign list from all_campaign_list for analytics list endpoint.
   async listCampaignsMeta(
     dbName: string,
-    q: { marketplace_id?: string; campaign_name?: string; ad_type?: string; state?: string; targeting_settings?: string; budget_type?: string; portfolio_id?: string; order_column?: string; order_value?: string },
+    q: { marketplace_id?: string; profile_id?: string; campaign_name?: string; ad_type?: string; state?: string; targeting_settings?: string; budget_type?: string; portfolio_id?: string; order_column?: string; order_value?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -824,6 +824,7 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id)   { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
+    if (q.profile_id)       { conds.push('profile_id = ?');         params.push(q.profile_id); }
     if (q.campaign_name)    { conds.push('campaign_name LIKE ?');    params.push(`%${q.campaign_name}%`); }
     if (q.ad_type)          { conds.push('ad_type = ?');             params.push(q.ad_type); }
     if (q.state)            { conds.push('state = ?');               params.push(q.state); }
@@ -855,13 +856,14 @@ export const advertisingRepository = {
   // All campaigns (no pagination) from all_campaign_list for the no_pagination=true case.
   async listAllCampaignsMeta(
     dbName: string,
-    q: { marketplace_id?: string; campaign_name?: string; ad_type?: string; state?: string; targeting_settings?: string },
+    q: { marketplace_id?: string; profile_id?: string; campaign_name?: string; ad_type?: string; state?: string; targeting_settings?: string },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
     const conds: string[] = [];
     const params: unknown[] = [];
 
     if (q.marketplace_id)    { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
+    if (q.profile_id)        { conds.push('profile_id = ?');         params.push(q.profile_id); }
     if (q.campaign_name)     { conds.push('campaign_name LIKE ?');   params.push(`%${q.campaign_name}%`); }
     if (q.ad_type)           { conds.push('ad_type = ?');            params.push(q.ad_type); }
     if (q.state)             { conds.push('state = ?');              params.push(q.state); }

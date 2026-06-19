@@ -299,6 +299,7 @@ export const userSettingService = {
           marketplace:        mkt?.name ?? null,
           region:             mkt?.region_name ?? null,
           status:             1,
+          profile_id:         profileId,
         });
       } else {
         await userSettingRepository.insertCredential(user.db_name, {
@@ -311,6 +312,7 @@ export const userSettingService = {
           region:             mkt?.region_name ?? null,
           status:             1,
           is_cogs_consider:   0,
+          profile_id:         profileId,
         });
       }
 

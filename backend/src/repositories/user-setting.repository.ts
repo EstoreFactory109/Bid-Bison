@@ -38,6 +38,7 @@ export interface CredentialInsert {
   region:              string | null;
   status?:             number;
   is_cogs_consider?:   number;
+  profile_id?:         string | null;
 }
 
 export const userSettingRepository = {
@@ -111,8 +112,8 @@ export const userSettingRepository = {
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
       `INSERT INTO user_credentials
-        (app_id, app_type, credential_type, credential_details, marketplace_id, marketplace, region, status, is_cogs_consider, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (app_id, app_type, credential_type, credential_details, marketplace_id, marketplace, region, status, is_cogs_consider, profile_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.app_id ?? null,
         data.app_type,
@@ -123,6 +124,7 @@ export const userSettingRepository = {
         data.region,
         data.status ?? 1,
         data.is_cogs_consider ?? 0,
+        data.profile_id ?? null,
         now,
         now,
       ],
@@ -134,11 +136,13 @@ export const userSettingRepository = {
     profileId: string | number,
   ): Promise<RowDataPacket | null> {
     const pool = getTenantPool(dbName);
+    // Check the top-level column first (fast); fall back to JSON_EXTRACT for rows
+    // saved before profile_id was added to the INSERT statement.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT * FROM user_credentials
        WHERE app_type = 'Marketplace'
          AND credential_type = 'Advertising-API'
-         AND JSON_EXTRACT(credential_details, '$.profile_id') = ?
+         AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) = ?
        LIMIT 1`,
       [String(profileId)],
     );
@@ -150,9 +154,9 @@ export const userSettingRepository = {
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
       `UPDATE user_credentials
-       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, updated_at = ?
+       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, updated_at = ?
        WHERE id = ?`,
-      [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, now, id],
+      [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
     );
   },
 

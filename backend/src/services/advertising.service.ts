@@ -729,6 +729,7 @@ export const advertisingService = {
     if (noPagination) {
       const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
         marketplace_id:     q.marketplace_id,
+        profile_id:         q.profile_id,
         campaign_name:      q.campaign_name,
         ad_type:            q.ad_type ?? q.advertising_type,
         state:              q.state,
@@ -745,6 +746,7 @@ export const advertisingService = {
       dbName,
       {
         marketplace_id:     q.marketplace_id,
+        profile_id:         q.profile_id,
         campaign_name:      q.campaign_name,
         ad_type:            q.ad_type ?? q.advertising_type,
         state:              q.state,

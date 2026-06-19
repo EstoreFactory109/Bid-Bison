@@ -26,16 +26,24 @@ export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
     private readonly marketplaceId: string,
+    private readonly profileId?: string,
   ) {}
 
   async getCredential(): Promise<AdCredential> {
     const pool = getTenantPool(this.dbName);
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT credential_details FROM user_credentials
-       WHERE status = 1 AND credential_type = 'Advertising-API' AND marketplace_id = ?
-       LIMIT 1`,
-      [this.marketplaceId],
-    );
+    // When profileId is provided, scope the query to that specific profile.
+    // COALESCE handles legacy rows where profile_id column is NULL but the value
+    // is inside the credential_details JSON (saved before column was populated).
+    const sql = this.profileId
+      ? `SELECT credential_details FROM user_credentials
+         WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?
+           AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) = ?
+         LIMIT 1`
+      : `SELECT credential_details FROM user_credentials
+         WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?
+         LIMIT 1`;
+    const params = this.profileId ? [this.marketplaceId, this.profileId] : [this.marketplaceId];
+    const [rows] = await pool.query<RowDataPacket[]>(sql, params);
     if (!rows.length) {
       throw new Error('Advertising credential not found. Please connect advertising first.');
     }
@@ -127,11 +135,18 @@ export class AmazonAdvertisingClient {
       access_token_expiry: newExpiry,
     });
     const pool = getTenantPool(this.dbName);
-    await pool.query(
-      `UPDATE user_credentials SET credential_details = ?, updated_at = ?
-       WHERE status = 1 AND credential_type = 'Advertising-API' AND marketplace_id = ?`,
-      [updatedDetails, now, this.marketplaceId],
-    );
+    // Scope the UPDATE to this specific profile — without a profile filter the old
+    // code overwrote ALL profiles for this marketplace with one account's token.
+    const updateSql = this.profileId
+      ? `UPDATE user_credentials SET credential_details=?, updated_at=?
+         WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?
+           AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) = ?`
+      : `UPDATE user_credentials SET credential_details=?, updated_at=?
+         WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?`;
+    const updateParams = this.profileId
+      ? [updatedDetails, now, this.marketplaceId, this.profileId]
+      : [updatedDetails, now, this.marketplaceId];
+    await pool.query(updateSql, updateParams);
 
     return data.access_token;
   }

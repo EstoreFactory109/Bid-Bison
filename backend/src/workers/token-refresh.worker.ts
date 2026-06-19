@@ -59,10 +59,11 @@ function lwaPost(body: URLSearchParams): Promise<{ access_token: string; expires
 async function refreshToken(data: TokenRefreshJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
 
-
+  // Fetch ALL credentials for this marketplace+type — not just one.
+  // A marketplace can have multiple Advertising-API profiles (one per ad account).
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT id, credential_details FROM user_credentials
-     WHERE status = 1 AND credential_type = ? AND marketplace_id = ? LIMIT 1`,
+     WHERE status = 1 AND credential_type = ? AND marketplace_id = ?`,
     [data.credentialType, data.marketplaceId],
   );
 
@@ -73,48 +74,47 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
     return;
   }
 
-  const row = rows[0]!;
-  const cred = JSON.parse(row['credential_details'] as string) as Record<string, unknown>;
-
   const now = Math.floor(Date.now() / 1000);
-  // Python Lambda historically stored the expiry as 'access_token_exprity' (typo).
-  // Fall back to the typo key so we don't needlessly refresh tokens that are still
-  // valid — avoids an extra LWA round-trip on every campaign-sync / rule-evaluation.
-  const expiry = Number(cred['access_token_expiry'] ?? cred['access_token_exprity'] ?? 0);
 
-  // LWA tokens always start with 'Atza|' and are 200+ chars.
-  // If the stored token is malformed, force a refresh even if the expiry is in the future.
-  const tokenLooksValid = typeof cred['access_token'] === 'string'
-    && String(cred['access_token']).startsWith('Atza|')
-    && String(cred['access_token']).length > 100;
+  for (const row of rows) {
+    const cred = JSON.parse(row['credential_details'] as string) as Record<string, unknown>;
 
-  if (expiry > now + 1800 && tokenLooksValid) {
-    // Token still valid for > 30 min and looks well-formed — nothing to do
-    return;
+    // Python Lambda historically stored the expiry as 'access_token_exprity' (typo).
+    const expiry = Number(cred['access_token_expiry'] ?? cred['access_token_exprity'] ?? 0);
+
+    // LWA tokens always start with 'Atza|' and are 200+ chars.
+    const tokenLooksValid = typeof cred['access_token'] === 'string'
+      && String(cred['access_token']).startsWith('Atza|')
+      && String(cred['access_token']).length > 100;
+
+    if (expiry > now + 1800 && tokenLooksValid) {
+      continue; // still valid for > 30 min — skip
+    }
+
+    const profileId = String(cred['profile_id'] ?? row['id']);
+    if (!tokenLooksValid) {
+      logger.warn(`token-refresh: malformed access_token for ${data.credentialType} userId=${data.userId} marketplace=${data.marketplaceId} profile=${profileId} — forcing refresh`);
+    }
+
+    const body = new URLSearchParams({
+      grant_type:    'refresh_token',
+      refresh_token: String(cred['refresh_token'] ?? ''),
+      client_id:     String(cred['client_id']     ?? ''),
+      client_secret: String(cred['client_secret'] ?? ''),
+    });
+
+    const token = await lwaPost(body);
+    const newExpiry = now + (token.expires_in ?? 3600);
+
+    const updated = JSON.stringify({ ...cred, access_token: token.access_token, access_token_expiry: newExpiry });
+    await pool.query(
+      `UPDATE user_credentials SET credential_details = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [updated, row['id'] as number],
+    );
+
+    logger.debug(`token-refresh: refreshed ${data.credentialType} profile=${profileId} userId=${data.userId} marketplace=${data.marketplaceId}`);
   }
-
-  if (!tokenLooksValid) {
-    logger.warn(`token-refresh: malformed access_token for ${data.credentialType} userId=${data.userId} marketplace=${data.marketplaceId} — forcing refresh`);
-  }
-
-  const body = new URLSearchParams({
-    grant_type:    'refresh_token',
-    refresh_token: String(cred['refresh_token'] ?? ''),
-    client_id:     String(cred['client_id']     ?? ''),
-    client_secret: String(cred['client_secret'] ?? ''),
-  });
-
-  const token = await lwaPost(body);
-  const newExpiry = now + (token.expires_in ?? 3600);
-
-  const updated = JSON.stringify({ ...cred, access_token: token.access_token, access_token_expiry: newExpiry });
-  await pool.query(
-    `UPDATE user_credentials SET credential_details = ?, updated_at = NOW()
-     WHERE id = ?`,
-    [updated, row['id'] as number],
-  );
-
-  logger.debug(`token-refresh: refreshed ${data.credentialType} for userId=${data.userId} marketplace=${data.marketplaceId}`);
 }
 
 let lastError = '';
