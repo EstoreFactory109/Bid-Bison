@@ -177,8 +177,6 @@ const AdGroupList = (props) => {
       // DisplayNotification("error", "Error", response?.message);
     }
   };
-  console.log(list);
-
   const onPageNo = (e) => {
     set_all_filters({ ...all_filters, page: e });
     setLoading(true);
@@ -1132,6 +1130,9 @@ const AdGroupList = (props) => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
+                  {loading ? (
+                    <NoDataTable columns={columns} type="loading" />
+                  ) : list?.length > 0 ? (
                   <EsfTable
                     columns={columns?.map((d) => ({
                       ...d,
@@ -1147,7 +1148,7 @@ const AdGroupList = (props) => {
                     fixed="top"
                     dataSource={list}
                     rowKey="key"
-                    loading={loading}
+                    loading={false}
                     pagination={false}
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}
@@ -1257,6 +1258,9 @@ const AdGroupList = (props) => {
                       </Table.Summary>
                     )}
                   />
+                  ) : (
+                    <NoDataTable columns={columns} type="no-data" />
+                  )}
                 </div>
                 <Pagination
                   loading={loading || list?.length === 0}

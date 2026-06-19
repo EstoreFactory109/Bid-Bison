@@ -1017,6 +1017,9 @@ const ProductAdsList = (props) => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
+                  {loading ? (
+                    <NoDataTable columns={columns} type="loading" />
+                  ) : list?.length > 0 ? (
                   <EsfTable
                     columns={columns?.map((d) => ({
                       ...d,
@@ -1032,7 +1035,7 @@ const ProductAdsList = (props) => {
                     fixed="top"
                     dataSource={list}
                     rowKey="key"
-                    loading={loading}
+                    loading={false}
                     pagination={false}
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}
@@ -1144,6 +1147,9 @@ const ProductAdsList = (props) => {
                       </Table.Summary>
                     )}
                   />
+                  ) : (
+                    <NoDataTable columns={columns} type="no-data" />
+                  )}
                 </div>
                 <Pagination
                   loading={loading || list?.length === 0}

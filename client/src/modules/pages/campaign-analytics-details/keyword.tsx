@@ -653,7 +653,9 @@ const KeywordList = (props) => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
-                  {list?.length > 0 ?
+                  {loading ? (
+                    <NoDataTable columns={columns} type="loading" />
+                  ) : list?.length > 0 ? (
                     <EsfTable
                       columns={columns?.map((d) => ({
                         ...d,
@@ -669,7 +671,7 @@ const KeywordList = (props) => {
                       fixed="top"
                       dataSource={list}
                       rowKey="key"
-                      loading={loading}
+                      loading={false}
                       pagination={false}
                       setSortFilters={setSortFilters}
                       sortFilters={sortFilters}
@@ -779,11 +781,10 @@ const KeywordList = (props) => {
                           </Table.Summary.Row>
                         </Table.Summary>
                       )}
-                    /> : (
-                      <>
-                        <NoDataTable columns={columns} type="no-data" />
-                      </>
-                    )}
+                    />
+                  ) : (
+                    <NoDataTable columns={columns} type="no-data" />
+                  )}
                 </div>
                 <Pagination
                   loading={loading || list?.length === 0}

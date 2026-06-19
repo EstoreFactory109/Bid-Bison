@@ -1,5 +1,5 @@
 import { FileExcelOutlined } from "@ant-design/icons";
-import { message, Segmented, Select, Tooltip } from "antd";
+import { Alert, message, Segmented, Select, Tooltip } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
 import React, { useContext, useEffect, useRef, useState } from "react";
@@ -852,6 +852,20 @@ const Dashboard = () => {
           </div>
         </div>
       </div>
+      {(() => {
+        const allLoaded = !targetingCardLoading && !performanceMetricsCardLoading && !activeCampaignCardLoading && !targetingCardGraphLoading && !dailyPerformanceTrendChartLoading;
+        const dashboardEmpty = allLoaded && (!chartXAxis?.length);
+        if (!dashboardEmpty) return null;
+        return (
+          <Alert
+            type="info"
+            showIcon
+            message="No advertising data available for the selected profile and date range."
+            description="Report data is still being processed. Please check back later or try a different profile."
+            style={{ marginBottom: 16 }}
+          />
+        );
+      })()}
       <div>
         <div className="row gy-5 g-xl-5 px-0 mx-0">
           {selectedTab === "current" ? (
