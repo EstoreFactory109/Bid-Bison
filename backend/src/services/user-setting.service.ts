@@ -10,6 +10,7 @@ import {
   getAdvertisingRegion,
 } from '../utils/amazon-oauth.js';
 import { eventSeederService } from './event-seeder.service.js';
+import { schedulerService } from './scheduler.service.js';
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {
   // aws_iam_access_key / aws_iam_secret_key are the column names used in the
@@ -336,5 +337,10 @@ export const userSettingService = {
         }
       }
     }
+
+    // Trigger an immediate campaign sync (and register all recurring BullMQ jobs)
+    // for every marketplace that was just connected. Without this, the user would
+    // have to log out and back in before the first sync fires.
+    schedulerService.registerForUser(userId, user.db_name).catch(() => {});
   },
 };
