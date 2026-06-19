@@ -42,7 +42,10 @@ export class AmazonAdvertisingClient {
     return JSON.parse(rows[0]['credential_details'] as string) as AdCredential;
   }
 
-  private async resolveToken(cred: AdCredential): Promise<string> {
+  // force=true bypasses the expiry/validity cache and always calls LWA.
+  // Used when an API call returns 403 — the stored token may look valid but has
+  // been revoked or expired on Amazon's side while the DB expiry is stale.
+  private async resolveToken(cred: AdCredential, force = false): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
 
     // Python Lambda historically stored expiry as 'access_token_exprity' (typo).
@@ -57,12 +60,14 @@ export class AmazonAdvertisingClient {
       && cred.access_token.startsWith('Atza|')
       && cred.access_token.length > 100;
 
-    if (expiry && now < expiry && tokenLooksValid) {
+    if (!force && expiry && now < expiry && tokenLooksValid) {
       return cred.access_token;
     }
 
     if (!tokenLooksValid) {
       logger.warn(`[token] malformed access_token for marketplace=${this.marketplaceId} — forcing refresh via refresh_token`);
+    } else if (force) {
+      logger.info(`[token] force-refreshing token for marketplace=${this.marketplaceId} (triggered by 403)`);
     } else {
       logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
     }
@@ -161,6 +166,20 @@ export class AmazonAdvertisingClient {
     const hdrs = await this.headers(cred);
     if (acceptType) hdrs['Accept'] = acceptType;
     const resp = await fetch(url.toString(), { method: 'GET', headers: hdrs });
+
+    // On 403 the stored token may be revoked/expired on Amazon's side even when
+    // our DB expiry looks valid. Force-refresh once and retry before giving up.
+    if (resp.status === 403) {
+      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
+      const retryHdrs = { ...hdrs, Authorization: `Bearer ${freshToken}` };
+      const retry = await fetch(url.toString(), { method: 'GET', headers: retryHdrs });
+      if (!retry.ok) {
+        const text = await retry.text();
+        throw new Error(`Amazon Ads API ${retry.status}: ${text}`);
+      }
+      return retry.json() as Promise<T>;
+    }
+
     if (!resp.ok) {
       const text = await resp.text();
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
@@ -171,11 +190,25 @@ export class AmazonAdvertisingClient {
   async post<T = unknown>(path: string, body: unknown, contentType?: string): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
+    const hdrs = await this.headers(cred, contentType);
     const resp = await fetch(url.toString(), {
       method: 'POST',
-      headers: await this.headers(cred, contentType),
+      headers: hdrs,
       body: JSON.stringify(body),
     });
+
+    // Same 403 force-refresh retry as get()
+    if (resp.status === 403) {
+      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
+      const retryHdrs = { ...hdrs, Authorization: `Bearer ${freshToken}` };
+      const retry = await fetch(url.toString(), { method: 'POST', headers: retryHdrs, body: JSON.stringify(body) });
+      if (!retry.ok) {
+        const text = await retry.text();
+        throw new Error(`Amazon Ads API ${retry.status}: ${text}`);
+      }
+      return retry.json() as Promise<T>;
+    }
+
     if (!resp.ok) {
       const text = await resp.text();
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);

@@ -102,7 +102,13 @@ async function fetchAllCampaigns(
       if (nextToken) body['nextToken'] = nextToken;
       raw = await client.post<unknown>(entry.path, body, entry.acceptType)
         .catch((err: Error) => {
-          logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
+          // 404 on SB almost always means the account is not Brand-Registered on Amazon.
+          // Sponsored Brands requires brand registry — skip silently rather than logging as a warning.
+          if (err.message.includes('404')) {
+            logger.info(`campaign-sync: ${entry.adType} skipped userId=${userId} — account may not be Brand-Registered (SB requires brand registry)`);
+          } else {
+            logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
+          }
           return null;
         });
     } else {
