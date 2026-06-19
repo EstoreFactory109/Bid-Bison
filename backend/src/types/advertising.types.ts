@@ -1342,6 +1342,7 @@ export interface DaypartingActionLogsQuery extends PaginationQuery {
 
 export interface TargetingKeywordListQuery extends PaginationQuery {
   marketplace_id?: string;
+  profile_id?: string;
   campaign_name?: string;
   campaign_type?: string;
   keyword?: string;
@@ -1354,6 +1355,7 @@ export interface TargetingKeywordListQuery extends PaginationQuery {
 
 export interface TargetingSearchTermQuery extends PaginationQuery {
   marketplace_id?: string;
+  profile_id?: string;
   campaign_name?: string;
   campaign_type?: string;
   keyword?: string;
@@ -1365,6 +1367,7 @@ export interface TargetingSearchTermQuery extends PaginationQuery {
 
 export interface TargetingProductSearchTermQuery extends PaginationQuery {
   marketplace_id?: string;
+  profile_id?: string;
   campaign_id?: string;
   asin?: string;
   start_date?: string;

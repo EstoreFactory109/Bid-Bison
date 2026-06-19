@@ -60,7 +60,7 @@ const ProductAudienceTargeting = () => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();

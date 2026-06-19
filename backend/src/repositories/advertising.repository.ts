@@ -2264,7 +2264,7 @@ export const advertisingRepository = {
   async listAllTargetingKeywords(
     dbName: string,
     q: {
-      marketplace_id?: string; campaign_name?: string; campaign_type?: string;
+      marketplace_id?: string; profile_id?: string; campaign_name?: string; campaign_type?: string;
       keyword?: string; match_type?: string; ad_keyword_status?: string;
       targeting_type?: string; order_column?: string; order_value?: string;
     },
@@ -2277,6 +2277,7 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id)    { conds.push('marketplace_id = ?');    params.push(q.marketplace_id); }
+    if (q.profile_id)        { conds.push('profile_id = ?');        params.push(q.profile_id); }
     if (q.campaign_name)     { conds.push('campaign_name LIKE ?');  params.push(`%${q.campaign_name}%`); }
     if (q.campaign_type)     { conds.push('campaign_type = ?');     params.push(q.campaign_type); }
     if (q.keyword)           { conds.push('keyword LIKE ?');        params.push(`%${q.keyword}%`); }
@@ -2326,7 +2327,7 @@ export const advertisingRepository = {
   async listAllSearchTerms(
     dbName: string,
     q: {
-      marketplace_id?: string; campaign_name?: string; campaign_type?: string;
+      marketplace_id?: string; profile_id?: string; campaign_name?: string; campaign_type?: string;
       keyword?: string; search_term?: string; portfolio_id?: string;
       order_column?: string; order_value?: string;
     },
@@ -2339,6 +2340,7 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id) { conds.push('marketplace_id = ?');    params.push(q.marketplace_id); }
+    if (q.profile_id)     { conds.push('profile_id = ?');        params.push(q.profile_id); }
     if (q.campaign_name)  { conds.push('campaign_name LIKE ?');  params.push(`%${q.campaign_name}%`); }
     if (q.campaign_type)  { conds.push('campaign_type = ?');     params.push(q.campaign_type); }
     if (q.keyword)        { conds.push('keyword LIKE ?');        params.push(`%${q.keyword}%`); }
@@ -2387,7 +2389,7 @@ export const advertisingRepository = {
 
   async listProductSearchTermsFromAllSearchTerms(
     dbName: string,
-    q: { marketplace_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    q: { marketplace_id?: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -2396,6 +2398,7 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id) { conds.push('marketplace_id = ?');  params.push(q.marketplace_id); }
+    if (q.profile_id)     { conds.push('profile_id = ?');      params.push(q.profile_id); }
     if (q.campaign_id)    { conds.push('campaign_id = ?');     params.push(q.campaign_id); }
     if (q.asin)           { conds.push('search_term LIKE ?');  params.push(`%${q.asin}%`); }
 

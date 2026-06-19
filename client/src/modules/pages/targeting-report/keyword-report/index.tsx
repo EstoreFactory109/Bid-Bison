@@ -23,6 +23,7 @@ import {
   getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
+  safeJsonParse,
 } from "../../../../config";
 import CampaignModal from "./lib/campaign-modal";
 import dayjs from "dayjs";
@@ -32,6 +33,10 @@ import ReportBulkAction from "./lib/report-bulk-action";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
+  const getProfileId = () => {
+    const acc = safeJsonParse(contextValue?.data?.selected_account);
+    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
+  };
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -126,7 +131,7 @@ const Keyword = () => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -145,6 +150,7 @@ const Keyword = () => {
       GetKeywordList({
         ...all_filters,
         marketplace_id: preferredId,
+        profile_id: getProfileId(),
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:

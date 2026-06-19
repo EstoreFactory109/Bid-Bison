@@ -25,11 +25,16 @@ import {
   GetMarketplaceList,
   metrics_filter,
   NumberWithCommas,
+  safeJsonParse,
 } from "../../../../config";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 
 const ProductTargetSearchterm = () => {
   const contextValue = useContext(GlobalContext);
+  const getProfileId = () => {
+    const acc = safeJsonParse(contextValue?.data?.selected_account);
+    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
+  };
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -123,7 +128,7 @@ const ProductTargetSearchterm = () => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -142,6 +147,7 @@ const ProductTargetSearchterm = () => {
       GetProductSearchTerm({
         ...all_filters,
         marketplace_id: preferredId,
+        profile_id: getProfileId(),
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:
