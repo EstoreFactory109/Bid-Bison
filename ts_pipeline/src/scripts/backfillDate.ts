@@ -1,14 +1,20 @@
 /**
- * One-time ADV report backfill for a specific user + date.
+ * One-time ADV report backfill for a specific user + date (or date range).
  *
  * Bypasses the event pipeline entirely — submits all Amazon ADV report requests
  * directly, polls until each is ready, downloads, and saves to the tenant DB.
  *
  * Usage:
- *   pnpm backfill <userId> <YYYY-MM-DD>
- *   e.g.: pnpm backfill 187 2024-06-04
+ *   pnpm backfill <userId> <start_date> [end_date] [profile_id]
+ *
+ * Examples:
+ *   pnpm backfill 187 2024-06-04                              # single date, all profiles
+ *   pnpm backfill 187 2024-06-01 2024-06-07                   # 7-day range, all profiles
+ *   pnpm backfill 187 2024-06-01 2024-06-07 3502988706418498  # range, one specific profile
+ *   pnpm backfill 187 2024-06-04 2024-06-04 3502988706418498  # single date, one profile
  *
  * If arguments are omitted the script prompts for them interactively.
+ * Date range is capped at 90 days.
  */
 import 'dotenv/config';
 import { EventEmitter } from 'events';
@@ -74,7 +80,10 @@ interface MarketplaceCred {
   creds:         AdvCredentials;
 }
 
-async function getAllAdvCreds(conn: mysql.Connection): Promise<MarketplaceCred[]> {
+async function getAllAdvCreds(
+  conn: mysql.Connection,
+  profileIdFilter?: string,
+): Promise<MarketplaceCred[]> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
     `SELECT id, marketplace_id, marketplace, credential_details
      FROM user_credentials
@@ -88,6 +97,8 @@ async function getAllAdvCreds(conn: mysql.Connection): Promise<MarketplaceCred[]
     try {
       const d = JSON.parse(String(row['credential_details'] ?? '{}'));
       if (!d.refresh_token || !d.client_id || !d.profile_id) continue;
+      // Skip if caller requested a specific profile and this isn't it
+      if (profileIdFilter && String(d.profile_id) !== String(profileIdFilter)) continue;
       result.push({
         marketplaceId: String(row['marketplace_id'] ?? ''),
         marketplace:   String(row['marketplace']    ?? ''),
@@ -350,26 +361,65 @@ async function ask(question: string): Promise<string> {
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Returns every YYYY-MM-DD from start through end inclusive, capped at 90. */
+function buildDateRange(start: string, end: string): string[] {
+  const dates: string[] = [];
+  const cur = new Date(start);
+  const last = new Date(end);
+  while (cur <= last && dates.length < 90) {
+    dates.push(cur.toISOString().slice(0, 10));
+    cur.setDate(cur.getDate() + 1);
+  }
+  return dates;
+}
+
 async function main() {
   console.log('\n════════════════════════════════════════════════════');
-  console.log('  ADV BACKFILL — one-time date report downloader');
+  console.log('  ADV BACKFILL — date range report downloader');
   console.log('════════════════════════════════════════════════════\n');
 
-  // Resolve userId and date — from args or interactive prompt
-  let rawUserId = process.argv[2] ?? '';
-  let date      = process.argv[3] ?? '';
+  // ── Resolve args or prompt interactively ──────────────────────────────────
+  let rawUserId   = process.argv[2] ?? '';
+  let startDate   = process.argv[3] ?? '';
+  let endDate     = process.argv[4] ?? '';   // optional — defaults to startDate
+  let profileId   = process.argv[5] ?? '';   // optional — empty = all profiles
 
-  if (!rawUserId) rawUserId = await ask('User ID         : ');
-  if (!date)      date      = await ask('Date (YYYY-MM-DD): ');
+  if (!rawUserId) rawUserId = await ask('User ID               : ');
+  if (!startDate) startDate = await ask('Start date (YYYY-MM-DD): ');
+  if (!endDate) {
+    const ans = await ask(`End date   (YYYY-MM-DD, Enter = ${startDate}): `);
+    endDate = ans || startDate;
+  }
+  if (!profileId) {
+    const ans = await ask('Profile ID (Enter = all profiles): ');
+    profileId = ans;
+  }
 
+  // ── Validate ──────────────────────────────────────────────────────────────
   const userId = Number(rawUserId);
   if (!userId || isNaN(userId)) { console.error('Invalid user ID.'); process.exit(1); }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { console.error('Date must be YYYY-MM-DD.'); process.exit(1); }
+  if (!DATE_RE.test(startDate)) { console.error('Start date must be YYYY-MM-DD.'); process.exit(1); }
+  if (!DATE_RE.test(endDate))   { console.error('End date must be YYYY-MM-DD.');   process.exit(1); }
+  if (new Date(startDate) > new Date(endDate)) {
+    console.error('Start date must be ≤ end date.');
+    process.exit(1);
+  }
 
-  console.log(`\n  User : ${userId}`);
-  console.log(`  Date : ${date}\n`);
+  const dates = buildDateRange(startDate, endDate);
 
-  // Resolve tenant DB name from master
+  console.log(`\n  User      : ${userId}`);
+  if (startDate === endDate) {
+    console.log(`  Date      : ${startDate}`);
+  } else {
+    console.log(`  Dates     : ${startDate} → ${endDate}  (${dates.length} day${dates.length > 1 ? 's' : ''})`);
+  }
+  if (profileId) console.log(`  Profile   : ${profileId}`);
+  else           console.log(`  Profile   : all`);
+  console.log();
+
+  // ── Resolve tenant DB name ────────────────────────────────────────────────
   const dbName = await getUserDbName(userId);
   if (!dbName) { console.error(`User ${userId} not found.`); process.exit(1); }
 
@@ -377,23 +427,35 @@ async function main() {
   const user = process.env.DB_USER     ?? '';
   const pass = process.env.DB_PASSWORD ?? '';
 
-  // Short-lived connection just for fetching credentials — closed before polling starts
+  // Short-lived connection just for fetching credentials
   const credsConn = await connectUserDb(host, user, pass, dbName);
-  const marketplaces = await getAllAdvCreds(credsConn);
+  const marketplaces = await getAllAdvCreds(credsConn, profileId || undefined);
   await credsConn.end().catch(() => {});
 
   if (!marketplaces.length) {
-    console.error('No Advertising-API credentials found for this user.');
+    const msg = profileId
+      ? `No Advertising-API credential found for profile_id=${profileId}.`
+      : 'No Advertising-API credentials found for this user.';
+    console.error(msg);
     await closeMasterPool();
     process.exit(1);
   }
 
+  console.log(`  Profiles  : ${marketplaces.map(m => `${m.marketplace || m.marketplaceId} (${m.creds.profile_id})`).join(', ')}\n`);
+
   const stats: Record<FinalResult, number> = { saved: 0, no_data: 0, skipped: 0, failed: 0 };
 
   try {
-    for (const mc of marketplaces) {
-      console.log(`\n▶ Marketplace: ${mc.marketplace || mc.marketplaceId}  (profile: ${mc.creds.profile_id})`);
-      await processMarketplace(host, user, pass, dbName, mc, date, stats);
+    for (const date of dates) {
+      if (dates.length > 1) {
+        console.log(`\n${'─'.repeat(52)}`);
+        console.log(`  Date: ${date}`);
+        console.log('─'.repeat(52));
+      }
+      for (const mc of marketplaces) {
+        console.log(`\n▶ ${mc.marketplace || mc.marketplaceId}  (profile: ${mc.creds.profile_id})`);
+        await processMarketplace(host, user, pass, dbName, mc, date, stats);
+      }
     }
   } finally {
     await closeMasterPool();
@@ -401,6 +463,7 @@ async function main() {
 
   const total = stats.saved + stats.no_data + stats.skipped + stats.failed;
   console.log('\n════════════════════════════════════════════════════');
+  if (dates.length > 1) console.log(`  Days    : ${dates.length}  (${startDate} → ${endDate})`);
   console.log(`  Total   : ${total}`);
   console.log(`  ✅ Saved   : ${stats.saved}`);
   console.log(`  ○  No data : ${stats.no_data}`);
