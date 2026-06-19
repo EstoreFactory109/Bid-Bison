@@ -206,6 +206,22 @@ export const downloadFile = (href, name) => {
   }, 2000);
 };
 
+/**
+ * Pick the marketplace that matches the currently selected ads profile.
+ * Falls back to marketplaceList[0] when no match is found.
+ */
+export const getPreferredMarketplaceId = (marketplaceList: any[]): string | null => {
+  if (!marketplaceList?.length) return null;
+  try {
+    const acc = safeJsonParse(localStorage.getItem("selected_account"));
+    const preferred = acc?.marketplace_id as string | undefined;
+    if (preferred && marketplaceList.some((m: any) => m.marketplace_id === preferred)) {
+      return preferred;
+    }
+  } catch { /* ignore */ }
+  return marketplaceList[0]?.marketplace_id ?? null;
+};
+
 export const GetMarketplaceDropdown = async () => {
   try {
     const response = await MakeApiCall(

@@ -21,6 +21,7 @@ import {
   DefaultPerPage,
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
   metrics_filter,
   NumberWithCommas,
@@ -127,23 +128,20 @@ const ProductTargetSearchterm = () => {
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
     if (marketplace?.marketplace_list?.length > 0) {
+      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
       set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        marketplace?.marketplace_list[0]?.marketplace_id
-      );
+      set_selected_marketplace(preferredId);
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(
-        marketplace?.currency_list[
-          marketplace?.marketplace_list[0]?.marketplace_id
-        ]
+        marketplace?.currency_list[preferredId]
       );
       set_all_filters({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: preferredId,
       });
       GetProductSearchTerm({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: preferredId,
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:
