@@ -12,11 +12,17 @@ import {
   DisplayNotification,
   ENDPOINT,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
+  safeJsonParse,
 } from "../../../config";
 
 const AdvertisementReport = () => {
   const contextValue = useContext(GlobalContext);
+  const getProfileId = () => {
+    const acc = safeJsonParse(contextValue?.data?.selected_account);
+    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
+  };
 
   const { user_data } = contextValue?.data;
 
@@ -78,14 +84,15 @@ const AdvertisementReport = () => {
         // GetReportCardList();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
     if (marketplace?.marketplace_list?.length > 0) {
+      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
       set_marketplace_list(marketplace?.marketplace_list);
-      setSelectedMarketplace(marketplace?.marketplace_list[0]?.marketplace_id);
-      GetReportCardList(marketplace?.marketplace_list[0]?.marketplace_id);
+      setSelectedMarketplace(preferredId);
+      GetReportCardList(preferredId);
     } else {
       setReportCardListLoading(false);
     }
@@ -130,7 +137,9 @@ const AdvertisementReport = () => {
     };
 
     // No user id in the URL — identity comes from the JWT token in the Authorization header
-    const urlPayload = `start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}`;
+    const profileId = getProfileId();
+    const profileParam = profileId ? `&profile_id=${profileId}` : '';
+    const urlPayload = `start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}${profileParam}`;
 
     const REPORT_URL_MAP: Record<string, string> = {
       spCampaigns:                    "sp-campaigns-report-export",
@@ -162,7 +171,7 @@ const AdvertisementReport = () => {
 
     const apiUrl =
       selectedUrl === "product-report-export"
-        ? `${exportBaseUrl}${selectedUrl}?marketplace_id=${data?.marketplace_id}`
+        ? `${exportBaseUrl}${selectedUrl}?marketplace_id=${data?.marketplace_id}${profileParam}`
         : `${exportBaseUrl}${selectedUrl}?${urlPayload}`;
 
     message.destroy();

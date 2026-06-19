@@ -19,7 +19,7 @@ async function handleExport(req: Request, res: Response, slug: string): Promise<
       return;
     }
 
-    const { start_date, end_date, marketplace_id } = req.query as Record<string, string>;
+    const { start_date, end_date, marketplace_id, profile_id } = req.query as Record<string, string>;
 
     if (!marketplace_id) {
       res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' });
@@ -32,6 +32,7 @@ async function handleExport(req: Request, res: Response, slug: string): Promise<
       start_date ?? '',
       end_date ?? '',
       marketplace_id,
+      profile_id || undefined,
     );
 
     if (!buffer) {

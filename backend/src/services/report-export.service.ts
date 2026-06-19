@@ -34,6 +34,7 @@ export const reportExportService = {
     startDate: string,
     endDate: string,
     marketplaceId: string,
+    profileId?: string,
   ): Promise<Buffer | null> {
     const user = await userRepository.findById(userId);
     if (!user?.db_name) return null;
@@ -44,17 +45,18 @@ export const reportExportService = {
     const pool = getTenantPool(user.db_name);
 
     const isInventory = slug === 'product-report-export';
+    const profCond = profileId ? ' AND profile_id = ?' : '';
     let rows: RowDataPacket[];
 
     if (isInventory) {
       [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT * FROM \`${table}\` WHERE marketplace_id = ? LIMIT 50000`,
-        [marketplaceId],
+        `SELECT * FROM \`${table}\` WHERE marketplace_id = ?${profCond} LIMIT 50000`,
+        profileId ? [marketplaceId, profileId] : [marketplaceId],
       ).catch(() => [[] as RowDataPacket[]]);
     } else {
       [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT * FROM \`${table}\` WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? LIMIT 50000`,
-        [marketplaceId, startDate, endDate],
+        `SELECT * FROM \`${table}\` WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?${profCond} LIMIT 50000`,
+        profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate],
       ).catch(() => [[] as RowDataPacket[]]);
     }
 
