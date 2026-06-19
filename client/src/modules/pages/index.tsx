@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect } from "react";
+import React, { useState, useEffect, useLayoutEffect, useContext } from "react";
 import { Modal } from "antd";
 import PageRouter from "../../router";
 import Sidebar from "../layout/sidebar";
@@ -8,6 +8,7 @@ import { PageJsWrapper } from "./style";
 import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
+import { GlobalContext } from "../../commonContext";
 
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
@@ -15,6 +16,8 @@ const PageIndex = () => {
   const location = useLocation();
   const [sidebarToggle, setSidebarToggle] = useState(false);
   const [showPlanAlert, setShowPlanAlert] = useState(false);
+  const contextValue = useContext(GlobalContext);
+  const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
 
   useEffect(() => {
     if (hasAuthToken()) {
@@ -335,7 +338,7 @@ const PageIndex = () => {
                 />
               )}
 
-              <PageRouter />
+              <PageRouter key={selectedAccountKey} />
             </div>
             <Footer />
           </div>
