@@ -64,6 +64,14 @@ const Header = (props) => {
         };
       });
     setAccountList(parsed);
+
+    // Auto-select first account if nothing is stored yet
+    if (parsed.length > 1 && !localStorage.getItem("selected_account")) {
+      const first = parsed[0]!;
+      const stored = JSON.stringify(first);
+      localStorage.setItem("selected_account", stored);
+      contextValue?.updateCommonGlobalVal({ selected_account: stored });
+    }
   };
 
   const getUserList = () =>
@@ -195,27 +203,18 @@ const Header = (props) => {
                 value={(() => {
                   try {
                     const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
-                    return acc?.value ?? "all";
-                  } catch { return "all"; }
+                    return acc?.value ?? accountList[0]?.value ?? null;
+                  } catch { return accountList[0]?.value ?? null; }
                 })()}
                 onChange={(val) => {
-                  if (val === "all") {
-                    localStorage.removeItem("selected_account");
-                    contextValue?.updateCommonGlobalVal({ selected_account: null });
-                    return;
-                  }
                   const chosen = accountList.find((a) => a.value === val);
                   if (!chosen) return;
                   const stored = JSON.stringify(chosen);
                   localStorage.setItem("selected_account", stored);
                   contextValue?.updateCommonGlobalVal({ selected_account: stored });
                 }}
-                options={[
-                  { value: "all", label: "All Accounts" },
-                  ...accountList.map((a) => ({ value: a.value, label: a.label })),
-                ]}
+                options={accountList.map((a) => ({ value: a.value, label: a.label }))}
                 suffixIcon={<ShopOutlined />}
-                placeholder="All Accounts"
               />
             )}
           </div>
