@@ -393,10 +393,11 @@ export const advertisingService = {
     const mid = q.marketplace_id ?? '';
     const matchTypes = q.match_type ? q.match_type.split(',').map(s => s.trim()).filter(Boolean) : undefined;
     const adTypes = parseAdTypes(q.advertising_type);
+    const profileId = q.profile_id || undefined;
 
     const [cur, prev] = await Promise.all([
-      advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes),
-      advertisingRepository.getMatchTypeMetrics(dbName, mid, prevStart, prevEnd, matchTypes),
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes, profileId),
+      advertisingRepository.getMatchTypeMetrics(dbName, mid, prevStart, prevEnd, matchTypes, profileId),
     ]);
 
     const curMatchRows = [
@@ -438,10 +439,11 @@ export const advertisingService = {
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
     const adTypes = parseAdTypes(q.advertising_type);
+    const profileId = q.profile_id || undefined;
 
     const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
-      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
-      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date, profileId),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd, profileId),
       advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, false),
       advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, false),
     ]);
@@ -472,11 +474,12 @@ export const advertisingService = {
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
     const adTypes = parseAdTypes(q.advertising_type);
+    const profileId = q.profile_id || undefined;
 
     const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
-      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date),
+      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date, profileId),
       advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
-      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd, profileId),
       advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, true),
     ]);
 
@@ -549,10 +552,11 @@ export const advertisingService = {
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
     const adTypes = parseAdTypes(q.advertising_type);
+    const profileId = q.profile_id || undefined;
 
     const [cur, prev] = await Promise.all([
-      advertisingRepository.getActiveCampaignCounts(dbName, mid, start_date, end_date),
-      advertisingRepository.getActiveCampaignCounts(dbName, mid, prevStart, prevEnd),
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, start_date, end_date, profileId),
+      advertisingRepository.getActiveCampaignCounts(dbName, mid, prevStart, prevEnd, profileId),
     ]);
 
     const zero: ActiveCampaignType = { current_count: 0, prev_count: 0, change: 0 };
@@ -591,9 +595,10 @@ export const advertisingService = {
       };
     }
 
+    const profileId = q.profile_id || undefined;
     const [curRows, prevRows] = await Promise.all([
-      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined),
-      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined, profileId),
+      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined, profileId),
     ]);
 
     type CountMap = Map<string, Map<string, number>>;
@@ -647,14 +652,14 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const mid = q.marketplace_id ?? '';
-    return advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit);
+    return advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit, q.profile_id || undefined);
   },
 
   async getActiveKeywords(userId: string, q: DashboardQuery) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const mid = q.marketplace_id ?? '';
-    return advertisingRepository.getActiveKeywords(dbName, mid, start_date, end_date);
+    return advertisingRepository.getActiveKeywords(dbName, mid, start_date, end_date, q.profile_id || undefined);
   },
 
   async getCampaignAnalytics(userId: string, q: CampaignsAnalyticsQuery) {

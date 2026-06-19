@@ -18,6 +18,13 @@ import ActiveKeywordModal from "./lib/active-keyword-modal";
 import AdvDahboardCard from "./lib/adv-dahboard-card";
 import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
+const getSelectedProfileId = (contextValue: any): string | undefined => {
+  try {
+    const acc = JSON.parse(contextValue?.data?.selected_account ?? "null");
+    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
+  } catch { return undefined; }
+};
+
 const Dashboard = () => {
   const chartRef = useRef(null);
   const contextValue = useContext(GlobalContext);
@@ -153,7 +160,7 @@ const Dashboard = () => {
         GetMarketplace();
       }
     }
-  }, [contextValue?.data?.selected_sub_user]);
+  }, [contextValue?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -165,9 +172,11 @@ const Dashboard = () => {
       set_selected_currency_sign(marketplace.currency_list[marketplace_id]);
       set_all_filters({ ...all_filter, marketplace_id });
 
+      const profile_id = getSelectedProfileId(contextValue);
       const apiFilters = {
         ...all_filter,
         marketplace_id,
+        profile_id,
         start_date: all_filter.start_date.format("YYYY-MM-DD"),
         end_date: all_filter.end_date.format("YYYY-MM-DD"),
         prev_start_date: all_filter.prev_start_date.format("YYYY-MM-DD"),
@@ -530,6 +539,7 @@ const Dashboard = () => {
                       const GraphCardpAiObj = {
                         ...all_filter,
                         marketplace_id: selected_marketplace,
+                        profile_id: getSelectedProfileId(contextValue),
                         start_date: dayjs(next_start_date).format("YYYY-MM-DD"),
                         end_date: dayjs(next_end_date).format("YYYY-MM-DD"),
                         prev_start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
@@ -599,6 +609,7 @@ const Dashboard = () => {
                       const GraphCardpAiObj = {
                         ...all_filter,
                         marketplace_id: selected_marketplace,
+                        profile_id: getSelectedProfileId(contextValue),
                         start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
                         end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
                         prev_start_date:
@@ -639,6 +650,7 @@ const Dashboard = () => {
                       const GraphCardpAiObj = {
                         ...all_filter,
                         marketplace_id: e,
+                        profile_id: getSelectedProfileId(contextValue),
                         start_date: moment(all_filter?.start_date?.$d).format(
                           "YYYY-MM-DD"
                         ),
@@ -699,6 +711,7 @@ const Dashboard = () => {
                       const GraphCardpAiObj = {
                         ...all_filter,
                         match_type: e,
+                        profile_id: getSelectedProfileId(contextValue),
                         start_date: moment(all_filter?.start_date?.$d).format(
                           "YYYY-MM-DD"
                         ),
@@ -742,6 +755,7 @@ const Dashboard = () => {
                       const GraphCardpAiObj = {
                         ...all_filter,
                         advertising_type: selectedOpt,
+                        profile_id: getSelectedProfileId(contextValue),
                         start_date: moment(all_filter?.start_date?.$d).format(
                           "YYYY-MM-DD"
                         ),
@@ -874,6 +888,7 @@ const Dashboard = () => {
                     ...all_filter,
                     matrics: e,
                     marketplace_id: selected_marketplace,
+                    profile_id: getSelectedProfileId(contextValue),
                     start_date: moment(all_filter?.start_date?.$d).format(
                       "YYYY-MM-DD"
                     ),
@@ -926,6 +941,7 @@ const Dashboard = () => {
                     ...all_filter,
                     matrics: e,
                     marketplace_id: selected_marketplace,
+                    profile_id: getSelectedProfileId(contextValue),
                     start_date: moment(all_filter?.start_date?.$d).format(
                       "YYYY-MM-DD"
                     ),
@@ -994,6 +1010,7 @@ const Dashboard = () => {
                     const filterObj = {
                       ...all_filter,
                       marketplace_id: selected_marketplace,
+                      profile_id: getSelectedProfileId(contextValue),
                       start_date: moment(all_filter?.start_date?.$d).format(
                         "YYYY-MM-DD"
                       ),
