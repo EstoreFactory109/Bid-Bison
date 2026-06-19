@@ -94,6 +94,24 @@ export const userSettingRepository = {
     return rows[0] ?? null;
   },
 
+  async findSpCredentialBySellerAndMarketplace(
+    dbName:           string,
+    marketplaceId:    string,
+    sellingPartnerId: string,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM user_credentials
+       WHERE credential_type = 'SP-API'
+         AND marketplace_id  = ?
+         AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.selling_partner_id'))) = ?
+         AND deleted_at IS NULL
+       LIMIT 1`,
+      [marketplaceId, sellingPartnerId],
+    );
+    return rows[0] ?? null;
+  },
+
   async findCredentialByRegionAndType(
     dbName: string,
     region: string,

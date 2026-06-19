@@ -55,7 +55,7 @@ async function saveSpCredential(
   const credentialDetails = JSON.stringify({
     access_token:       tokenResponse.access_token,
     refresh_token:      tokenResponse.refresh_token,
-    seller_name:        sellerName,
+    seller_name:        sellerName || sellingPartnerId || null,
     client_id:          appCfg.lwa_client_id,
     client_secret:      appCfg.lwa_client_secret,
     access_key:         appCfg.aws_access_key,
@@ -75,6 +75,7 @@ async function saveSpCredential(
     region:           mkt?.region_name ?? null,
     status:           1,
     is_cogs_consider: isCogsConsider,
+    profile_id:       sellingPartnerId ?? null,
   });
 
   const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
@@ -138,11 +139,18 @@ export const userSettingService = {
     const rawCfg = await userSettingRepository.getAppConfig(dbName);
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
 
-    const existing = await userSettingRepository.findCredentialByTypeAndMarketplace(
-      dbName, 'SP-API', input.marketplace_id,
-    );
+    // If we have a sellingPartnerId, check by (marketplace + seller ID) so two
+    // different seller accounts on the same marketplace can both be connected.
+    // Fall back to marketplace-only check when no seller ID is provided.
+    const existing = input.selling_partner_id
+      ? await userSettingRepository.findSpCredentialBySellerAndMarketplace(
+          dbName, input.marketplace_id, input.selling_partner_id,
+        )
+      : await userSettingRepository.findCredentialByTypeAndMarketplace(
+          dbName, 'SP-API', input.marketplace_id,
+        );
     if (existing) {
-      throw new Error('Credentials have already been added for this marketplace');
+      throw new Error('This seller account has already been added for this marketplace');
     }
 
     const tokenResp = await exchangeCodeForTokens(
