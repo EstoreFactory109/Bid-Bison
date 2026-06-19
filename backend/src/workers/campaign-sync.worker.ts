@@ -157,26 +157,40 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
       const c = normalizeListItem(item as Record<string, unknown>);
       if (!c) continue;
       try {
-        await pool.query(
-          `INSERT INTO all_campaign_list
-             (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id, start_date, end_date,
-              targeting_settings, marketplace_id, ad_type, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             campaign_name = VALUES(campaign_name), state = VALUES(state),
-             budget_amount = VALUES(budget_amount), portfolio_id = VALUES(portfolio_id),
-             updated_at = VALUES(updated_at)`,
+        // UPDATE first — works even without a UNIQUE KEY on campaign_id.
+        // The all_campaign_list schema has no UNIQUE constraint so ON DUPLICATE KEY
+        // would never trigger (autoincrement PK always gets a new id → no conflict).
+        const [upd] = await pool.query(
+          `UPDATE all_campaign_list
+           SET campaign_name=?, state=?, budget_amount=?, budget_type=?,
+               portfolio_id=?, start_date=?, end_date=?, targeting_settings=?,
+               ad_type=?, updated_at=?
+           WHERE campaign_id=? AND marketplace_id=?`,
           [
-            c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
-            c.budgetType ?? null, c.portfolioId ?? null,
-            c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
-            data.marketplaceId, entry.adType,
-            nowSec, nowSec,
+            c.name ?? null, c.state ?? null, c.budget ?? null, c.budgetType ?? null,
+            c.portfolioId ?? null, c.startDate ?? null, c.endDate ?? null,
+            c.targetingType ?? null, entry.adType, nowSec,
+            c.campaignId, data.marketplaceId,
           ],
         );
+        if ((upd as { affectedRows: number }).affectedRows === 0) {
+          // Row doesn't exist yet — insert it
+          await pool.query(
+            `INSERT INTO all_campaign_list
+               (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id,
+                start_date, end_date, targeting_settings, marketplace_id, ad_type, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
+              c.budgetType ?? null, c.portfolioId ?? null,
+              c.startDate ?? null, c.endDate ?? null, c.targetingType ?? null,
+              data.marketplaceId, entry.adType, nowSec, nowSec,
+            ],
+          );
+        }
         upserted++;
       } catch (e) {
-        logger.warn(`campaign-sync: insert error userId=${data.userId} ${entry.adType}: ${e instanceof Error ? e.message : String(e)}`);
+        logger.warn(`campaign-sync: upsert error userId=${data.userId} ${entry.adType} campaignId=${c.campaignId}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     logger.info(`campaign-sync: upserted ${upserted} / ${rows.length} ${entry.adType} campaigns userId=${data.userId}`);
