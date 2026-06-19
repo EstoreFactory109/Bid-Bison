@@ -24,8 +24,8 @@ interface RawListResponse {
 }
 
 // Amazon dates arrive as "20241201" (YYYYMMDD). MySQL DATE columns need "2024-12-01".
-function parseAmazonDate(d: unknown): string | null {
-  if (!d || typeof d !== 'string') return null;
+function parseAmazonDate(d: unknown): string | undefined {
+  if (!d || typeof d !== 'string') return undefined;
   if (/^\d{8}$/.test(d)) return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
   return d; // already has dashes or other recognisable format
 }
