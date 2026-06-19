@@ -52,7 +52,7 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
   return {
     campaignId,
     name:          row['name'] as string | undefined,
-    state:         row['state'] as string | undefined,
+    state:         (row['state'] as string | undefined)?.toUpperCase(),
     budget,
     budgetType:    budgetType ?? (row['budgetType'] as string | undefined),
     portfolioId:   row['portfolioId'] as string | undefined,

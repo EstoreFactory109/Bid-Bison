@@ -712,23 +712,24 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.state?.localeCompare(b?.state),
       render: (text, _) => {
+        const upper = (text || "").toUpperCase();
         return (
           <>
             <Tag
               className="fw-bolder"
               color={
-                text === "Proposal"
+                upper === "PROPOSAL"
                   ? "blue"
-                  : text === "ENABLED"
+                  : upper === "ENABLED"
                   ? "green"
-                  : text === "PAUSED"
+                  : upper === "PAUSED"
                   ? "orange"
-                  : text === "COMPLETED"
+                  : upper === "COMPLETED"
                   ? "purple"
                   : "error"
               }
             >
-              {text}
+              {upper || text}
             </Tag>
           </>
         );
