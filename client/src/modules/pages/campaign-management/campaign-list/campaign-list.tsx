@@ -61,6 +61,15 @@ const CampaignList = (props) => {
   const contextValue = useContext(GlobalContext);
   const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
 
+  // Derive profile_id from the global account switcher.
+  // Only Advertising-API accounts carry a profile_id — SP-API accounts don't have one.
+  const selected_profile_id: string | undefined = (() => {
+    try {
+      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
+      return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
+    } catch { return undefined; }
+  })();
+
   const SYNC_COOLDOWN_KEY = "campaign_sync_until";
   const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
 
@@ -186,7 +195,7 @@ const CampaignList = (props) => {
         GetMarketplace();
       }
     }
-  }, [(contextValue as any)?.data?.selected_sub_user]);
+  }, [(contextValue as any)?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
   const handleTableChange = (pagination, filters, sorter) => {
     setPagination(pagination);
@@ -211,6 +220,7 @@ const CampaignList = (props) => {
       GetCampaignList({
         ...all_filters,
         marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        profile_id: selected_profile_id,
         start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
         end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
@@ -417,6 +427,7 @@ const CampaignList = (props) => {
     );
     const refreshFilters = {
       ...all_filters,
+      profile_id: selected_profile_id,
       order_column: sortOrderColumns,
       order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
       start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),

@@ -1,4 +1,4 @@
-import { BellOutlined, MoonOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
+import { BellOutlined, MoonOutlined, ShopOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
 import React, { useContext, useEffect, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -9,6 +9,14 @@ import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken } from "../../../core/auth/tokenStorage";
 
+interface AccountOption {
+  value: string;
+  label: string;
+  profile_id: string | null;
+  credential_type: string;
+  marketplace_id: string | null;
+}
+
 const Header = (props) => {
   const { sidebarToggle, setSidebarToggle } = props;
   const contextValue = useContext(GlobalContext);
@@ -17,6 +25,7 @@ const Header = (props) => {
   const { mode, toggleTheme } = useTheme();
   const [full_path, set_full_path] = useState([]);
   const [updatingSelectedUser, setUpdatingSelectedUser] = useState(false);
+  const [accountList, setAccountList] = useState<AccountOption[]>([]);
 
   useEffect(() => {
     const path_name = location.pathname.split("/");
@@ -25,7 +34,37 @@ const Header = (props) => {
 
   useEffect(() => {
     GetSubUserList();
+    LoadAccountList();
   }, []);
+
+  // Re-load account list when sub-user switches (agency accounts)
+  useEffect(() => {
+    LoadAccountList();
+  }, [(contextValue as any)?.data?.selected_sub_user]);
+
+  const LoadAccountList = async () => {
+    const response = await MakeApiCall(`user-credentials`, `get`, null, true);
+    if (!(response as any)?.status) return;
+    const list: any[] = (response as any)?.data?.list ?? [];
+    const parsed: AccountOption[] = list
+      .filter((row: any) => row?.credential_type === "Advertising-API" || row?.credential_type === "SP-API")
+      .map((row: any) => {
+        let details: Record<string, any> = {};
+        try { details = JSON.parse(row?.credential_details ?? "{}"); } catch { /* ignore */ }
+        const profileId: string | null = details?.profile_id ?? row?.profile_id ?? null;
+        const name: string =
+          details?.seller_name || details?.name || row?.marketplace || "Unknown Account";
+        const typeLabel = row?.credential_type === "Advertising-API" ? "Ads" : "Seller";
+        return {
+          value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
+          label: `${name} (${typeLabel})`,
+          profile_id: profileId,
+          credential_type: row?.credential_type,
+          marketplace_id: row?.marketplace_id ?? null,
+        };
+      });
+    setAccountList(parsed);
+  };
 
   const getUserList = () =>
     contextValue?.user_list?.user_list ||
@@ -130,13 +169,13 @@ const Header = (props) => {
           id="kt_header_container"
         >
           <div
-            className="page-title  flex-wrap me-lg-2 pb-10 pb-lg-0"
+            className="page-title d-flex align-items-center flex-wrap me-lg-2 pb-10 pb-lg-0"
             data-kt-swapper="true"
             data-kt-swapper-mode="prepend"
             data-kt-swapper-parent="{default: '#kt_content_container', lg: '#kt_header_container'}"
           >
             <h1
-              className="d-flex flex-column fw-bold fs-3 mb-2 me-2"
+              className="d-flex flex-column fw-bold fs-3 mb-0 me-4"
               style={{
                 textTransform: "capitalize",
                 color: "var(--color-text-primary)",
@@ -148,6 +187,37 @@ const Header = (props) => {
                 ? "Advertising Account Details"
                 : full_path?.[1]?.replaceAll("-", " ")}
             </h1>
+
+            {accountList.length > 1 && (
+              <Select
+                style={{ minWidth: 200 }}
+                size="middle"
+                value={(() => {
+                  try {
+                    const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
+                    return acc?.value ?? "all";
+                  } catch { return "all"; }
+                })()}
+                onChange={(val) => {
+                  if (val === "all") {
+                    localStorage.removeItem("selected_account");
+                    contextValue?.updateCommonGlobalVal({ selected_account: null });
+                    return;
+                  }
+                  const chosen = accountList.find((a) => a.value === val);
+                  if (!chosen) return;
+                  const stored = JSON.stringify(chosen);
+                  localStorage.setItem("selected_account", stored);
+                  contextValue?.updateCommonGlobalVal({ selected_account: stored });
+                }}
+                options={[
+                  { value: "all", label: "All Accounts" },
+                  ...accountList.map((a) => ({ value: a.value, label: a.label })),
+                ]}
+                suffixIcon={<ShopOutlined />}
+                placeholder="All Accounts"
+              />
+            )}
           </div>
 
           <div

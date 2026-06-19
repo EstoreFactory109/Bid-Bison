@@ -9,6 +9,8 @@ export interface GlobalCommonData {
   primary_marketplace: string | null;
   admin_data: string | null;
   selected_sub_user: string | null;
+  // JSON string: { profile_id, account_name, credential_type, marketplace_id } | null
+  selected_account: string | null;
 }
 
 export interface GlobalUserList {
@@ -35,6 +37,7 @@ const GlobalCommonContextProvider = (props) => {
     primary_marketplace: localStorage.getItem("primary_marketplace"),
     admin_data: localStorage.getItem("admin_data"),
     selected_sub_user: localStorage.getItem("selected_sub_user"),
+    selected_account: localStorage.getItem("selected_account"),
     // module_list: localStorage.getItem("module_list")
     //   ? JSON.parse(localStorage.getItem("module_list"))
     //   : [],
