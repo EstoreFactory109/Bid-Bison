@@ -2133,8 +2133,38 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const noPagination = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
     const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+
+    let credentialId: number | undefined;
+    if (q.profile_id) {
+      try {
+        const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+        const [adsCreds] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
+          `SELECT credential_details FROM user_credentials
+           WHERE credential_type = 'Advertising-API' AND profile_id = ? AND deleted_at IS NULL LIMIT 1`,
+          [q.profile_id],
+        );
+        const adsRow = (adsCreds as import('mysql2/promise').RowDataPacket[])[0];
+        if (adsRow) {
+          const details = JSON.parse(adsRow['credential_details'] as string ?? '{}') as Record<string, unknown>;
+          const sellerAccountId = details['seller_id'] as string | undefined;
+          if (sellerAccountId) {
+            const [spCreds] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
+              `SELECT id FROM user_credentials
+               WHERE credential_type = 'SP-API' AND profile_id = ? AND deleted_at IS NULL LIMIT 1`,
+              [sellerAccountId],
+            );
+            const spRow = (spCreds as import('mysql2/promise').RowDataPacket[])[0];
+            if (spRow) credentialId = spRow['id'] as number;
+          }
+        }
+      } catch { /* fall back to marketplace_id filter */ }
+    }
+
     const { rows, total } = await advertisingRepository.listProductReportData(
-      dbName, q, noPagination ? 10000 : limit, noPagination ? 0 : offset,
+      dbName,
+      { ...q, credential_id: credentialId },
+      noPagination ? 10000 : limit,
+      noPagination ? 0 : offset,
     );
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },

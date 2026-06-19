@@ -10,10 +10,12 @@ import {
   varchar,
 } from 'drizzle-orm/mysql-core';
 
+
 export const productReportData = mysqlTable(
   'product_report_data',
   {
     id: int('id').primaryKey().autoincrement(),
+    credential_id: int('credential_id'),
     system_event_process_id: int('system_event_process_id'),
     brand_id: int('brand_id'),
     brand_name: varchar('brand_name', { length: 100 }),
@@ -76,6 +78,7 @@ export const productReportData = mysqlTable(
     updated_at: bigint('updated_at', { mode: 'number' }),
   },
   (table) => [
+    index('idx-product_report_data-credential_id').on(table.credential_id),
     index('idx-product_report_data-system_event_process_id').on(table.system_event_process_id),
     index('idx-product_report_data-brand_id').on(table.brand_id),
     index('idx-product_report_data-vendor_id').on(table.vendor_id),

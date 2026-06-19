@@ -13,10 +13,15 @@ import {
   getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
+  safeJsonParse,
 } from "../../../../config";
 
 const ProductAudienceTargeting = () => {
   const contextValue = useContext(GlobalContext);
+  const getProfileId = () => {
+    const acc = safeJsonParse(contextValue?.data?.selected_account);
+    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
+  };
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -79,6 +84,7 @@ const ProductAudienceTargeting = () => {
       GetProductList({
         ...all_filters,
         marketplace_id: preferredId,
+        profile_id: getProfileId(),
       });
     } else {
       setLoading(false);

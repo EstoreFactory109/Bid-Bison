@@ -1312,6 +1312,7 @@ export interface UpdatePortfolioRequest extends CreatePortfolioRequest {
 
 export interface ProductReportQuery extends PaginationQuery {
   marketplace_id?: string;
+  profile_id?: string;
   item_name?: string;
   asin1?: string;
   seller_sku?: string;

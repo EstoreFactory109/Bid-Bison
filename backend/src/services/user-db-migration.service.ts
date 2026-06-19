@@ -170,6 +170,22 @@ export const userDbMigrationService = {
           await applyTable(connection, table);
         }
       }
+
+      // Backfill product_report_data.credential_id for rows that have none.
+      // Only updates rows where the marketplace has exactly 1 SP-API credential
+      // (safe for multi-account setups — ambiguous marketplaces are left NULL).
+      await connection.query(`
+        UPDATE product_report_data prd
+        INNER JOIN (
+          SELECT marketplace_id, MIN(id) AS cred_id
+          FROM user_credentials
+          WHERE credential_type = 'SP-API' AND deleted_at IS NULL
+          GROUP BY marketplace_id
+          HAVING COUNT(*) = 1
+        ) sp ON sp.marketplace_id = prd.marketplace_id
+        SET prd.credential_id = sp.cred_id
+        WHERE prd.credential_id IS NULL
+      `).catch(() => {});
     } finally {
       // Reset database context to the main DB before returning to the pool.
       // Without this the connection stays pointed at the user's DB, and subsequent
