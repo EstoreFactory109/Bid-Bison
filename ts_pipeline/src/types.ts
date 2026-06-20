@@ -16,6 +16,7 @@ export interface EventRow {
   retry_count: number;
   marketplace: string;
   marketplace_id: string;
+  profile_id: string | null;
   status: number;
 }
 

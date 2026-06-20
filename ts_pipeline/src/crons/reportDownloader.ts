@@ -87,8 +87,9 @@ async function handleAdvEvent(
   marketplaceId: string,
   marketplace: string,
   details: ParsedEventDetails,
+  profileId?: string | null,
 ): Promise<void> {
-  const creds = await getAdvCredentials(conn, marketplaceId);
+  const creds = await getAdvCredentials(conn, marketplaceId, profileId);
   if (!creds) {
     await setEventFailed(conn, eventId, 'ADV credentials not found');
     return;
@@ -190,6 +191,7 @@ async function processUserDownloader(
             await handleAdvEvent(
               conn, userId, event.id, event.event_name,
               event.marketplace_id, event.marketplace, details,
+              event.profile_id,
             );
           }
         } catch (err) {

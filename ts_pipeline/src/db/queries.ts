@@ -71,7 +71,7 @@ export async function getPhase1Events(
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
-           retry_count, marketplace, marketplace_id, status
+           retry_count, marketplace, marketplace_id, profile_id, status
     FROM system_event_processes
     WHERE event_status = 'PENDING'
       AND event_type   = ?
@@ -99,7 +99,7 @@ export async function getPhase2Events(
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
-           retry_count, marketplace, marketplace_id, status
+           retry_count, marketplace, marketplace_id, profile_id, status
     FROM system_event_processes
     WHERE event_status = 'PENDING'
       AND event_type   = ?
@@ -225,10 +225,13 @@ export async function getSpCredentials(
 export async function getAdvCredentials(
   conn: mysql.Connection,
   marketplaceId: string,
+  profileId?: string | null,
 ) {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
-    [ADV_CREDENTIALS, marketplaceId],
+    profileId
+      ? "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? AND profile_id = ? LIMIT 1"
+      : "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
+    profileId ? [ADV_CREDENTIALS, marketplaceId, profileId] : [ADV_CREDENTIALS, marketplaceId],
   );
   if (!rows.length) return null;
   try {
