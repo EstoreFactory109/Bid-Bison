@@ -47,7 +47,7 @@ const Header = (props) => {
     const response = await MakeApiCall(`user-credentials`, `get`, null, true);
     if (!(response as any)?.status) return;
     const list: any[] = (response as any)?.data?.list ?? [];
-    const parsed: AccountOption[] = list
+    const rawParsed = list
       .filter((row: any) => row?.credential_type === "Advertising-API")
       .map((row: any) => {
         let details: Record<string, any> = {};
@@ -55,14 +55,25 @@ const Header = (props) => {
         const profileId: string | null = details?.profile_id ?? row?.profile_id ?? null;
         const name: string =
           details?.seller_name || details?.name || row?.marketplace || "Unknown Account";
-        return {
-          value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
-          label: name,
-          profile_id: profileId,
-          credential_type: row?.credential_type,
-          marketplace_id: row?.marketplace_id ?? null,
-        };
+        return { profileId, name, row, details };
       });
+
+    // Append last 6 digits of profile_id when multiple accounts share the same name
+    const nameCount: Record<string, number> = {};
+    rawParsed.forEach(({ name }) => { nameCount[name] = (nameCount[name] ?? 0) + 1; });
+
+    const parsed: AccountOption[] = rawParsed.map(({ profileId, name, row }) => {
+      const label = nameCount[name] > 1 && profileId
+        ? `${name} (···${profileId.slice(-6)})`
+        : name;
+      return {
+        value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
+        label,
+        profile_id: profileId,
+        credential_type: row?.credential_type,
+        marketplace_id: row?.marketplace_id ?? null,
+      };
+    });
     setAccountList(parsed);
 
     // Auto-select first account if nothing is stored yet
