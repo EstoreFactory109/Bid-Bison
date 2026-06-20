@@ -92,9 +92,9 @@ async function processUserRequester(
               continue;
             }
 
-            const creds = await getAdvCredentials(conn, event.marketplace_id);
+            const creds = await getAdvCredentials(conn, event.marketplace_id, event.profile_id);
             if (!creds) {
-              logger.warn('ADV credentials not found', { userId, eventId: event.id, marketplaceId: event.marketplace_id });
+              logger.warn('ADV credentials not found', { userId, eventId: event.id, marketplaceId: event.marketplace_id, profileId: event.profile_id });
               await setEventFailed(conn, event.id, 'ADV credentials not found');
               continue;
             }
@@ -126,6 +126,7 @@ async function processUserRequester(
 
             logger.info('ADV report requested', {
               userId, eventId: event.id, action: 'adv_request',
+              profileId: event.profile_id,
               campaignType: details.campaign_type, recordType: details.record_type, reportId,
             });
           }

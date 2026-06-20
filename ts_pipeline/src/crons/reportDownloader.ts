@@ -91,6 +91,7 @@ async function handleAdvEvent(
 ): Promise<void> {
   const creds = await getAdvCredentials(conn, marketplaceId, profileId);
   if (!creds) {
+    logger.warn('ADV credentials not found', { userId, eventId, marketplaceId, profileId });
     await setEventFailed(conn, eventId, 'ADV credentials not found');
     return;
   }
@@ -101,7 +102,7 @@ async function handleAdvEvent(
   if (status.status === 'PENDING' || status.status === 'PROCESSING') {
     // Still processing — undo IN_PROGRESS (no retry increment)
     await setEventPending(conn, eventId);
-    logger.debug('ADV report still processing', { userId, eventId, reportId });
+    logger.debug('ADV report still processing', { userId, eventId, reportId, profileId });
     return;
   }
 
@@ -132,17 +133,17 @@ async function handleAdvEvent(
     if (hasData) {
       await setEventDone(conn, eventId);
       logger.info('ADV report downloaded and saved', {
-        userId, eventId, action: 'adv_download', rows: data.length,
+        userId, eventId, action: 'adv_download', profileId, rows: data.length,
       });
     } else {
       await setEventNoData(conn, eventId);
-      logger.info('ADV report returned NO_DATA', { userId, eventId });
+      logger.info('ADV report returned NO_DATA', { userId, eventId, profileId });
     }
     return;
   }
 
   // FAILED
-  logger.warn('ADV report FAILED', { userId, eventId, reportId, status: status.status });
+  logger.warn('ADV report FAILED', { userId, eventId, reportId, profileId, status: status.status });
   await setEventFailed(conn, eventId, `Amazon ADV status: ${status.status}`);
 }
 
