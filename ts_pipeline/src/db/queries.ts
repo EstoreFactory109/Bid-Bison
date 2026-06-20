@@ -61,14 +61,33 @@ export async function hasInProgressEvent(
   return rows.length > 0;
 }
 
+export async function getDistinctPendingProfiles(
+  conn: mysql.Connection,
+  eventType: string,
+): Promise<string[]> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT DISTINCT profile_id
+     FROM system_event_processes
+     WHERE event_status = 'PENDING'
+       AND event_type   = ?
+       AND status       = 1
+       AND retry_count  < 3
+       AND profile_id IS NOT NULL`,
+    [eventType],
+  );
+  return rows.map(r => String(r.profile_id));
+}
+
 export async function getPhase1Events(
   conn: mysql.Connection,
   eventType: string,
   limit: number,
+  profileId?: string,
 ): Promise<EventRow[]> {
   // Phase 1: PENDING events with no report_id yet
   // LIMIT interpolated directly — mysql2 execute() can fail with LIMIT ? on some MySQL versions
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
+  const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
            retry_count, marketplace, marketplace_id, profile_id, status
@@ -83,7 +102,7 @@ export async function getPhase1Events(
         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
-      )
+      )${profCond}
     ORDER BY priority ASC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
@@ -94,9 +113,11 @@ export async function getPhase2Events(
   conn: mysql.Connection,
   eventType: string,
   limit: number,
+  profileId?: string,
 ): Promise<EventRow[]> {
   // Phase 2: PENDING events that already have a report_id saved
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
+  const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
            retry_count, marketplace, marketplace_id, profile_id, status
@@ -109,7 +130,7 @@ export async function getPhase2Events(
       AND event_details != ''
       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL
       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != ''
-      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'${profCond}
     ORDER BY priority ASC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);

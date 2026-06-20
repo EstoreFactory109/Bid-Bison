@@ -3,7 +3,7 @@ import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, resetStuckEvents, hasInProgressEvent,
-  getPhase1Events, saveReportId, setEventFailed, setEventNoData,
+  getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
@@ -45,7 +45,14 @@ async function processUserRequester(
       }
 
       const limit = eventType === SP_REPORT ? MAX_SP_PER_USER : MAX_PER_USER;
-      const events = await getPhase1Events(conn, eventType, limit);
+
+      let events: Awaited<ReturnType<typeof getPhase1Events>>;
+      if (eventType === ADVERTISING_REPORT) {
+        const profiles = await getDistinctPendingProfiles(conn, eventType);
+        events = (await Promise.all(profiles.map(p => getPhase1Events(conn, eventType, limit, p)))).flat();
+      } else {
+        events = await getPhase1Events(conn, eventType, limit);
+      }
       if (!events.length) continue;
 
       for (const event of events) {

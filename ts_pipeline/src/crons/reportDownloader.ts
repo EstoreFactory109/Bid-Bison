@@ -2,7 +2,7 @@ import mysql from 'mysql2/promise';
 import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
-  getUsersWithPendingReports, getPhase2Events,
+  getUsersWithPendingReports, getPhase2Events, getDistinctPendingProfiles,
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
   updateMasterPendingReports, getPendingCount,
   getSpCredentials, getAdvCredentials, logError,
@@ -163,7 +163,13 @@ async function processUserDownloader(
     const eventTypes = [SP_REPORT, ADVERTISING_REPORT];
 
     for (const eventType of eventTypes) {
-      const events = await getPhase2Events(conn, eventType, MAX_PER_USER);
+      let events: Awaited<ReturnType<typeof getPhase2Events>>;
+      if (eventType === ADVERTISING_REPORT) {
+        const profiles = await getDistinctPendingProfiles(conn, eventType);
+        events = (await Promise.all(profiles.map(p => getPhase2Events(conn, eventType, MAX_PER_USER, p)))).flat();
+      } else {
+        events = await getPhase2Events(conn, eventType, MAX_PER_USER);
+      }
       if (!events.length) continue;
 
       for (const event of events) {
