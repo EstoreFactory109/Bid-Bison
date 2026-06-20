@@ -77,7 +77,7 @@ const Header = (props) => {
     setAccountList(parsed);
 
     // Auto-select first account if nothing is stored yet
-    if (parsed.length > 1 && !localStorage.getItem("selected_account")) {
+    if (parsed.length >= 1 && !localStorage.getItem("selected_account")) {
       const first = parsed[0]!;
       const stored = JSON.stringify(first);
       localStorage.setItem("selected_account", stored);
