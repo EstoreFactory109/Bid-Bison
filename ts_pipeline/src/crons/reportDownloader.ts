@@ -126,7 +126,7 @@ async function handleAdvEvent(
       eventId,
       marketplace,
       marketplaceId,
-      creds.profile_id,
+      profileId ?? creds.profile_id,
     );
 
     if (hasData) {
