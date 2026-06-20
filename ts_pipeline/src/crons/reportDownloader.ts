@@ -165,8 +165,8 @@ async function processUserDownloader(
     for (const eventType of eventTypes) {
       let events: Awaited<ReturnType<typeof getPhase2Events>>;
       if (eventType === ADVERTISING_REPORT) {
-        const profiles = await getDistinctPendingProfiles(conn, eventType);
-        events = (await Promise.all(profiles.map(p => getPhase2Events(conn, eventType, MAX_PER_USER, p)))).flat();
+        const profiles = await getDistinctPendingProfiles(conn!, eventType);
+        events = (await Promise.all(profiles.map(p => getPhase2Events(conn!, eventType, MAX_PER_USER, p)))).flat();
       } else {
         events = await getPhase2Events(conn, eventType, MAX_PER_USER);
       }

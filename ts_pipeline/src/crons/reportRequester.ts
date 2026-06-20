@@ -48,8 +48,8 @@ async function processUserRequester(
 
       let events: Awaited<ReturnType<typeof getPhase1Events>>;
       if (eventType === ADVERTISING_REPORT) {
-        const profiles = await getDistinctPendingProfiles(conn, eventType);
-        events = (await Promise.all(profiles.map(p => getPhase1Events(conn, eventType, limit, p)))).flat();
+        const profiles = await getDistinctPendingProfiles(conn!, eventType);
+        events = (await Promise.all(profiles.map(p => getPhase1Events(conn!, eventType, limit, p)))).flat();
       } else {
         events = await getPhase1Events(conn, eventType, limit);
       }
