@@ -9,33 +9,6 @@ const CAMPAIGN_ORDER_COLS = new Set([
   'budget_type', 'start_date', 'end_date', 'created_at', 'updated_at',
 ]);
 
-// Automatically determine whether to use sp_keywords_report or sp_targeting_report for
-// SP aggregate totals by comparing spend in each table for the queried period and profile.
-// The table with more spend is the dominant campaign type and its sales are more accurate
-// vs Amazon Campaign Manager (which awards last-click to whichever type got more clicks).
-async function resolveSpTable(
-  pool: ReturnType<typeof getTenantPool>,
-  marketplaceId: string,
-  startDate: string,
-  endDate: string,
-  profileId?: string,
-): Promise<string> {
-  if (!profileId) return 'sp_targeting_report';
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT
-       (SELECT COALESCE(SUM(cost),0) FROM sp_keywords_report
-        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? AND profile_id=?) AS kw_cost,
-       (SELECT COALESCE(SUM(cost),0) FROM sp_targeting_report
-        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? AND profile_id=?) AS tgt_cost`,
-    [marketplaceId, startDate, endDate, profileId,
-     marketplaceId, startDate, endDate, profileId],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  const r = (rows as RowDataPacket[])[0];
-  return ((r?.kw_cost ?? 0) as number) >= ((r?.tgt_cost ?? 0) as number)
-    ? 'sp_keywords_report'
-    : 'sp_targeting_report';
-}
-
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -128,15 +101,13 @@ export const advertisingRepository = {
     const reportParams: unknown[] = [startDate, endDate, marketplaceId];
     if (profileId) reportParams.push(profileId);
 
-    const spTableName = await resolveSpTable(pool, marketplaceId, startDate, endDate, profileId);
-
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id,
               IFNULL(SUM(impressions),0) as impressions,
               IFNULL(SUM(clicks),0) as clicks,
               ROUND(IFNULL(SUM(cost),0),2) as spend,
               ROUND(IFNULL(SUM(sales14d),0),2) as sales14d
-       FROM ${spTableName}
+       FROM sp_targeting_report
        WHERE report_date >= ? AND report_date <= ? AND marketplace_id = ?${profCond}
        GROUP BY campaign_id`,
       reportParams,
@@ -307,8 +278,6 @@ export const advertisingRepository = {
     const profCond = profileId ? ' AND profile_id = ?' : '';
     const p = profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate];
 
-    const spTableName = await resolveSpTable(pool, marketplaceId, startDate, endDate, profileId);
-
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT report_date,
               IFNULL(SUM(impressions),0) AS impressions,
@@ -324,7 +293,7 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage,
               ROUND(IFNULL(SUM(sales7d)/100,0),2) AS ad_sales_percentage
-       FROM ${spTableName}
+       FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
@@ -483,8 +452,6 @@ export const advertisingRepository = {
     const mtCond   = matchTypes?.length ? 'AND match_type IN (?)' : '';
     const mtParam  = matchTypes?.length ? [matchTypes] : [];
     const profCond = profileId ? ' AND profile_id = ?' : '';
-
-    const spTableName = await resolveSpTable(pool, marketplaceId, startDate, endDate, profileId);
     const profParam = profileId ? [profileId] : [];
     const dateP    = [marketplaceId, startDate, endDate];
 
@@ -526,7 +493,7 @@ export const advertisingRepository = {
       ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage`;
 
     const [spByMatchType] = await pool.query<RowDataPacket[]>(
-      `${matchTypeSELECT_SP} FROM ${spTableName}
+      `${matchTypeSELECT_SP} FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY match_type`,
       [...dateP, ...mtParam, ...profParam],
@@ -563,7 +530,7 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     const [spGraph] = await pool.query<RowDataPacket[]>(
-      `${graphSELECT_SP} FROM ${spTableName}
+      `${graphSELECT_SP} FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY report_date ORDER BY report_date DESC`,
       [...dateP, ...mtParam, ...profParam],
