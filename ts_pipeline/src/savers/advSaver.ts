@@ -70,7 +70,7 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
     'SPONSORED_PRODUCTS/spCampaigns':          { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id'] },
     'SPONSORED_PRODUCTS/campaigns':            { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id'] },
     'SPONSORED_PRODUCTS/adGroups':             { table: 'sp_ad_group_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
-    'SPONSORED_PRODUCTS/keywords':             { table: 'sp_targeting_report',           deleteKeys: ['system_event_process_id'] },
+    'SPONSORED_PRODUCTS/keywords':             { table: 'sp_keywords_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/spSearchTerm':         { table: 'sp_search_term_report',         deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/search_term':          { table: 'sp_search_term_report',         deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/spTargeting':          { table: 'sp_targeting_report',           deleteKeys: ['system_event_process_id'] },
