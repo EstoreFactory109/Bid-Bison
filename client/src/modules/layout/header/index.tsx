@@ -76,10 +76,14 @@ const Header = (props) => {
     });
     setAccountList(parsed);
 
-    // Auto-select first account if nothing is stored yet
-    if (parsed.length >= 1 && !localStorage.getItem("selected_account")) {
-      const first = parsed[0]!;
-      const stored = JSON.stringify(first);
+    if (parsed.length === 1) {
+      // Single account: always force-select it so stale localStorage never causes a no-data page
+      const stored = JSON.stringify(parsed[0]!);
+      localStorage.setItem("selected_account", stored);
+      contextValue?.updateCommonGlobalVal({ selected_account: stored });
+    } else if (parsed.length > 1 && !localStorage.getItem("selected_account")) {
+      // Multiple accounts: only auto-select if nothing is stored yet
+      const stored = JSON.stringify(parsed[0]!);
       localStorage.setItem("selected_account", stored);
       contextValue?.updateCommonGlobalVal({ selected_account: stored });
     }
@@ -208,28 +212,30 @@ const Header = (props) => {
             </h1>
 
             {accountList.length > 1 && (
-              <Select
-                style={{ minWidth: 200 }}
-                size="middle"
-                loading={accountSwitching}
-                value={(() => {
-                  try {
-                    const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
-                    return acc?.value ?? accountList[0]?.value ?? null;
-                  } catch { return accountList[0]?.value ?? null; }
-                })()}
-                onChange={(val) => {
-                  const chosen = accountList.find((a) => a.value === val);
-                  if (!chosen) return;
-                  const stored = JSON.stringify(chosen);
-                  localStorage.setItem("selected_account", stored);
-                  contextValue?.updateCommonGlobalVal({ selected_account: stored });
-                  setAccountSwitching(true);
-                  setTimeout(() => setAccountSwitching(false), 1500);
-                }}
-                options={accountList.map((a) => ({ value: a.value, label: a.label }))}
-                suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
-              />
+              <div className="d-none d-lg-flex">
+                <Select
+                  style={{ minWidth: 200 }}
+                  size="middle"
+                  loading={accountSwitching}
+                  value={(() => {
+                    try {
+                      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
+                      return acc?.value ?? accountList[0]?.value ?? null;
+                    } catch { return accountList[0]?.value ?? null; }
+                  })()}
+                  onChange={(val) => {
+                    const chosen = accountList.find((a) => a.value === val);
+                    if (!chosen) return;
+                    const stored = JSON.stringify(chosen);
+                    localStorage.setItem("selected_account", stored);
+                    contextValue?.updateCommonGlobalVal({ selected_account: stored });
+                    setAccountSwitching(true);
+                    setTimeout(() => setAccountSwitching(false), 1500);
+                  }}
+                  options={accountList.map((a) => ({ value: a.value, label: a.label }))}
+                  suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
+                />
+              </div>
             )}
           </div>
 
@@ -264,6 +270,32 @@ const Header = (props) => {
           </div>
 
           <div className="d-flex align-items-center flex-shrink-0 mb-0 mb-lg-0 ">
+            {accountList.length > 1 && (
+              <div className="d-flex d-lg-none align-items-center me-2">
+                <Select
+                  style={{ minWidth: 140, maxWidth: 180 }}
+                  size="small"
+                  loading={accountSwitching}
+                  value={(() => {
+                    try {
+                      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
+                      return acc?.value ?? accountList[0]?.value ?? null;
+                    } catch { return accountList[0]?.value ?? null; }
+                  })()}
+                  onChange={(val) => {
+                    const chosen = accountList.find((a) => a.value === val);
+                    if (!chosen) return;
+                    const stored = JSON.stringify(chosen);
+                    localStorage.setItem("selected_account", stored);
+                    contextValue?.updateCommonGlobalVal({ selected_account: stored });
+                    setAccountSwitching(true);
+                    setTimeout(() => setAccountSwitching(false), 1500);
+                  }}
+                  options={accountList.map((a) => ({ value: a.value, label: a.label }))}
+                  suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
+                />
+              </div>
+            )}
             {contextValue?.data?.user_type == 2 && (
               <div className="d-flex align-items-center ms-3 ms-lg-4">
                 <Select
