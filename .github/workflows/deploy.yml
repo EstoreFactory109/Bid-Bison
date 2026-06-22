@@ -41,7 +41,6 @@ jobs:
         with:
           context: ./client
           push: true
-          no-cache: true
           platforms: linux/amd64
           provenance: false
           tags: |
@@ -51,30 +50,34 @@ jobs:
             VITE_API_URL=${{ secrets.VITE_API_URL }}
             VITE_PHOTO_URL=${{ secrets.VITE_PHOTO_URL }}
             VITE_APP_ENV=PRODUCTION
+          cache-from: type=gha,scope=client
+          cache-to: type=gha,mode=max,scope=client
 
       - name: Build & push backend
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           push: true
-          no-cache: true
           platforms: linux/amd64
           provenance: false
           tags: |
             ${{ env.ECR_REGISTRY }}/backend:latest
             ${{ env.ECR_REGISTRY }}/backend:${{ steps.tag.outputs.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
 
       - name: Build & push ts_pipeline
         uses: docker/build-push-action@v6
         with:
           context: ./ts_pipeline
           push: true
-          no-cache: true
           platforms: linux/amd64
           provenance: false
           tags: |
             ${{ env.ECR_REGISTRY }}/ts-pipeline:latest
             ${{ env.ECR_REGISTRY }}/ts-pipeline:${{ steps.tag.outputs.sha }}
+          cache-from: type=gha,scope=ts-pipeline
+          cache-to: type=gha,mode=max,scope=ts-pipeline
 
   # ── Deploy to EC2 ───────────────────────────────────────────────────────────
   deploy:
