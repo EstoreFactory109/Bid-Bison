@@ -33,10 +33,14 @@ const SELLER_CENTRAL_URLS = {
 };
 
 export default function (props) {
-  const { show, onHide, cred } = props;
+  const { show, onHide, cred, connectedList = [] } = props;
   const [loading, setLoading] = useState(true);
   const [list, setList] = useState([]);
   const [selectedMarketplace, setSelectedMarketplace] = useState(null);
+
+  const connectedMarketplaceIds = new Set(
+    (connectedList as { marketplace_id?: string }[]).map((c) => c.marketplace_id).filter(Boolean)
+  );
   useEffect(() => {
     GetMarketplaceIds();
   }, []);
@@ -80,32 +84,31 @@ export default function (props) {
                 size="large"
                 placeholder="Select Marketplace"
                 allowClear
-                options={list?.map((ml, i) => {
-                  return {
-                    label: <span>{ml?.name}</span>,
-                    title: `${ml?.name}`,
-                    options: Object.entries(ml?.marketplace_list)?.map((d) => {
-                      return {
-                        label: (
-                          <>
-                            <img
-                              src={`/assets/media/domainImage/${d?.[0]}.png`}
-                              style={{ height: "20px" }}
-                              loading="lazy"
-                              className="me-3"
-                              onError={(e) => {
-                                e.target.src =
-                                  "/assets/media/domainImage/red-flag.png";
-                              }}
-                            />
-                            {d?.[1]}
-                          </>
-                        ),
-                        value: d?.[0],
-                      };
-                    }),
-                  };
-                })}
+                options={list?.map((ml) => {
+                  const regionOptions = Object.entries(ml?.marketplace_list ?? {})
+                    .filter(([id]) => !connectedMarketplaceIds.has(id))
+                    .map((d) => ({
+                      label: (
+                        <>
+                          <img
+                            src={`/assets/media/domainImage/${d?.[0]}.png`}
+                            style={{ height: "20px" }}
+                            loading="lazy"
+                            className="me-3"
+                            onError={(e) => {
+                              (e.target as HTMLImageElement).src =
+                                "/assets/media/domainImage/red-flag.png";
+                            }}
+                          />
+                          {d?.[1]}
+                        </>
+                      ),
+                      value: d?.[0],
+                    }));
+                  return regionOptions.length
+                    ? { label: <span>{ml?.name}</span>, title: `${ml?.name}`, options: regionOptions }
+                    : null;
+                }).filter(Boolean)}
                 value={selectedMarketplace}
                 onChange={(e) => {
                   setSelectedMarketplace(e);

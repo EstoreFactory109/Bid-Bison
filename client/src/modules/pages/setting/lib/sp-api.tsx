@@ -192,6 +192,7 @@ const SpApi = (props) => {
           onHide={() => {
             setIsOpenLwaModal(false);
           }}
+          connectedList={list}
         />
       )}
     </div>

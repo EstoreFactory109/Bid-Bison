@@ -293,6 +293,7 @@ const AdsApi = (props) => {
           }}
           cred={cred}
           contextValue={contextValue}
+          connectedList={list}
         />
       )}
     </div>
