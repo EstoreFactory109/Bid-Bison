@@ -67,8 +67,8 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
 
   const configs: { [k: string]: TableConfig } = {
     // Sponsored Products
-    'SPONSORED_PRODUCTS/spCampaigns':          { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id'] },
-    'SPONSORED_PRODUCTS/campaigns':            { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id'] },
+    'SPONSORED_PRODUCTS/spCampaigns':          { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_PRODUCTS/campaigns':            { table: 'sp_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/adGroups':             { table: 'sp_ad_group_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/keywords':             { table: 'sp_targeting_report',           deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/spSearchTerm':         { table: 'sp_search_term_report',         deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
@@ -80,8 +80,8 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
     'SPONSORED_PRODUCTS/asins':                { table: 'sp_advertised_product_report',  deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_PRODUCTS/campaignPlacement':    { table: 'sp_campaign_placement_report',  deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     // Sponsored Brands
-    'SPONSORED_BRANDS/sbCampaigns':            { table: 'sb_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id'] },
-    'SPONSORED_BRANDS/campaigns':              { table: 'sb_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id'] },
+    'SPONSORED_BRANDS/sbCampaigns':            { table: 'sb_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_BRANDS/campaigns':              { table: 'sb_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
     'SPONSORED_BRANDS/sbAdGroup':              { table: 'sb_ad_group_report',            deleteKeys: ['report_date', 'campaign_id', 'ad_group_id'] },
     'SPONSORED_BRANDS/asins':                  { table: 'sb_ad_group_report',            deleteKeys: ['report_date', 'campaign_id', 'ad_group_id'] },
     'SPONSORED_BRANDS/keywords':               { table: 'sb_keywords_report',            deleteKeys: ['report_date'] },
@@ -93,8 +93,8 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
     // Sponsored Brands Video
     'SPONSORED_BRANDS_VIDEO/campaigns':        { table: 'sbv_campaigns_report',          deleteKeys: ['report_date', 'campaign_id'] },
     // Sponsored Display
-    'SPONSORED_DISPLAY/sdCampaigns':           { table: 'sd_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id'] },
-    'SPONSORED_DISPLAY/campaigns':             { table: 'sd_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id'] },
+    'SPONSORED_DISPLAY/sdCampaigns':           { table: 'sd_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_DISPLAY/campaigns':             { table: 'sd_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/sdAdGroup':             { table: 'sd_ad_group_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/sdAdvertisedProduct':   { table: 'sd_asins_report',               deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/asins':                 { table: 'sd_asins_report',               deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
