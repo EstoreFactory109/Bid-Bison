@@ -1,5 +1,5 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
-import { Modal, Popconfirm, Table, message } from "antd";
+import { Alert, Modal, Popconfirm, Table, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import AdList from "./adList";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -264,6 +264,12 @@ const AdsApi = (props) => {
           </div>
         </div>
       </div>
+      <Alert
+        type="warning"
+        showIcon
+        message="One advertising profile is allowed per marketplace. Connecting a second profile to a marketplace that already has one connected is not permitted."
+        className="mb-5"
+      />
       <div id="amazon-root" />
       {adListModal && (
         <AdList

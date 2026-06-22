@@ -1,5 +1,5 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
-import { Modal, message } from "antd";
+import { Alert, Modal, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
@@ -179,6 +179,12 @@ const SpApi = (props) => {
           </div>
         </div>
       </div>
+      <Alert
+        type="warning"
+        showIcon
+        message="One seller account is allowed per marketplace. Connecting a second seller account to the same marketplace is not permitted."
+        className="mb-5"
+      />
       {isOpenLwaModal && (
         <SpApiLwaModal
           cred={cred}

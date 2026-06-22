@@ -6,7 +6,7 @@ import React, {
   useState,
 } from "react";
 import { Modal } from "react-bootstrap";
-import { Input, Table, message } from "antd";
+import { Alert, Input, Table, Tooltip, message } from "antd";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DefaultPerPage } from "../../../../config";
 import Pagination from "../../../../component/esf-table/lib/pagination";
@@ -43,7 +43,7 @@ type AdProfileRow = {
   };
 };
 
-const columns = [
+const buildColumns = (connectedByMarketplace: Record<string, string>) => [
   {
     title: "Seller Name",
     render: (_: unknown, record: AdProfileRow) => (
@@ -64,16 +64,42 @@ const columns = [
       </span>
     ),
   },
+  {
+    title: "",
+    width: 32,
+    render: (_: unknown, record: AdProfileRow) => {
+      const mktId = record?.accountInfo?.marketplaceStringId ?? "";
+      const connectedProfileId = connectedByMarketplace[mktId];
+      const isTaken = !!connectedProfileId && connectedProfileId !== record.profileId;
+      if (!isTaken) return null;
+      return (
+        <Tooltip title="This marketplace already has a connected profile">
+          <i className="ki-outline ki-information-5 text-warning fs-4" />
+        </Tooltip>
+      );
+    },
+  },
 ];
 
 export default function AdList(props: {
   show: boolean;
   onHide: () => void;
   data: AdProfileRow[];
-  advertisingList?: { profile_id?: string }[];
+  advertisingList?: { profile_id?: string; marketplace_id?: string }[];
   getList: (type: string) => void;
 }) {
   const { show, onHide, data, advertisingList, getList } = props;
+
+  // Map: marketplaceStringId → already-connected profileId
+  const connectedByMarketplace = useMemo(() => {
+    const map: Record<string, string> = {};
+    (advertisingList ?? []).forEach((item) => {
+      if (item.marketplace_id && item.profile_id) {
+        map[item.marketplace_id] = item.profile_id;
+      }
+    });
+    return map;
+  }, [advertisingList]);
 
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [searchInput, setSearchInput] = useState("");
@@ -153,6 +179,12 @@ export default function AdList(props: {
     selectedRowKeys: selectedKeys,
     onChange: (keys: React.Key[]) => setSelectedKeys(keys),
     preserveSelectedRowKeys: true,
+    getCheckboxProps: (record: AdProfileRow) => {
+      const mktId = record?.accountInfo?.marketplaceStringId ?? "";
+      const connectedProfileId = connectedByMarketplace[mktId];
+      const isTaken = !!connectedProfileId && connectedProfileId !== record.profileId;
+      return { disabled: isTaken };
+    },
   };
 
   const onPageNo = useCallback(
@@ -233,7 +265,7 @@ export default function AdList(props: {
               {paginatedRows.length > 0 ? (
                 <Table<AdProfileRow>
                   rowSelection={rowSelection}
-                  columns={columns}
+                  columns={buildColumns(connectedByMarketplace)}
                   dataSource={paginatedRows}
                   pagination={false}
                   rowKey="key"
@@ -261,7 +293,14 @@ export default function AdList(props: {
           </div>
         </AdListWrapper>
       </Modal.Body>
-      <Modal.Footer>
+      <Modal.Footer className="flex-column align-items-stretch gap-3">
+        <Alert
+          type="warning"
+          showIcon
+          message="One profile per marketplace — selecting a profile for a marketplace that already has a connected profile is not allowed."
+          style={{ textAlign: "left", fontSize: 12 }}
+        />
+        <div className="d-flex justify-content-end gap-2">
         <button type="button" className="btn btn-light fs-7" onClick={onHide}>
           Close
         </button>
@@ -281,6 +320,7 @@ export default function AdList(props: {
         >
           Save
         </button>
+        </div>
       </Modal.Footer>
     </Modal>
   );
