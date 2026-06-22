@@ -354,4 +354,31 @@ export const userSettingService = {
     // have to log out and back in before the first sync fires.
     schedulerService.registerForUser(userId, user.db_name).catch(() => {});
   },
+
+  async deleteCredential(userId: string, credentialId: number): Promise<void> {
+    const user = await userRepository.findById(userId);
+    if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+    const dbName = user.db_name;
+
+    const credential = await userSettingRepository.findCredentialById(dbName, credentialId);
+    if (!credential) throw new Error('Credential not found');
+
+    await userSettingRepository.deleteCredentialById(dbName, credentialId, Number(user.id ?? 0));
+
+    if (credential['credential_type'] === 'Advertising-API') {
+      let profileId: string = credential['profile_id'] as string ?? '';
+      if (!profileId) {
+        try { profileId = JSON.parse(credential['credential_details'] as string)?.profile_id ?? ''; }
+        catch { /* ignore */ }
+      }
+      if (profileId) {
+        await userSettingRepository.deactivateSchedulerByProfileId(dbName, profileId);
+      }
+    } else if (credential['credential_type'] === 'SP-API') {
+      const marketplaceId = credential['marketplace_id'] as string;
+      if (marketplaceId) {
+        await userSettingRepository.deactivateSchedulerByMarketplace(dbName, marketplaceId);
+      }
+    }
+  },
 };

@@ -1,4 +1,5 @@
-import { Popconfirm, Table, message } from "antd";
+import { ExclamationCircleFilled } from "@ant-design/icons";
+import { Modal, Popconfirm, Table, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import AdList from "./adList";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -136,6 +137,32 @@ const AdsApi = (props) => {
     }
   };
 
+  const deleteCredential = (record) => {
+    Modal.confirm({
+      title: "Remove Advertising Account",
+      icon: <ExclamationCircleFilled style={{ color: "#E5484D" }} />,
+      content: `Are you sure you want to remove this advertising account? All scheduled data fetching for this profile will be stopped.`,
+      okText: "Remove",
+      okButtonProps: { danger: true },
+      cancelText: "Cancel",
+      centered: true,
+      onOk: async () => {
+        const response = await MakeApiCall(
+          `user-credential/${record.id}`,
+          "delete",
+          null,
+          true
+        );
+        if (response?.status) {
+          message.success("Account removed successfully");
+          getList("Advertising-API");
+        } else {
+          message.error(response?.message || "Failed to remove account");
+        }
+      },
+    });
+  };
+
   const columns = [
     {
       title: "Seller Name",
@@ -152,6 +179,19 @@ const AdsApi = (props) => {
     {
       title: "Marketplace",
       render: (record) => record?.marketplace || "-",
+    },
+    {
+      title: "Action",
+      width: 80,
+      render: (record) => (
+        <button
+          className="btn btn-sm btn-icon btn-light-danger"
+          title="Remove account"
+          onClick={() => deleteCredential(record)}
+        >
+          <i className="ki-outline ki-trash fs-4" />
+        </button>
+      ),
     },
   ];
 

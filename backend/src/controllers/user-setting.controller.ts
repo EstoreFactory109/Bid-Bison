@@ -99,6 +99,22 @@ export const userSettingController = {
     }
   },
 
+  // DELETE /api/v1/user-credential/:id
+  async deleteCredential(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      if (!id || isNaN(id)) {
+        res.status(400).json({ success: false, message: 'Valid credential id is required' });
+        return;
+      }
+      await userSettingService.deleteCredential(req.user!.id, id);
+      res.status(200).json({ success: true, message: 'Account removed successfully' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // POST /api/v1/user-credential/save-ad-profile
   async saveAdProfile(req: Request, res: Response): Promise<void> {
     try {

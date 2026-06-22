@@ -30,4 +30,8 @@ router.post("/user-credential/save-ad-profile", authMiddleware, (req, res) =>
   userSettingController.saveAdProfile(req, res),
 );
 
+router.delete("/user-credential/:id", authMiddleware, (req, res) =>
+  userSettingController.deleteCredential(req, res),
+);
+
 export default router;

@@ -1,4 +1,5 @@
-import { message } from "antd";
+import { ExclamationCircleFilled } from "@ant-design/icons";
+import { Modal, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
@@ -66,6 +67,32 @@ const SpApi = (props) => {
     }
   };
 
+  const deleteCredential = (record) => {
+    Modal.confirm({
+      title: "Remove Seller Account",
+      icon: <ExclamationCircleFilled style={{ color: "#E5484D" }} />,
+      content: `Are you sure you want to remove this seller account? All scheduled data fetching for this marketplace will be stopped.`,
+      okText: "Remove",
+      okButtonProps: { danger: true },
+      cancelText: "Cancel",
+      centered: true,
+      onOk: async () => {
+        const response = await MakeApiCall(
+          `user-credential/${record.id}`,
+          "delete",
+          null,
+          true
+        );
+        if (response?.status) {
+          message.success("Account removed successfully");
+          getList("SP-API");
+        } else {
+          message.error(response?.message || "Failed to remove account");
+        }
+      },
+    });
+  };
+
   const columns = [
     {
       title: "Seller Name",
@@ -82,6 +109,19 @@ const SpApi = (props) => {
     {
       title: "Marketplace",
       render: (record) => record?.marketplace || "-",
+    },
+    {
+      title: "Action",
+      width: 80,
+      render: (record) => (
+        <button
+          className="btn btn-sm btn-icon btn-light-danger"
+          title="Remove account"
+          onClick={() => deleteCredential(record)}
+        >
+          <i className="ki-outline ki-trash fs-4" />
+        </button>
+      ),
     },
   ];
 

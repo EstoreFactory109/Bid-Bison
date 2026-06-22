@@ -215,4 +215,40 @@ export const userSettingRepository = {
       // Non-critical — timezone record not essential for credential flow
     }
   },
+
+  async findCredentialById(dbName: string, id: number): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT * FROM user_credentials WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [id],
+    );
+    return rows[0] ?? null;
+  },
+
+  async deleteCredentialById(dbName: string, id: number, deletedBy: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      'UPDATE user_credentials SET deleted_at = ?, deleted_by = ?, status = 0, updated_at = ? WHERE id = ?',
+      [now, deletedBy, now, id],
+    );
+  },
+
+  async deactivateSchedulerByProfileId(dbName: string, profileId: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      'UPDATE user_data_scheduler SET status = 0, updated_at = ? WHERE profile_id = ?',
+      [now, profileId],
+    );
+  },
+
+  async deactivateSchedulerByMarketplace(dbName: string, marketplaceId: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      'UPDATE user_data_scheduler SET status = 0, updated_at = ? WHERE marketplace_id = ? AND (profile_id IS NULL OR profile_id = "")',
+      [now, marketplaceId],
+    );
+  },
 };
