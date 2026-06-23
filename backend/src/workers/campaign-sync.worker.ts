@@ -77,7 +77,7 @@ type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
   // SP v3 list endpoint — POST like SB; returns { campaigns: [...], nextToken }
   { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns/list',    acceptType: 'application/vnd.spCampaign.v3+json', method: 'POST' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list', acceptType: 'application/json',                   method: 'POST' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
   // SD v2 API requires lowercase state values; uppercase triggers a 400.
   { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
 ];
@@ -99,22 +99,15 @@ async function fetchAllCampaigns(
     let raw: unknown;
 
     if (entry.method === 'POST') {
-      // SP v3 uses stateFilter: { include: [...] }; SB v4 uses a flat array.
-      const stateFilterValue = entry.adType === 'SPONSORED_PRODUCTS'
-        ? { include: ['ENABLED', 'PAUSED', 'ARCHIVED'] }
-        : ['ENABLED', 'PAUSED', 'ARCHIVED'];
+      // SP v3 POST list: stateFilter is { include: [...] }
       const body: Record<string, unknown> = {
-        stateFilter: stateFilterValue,
+        stateFilter: { include: ['ENABLED', 'PAUSED', 'ARCHIVED'] },
         maxResults: PAGE_SIZE,
       };
       if (nextToken) body['nextToken'] = nextToken;
       raw = await client.post<unknown>(entry.path, body, entry.acceptType)
         .catch((err: Error) => {
-          if (err.message.includes('404') && entry.adType === 'SPONSORED_BRANDS') {
-            logger.info(`campaign-sync: ${entry.adType} skipped userId=${userId} — account may not be Brand-Registered`);
-          } else {
-            logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
-          }
+          logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
           return null;
         });
     } else {
