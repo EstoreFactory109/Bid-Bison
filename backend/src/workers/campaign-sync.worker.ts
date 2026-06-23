@@ -99,9 +99,12 @@ async function fetchAllCampaigns(
     let raw: unknown;
 
     if (entry.method === 'POST') {
-      // SB v4: POST with nextToken pagination
+      // SP v3 uses stateFilter: { include: [...] }; SB v4 uses a flat array.
+      const stateFilterValue = entry.adType === 'SPONSORED_PRODUCTS'
+        ? { include: ['ENABLED', 'PAUSED', 'ARCHIVED'] }
+        : ['ENABLED', 'PAUSED', 'ARCHIVED'];
       const body: Record<string, unknown> = {
-        stateFilter: ['ENABLED', 'PAUSED', 'ARCHIVED'],
+        stateFilter: stateFilterValue,
         maxResults: PAGE_SIZE,
       };
       if (nextToken) body['nextToken'] = nextToken;
