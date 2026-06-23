@@ -371,6 +371,9 @@ export const advertisingRepository = {
   },
 
   // COUNT DISTINCT enabled campaigns per ad type for active-campaigns card.
+  // SP, SB, SD come from all_campaign_list (synced from Amazon API — includes all
+  // enabled campaigns regardless of whether they had spend in the date range).
+  // SBV and ST are not synced to all_campaign_list so they still use the report tables.
   async getActiveCampaignCounts(
     dbName: string,
     marketplaceId: string,
@@ -380,20 +383,21 @@ export const advertisingRepository = {
   ): Promise<{ sp: number; sb: number; sbv: number; sd: number; st: number }> {
     const pool = getTenantPool(dbName);
     const profCond = profileId ? ' AND profile_id = ?' : '';
-    const p = profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate];
+    const pBase = profileId ? [marketplaceId, profileId] : [marketplaceId];
+    const pReport = profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate];
 
     const spCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM sp_targeting_report
-         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, p,
+        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
+         WHERE state='ENABLED' AND ad_type='SPONSORED_PRODUCTS' AND marketplace_id=?${profCond}`, pBase,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
 
     const sbCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM sb_campaigns_report
-         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, p,
+        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
+         WHERE state='ENABLED' AND ad_type='SPONSORED_BRANDS' AND marketplace_id=?${profCond}`, pBase,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
@@ -401,15 +405,15 @@ export const advertisingRepository = {
     const sbvCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
         `SELECT COUNT(DISTINCT campaign_name) AS cnt FROM sbv_campaigns_report
-         WHERE campaign_status='enabled' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, p,
+         WHERE campaign_status='enabled' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, pReport,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
 
     const sdCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM sd_campaigns_report
-         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, p,
+        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
+         WHERE state='ENABLED' AND ad_type='SPONSORED_DISPLAY' AND marketplace_id=?${profCond}`, pBase,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
@@ -417,7 +421,7 @@ export const advertisingRepository = {
     const stCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
         `SELECT COUNT(DISTINCT campaign_name) AS cnt FROM st_targeting_report
-         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, p,
+         WHERE campaign_status='ENABLED' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, pReport,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
