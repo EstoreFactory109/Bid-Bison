@@ -15,7 +15,7 @@ import {
 } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import { CampaignRowAutomationCell } from "./lib/campaign-row-automation";
@@ -37,6 +37,36 @@ import CampaignEdit from "./lib/campaign-edit";
 import CampaignFilters from "./lib/campaign-filters";
 import UpdateBulkCampaign from "./lib/update_bulk_campaign";
 const { useToken } = theme;
+
+// Module-level sorters so useMemo deps stay stable
+const COLUMN_SORTERS: Record<string, (a: any, b: any) => number> = {
+  campaign_name:                   (a, b) => (a?.campaign_name ?? '').localeCompare(b?.campaign_name ?? ''),
+  ad_type:                         (a, b) => (a?.ad_type ?? '').localeCompare(b?.ad_type ?? ''),
+  state:                           (a, b) => (a?.state ?? '').localeCompare(b?.state ?? ''),
+  budget_type:                     (a, b) => (a?.budget_type ?? '').localeCompare(b?.budget_type ?? ''),
+  start_date:                      (a, b) => (a?.start_date ?? '').localeCompare(b?.start_date ?? ''),
+  end_date:                        (a, b) => (a?.end_date ?? '').localeCompare(b?.end_date ?? ''),
+  targeting_settings:              (a, b) => (a?.targeting_settings ?? '').localeCompare(b?.targeting_settings ?? ''),
+  portfolio_name:                  (a, b) => (a?.portfolio_name ?? '').localeCompare(b?.portfolio_name ?? ''),
+  bid_strategy:                    (a, b) => (a?.bid_strategy ?? '').localeCompare(b?.bid_strategy ?? ''),
+  budget_amount:                   (a, b) => (a?.budget_amount ?? 0) - (b?.budget_amount ?? 0),
+  impressions:                     (a, b) => (a?.impressions ?? 0) - (b?.impressions ?? 0),
+  clicks:                          (a, b) => (a?.clicks ?? 0) - (b?.clicks ?? 0),
+  CTR:                             (a, b) => (a?.CTR ?? 0) - (b?.CTR ?? 0),
+  spend:                           (a, b) => (a?.spend ?? 0) - (b?.spend ?? 0),
+  CPC:                             (a, b) => (a?.CPC ?? 0) - (b?.CPC ?? 0),
+  sales:                           (a, b) => (a?.sales ?? 0) - (b?.sales ?? 0),
+  ACoS:                            (a, b) => (a?.ACoS ?? 0) - (b?.ACoS ?? 0),
+  RoAS:                            (a, b) => (a?.RoAS ?? 0) - (b?.RoAS ?? 0),
+  new_to_brand_orders:             (a, b) => (a?.new_to_brand_orders ?? 0) - (b?.new_to_brand_orders ?? 0),
+  unit_ordered:                    (a, b) => (a?.unit_ordered ?? 0) - (b?.unit_ordered ?? 0),
+  detail_page_views:               (a, b) => (a?.detail_page_views ?? 0) - (b?.detail_page_views ?? 0),
+  new_to_brand_orders_percentage:  (a, b) => (a?.new_to_brand_orders_percentage ?? 0) - (b?.new_to_brand_orders_percentage ?? 0),
+  new_to_brand_sales:              (a, b) => (a?.new_to_brand_sales ?? 0) - (b?.new_to_brand_sales ?? 0),
+  new_to_brand_sales_percentage:   (a, b) => (a?.new_to_brand_sales_percentage ?? 0) - (b?.new_to_brand_sales_percentage ?? 0),
+  viewable_impressions:            (a, b) => (a?.viewable_impressions ?? 0) - (b?.viewable_impressions ?? 0),
+};
+
 const CampaignList = (props) => {
   const {
     selected_marketplace,
@@ -83,7 +113,6 @@ const CampaignList = (props) => {
   const [all_campaign_list, set_all_campaign_list] = useState([]);
   const [list, setList] = useState([]);
   const [selectedCampaign, setSelectedCampaign] = useState([]);
-  const [isAllCampaign, setIsAllCampaign] = useState(false);
   const [isOpenEditCampaign, setIsOpenEditCampaign] = useState(false);
   const [edit_campaign_data, set_edit_campaign_data] = useState({});
   const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState<boolean>(false);
@@ -143,6 +172,18 @@ const CampaignList = (props) => {
     current: 1,
     pageSize: 20,
   });
+  const [sortState, setSortState] = useState<{ field: string | null; order: 'ascend' | 'descend' | null }>({ field: null, order: null });
+
+  // Derived — no separate state, no useEffect race condition
+  const isAllCampaign = list.length > 0 && list.every((d: any) => selectedCampaign.includes(d.campaign_id));
+
+  // Sort the full list before slicing so column-header sort works across all pages
+  const sortedList = useMemo(() => {
+    const fn = sortState.field ? COLUMN_SORTERS[sortState.field] : null;
+    if (!fn || !sortState.order) return list;
+    const sorted = [...list].sort(fn);
+    return sortState.order === 'descend' ? sorted.reverse() : sorted;
+  }, [list, sortState]);
   const [all_filters, set_all_filters] = useState({
     page: 1,
     "per-page": DefaultPerPage,
@@ -197,14 +238,13 @@ const CampaignList = (props) => {
     }
   }, [(contextValue as any)?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
-  const handleTableChange = (paginationFromAntd, _filters, _sorter) => {
-    // When onChange fires from a sort event, Ant Design may pass a pagination object
-    // with pageSize=undefined (because the table has pagination={false}).
-    // list.slice(NaN, NaN) = [] which shows "no data". Preserve the current pageSize.
-    setPagination(prev => ({
-      current: paginationFromAntd?.current ?? prev.current,
-      pageSize: paginationFromAntd?.pageSize ?? prev.pageSize,
-    }));
+  const handleTableChange = (_pag: any, _filters: any, sorter: any) => {
+    setSortState({
+      field: sorter?.field ?? null,
+      order: sorter?.order ?? null,
+    });
+    // Reset to first page whenever sort changes
+    setPagination(prev => ({ ...prev, current: 1 }));
   };
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -526,12 +566,6 @@ const CampaignList = (props) => {
       ),
     },
   ];
-  useEffect(() => {
-    const allIds = list?.map((d) => d?.campaign_id) || [];
-    const isAllSelected =
-      allIds.length > 0 && allIds.every((id) => selectedCampaign.includes(id));
-    setIsAllCampaign(isAllSelected);
-  }, [selectedCampaign, list]);
 
   useEffect(() => {
     if (selected_marketplace && !ruleOptions.length) {
@@ -550,12 +584,10 @@ const CampaignList = (props) => {
             }
             onChange={(e) => {
               if (e.target.checked) {
-                const allCamp = list?.map((d) => d?.campaign_id);
-                setSelectedCampaign(allCamp);
+                setSelectedCampaign(list.map((d: any) => d.campaign_id));
               } else {
                 setSelectedCampaign([]);
               }
-              setIsAllCampaign(e.target.checked);
             }}
           />
         );
@@ -1695,7 +1727,7 @@ const CampaignList = (props) => {
                         y: "calc(100vh - 330px)",
                       }}
                       fixed="top"
-                      dataSource={list.slice(
+                      dataSource={sortedList.slice(
                         (pagination.current - 1) * pagination.pageSize,
                         pagination.current * pagination.pageSize
                       )}
@@ -1852,7 +1884,7 @@ const CampaignList = (props) => {
                 loading={loading || list?.length === 0}
                 pageSize={pagination.pageSize}
                 page={pagination.current}
-                totalPage={list.length}
+                totalPage={sortedList.length}
                 onPerPage={onPerPage}
                 onPageNo={onPageNo}
               />
