@@ -89,13 +89,14 @@ async function fetchAllCampaigns(
 ): Promise<unknown[]> {
   const all: unknown[] = [];
   let nextToken: string | undefined;
+  let startIndex = 0; // fallback offset for APIs that return arrays (SD, SP v2)
   let page = 0;
 
   do {
     let raw: unknown;
 
     if (entry.method === 'POST') {
-      // SB v4: POST /sb/v4/campaigns/list with JSON body, uppercase state names, maxResults instead of count
+      // SB v4: POST with nextToken pagination
       const body: Record<string, unknown> = {
         stateFilter: ['ENABLED', 'PAUSED', 'ARCHIVED'],
         maxResults: PAGE_SIZE,
@@ -104,7 +105,6 @@ async function fetchAllCampaigns(
       raw = await client.post<unknown>(entry.path, body, entry.acceptType)
         .catch((err: Error) => {
           // 404 on SB almost always means the account is not Brand-Registered on Amazon.
-          // Sponsored Brands requires brand registry — skip silently rather than logging as a warning.
           if (err.message.includes('404')) {
             logger.info(`campaign-sync: ${entry.adType} skipped userId=${userId} — account may not be Brand-Registered (SB requires brand registry)`);
           } else {
@@ -113,9 +113,12 @@ async function fetchAllCampaigns(
           return null;
         });
     } else {
+      // SP / SD: GET with count + startIndex.
+      // Also pass nextToken when present (SP v3 returns one; SD does not).
       const params: Record<string, string> = {
-        stateFilter: 'enabled,paused,archived',
+        stateFilter: 'ENABLED,PAUSED,ARCHIVED',
         count: String(PAGE_SIZE),
+        startIndex: String(startIndex),
       };
       if (nextToken) params['nextToken'] = nextToken;
       raw = await client.get<unknown>(entry.path, params, entry.acceptType)
@@ -129,15 +132,22 @@ async function fetchAllCampaigns(
 
     const { items, nextToken: next } = parseListResponse(raw);
     all.push(...items);
-    nextToken = next;
     page++;
 
     logger.info(`campaign-sync: ${entry.adType} page ${page} fetched ${items.length} campaigns (total so far: ${all.length}) userId=${userId}`);
 
-    // If we got fewer results than the page size, we've reached the last page
-    if (items.length < PAGE_SIZE) break;
+    if (items.length < PAGE_SIZE) break; // last page
 
-  } while (nextToken && page < MAX_PAGES);
+    // Advance: use server-issued nextToken when available, otherwise increment startIndex offset.
+    // SD returns plain arrays (no nextToken); SP v3 returns nextToken; this handles both.
+    if (next) {
+      nextToken = next;
+    } else {
+      nextToken = undefined;
+      startIndex += items.length;
+    }
+
+  } while (page < MAX_PAGES);
 
   return all;
 }
