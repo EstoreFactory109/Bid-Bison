@@ -171,7 +171,6 @@ export const advertisingService = {
 
   async getAllCampaigns(userId: string, q: AllCampaignsQuery) {
     const { dbName } = await requireDb(userId);
-    if (!q.state) q.state = 'ENABLED';
     const rows = await advertisingRepository.listAllCampaigns(dbName, q);
     return rows;
   },
