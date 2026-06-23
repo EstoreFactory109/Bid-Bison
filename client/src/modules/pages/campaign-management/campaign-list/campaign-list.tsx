@@ -1427,10 +1427,11 @@ const CampaignList = (props) => {
                       padding: "0 10px",
                       height: "32px",
                       flexShrink: 0,
-                      cursor: "pointer",
+                      cursor: selectedCampaign.length === 0 ? "not-allowed" : "pointer",
                       userSelect: "none",
+                      opacity: selectedCampaign.length === 0 ? 0.5 : 1,
                     }}
-                    onClick={() => setAiToggle((v) => !v)}
+                    onClick={() => selectedCampaign.length > 0 && setAiToggle((v) => !v)}
                   >
                     <div
                       style={{
@@ -1441,6 +1442,7 @@ const CampaignList = (props) => {
                         fontSize: "13px",
                         fontWeight: 600,
                         whiteSpace: "nowrap",
+                        pointerEvents: selectedCampaign.length === 0 ? "none" : "auto",
                       }}
                     >
                       <i className="ki-outline ki-rocket fs-6" />
@@ -1448,6 +1450,7 @@ const CampaignList = (props) => {
                       <Switch
                         size="small"
                         checked={aiToggle}
+                        disabled={selectedCampaign.length === 0}
                         onClick={(_, e) => e.stopPropagation()}
                         onChange={setAiToggle}
                       />
