@@ -75,10 +75,9 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST'; stateFilter?: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  // SP: use the v2 path — /sp/campaigns (v3, no prefix) requires SigV4 auth; /v2/sp/campaigns uses LWA Bearer.
-  // v2 returns a plain array which parseListResponse handles via the Array.isArray branch.
-  { adType: 'SPONSORED_PRODUCTS', path: '/v2/sp/campaigns',      acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list', acceptType: 'application/json', method: 'POST' },
+  // SP v3 list endpoint — POST like SB; returns { campaigns: [...], nextToken }
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns/list',    acceptType: 'application/vnd.spCampaign.v3+json', method: 'POST' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list', acceptType: 'application/json',                   method: 'POST' },
   // SD v2 API requires lowercase state values; uppercase triggers a 400.
   { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
 ];
@@ -108,9 +107,8 @@ async function fetchAllCampaigns(
       if (nextToken) body['nextToken'] = nextToken;
       raw = await client.post<unknown>(entry.path, body, entry.acceptType)
         .catch((err: Error) => {
-          // 404 on SB almost always means the account is not Brand-Registered on Amazon.
-          if (err.message.includes('404')) {
-            logger.info(`campaign-sync: ${entry.adType} skipped userId=${userId} — account may not be Brand-Registered (SB requires brand registry)`);
+          if (err.message.includes('404') && entry.adType === 'SPONSORED_BRANDS') {
+            logger.info(`campaign-sync: ${entry.adType} skipped userId=${userId} — account may not be Brand-Registered`);
           } else {
             logger.warn(`campaign-sync: ${entry.adType} page ${page} fetch failed userId=${userId}: ${err.message}`);
           }
