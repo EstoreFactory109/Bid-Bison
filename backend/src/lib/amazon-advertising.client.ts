@@ -178,9 +178,7 @@ export class AmazonAdvertisingClient {
     if (queryParams) {
       for (const [k, v] of Object.entries(queryParams)) url.searchParams.set(k, v);
     }
-    // Pass acceptType as contentType so headers() sets both Content-Type and Accept to the
-    // vnd type when needed (e.g. SB GET requires Content-Type: application/vnd.sbcampaignresource.v3+json).
-    const hdrs = await this.headers(cred, acceptType ?? 'application/json');
+    const hdrs = await this.headers(cred);
     if (acceptType) hdrs['Accept'] = acceptType;
     const resp = await fetch(url.toString(), { method: 'GET', headers: hdrs });
 
