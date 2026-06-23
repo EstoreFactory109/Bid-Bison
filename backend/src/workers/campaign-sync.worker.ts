@@ -77,7 +77,7 @@ type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
   // SP v3 list endpoint — POST like SB; returns { campaigns: [...], nextToken }
   { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns/list',    acceptType: 'application/vnd.spCampaign.v3+json', method: 'POST' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns',      acceptType: '*/*', stateFilter: 'enabled,paused,archived' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list',  acceptType: 'application/vnd.sbCampaign.v4+json', method: 'POST' },
   // SD v2 API requires lowercase state values; uppercase triggers a 400.
   { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
 ];
