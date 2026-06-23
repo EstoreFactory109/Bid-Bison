@@ -53,7 +53,7 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id)  { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
-    if (q.state)           { conds.push('state = ?');              params.push(q.state); }
+    if (q.state)           { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
     if (q.targeting_type)  { conds.push('targeting_settings = ?'); params.push(q.targeting_type); }
     if (q.campaign_type) {
       const types = q.campaign_type.split(',').map(s => s.trim()).filter(Boolean);
@@ -844,14 +844,14 @@ export const advertisingRepository = {
     const conds: string[] = [];
     const params: unknown[] = [];
 
-    if (q.marketplace_id)   { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
-    if (q.profile_id)       { conds.push('profile_id = ?');         params.push(q.profile_id); }
-    if (q.campaign_name)    { conds.push('campaign_name LIKE ?');    params.push(`%${q.campaign_name}%`); }
-    if (q.ad_type)          { conds.push('ad_type = ?');             params.push(q.ad_type); }
-    if (q.state)            { conds.push('state = ?');               params.push(q.state); }
-    if (q.targeting_settings){ conds.push('targeting_settings = ?'); params.push(q.targeting_settings); }
-    if (q.budget_type)      { conds.push('budget_type = ?');         params.push(q.budget_type); }
-    if (q.portfolio_id)     { conds.push('portfolio_id LIKE ?');     params.push(`%${q.portfolio_id}%`); }
+    if (q.marketplace_id)   { conds.push('marketplace_id = ?');          params.push(q.marketplace_id); }
+    if (q.profile_id)       { conds.push('profile_id = ?');              params.push(q.profile_id); }
+    if (q.campaign_name)    { conds.push('campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
+    if (q.ad_type)          { conds.push('ad_type = ?');                  params.push(q.ad_type); }
+    if (q.state)            { conds.push('UPPER(state) = ?');             params.push(q.state.toUpperCase()); }
+    if (q.targeting_settings){ conds.push('targeting_settings = ?');      params.push(q.targeting_settings); }
+    if (q.budget_type)      { conds.push('budget_type = ?');              params.push(q.budget_type); }
+    if (q.portfolio_id)     { conds.push('portfolio_id LIKE ?');          params.push(`%${q.portfolio_id}%`); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
@@ -887,7 +887,7 @@ export const advertisingRepository = {
     if (q.profile_id)        { conds.push('profile_id = ?');         params.push(q.profile_id); }
     if (q.campaign_name)     { conds.push('campaign_name LIKE ?');   params.push(`%${q.campaign_name}%`); }
     if (q.ad_type)           { conds.push('ad_type = ?');            params.push(q.ad_type); }
-    if (q.state)             { conds.push('state = ?');              params.push(q.state); }
+    if (q.state)             { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
     if (q.targeting_settings){ conds.push('targeting_settings = ?'); params.push(q.targeting_settings); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';

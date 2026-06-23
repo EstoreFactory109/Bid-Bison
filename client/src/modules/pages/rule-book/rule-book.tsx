@@ -179,7 +179,7 @@ const RuleBook = () => {
   const GetCampaignList = async (marketplace_id) => {
     setLoading(true);
     const response = await MakeApiCall(
-      `advertising/get-all-campaigns?campaign_type=SPONSORED_PRODUCTS&marketplace_id=${marketplace_id}`,
+      `advertising/get-all-campaigns?campaign_type=SPONSORED_PRODUCTS&marketplace_id=${marketplace_id}&state=ENABLED`,
       `get`,
       null,
       true
