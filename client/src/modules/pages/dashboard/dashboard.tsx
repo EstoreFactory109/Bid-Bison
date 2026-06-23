@@ -500,7 +500,7 @@ const Dashboard = () => {
           >
             <div className="card-header border-0 d-flex py-5 align-items-center">
               <div className="d-flex flex-wrap gap-4 align-items-end">
-                <div className="position-relative">
+                <div className="position-relative" style={{ display: 'none' }}>
                   <label className="fw-bold">Previous Date</label>
                   <RangePickerESF
                     className="ant_common_input"
@@ -828,7 +828,7 @@ const Dashboard = () => {
                     })}
                   />
                 </div>
-                <div className="position-relative">
+                <div className="position-relative" style={{ display: 'none' }}>
                   <Segmented
                     value={selectedTab}
                     onChange={setSelectedTab}
