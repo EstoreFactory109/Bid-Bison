@@ -1415,7 +1415,7 @@ const CampaignList = (props) => {
                 </div>
 
                 {/* ── Automation bar ── */}
-                <div className="d-flex align-items-center gap-2" style={{ flexWrap: "nowrap" }}>
+                <div className="d-flex align-items-center gap-2" style={{ flexWrap: "wrap" }}>
                   {/* Pill toggle */}
                   <div
                     style={{
@@ -1463,7 +1463,7 @@ const CampaignList = (props) => {
                     disabled={!aiToggle}
                     loading={ruleOptionsLoading}
                     placeholder="Select strategy / rule"
-                    style={{ width: 200, opacity: aiToggle ? 1 : 0.45, flexShrink: 0 }}
+                    style={{ minWidth: 220, flex: "1 1 220px", maxWidth: 320, opacity: aiToggle ? 1 : 0.45 }}
                     value={selectedRule?.value ?? null}
                     onChange={(val) => {
                       const opt = filteredRuleOptions.find((o) => o.value === val);
