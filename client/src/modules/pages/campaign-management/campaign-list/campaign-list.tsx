@@ -231,6 +231,7 @@ const CampaignList = (props) => {
   };
   const GetCampaignList = async (filters) => {
     setList([]);
+    setSelectedCampaign([]);
     const response = await MakeApiCall(
       `advertising/get-all-campaigns-list${ConvertParams(filters)}`,
       `get`,
@@ -524,7 +525,7 @@ const CampaignList = (props) => {
     const isAllSelected =
       allIds.length > 0 && allIds.every((id) => selectedCampaign.includes(id));
     setIsAllCampaign(isAllSelected);
-  }, [selectedCampaign]);
+  }, [selectedCampaign, list]);
 
   useEffect(() => {
     if (selected_marketplace && !ruleOptions.length) {
@@ -1463,7 +1464,7 @@ const CampaignList = (props) => {
                     disabled={!aiToggle}
                     loading={ruleOptionsLoading}
                     placeholder="Select strategy / rule"
-                    style={{ minWidth: 220, flex: "1 1 220px", maxWidth: 320, opacity: aiToggle ? 1 : 0.45 }}
+                    style={{ minWidth: 260, flex: "1 1 260px", maxWidth: 460, opacity: aiToggle ? 1 : 0.45 }}
                     value={selectedRule?.value ?? null}
                     onChange={(val) => {
                       const opt = filteredRuleOptions.find((o) => o.value === val);
