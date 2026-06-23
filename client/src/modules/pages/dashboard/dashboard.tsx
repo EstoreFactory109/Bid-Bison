@@ -737,7 +737,7 @@ const Dashboard = () => {
                     })}
                   />
                 </div>
-                <div className="position-relative w-250px">
+                <div className="position-relative" style={{ width: "320px" }}>
                   <label className="fw-bold">Campaign Type</label>
                   <Select
                     className="w-100"
@@ -820,8 +820,8 @@ const Dashboard = () => {
                       // setDailyPerformanceTrendChartLoading(true);
                       // GetDailyPerformanceTrend(dailyTrendObj);
                     }}
-                    maxTagCount={2}
-                    maxTagPlaceholder={(omitted) => `+${omitted.length}`}
+                    maxTagCount={1}
+                    maxTagPlaceholder={(omitted) => `+${omitted.length} more`}
                     value={all_filter?.advertising_type}
                     options={advTypeDataFilters?.map((d) => {
                       return { label: d?.label, value: d?.value };
