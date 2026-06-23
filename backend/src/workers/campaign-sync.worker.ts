@@ -75,9 +75,9 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST'; stateFilter?: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  // SP: use application/json (v2-compatible) — the vnd.spCampaign.v3+json Accept header causes 403
-  // on some account types. v2 returns a plain array which parseListResponse handles fine.
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
+  // SP: use the v2 path — /sp/campaigns (v3, no prefix) requires SigV4 auth; /v2/sp/campaigns uses LWA Bearer.
+  // v2 returns a plain array which parseListResponse handles via the Array.isArray branch.
+  { adType: 'SPONSORED_PRODUCTS', path: '/v2/sp/campaigns',      acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
   { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list', acceptType: 'application/json', method: 'POST' },
   // SD v2 API requires lowercase state values; uppercase triggers a 400.
   { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
