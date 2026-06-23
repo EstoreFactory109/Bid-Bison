@@ -1,5 +1,6 @@
 import { CloudUploadOutlined } from "@ant-design/icons";
 import {
+  Alert,
   Checkbox,
   Drawer,
   Dropdown,
@@ -1687,6 +1688,13 @@ const CampaignList = (props) => {
               </div>
             </div>
             {/*end::Header*/}
+            <div className="px-6 pt-3">
+              <Alert
+                type="warning"
+                showIcon
+                message="Please filter by the same Campaign Type and Status (Enabled) before applying campaign type-based strategies in bulk."
+              />
+            </div>
             {/*begin::Body*/}
             <div className="card-body py-2">
               {/*begin::Table container*/}
