@@ -197,8 +197,14 @@ const CampaignList = (props) => {
     }
   }, [(contextValue as any)?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
-  const handleTableChange = (pagination, filters, sorter) => {
-    setPagination(pagination);
+  const handleTableChange = (paginationFromAntd, _filters, _sorter) => {
+    // When onChange fires from a sort event, Ant Design may pass a pagination object
+    // with pageSize=undefined (because the table has pagination={false}).
+    // list.slice(NaN, NaN) = [] which shows "no data". Preserve the current pageSize.
+    setPagination(prev => ({
+      current: paginationFromAntd?.current ?? prev.current,
+      pageSize: paginationFromAntd?.pageSize ?? prev.pageSize,
+    }));
   };
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -558,30 +564,19 @@ const CampaignList = (props) => {
       align: "left",
       fixed: "left",
       width: 80,
-      render: (text) => {
+      render: (_, record) => {
         return (
-          <>
-            <Checkbox
-              checked={
-                selectedCampaign.filter((a) => a == text?.campaign_id)
-                  ?.length == 1
-                  ? true
-                  : false
-              }
-              onChange={(e) => {
-                const checkboxId = text?.campaign_id;
-                setSelectedCampaign((prev) => {
-                  if (e?.target?.checked) {
-                    return [...prev, checkboxId];
-                  } else {
-                    return prev.filter(
-                      (campaign_id) => campaign_id !== checkboxId
-                    );
-                  }
-                });
-              }}
-            />
-          </>
+          <Checkbox
+            checked={selectedCampaign.includes(record?.campaign_id)}
+            onChange={(e) => {
+              const checkboxId = record?.campaign_id;
+              setSelectedCampaign((prev) =>
+                e?.target?.checked
+                  ? [...prev, checkboxId]
+                  : prev.filter((id) => id !== checkboxId)
+              );
+            }}
+          />
         );
       },
     },
