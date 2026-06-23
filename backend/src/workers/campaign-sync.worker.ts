@@ -71,12 +71,16 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 }
 
 // method: 'POST' means use POST /path with JSON body (SB v4 uses this instead of GET with query params)
-type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST' };
+// stateFilter overrides the default per-ad-type: SP/SD use lowercase; SB POST uses an array body
+type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST'; stateFilter?: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
-  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',          acceptType: 'application/vnd.spCampaign.v3+json' },
-  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list',  acceptType: 'application/json', method: 'POST' },
-  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',          acceptType: 'application/json' },
+  // SP: use application/json (v2-compatible) — the vnd.spCampaign.v3+json Accept header causes 403
+  // on some account types. v2 returns a plain array which parseListResponse handles fine.
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/campaigns/list', acceptType: 'application/json', method: 'POST' },
+  // SD v2 API requires lowercase state values; uppercase triggers a 400.
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/campaigns',         acceptType: 'application/json', stateFilter: 'enabled,paused,archived' },
 ];
 
 const PAGE_SIZE = 100;
@@ -116,7 +120,7 @@ async function fetchAllCampaigns(
       // SP / SD: GET with count + startIndex.
       // Also pass nextToken when present (SP v3 returns one; SD does not).
       const params: Record<string, string> = {
-        stateFilter: 'ENABLED,PAUSED,ARCHIVED',
+        stateFilter: entry.stateFilter ?? 'enabled,paused,archived',
         count: String(PAGE_SIZE),
         startIndex: String(startIndex),
       };
