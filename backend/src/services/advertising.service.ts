@@ -916,7 +916,8 @@ export const advertisingService = {
 
   async listRules(userId: string, q: RuleListQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total } = await advertisingRepository.listMasterRules(
       dbName, { marketplace_id: q.marketplace_id, rule_type: q.rule_type, rule_status: q.rule_status, search: q.search },
       limit, offset,
