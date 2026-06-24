@@ -166,7 +166,11 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      setDropdownList(response?.data);
+      // API returns { success, message, data: { attributes, operators, ... } };
+      // MakeApiCall already unwraps one level into response.data, so the actual
+      // dropdown payload is response.data.data. Fall back to response.data for
+      // older/unwrapped responses.
+      setDropdownList((response?.data as any)?.data ?? response?.data ?? {});
       setDropdownLoading(false);
     } else {
       // setDropdownList({});
