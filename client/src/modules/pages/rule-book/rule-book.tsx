@@ -258,8 +258,9 @@ const RuleBook = () => {
     );
     if (response?.status) {
       message.destroy();
-      const d = response?.data as any;
-      // API returns { master_rule: {...}, sub_rules: [...] } — flatten for modal compatibility
+      const raw = response?.data as any;
+      // Controller wraps: { success, message, data: { master_rule, sub_rules } }
+      const d = raw?.data ?? raw;
       set_rule_details({
         ...(d?.master_rule ?? d),
         sub_rule_list: d?.sub_rules ?? d?.sub_rule_list ?? [],
