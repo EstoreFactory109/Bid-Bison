@@ -272,7 +272,10 @@ export default function (props) {
             </Col>
           </Row>
           {data?.sub_rule_list?.map((d, i) => {
-            const timePeriods = JSON.parse(d?.time_periods);
+            // Backend already parses JSON fields via parseSubRule — don't double-parse
+            const timePeriods = typeof d?.time_periods === 'string'
+              ? (() => { try { return JSON.parse(d.time_periods); } catch { return {}; } })()
+              : (d?.time_periods ?? {});
             const timePeriodType = timePeriods?.type;
             return (
               <Row
@@ -349,12 +352,13 @@ export default function (props) {
                     <Col span={24} className="mb-2 mt-2">
                       <Table
                         columns={criteriaColumns}
-                        dataSource={JSON.parse(d?.criteria)?.map((c, i) => {
-                          return {
-                            ...c,
-                            condition_name: i === 0 ? "If" : "And If",
-                          };
-                        })}
+                        dataSource={(Array.isArray(d?.criteria)
+                          ? d.criteria
+                          : (() => { try { return JSON.parse(d?.criteria); } catch { return []; } })()
+                        )?.map((c, i) => ({
+                          ...c,
+                          condition_name: i === 0 ? "If" : "And If",
+                        }))}
                         pagination={false}
                       />
                     </Col>
@@ -454,7 +458,10 @@ export default function (props) {
                       </Flex>
                     </Col>
                     <Col span={24} className="mt-4">
-                      {JSON.parse(d?.filtered_by)?.campaign_list?.map((cl) => {
+                      {(typeof d?.filtered_by === 'string'
+                          ? (() => { try { return JSON.parse(d.filtered_by); } catch { return {}; } })()
+                          : (d?.filtered_by ?? {})
+                        )?.campaign_list?.map((cl) => {
                         return (
                           <>
                             <Flex align="center" justify="space-between">
