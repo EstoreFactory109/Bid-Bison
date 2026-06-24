@@ -990,7 +990,7 @@ export const advertisingRepository = {
          (name, description, rule_type, rule_status, rule_mode, marketplace_id, marketplace_name,
           campaign_list, asin_included, schedule_type, schedule_day, schedule_day_name,
           schedule_week_days, schedule_week_day_index, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
       [
         data.name, data.description ?? null, data.rule_type, data.rule_status,
         data.rule_mode ?? null, data.marketplace_id, data.marketplace_name ?? null,
@@ -1013,7 +1013,7 @@ export const advertisingRepository = {
     },
   ): Promise<void> {
     const pool = getTenantPool(dbName);
-    const sets: string[] = ['updated_at = NOW()'];
+    const sets: string[] = ['updated_at = UNIX_TIMESTAMP()'];
     const params: unknown[] = [];
     const cols: Array<[string, unknown]> = [
       ['name', data.name], ['description', data.description],
@@ -1033,20 +1033,20 @@ export const advertisingRepository = {
   async deleteMasterRule(dbName: string, id: number): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(
-      `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW() WHERE id = ?`, [id],
+      `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE id = ?`, [id],
     );
     await pool.query(
-      `UPDATE rule_management SET deleted_at = NOW(), updated_at = NOW() WHERE master_rule_id = ?`, [id],
+      `UPDATE rule_management SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ?`, [id],
     );
   },
 
   async updateRuleStatus(dbName: string, id: number, status: string): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(
-      `UPDATE master_rule_data SET rule_status = ?, updated_at = NOW() WHERE id = ?`, [status, id],
+      `UPDATE master_rule_data SET rule_status = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?`, [status, id],
     );
     await pool.query(
-      `UPDATE rule_management SET rule_status = ?, updated_at = NOW() WHERE master_rule_id = ?`, [status, id],
+      `UPDATE rule_management SET rule_status = ?, updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ?`, [status, id],
     );
   },
 
@@ -1075,7 +1075,7 @@ export const advertisingRepository = {
           exclude_campaigns, frequency, budget_rule_type, budget_date_range,
           budget_recommended_events, recurrence, performance_metric, increase_by_percentage,
           increased_budget_amount, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
       [
         data.master_rule_id, data.rule_name, data.rule_type, data.marketplace_id,
         data.marketplace_name ?? null, data.rule_status,
@@ -1098,7 +1098,7 @@ export const advertisingRepository = {
   async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(
-      `UPDATE rule_management SET deleted_at = NOW(), updated_at = NOW() WHERE master_rule_id = ?`,
+      `UPDATE rule_management SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ?`,
       [masterId],
     );
   },
@@ -1106,7 +1106,7 @@ export const advertisingRepository = {
   async updateSubRulesCampaignList(dbName: string, masterId: number, campaignListJson: string): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(
-      `UPDATE rule_management SET campaign_list = ?, updated_at = NOW() WHERE master_rule_id = ? AND deleted_at IS NULL`,
+      `UPDATE rule_management SET campaign_list = ?, updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ? AND deleted_at IS NULL`,
       [campaignListJson, masterId],
     );
   },

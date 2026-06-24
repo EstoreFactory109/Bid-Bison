@@ -254,7 +254,12 @@ const RuleBook = () => {
     );
     if (response?.status) {
       message.destroy();
-      set_rule_details(response?.data);
+      const d = response?.data as any;
+      // API returns { master_rule: {...}, sub_rules: [...] } — flatten for modal compatibility
+      set_rule_details({
+        ...(d?.master_rule ?? d),
+        sub_rule_list: d?.sub_rules ?? d?.sub_rule_list ?? [],
+      });
       // setIsOpenRuleBookModal(true);
 
       if (type === "edit") {
@@ -486,30 +491,26 @@ const RuleBook = () => {
       title: "Created at",
       width: 150,
       render: (text) => {
-        if (!text?.created_at) {
-          return "-";
-        }
-
-        return (
-          <span>
-            {dayjs(parseInt(text?.created_at) * 1000).format("MMM DD, YYYY")}
-          </span>
-        );
+        if (!text?.created_at) return "-";
+        const n = parseInt(text.created_at);
+        // MySQL coerces NOW() into a BIGINT as YYYYMMDDHHMMSS (14 digits);
+        // proper Unix-second timestamps are 10 digits.
+        const d = String(Math.abs(n)).length >= 14
+          ? dayjs(String(n), "YYYYMMDDHHmmss")
+          : dayjs(n * 1000);
+        return <span>{d.isValid() ? d.format("MMM DD, YYYY") : "-"}</span>;
       },
     },
     {
       title: "Updated at",
       width: 150,
       render: (text) => {
-        if (!text?.updated_at) {
-          return "-";
-        }
-
-        return (
-          <span>
-            {dayjs(parseInt(text?.updated_at) * 1000).format("MMM DD, YYYY")}
-          </span>
-        );
+        if (!text?.updated_at) return "-";
+        const n = parseInt(text.updated_at);
+        const d = String(Math.abs(n)).length >= 14
+          ? dayjs(String(n), "YYYYMMDDHHmmss")
+          : dayjs(n * 1000);
+        return <span>{d.isValid() ? d.format("MMM DD, YYYY") : "-"}</span>;
       },
     },
     {
