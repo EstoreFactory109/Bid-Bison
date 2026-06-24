@@ -20,7 +20,6 @@ import {
   ruleKeywordDD,
   rulePortfolioDD,
 } from "../../../../config/select-dropdown-list";
-import moment from "moment";
 import { metrics_filter } from "../../../../config";
 function AddRuleBookModal(props) {
   const {
@@ -49,7 +48,7 @@ function AddRuleBookModal(props) {
     rule_name: "",
     rule_status: "ACTIVE",
     rule_type: null,
-    filtered_by: {},
+    filtered_by: {} as Record<string, any>,
     bid_change_type: null, // then section
     bid_value: "", // then section
     max_bid: "", // then section
@@ -242,6 +241,7 @@ function AddRuleBookModal(props) {
   const addCriteria = (index) => {
     const newCriteria = {
       attribute: null,
+      measurement_type: null, // aveg, total
       operator: null,
       value: null,
     };
@@ -317,7 +317,7 @@ function AddRuleBookModal(props) {
   };
   const updateRunEvery = (gIndex, type, value) => {
     setBasicInfo((prev) => {
-      return prev?.map((d, i) =>
+      return prev?.map((d: any, i) =>
         i === gIndex
           ? { ...d, frequency: { ...d?.frequency, [type]: value } }
           : d
@@ -339,14 +339,14 @@ function AddRuleBookModal(props) {
     } else {
       message.destroy();
       setSending(false);
-      if (Object.keys(response?.error || {})?.length > 0) {
-        if (typeof Object.values(response?.error)?.[0]?.[0] === "string") {
-          message.error(`${Object.values(response?.error)?.[0] || ""}`);
+      const errObj = (response as any)?.error;
+      if (Object.keys(errObj || {})?.length > 0) {
+        if (typeof Object.values(errObj)?.[0]?.[0] === "string") {
+          message.error(`${Object.values(errObj)?.[0] || ""}`);
         } else {
           message.error(
             `Sub rule - ${
-              Object?.values(Object.values(response?.error)?.[0])?.[0]?.[0] ||
-              ""
+              Object?.values(Object.values(errObj)?.[0])?.[0]?.[0] || ""
             }`
           );
         }
@@ -477,7 +477,7 @@ function AddRuleBookModal(props) {
 
   const GetAllTargetList = async (campaignIds) => {
     const cId = campaignIds?.map((d) => d?.campaign_id);
-    const response = await MakeApiCall(
+    const response = await MakeApiCall<any[]>(
       `day-parting/get-keyword-list?type=ad_group&campaign_ids=${JSON.stringify(
         cId
       )}&campaign_type=SPONSORED_PRODUCTS&keyword_type=["TARGETING_EXPRESSION","TARGETING_EXPRESSION_PREDEFINED"]`,
@@ -532,9 +532,9 @@ function AddRuleBookModal(props) {
                   mode="multiple"
                   maxTagCount="responsive"
                   //   loading={allCampaignListLoading}
-                  getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                   filterOption={(input, option) =>
-                    (option?.label ?? "")
+                    String(option?.label ?? "")
                       .toLowerCase()
                       .includes(input.toLowerCase())
                   }
@@ -592,7 +592,7 @@ function AddRuleBookModal(props) {
                   onChange={(e) => {
                     setDetails({ ...details, rule_type: e });
                   }}
-                  getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
               </div>
             </div>
@@ -614,7 +614,7 @@ function AddRuleBookModal(props) {
                       rule_mode: e,
                     });
                   }}
-                  getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
               </div>
             </div>
@@ -652,7 +652,7 @@ function AddRuleBookModal(props) {
                       schedule_week_days: null,
                     });
                   }}
-                  getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
               </div>
             </div>
@@ -686,7 +686,7 @@ function AddRuleBookModal(props) {
                           });
                         }}
                         getPopupContainer={(triggerNode) =>
-                          triggerNode.parentNode
+                          triggerNode.parentNode as HTMLElement
                         }
                       />
                       <Select
@@ -705,7 +705,7 @@ function AddRuleBookModal(props) {
                           });
                         }}
                         getPopupContainer={(triggerNode) =>
-                          triggerNode.parentNode
+                          triggerNode.parentNode as HTMLElement
                         }
                       />
                     </div>
@@ -738,7 +738,7 @@ function AddRuleBookModal(props) {
                           });
                         }}
                         getPopupContainer={(triggerNode) =>
-                          triggerNode.parentNode
+                          triggerNode.parentNode as HTMLElement
                         }
                       />
                     </div>
@@ -915,7 +915,7 @@ function AddRuleBookModal(props) {
                             // }
                           }}
                           getPopupContainer={(triggerNode) =>
-                            triggerNode.parentNode
+                            triggerNode.parentNode as HTMLElement
                           }
                         />
                       </div>
@@ -928,7 +928,7 @@ function AddRuleBookModal(props) {
                           setIsOpenRuleFilter(!isOpenRuleFilter);
                         }}
                       >
-                        Filters <i class="ki-outline ki-filter fs-2 ms-1"></i>
+                        Filters <i className="ki-outline ki-filter fs-2 ms-1"></i>
                       </button>
                     </div>
 
@@ -968,7 +968,7 @@ function AddRuleBookModal(props) {
                               updateFilterByIndex(i, myData);
                             }}
                             getPopupContainer={(triggerNode) =>
-                              triggerNode.parentNode
+                              triggerNode.parentNode as HTMLElement
                             }
                           />
                         </div>
@@ -1057,7 +1057,7 @@ function AddRuleBookModal(props) {
                             document.getElementById("add-rule-contaitner-id")
                           }
                           filterOption={(input, option) =>
-                            (option?.label ?? "")
+                            String(option?.label ?? "")
                               .toLowerCase()
                               .includes(input.toLowerCase())
                           }
@@ -1091,7 +1091,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1131,7 +1131,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1167,7 +1167,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1208,7 +1208,7 @@ function AddRuleBookModal(props) {
                               style={{ width: "100%" }}
                               size="large"
                               prefix={currencySign}
-                              onChange={(e, _) => {
+                              onChange={(e) => {
                                 const myData = {
                                   campaign_budget: e.target.value,
                                 };
@@ -1243,9 +1243,7 @@ function AddRuleBookModal(props) {
                                 });
                               } else {
                                 const myData = {
-                                  campaign_start_date: moment(e?.$d).format(
-                                    "YYYY-MM-DD"
-                                  ),
+                                  campaign_start_date: e.format("YYYY-MM-DD"),
                                 };
                                 updateFilterByIndex(i, myData);
                               }
@@ -1273,7 +1271,7 @@ function AddRuleBookModal(props) {
                               document.getElementById("add-rule-contaitner-id")
                             }
                             filterOption={(input, option) =>
-                              (option?.label ?? "")
+                              String(option?.label ?? "")
                                 .toLowerCase()
                                 .includes(input.toLowerCase())
                             }
@@ -1316,7 +1314,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1368,7 +1366,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1408,7 +1406,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1450,7 +1448,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1508,7 +1506,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1560,7 +1558,7 @@ function AddRuleBookModal(props) {
                                 )
                               }
                               filterOption={(input, option) =>
-                                (option?.label ?? "")
+                                String(option?.label ?? "")
                                   .toLowerCase()
                                   .includes(input.toLowerCase())
                               }
@@ -1592,7 +1590,7 @@ function AddRuleBookModal(props) {
                           placement="bottom"
                           trigger="click"
                           getPopupContainer={(triggerNode) =>
-                            triggerNode.parentNode
+                            triggerNode.parentNode as HTMLElement
                           }
                           open={isOpenMetricsPopover === i}
                           content={
@@ -1790,7 +1788,9 @@ function AddRuleBookModal(props) {
                       activeKey={[CollapseKey]}
                       accordion={true}
                       onChange={(key) => {
-                        setCollapseKeyChange(key);
+                        setCollapseKeyChange(
+                          Array.isArray(key) ? key[0] ?? "" : key
+                        );
                       }}
                       className="border border-gray-300 bg-gray-100 border-dashed rounded mb-2 commonCollapseDiv"
                     >
@@ -1819,14 +1819,14 @@ function AddRuleBookModal(props) {
                                     placeholder="Attribute"
                                     allowClear
                                     getPopupContainer={(triggerNode) =>
-                                      triggerNode.parentNode
+                                      triggerNode.parentNode as HTMLElement
                                     }
                                     value={s?.attribute}
-                                    options={Object?.entries(
-                                      dropdownList?.attributes_dd_data || {}
-                                    )?.map(([key, value], i) => ({
-                                      label: value,
-                                      value: key,
+                                    options={(
+                                      dropdownList?.attributes || []
+                                    )?.map((a) => ({
+                                      label: a?.label,
+                                      value: a?.key,
                                     }))}
                                     onChange={(e) => updateAttribute(i, j, e)}
                                     style={{ width: "100%" }}
@@ -1837,7 +1837,7 @@ function AddRuleBookModal(props) {
                                     allowClear
                                     placeholder="Measurement Type"
                                     getPopupContainer={(triggerNode) =>
-                                      triggerNode.parentNode
+                                      triggerNode.parentNode as HTMLElement
                                     }
                                     value={s?.measurement_type}
                                     options={[
@@ -1857,16 +1857,16 @@ function AddRuleBookModal(props) {
                                   <Select
                                     placeholder="Operator"
                                     getPopupContainer={(triggerNode) =>
-                                      triggerNode.parentNode
+                                      triggerNode.parentNode as HTMLElement
                                     }
                                     allowClear
                                     value={s?.operator}
                                     onChange={(e) => updateOperator(i, j, e)}
-                                    options={Object?.entries(
-                                      dropdownList?.operators_dd_data || {}
-                                    )?.map(([key, value], i) => ({
-                                      label: value,
-                                      value: key,
+                                    options={(
+                                      dropdownList?.operators || []
+                                    )?.map((op) => ({
+                                      label: op,
+                                      value: op,
                                     }))}
                                     style={{ width: "100%" }}
                                   />
@@ -1926,7 +1926,9 @@ function AddRuleBookModal(props) {
                       activeKey={[CollapseKey]}
                       accordion={true}
                       onChange={(key) => {
-                        setCollapseKeyChange(key);
+                        setCollapseKeyChange(
+                          Array.isArray(key) ? key[0] ?? "" : key
+                        );
                       }}
                       className="border border-gray-300 bg-gray-100 border-dashed rounded mb-2 commonCollapseDiv"
                     >
@@ -1957,7 +1959,7 @@ function AddRuleBookModal(props) {
                                     : ruleKeywordDD
                                 }
                                 getPopupContainer={(triggerNode) =>
-                                  triggerNode.parentNode
+                                  triggerNode.parentNode as HTMLElement
                                 }
                                 style={{ width: "100%" }}
                               />
@@ -1974,7 +1976,7 @@ function AddRuleBookModal(props) {
                                     }}
                                     value={d?.bid_value}
                                     style={{ width: "100%" }}
-                                    size="medium"
+                                    size="middle"
                                   />
                                 </div>
                                 <div className="col-4">
@@ -1992,7 +1994,7 @@ function AddRuleBookModal(props) {
                                     }}
                                     value={d?.max_bid}
                                     style={{ width: "100%" }}
-                                    size="medium"
+                                    size="middle"
                                   />
                                 </div>
                               </>
@@ -2007,7 +2009,9 @@ function AddRuleBookModal(props) {
                       activeKey={[CollapseKey]}
                       accordion={true}
                       onChange={(key) => {
-                        setCollapseKeyChange(key);
+                        setCollapseKeyChange(
+                          Array.isArray(key) ? key[0] ?? "" : key
+                        );
                       }}
                       className="border border-gray-300 bg-gray-100 border-dashed rounded mb-2 commonCollapseDiv"
                     >
@@ -2106,7 +2110,7 @@ function AddRuleBookModal(props) {
                                                       "YYYY-MM-DD"
                                                     ),
                                                   ]
-                                                : []
+                                                : null
                                             }
                                             onChange={(e) => {
                                               updateTimePeriodsStartDate(
@@ -2127,7 +2131,7 @@ function AddRuleBookModal(props) {
                                               );
                                             }}
                                             getPopupContainer={(triggerNode) =>
-                                              triggerNode.parentNode
+                                              triggerNode.parentNode as HTMLElement
                                             }
                                             suffixIcon={
                                               <i className="ki-duotone ki-calendar-8 fs-1 ms-2 me-0">
@@ -2197,7 +2201,7 @@ function AddRuleBookModal(props) {
                                                   })}
                                                 getPopupContainer={(
                                                   triggerNode
-                                                ) => triggerNode.parentNode}
+                                                ) => triggerNode.parentNode as HTMLElement}
                                               />
                                             </div>
                                             <div className="ms-4">
@@ -2243,7 +2247,7 @@ function AddRuleBookModal(props) {
                                                   })}
                                                 getPopupContainer={(
                                                   triggerNode
-                                                ) => triggerNode.parentNode}
+                                                ) => triggerNode.parentNode as HTMLElement}
                                               />
                                             </div>
                                           </div>
@@ -2286,7 +2290,9 @@ function AddRuleBookModal(props) {
                       activeKey={[CollapseKey]}
                       accordion={true}
                       onChange={(key) => {
-                        setCollapseKeyChange(key);
+                        setCollapseKeyChange(
+                          Array.isArray(key) ? key[0] ?? "" : key
+                        );
                       }}
                       className="border border-gray-300 bg-gray-100 border-dashed rounded mb-2 commonCollapseDiv"
                     >
@@ -2312,10 +2318,10 @@ function AddRuleBookModal(props) {
                                   maxTagCount="responsive"
                                   //   loading={allCampaignListLoading}
                                   getPopupContainer={(triggerNode) =>
-                                    triggerNode.parentNode
+                                    triggerNode.parentNode as HTMLElement
                                   }
                                   filterOption={(input, option) =>
-                                    (option?.label ?? "")
+                                    String(option?.label ?? "")
                                       .toLowerCase()
                                       .includes(input.toLowerCase())
                                   }
@@ -2365,10 +2371,6 @@ function AddRuleBookModal(props) {
               );
             })}
           </div>
-          {console.log(
-            basicInfo,
-            "-basicInfobasicInfobasicInfobasicInfobasicInfo"
-          )}
         </div>
       </Modal.Body>
       <Modal.Footer>
