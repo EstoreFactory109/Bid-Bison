@@ -132,7 +132,7 @@ async function scheduleRuleEvaluation(
         },
         {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
-          repeat: { pattern: '0 7 * * *' }, // daily at 6:30 AM
+          repeat: { pattern: '0 7 * * *' }, // daily at 7 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
     }
