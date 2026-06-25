@@ -250,18 +250,20 @@ export class AmazonAdvertisingClient {
   // ── Mutation helpers ────────────────────────────────────────────────────────
 
   // ── Shared response normalizer ──────────────────────────────────────────────
-  // Handles both v2 array format [{ code, campaignId }] and
-  // v3 wrapped format { campaigns: { success: [], error: [] } }
+  // Handles v2 array format [{ code, campaignId }] and
+  // v3 wrapped formats { campaigns/keywords/targets: { success: [], error: [] } }
   private normalizeUpdateResponse(raw: unknown): AdApiUpdateResponse[] {
     if (Array.isArray(raw)) return raw as AdApiUpdateResponse[];
     const w = raw as any;
-    if (w?.campaigns) {
+    // Pick whichever v3 wrapper key is present
+    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets;
+    if (wrapper) {
       const out: AdApiUpdateResponse[] = [];
-      for (const s of w.campaigns?.success ?? []) {
-        out.push({ code: 'SUCCESS', campaignId: s.campaignId } as AdApiUpdateResponse);
+      for (const s of wrapper.success ?? []) {
+        out.push({ code: 'SUCCESS', campaignId: s.campaignId ?? s.keywordId ?? s.targetId } as AdApiUpdateResponse);
       }
-      for (const e of w.campaigns?.error ?? []) {
-        out.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId } as AdApiUpdateResponse);
+      for (const e of wrapper.error ?? []) {
+        out.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId ?? e.keywordId ?? e.targetId } as AdApiUpdateResponse);
       }
       return out;
     }
@@ -327,11 +329,13 @@ export class AmazonAdvertisingClient {
   }
 
   async updateKeywordBid(payload: KeywordBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', [payload]);
+    const raw = await this.put('/sp/keywords', { keywords: [{ keywordId: payload.keywordId, bid: payload.bid }] }, 'application/vnd.spKeyword.v3+json');
+    return this.normalizeUpdateResponse(raw);
   }
 
   async updateTargetBid(payload: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/targets', [payload]);
+    const raw = await this.put('/sp/targets', { targets: [{ targetId: payload.targetId, bid: payload.bid }] }, 'application/vnd.spTarget.v3+json');
+    return this.normalizeUpdateResponse(raw);
   }
 
   async updateCampaignBudget(campaignId: string, budget: number, budgetType = 'DAILY'): Promise<AdApiUpdateResponse[]> {
@@ -411,7 +415,9 @@ export class AmazonAdvertisingClient {
   }
 
   async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/keywords', updates);
+    const keywords = updates.map(u => ({ keywordId: u.keywordId, bid: u.bid }));
+    const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
+    return this.normalizeUpdateResponse(raw);
   }
 
   // ── Sponsored Brands bid updates (AI Strategies — SB) ───────────────────────
