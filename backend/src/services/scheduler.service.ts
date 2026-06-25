@@ -132,7 +132,7 @@ async function scheduleRuleEvaluation(
         },
         {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
-          repeat: { pattern: '30 6 * * *' }, // daily at 6:30 AM
+          repeat: { pattern: '0 7 * * *' }, // daily at 6:30 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
     }
@@ -345,7 +345,7 @@ export const schedulerService = {
         }),
         ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id),
-          repeat: { pattern: '30 6 * * *' },
+          repeat: { pattern: '0 7 * * *' },
         }),
         // Daily 9 AM repeat
         campaignSyncQueue.add('sync-campaigns', base, {
