@@ -1,4 +1,4 @@
-import { Input, Select, Switch, message } from "antd";
+import { Input, Modal as AntModal, Select, Switch, message } from "antd";
 import dayjs from "dayjs";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -250,14 +250,17 @@ const RuleBook = () => {
     }
   };
 
-  const RunRuleNowAction = async (ruleId) => {
+  const RunRuleNowAction = async (ruleId, mode = "dry_run") => {
     setRunningRuleId(ruleId);
     message.destroy();
-    message.loading("Starting test run...", 0);
+    message.loading(
+      mode === "live" ? "Applying rule (live)..." : "Starting test run...",
+      0
+    );
     const response = await MakeApiCall(
       `rule-management/run-rule/${ruleId}`,
       `post`,
-      { mode: "dry_run" },
+      { mode },
       true
     );
     setRunningRuleId(null);
@@ -267,6 +270,18 @@ const RuleBook = () => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
+  };
+
+  const confirmRunLive = (ruleId) => {
+    AntModal.confirm({
+      title: "Run this rule live?",
+      content:
+        "This will apply REAL bid changes to every matched keyword. Make sure the rule's Action uses a small change (e.g. decrease 1%) and a min-bid floor. Continue?",
+      okText: "Apply live",
+      okButtonProps: { danger: true },
+      cancelText: "Cancel",
+      onOk: () => RunRuleNowAction(ruleId, "live"),
+    });
   };
 
   const GetRuleDetailsData = async (id, type) => {
@@ -392,31 +407,40 @@ const RuleBook = () => {
       width: 140,
       render: (text) => {
         // Manual rules never run on the schedule, so the Active/Inactive toggle is
-        // meaningless for them — show an on-demand "Run now" trigger instead.
+        // meaningless for them — show on-demand triggers instead: a safe Test
+        // (dry run, no changes) and a confirmed Run live (applies real bids).
         if (text?.rule_mode === "manual") {
+          const busy = runningRuleId === text?.id;
           return (
-            <button
-              type="button"
-              title="Run now (test) — evaluates this rule immediately without changing bids. Check the Action Log for matches."
-              disabled={runningRuleId === text?.id}
-              className="btn btn-sm btn-light-info d-inline-flex align-items-center"
-              onClick={() => {
-                if (runningRuleId) return;
-                RunRuleNowAction(text?.id);
-              }}
-            >
-              {runningRuleId === text?.id ? (
-                <>
+            <div className="d-flex align-items-center">
+              {busy ? (
+                <span className="d-inline-flex align-items-center">
                   <span className="spinner-border spinner-border-sm align-middle me-2" />
                   Running...
-                </>
+                </span>
               ) : (
                 <>
-                  <i className="fa fa-play me-2" />
-                  Run now
+                  <button
+                    type="button"
+                    title="Test — evaluates this rule now and logs matches WITHOUT changing any bids."
+                    className="btn btn-sm btn-light-info d-inline-flex align-items-center me-2"
+                    onClick={() => RunRuleNowAction(text?.id, "dry_run")}
+                  >
+                    <i className="fa fa-flask me-1" />
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    title="Run live — applies REAL bid changes to matched keywords (asks for confirmation)."
+                    className="btn btn-sm btn-light-danger d-inline-flex align-items-center"
+                    onClick={() => confirmRunLive(text?.id)}
+                  >
+                    <i className="fa fa-play me-1" />
+                    Run live
+                  </button>
                 </>
               )}
-            </button>
+            </div>
           );
         }
         return (
