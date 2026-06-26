@@ -218,6 +218,13 @@ async function executeBidRule(
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     });
 
+    // Diagnostic: show why a matched keyword does/doesn't change bid.
+    logger.info(
+      `rule-eval: bid rule=${ruleId} kw=${keywordId} current=${currentBid} new=${newBid} ` +
+      `action=${String(sub['bid_change_type'])} value=${String(sub['bid_value'])} ` +
+      `type=${String(sub['bid_value_type'])} min=${String(sub['min_bid'])} max=${String(sub['max_bid'])}`,
+    );
+
     if (newBid === currentBid) continue; // bid unchanged
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
