@@ -817,13 +817,19 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
     const masterRuleType = String((master as Record<string, unknown>)['rule_type'] ?? '');
     const isPreset = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
 
+    // On-demand ("Run now") triggers evaluate the rule regardless of active state —
+    // the user explicitly asked to run it, and manual rules have no Active toggle.
+    // The scheduled sweep still only runs ACTIVE sub-rules (unchanged).
+    const subWhere = data.masterRuleId
+      ? 'master_rule_id = ? AND deleted_at IS NULL'
+      : 'master_rule_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"';
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,
               campaign_list, filtered_by,
               budget_rule_type, increase_by_percentage, increased_budget_amount
        FROM rule_management
-       WHERE master_rule_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"`,
+       WHERE ${subWhere}`,
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
 
