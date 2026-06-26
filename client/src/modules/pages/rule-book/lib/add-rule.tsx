@@ -502,11 +502,11 @@ function AddRuleBookModal(props) {
       true
     );
     if (response?.status) {
-      // const data = response?.data?.map((d) => ({
-      //   ...d,
-      //   campaign_type: "SPONSORED_PRODUCTS",
-      // }));
-      setTargetList(response?.data);
+      // Response may arrive as a bare array or wrapped (v3 formats: {data}/{records}).
+      // Always store an array so downstream .filter()/.map() can't crash.
+      const raw = response?.data as any;
+      const list = Array.isArray(raw) ? raw : (raw?.data || raw?.records || []);
+      setTargetList(list);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -1351,9 +1351,9 @@ function AddRuleBookModal(props) {
                                 updateFilterByIndex(i, myData);
                               }}
                               placeholder="Select Keywords"
-                              options={keywordList
+                              options={(Array.isArray(keywordList) ? keywordList : [])
                                 .filter((keyword) =>
-                                  d?.filtered_by?.campaign_list.some(
+                                  (d?.filtered_by?.campaign_list || []).some(
                                     (campaign) =>
                                       campaign.campaign_id ===
                                       keyword.campaign_id
@@ -1485,9 +1485,9 @@ function AddRuleBookModal(props) {
                                 updateFilterByIndex(i, myData);
                               }}
                               placeholder="Select Ad Groups"
-                              options={adGroupList
+                              options={(Array.isArray(adGroupList) ? adGroupList : [])
                                 .filter((adGroup) =>
-                                  d?.filtered_by?.campaign_list.some(
+                                  (d?.filtered_by?.campaign_list || []).some(
                                     (campaign) =>
                                       campaign.campaign_id ===
                                       adGroup.campaign_id
@@ -1543,9 +1543,9 @@ function AddRuleBookModal(props) {
                                 updateFilterByIndex(i, myData);
                               }}
                               placeholder="Select Keywords"
-                              options={targetList
+                              options={(Array.isArray(targetList) ? targetList : [])
                                 .filter((keyword) =>
-                                  d?.filtered_by?.campaign_list.some(
+                                  (d?.filtered_by?.campaign_list || []).some(
                                     (campaign) =>
                                       campaign.campaign_id ===
                                       keyword.campaign_id
