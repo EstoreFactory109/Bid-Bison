@@ -121,7 +121,7 @@ async function executeBidRule(
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
   if (!criteria.length) {
-    logger.debug(`rule-eval: sub-rule ${ruleId} has no criteria, skipping`);
+    logger.info(`rule-eval: bid rule=${ruleId} has no criteria, skipping`);
     return;
   }
 
@@ -171,7 +171,15 @@ async function executeBidRule(
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const keywords = kwRows as RowDataPacket[];
-  if (!keywords.length) return;
+  if (!keywords.length) {
+    logger.info(
+      `rule-eval: bid rule=${ruleId} found 0 keywords ` +
+      `(campaigns=${campaignIds.length}, window=${start}..${end}) — ` +
+      `no enabled keyword-level data for the selected campaigns. ` +
+      `Note: auto/PAT campaigns use targets, not keywords, and are not evaluated by this path.`,
+    );
+    return;
+  }
 
   const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
   const td         = today();
