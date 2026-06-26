@@ -1,5 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
-import { campaignSyncQueue } from '../lib/queue.js';
+import { campaignSyncQueue, ruleEvaluationQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -52,6 +52,7 @@ import type {
   BudgetRecommendedEventsRequest,
   AdApiUpdateResponse,
   CampaignUpdatePayload,
+  ExecutionMode,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -1051,6 +1052,32 @@ export const advertisingService = {
     if (!master) throw new Error('Rule not found');
     await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
     return { message: `Rule status updated to ${status}.` };
+  },
+
+  // On-demand ("Run now") trigger for a single rule. Enqueues the same evaluation
+  // worker the 7 AM scheduler uses, but scoped to one master rule via masterRuleId.
+  // Defaults to 'dry_run' (evaluates + logs matches, changes nothing) for safety.
+  async runRuleNow(userId: string, ruleId: number, mode: ExecutionMode = 'dry_run') {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    if (!master) throw new Error('Rule not found');
+
+    const marketplaceId = String((master as Record<string, unknown>)['marketplace_id'] ?? '');
+    if (!marketplaceId) throw new Error('Rule has no marketplace configured');
+
+    const jobId = `user_run_rule_${userId}_${ruleId}_${mode}_${Date.now()}`;
+    await ruleEvaluationQueue.add(
+      'user-trigger',
+      { userId: String(userId), dbName, marketplaceId, masterRuleId: ruleId, mode },
+      { jobId },
+    );
+
+    return {
+      jobId,
+      message: mode === 'live'
+        ? 'Rule run started. Matching targets will be updated — check the Action Log shortly.'
+        : 'Test run started. No changes will be applied — check the Action Log shortly.',
+    };
   },
 
   async getAppliedRuleLogs(userId: string, q: RuleLogsQuery) {

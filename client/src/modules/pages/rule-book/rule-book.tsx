@@ -59,6 +59,7 @@ const RuleBook = () => {
   const [adGroupList, setAdGroupList] = useState([]);
   const [keywordList, setKeywordList] = useState([]);
   const [allowApi, setAllowApi] = useState(false);
+  const [runningRuleId, setRunningRuleId] = useState(null);
 
   useEffect(() => {
     localStorage.setItem("token_type", "");
@@ -245,6 +246,25 @@ const RuleBook = () => {
       setUpdatingRuleStatus(false);
       message.destroy();
       GetRuleManagementList(all_filters);
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const RunRuleNowAction = async (ruleId) => {
+    setRunningRuleId(ruleId);
+    message.destroy();
+    message.loading("Starting test run...", 0);
+    const response = await MakeApiCall(
+      `rule-management/run-rule/${ruleId}`,
+      `post`,
+      { mode: "dry_run" },
+      true
+    );
+    setRunningRuleId(null);
+    message.destroy();
+    if (response?.status) {
+      DisplayNotification("success", "Success", response?.message);
+    } else {
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -520,7 +540,7 @@ const RuleBook = () => {
     },
     {
       title: "Action",
-      width: 150,
+      width: 200,
       render: (text) => (
         <>
           <span
@@ -542,6 +562,22 @@ const RuleBook = () => {
             }}
           >
             <i className="ki-outline ki-eye fs-2 text-primary" />
+          </span>{" "}
+          <span
+            title="Run now (test) — evaluates this rule immediately without changing bids. Check the Action Log for matches."
+            className={`btn btn-icon bg-light btn-active-color-info btn-sm me-2 ${
+              runningRuleId === text?.id ? "disabled" : ""
+            }`}
+            onClick={() => {
+              if (runningRuleId) return;
+              RunRuleNowAction(text?.id);
+            }}
+          >
+            {runningRuleId === text?.id ? (
+              <span className="spinner-border spinner-border-sm align-middle" />
+            ) : (
+              <i className="ki-outline ki-play fs-2 text-info" />
+            )}
           </span>
         </>
       ),

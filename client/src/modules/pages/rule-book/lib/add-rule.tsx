@@ -21,6 +21,22 @@ import {
   rulePortfolioDD,
 } from "../../../../config/select-dropdown-list";
 import { metrics_filter } from "../../../../config";
+
+// The API may return these fields either as JSON strings (legacy) or as already
+// parsed objects/arrays (current Node backend). Parse only when it's a string;
+// otherwise pass the value through. Falls back safely on malformed/empty data.
+const parseMaybe = (val, fallback) => {
+  if (val === null || val === undefined || val === "") return fallback;
+  if (typeof val === "string") {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+};
+
 function AddRuleBookModal(props) {
   const {
     show,
@@ -115,13 +131,13 @@ function AddRuleBookModal(props) {
           rule_name: d?.rule_name,
           rule_status: d?.rule_status,
           rule_type: d?.rule_type,
-          filtered_by: d?.filtered_by ? JSON.parse(d?.filtered_by || {}) : {},
+          filtered_by: parseMaybe(d?.filtered_by, {}),
           bid_change_type: d?.bid_change_type, // then section
           bid_value: d?.bid_value, // then section
           max_bid: d?.max_bid, // then section
-          criteria: JSON.parse(d?.criteria),
-          time_periods: JSON.parse(d?.time_periods),
-          exclude_campaigns: JSON.parse(d?.exclude_campaigns),
+          criteria: parseMaybe(d?.criteria, []),
+          time_periods: parseMaybe(d?.time_periods, {}),
+          exclude_campaigns: parseMaybe(d?.exclude_campaigns, []),
         };
       });
       if (data?.length > 0) {

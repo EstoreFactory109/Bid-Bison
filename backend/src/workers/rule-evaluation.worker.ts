@@ -700,10 +700,15 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
   const { start, end } = lookbackRange(30);
   const pool = getTenantPool(data.dbName);
 
-  // Load ACTIVE master rules for this marketplace (or a specific one)
+  // Load ACTIVE master rules for this marketplace (or a specific one).
+  // When masterRuleId is set, this is an on-demand ("Run now") trigger: run that
+  // exact rule regardless of mode. Otherwise it's the scheduled sweep, which skips
+  // rules whose rule_mode is 'manual' so they only ever run on demand.
+  // COALESCE keeps NULL / 'auto-run' / 'AI_STRATEGY' rules running unchanged — only
+  // an explicit 'manual' is excluded.
   const masterWhere = data.masterRuleId
     ? 'marketplace_id = ? AND deleted_at IS NULL AND id = ?'
-    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"';
+    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND COALESCE(rule_mode, \'\') <> \'manual\'';
   const masterParams = data.masterRuleId
     ? [data.marketplaceId, data.masterRuleId]
     : [data.marketplaceId];

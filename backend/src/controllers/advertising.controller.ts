@@ -374,6 +374,26 @@ export const advertisingController = {
     }
   },
 
+  // POST /api/v1/rule-management/run-rule/:id
+  async runRule(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleId = Number(req.params['id']);
+      if (!ruleId) {
+        res.status(400).json({ success: false, message: 'Rule id is required' });
+        return;
+      }
+      // Default to dry_run; only an explicit 'live' applies real changes.
+      const { mode } = req.body as { mode?: string };
+      const execMode = mode === 'live' ? 'live' : 'dry_run';
+      const data = await advertisingService.runRuleNow(req.user!.id, ruleId, execMode);
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404 : 500;
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
   // GET /api/v1/rule-management/get-applied-rule-logs
   async getAppliedRuleLogs(req: Request, res: Response): Promise<void> {
     try {

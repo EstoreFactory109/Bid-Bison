@@ -29,6 +29,9 @@ router.put(
   authMiddleware,
   (req, res) => advertisingController.updateRuleStatus(req, res),
 );
+router.post("/rule-management/run-rule/:id", authMiddleware, (req, res) =>
+  advertisingController.runRule(req, res),
+);
 router.get(
   "/rule-management/get-applied-rule-logs",
   authMiddleware,
