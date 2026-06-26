@@ -696,6 +696,82 @@ async function executeSdBidRule(
 
 // ─── main evaluation ──────────────────────────────────────────────────────────
 
+// ─── rule-book (manual) → engine shape adapter ─────────────────────────────────
+// Manual rules created via the Rule Book UI are persisted in a UI-oriented shape that
+// differs from the engine's canonical shape (which AI-Strategy presets already use).
+// normalizeFormSubRule maps a form-shaped sub-rule into the canonical shape so the
+// existing executeBidRule / executeBudgetRule consume it unchanged.
+//
+// It is shape-detecting and idempotent: any field already in canonical form is passed
+// through untouched, so preset rules are a guaranteed no-op (and the caller skips it
+// for presets anyway).
+const FORM_BID_ACTIONS: Record<string, { type: string; valueType: string }> = {
+  decrease_bids_percent: { type: 'DECREASE', valueType: 'PERCENTAGE' },
+  decrease_bids_value:   { type: 'DECREASE', valueType: 'FIXED' },
+  increase_bids_percent: { type: 'INCREASE', valueType: 'PERCENTAGE' },
+  increase_bids_value:   { type: 'INCREASE', valueType: 'FIXED' },
+  set_bids:              { type: 'SET_TO',   valueType: 'FIXED' },
+};
+
+function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...sub };
+
+  // 1) Criteria — coerce each threshold to a number. The form stores it as a string,
+  //    which breaks the engine's strict '=' comparison (e.g. 0 === "0" is false).
+  const criteria = safeJson<unknown[]>(sub['criteria'], []);
+  if (Array.isArray(criteria) && criteria.length) {
+    out['criteria'] = criteria.map((c) => {
+      const cond = (c ?? {}) as Record<string, unknown>;
+      return { ...cond, value: Number(cond['value']) };
+    });
+  }
+
+  // 2) Bid action — map the form's action token to {bid_change_type, bid_value_type}.
+  //    Canonical tokens (INCREASE/DECREASE/SET_TO) and non-bid actions
+  //    (paused/enabled/do_nothing) are not in the map and are left untouched.
+  const action = FORM_BID_ACTIONS[String(sub['bid_change_type'] ?? '')];
+  if (action) {
+    out['bid_change_type'] = action.type;
+    out['bid_value_type']  = action.valueType;
+    out['bid_value']       = Number(sub['bid_value'] ?? 0);
+    // The form exposes a single limit box: a floor for decreases, a ceiling otherwise.
+    const raw = sub['max_bid'];
+    const limit = raw != null && raw !== '' ? Number(raw) : undefined;
+    const safeLimit = limit != null && !Number.isNaN(limit) ? limit : undefined;
+    if (action.type === 'DECREASE') {
+      out['min_bid'] = safeLimit;
+      out['max_bid'] = undefined;
+    } else {
+      out['max_bid'] = safeLimit;
+    }
+  }
+
+  // 3) filtered_by / campaign_list — the form nests campaigns inside a filtered_by
+  //    object; the engine wants a campaign_list map plus a filtered_by array of
+  //    {field,value}. Only convert when filtered_by is an object (form shape); an
+  //    array (canonical) is left as-is.
+  const fb = safeJson<unknown>(sub['filtered_by'], null);
+  if (fb && !Array.isArray(fb) && typeof fb === 'object') {
+    const obj = fb as Record<string, unknown>;
+    const campaigns = Array.isArray(obj['campaign_list']) ? obj['campaign_list'] : [];
+    if (campaigns.length) {
+      const clMap: Record<string, string> = {};
+      for (const c of campaigns as Record<string, unknown>[]) {
+        const id = c?.['campaign_id'];
+        if (id != null && id !== '') clMap[String(id)] = String(c?.['campaign_name'] ?? '');
+      }
+      out['campaign_list'] = clMap;
+    }
+    const filters: Array<{ field: string; value: string }> = [];
+    if (obj['keyword_match_type']) {
+      filters.push({ field: 'match_type', value: String(obj['keyword_match_type']) });
+    }
+    out['filtered_by'] = filters;
+  }
+
+  return out;
+}
+
 async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
   const { start, end } = lookbackRange(30);
   const pool = getTenantPool(data.dbName);
@@ -714,7 +790,7 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
     : [data.marketplaceId];
 
   const [masterRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, name, description FROM master_rule_data WHERE ${masterWhere}`,
+    `SELECT id, name, description, rule_type, rule_mode FROM master_rule_data WHERE ${masterWhere}`,
     masterParams,
   ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -735,6 +811,12 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
       ? { start, end }
       : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']));
 
+    // The action class (bid/budget/search_term) lives on the master rule. Preset
+    // (AI-Strategy) rules are already in the engine's canonical shape and must be
+    // passed through without normalization.
+    const masterRuleType = String((master as Record<string, unknown>)['rule_type'] ?? '');
+    const isPreset = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
+
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,
@@ -746,20 +828,42 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     for (const sub of subRows as RowDataPacket[]) {
-      const ruleType = String(sub['rule_type'] ?? '');
+      // Action class is the MASTER rule's type. Manual rule-book rules store the
+      // targeting type (keywords/targets/…) on the sub-rule, so it must not be read
+      // from there. Fall back to the sub-rule only for legacy rows that stored it there.
+      const subRuleType = String(sub['rule_type'] ?? '');
+      const actionClass =
+        masterRuleType === 'bid' || masterRuleType === 'budget' || masterRuleType === 'search_term'
+          ? masterRuleType
+          : subRuleType;
 
-      if (ruleType === 'bid') {
+      // Translate manual rule-book rules into the engine's canonical shape. Preset
+      // (AI-Strategy) rules are already canonical and pass through untouched.
+      const normSub = isPreset
+        ? (sub as Record<string, unknown>)
+        : normalizeFormSubRule(sub as Record<string, unknown>);
+
+      if (actionClass === 'bid') {
         totalBidRules++;
         if (adType === 'SPONSORED_PRODUCTS') {
-          await executeBidRule(pool, data, masterId, sub as Record<string, unknown>, start, end);
+          // Isolate execution: one bad sub-rule must never abort the whole job and
+          // starve the remaining rules in this run.
+          try {
+            await executeBidRule(pool, data, masterId, normSub, start, end);
+          } catch (err) {
+            logger.error(
+              `rule-eval: SP bid sub-rule ${sub['id']} master=${masterId} failed: ` +
+              `${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         } else if (adType === 'SPONSORED_BRANDS' || adType === 'SPONSORED_DISPLAY') {
           // Isolate SB/SD execution: a failure in a new ad-type path must never abort the
           // whole job and starve the remaining SP/budget rules in this run.
           try {
             if (adType === 'SPONSORED_BRANDS') {
-              await executeSbBidRule(pool, data, masterId, sub as Record<string, unknown>, stratRange.start, stratRange.end);
+              await executeSbBidRule(pool, data, masterId, normSub, stratRange.start, stratRange.end);
             } else {
-              await executeSdBidRule(pool, data, masterId, sub as Record<string, unknown>, stratRange.start, stratRange.end);
+              await executeSdBidRule(pool, data, masterId, normSub, stratRange.start, stratRange.end);
             }
           } catch (err) {
             logger.error(
@@ -772,9 +876,16 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
             `rule-eval: skipping ${adType} bid sub-rule ${sub['id']} master=${masterId} — unknown ad type`,
           );
         }
-      } else if (ruleType === 'budget') {
+      } else if (actionClass === 'budget') {
         totalBudgetRules++;
-        await executeBudgetRule(pool, data, masterId, sub as Record<string, unknown>, start, end);
+        try {
+          await executeBudgetRule(pool, data, masterId, normSub, start, end);
+        } catch (err) {
+          logger.error(
+            `rule-eval: budget sub-rule ${sub['id']} master=${masterId} failed: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       // 'search_term' handled by keyword harvesting (separate feature)
     }

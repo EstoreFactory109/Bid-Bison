@@ -389,8 +389,36 @@ const RuleBook = () => {
 
     {
       title: "Rule Status",
-      width: 120,
+      width: 140,
       render: (text) => {
+        // Manual rules never run on the schedule, so the Active/Inactive toggle is
+        // meaningless for them — show an on-demand "Run now" trigger instead.
+        if (text?.rule_mode === "manual") {
+          return (
+            <button
+              type="button"
+              title="Run now (test) — evaluates this rule immediately without changing bids. Check the Action Log for matches."
+              disabled={runningRuleId === text?.id}
+              className="btn btn-sm btn-light-info d-inline-flex align-items-center"
+              onClick={() => {
+                if (runningRuleId) return;
+                RunRuleNowAction(text?.id);
+              }}
+            >
+              {runningRuleId === text?.id ? (
+                <>
+                  <span className="spinner-border spinner-border-sm align-middle me-2" />
+                  Running...
+                </>
+              ) : (
+                <>
+                  <i className="fa fa-play me-2" />
+                  Run now
+                </>
+              )}
+            </button>
+          );
+        }
         return (
           <Switch
             disabled={updatingRuleStatus}
@@ -540,7 +568,7 @@ const RuleBook = () => {
     },
     {
       title: "Action",
-      width: 200,
+      width: 150,
       render: (text) => (
         <>
           <span
@@ -562,22 +590,6 @@ const RuleBook = () => {
             }}
           >
             <i className="ki-outline ki-eye fs-2 text-primary" />
-          </span>{" "}
-          <span
-            title="Run now (test) — evaluates this rule immediately without changing bids. Check the Action Log for matches."
-            className={`btn btn-icon bg-light btn-active-color-info btn-sm me-2 ${
-              runningRuleId === text?.id ? "disabled" : ""
-            }`}
-            onClick={() => {
-              if (runningRuleId) return;
-              RunRuleNowAction(text?.id);
-            }}
-          >
-            {runningRuleId === text?.id ? (
-              <span className="spinner-border spinner-border-sm align-middle" />
-            ) : (
-              <i className="ki-outline ki-play fs-2 text-info" />
-            )}
           </span>
         </>
       ),
