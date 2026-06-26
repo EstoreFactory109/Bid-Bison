@@ -407,40 +407,32 @@ const RuleBook = () => {
       width: 140,
       render: (text) => {
         // Manual rules never run on the schedule, so the Active/Inactive toggle is
-        // meaningless for them — show on-demand triggers instead: a safe Test
-        // (dry run, no changes) and a confirmed Run live (applies real bids).
+        // meaningless for them — show a single on-demand "Run" trigger that applies
+        // real bid changes (behind a confirmation dialog).
         if (text?.rule_mode === "manual") {
           const busy = runningRuleId === text?.id;
           return (
-            <div className="d-flex align-items-center">
+            <button
+              type="button"
+              title="Run now — applies real bid changes to matched keywords (asks for confirmation)."
+              disabled={busy}
+              className="btn btn-sm btn-primary d-inline-flex align-items-center"
+              onClick={() => {
+                if (!busy) confirmRunLive(text?.id);
+              }}
+            >
               {busy ? (
-                <span className="d-inline-flex align-items-center">
+                <>
                   <span className="spinner-border spinner-border-sm align-middle me-2" />
                   Running...
-                </span>
+                </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    title="Test — evaluates this rule now and logs matches WITHOUT changing any bids."
-                    className="btn btn-sm btn-light-info d-inline-flex align-items-center me-2"
-                    onClick={() => RunRuleNowAction(text?.id, "dry_run")}
-                  >
-                    <i className="fa fa-flask me-1" />
-                    Test
-                  </button>
-                  <button
-                    type="button"
-                    title="Run live — applies REAL bid changes to matched keywords (asks for confirmation)."
-                    className="btn btn-sm btn-light-danger d-inline-flex align-items-center"
-                    onClick={() => confirmRunLive(text?.id)}
-                  >
-                    <i className="fa fa-play me-1" />
-                    Run live
-                  </button>
+                  <i className="ki-outline ki-rocket fs-5 me-1" />
+                  Run
                 </>
               )}
-            </div>
+            </button>
           );
         }
         return (
@@ -850,7 +842,6 @@ const RuleBook = () => {
             onHide={() => setCampaignView(false)}
           />
         )}
-        {/* 
         {actionLogView && (
           <ActionLogModal
             show={actionLogView}
@@ -860,17 +851,6 @@ const RuleBook = () => {
               setSelectedActionLog({});
             }}
             selectedMarketplace={selected_marketplace}
-          />
-        )} */}
-
-        {actionLogView && (
-          <DateWiseActionlogModal
-            show={actionLogView}
-            selectedActionLog={selectedActionLog}
-            onHide={() => {
-              setActionLogView(false);
-              setSelectedActionLog({});
-            }}
           />
         )}
 

@@ -37,8 +37,9 @@ export default function (props) {
     );
     if (response?.status) {
       setLoading(false);
-      setLogList(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      const body = response?.data as any;
+      setLogList(Array.isArray(body?.records) ? body.records : []);
+      setTotalPage(body?.pagination?.totalCount ?? 1);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -70,126 +71,99 @@ export default function (props) {
   const columns = [
     {
       title: "#",
-      width: 80,
+      width: 60,
       fixed: "left",
-      render: (text, __, i) => {
-        return (
-          <div className="d-flex align-items-center justify-content-between">
-            <span>
-              {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + i}
-            </span>
-            <span className="ms-5">
-              {text?.new_value > text?.old_value ? (
-                <label className="fw-bolder">
-                  <i
-                    class="ki-duotone ki-double-up fs-1"
-                    style={{ color: "green" }}
-                  >
-                    <span class="path1"></span>
-                    <span class="path2"></span>
-                    <span class="path3"></span>
-                  </i>
-                </label>
-              ) : (
-                <label className="fw-bolder">
-                  <i
-                    class="ki-duotone ki-double-down fs-1"
-                    style={{ color: "red" }}
-                  >
-                    <span class="path1"></span>
-                    <span class="path2"></span>
-                    <span class="path3"></span>
-                  </i>
-                </label>
-              )}
-            </span>
-          </div>
-        );
-      },
+      render: (text, __, i) =>
+        (all_filters?.page - 1) * all_filters?.["per-page"] + 1 + i,
     },
     {
       title: "Date",
       dataIndex: "date",
       key: "date",
+      width: 110,
     },
-    // {
-    //   title: "Target Type",
-    //   dataIndex: "target_type",
-    //   key: "target_type",
-    // },
+    {
+      title: "Status",
+      dataIndex: "status",
+      key: "status",
+      width: 100,
+      render: (text) => (
+        <span
+          className={`badge ${
+            text === "success"
+              ? "badge-light-success"
+              : text === "dry_run"
+              ? "badge-light-warning"
+              : "badge-light"
+          }`}
+        >
+          {text === "success" ? "Applied" : text === "dry_run" ? "Test" : text}
+        </span>
+      ),
+    },
     {
       title: "Change",
-      dataIndex: "change_type",
-      key: "change_type",
+      dataIndex: "display_change_text",
+      key: "display_change_text",
+      width: 220,
     },
     {
       title: "Campaign",
       dataIndex: "campaign_name",
       key: "campaign_name",
+      width: 180,
     },
     {
-      title: "AdGroup",
+      title: "Ad Group",
       dataIndex: "ad_group_name",
       key: "ad_group_name",
-      width: 100,
+      width: 140,
     },
     {
-      title: "Rule",
-      dataIndex: "rule_name",
-      key: "rule_name",
+      title: "Target / Keyword",
+      key: "target",
+      width: 180,
+      render: (text) => (
+        <label className="fw-bolder" style={{ textTransform: "capitalize" }}>
+          {text?.keyword_text ||
+            text?.target_text ||
+            text?.targeting_expression_value ||
+            "-"}
+        </label>
+      ),
     },
     {
-      title: "Target Name",
-      dataIndex: "targeting_text",
-      key: "targeting_text",
-      width: 200,
+      title: "Old Bid",
+      key: "old_bid",
+      width: 90,
       render: (text) => {
-        return (
-          <label className="fw-bolder" style={{ textTransform: "capitalize" }}>
-            {text}
-          </label>
-        );
+        const v = text?.old_bid ?? text?.old_budget;
+        return <span>{v != null ? `$${v}` : "-"}</span>;
       },
     },
     {
-      title: "Rule Applied Time",
-      width: 200,
+      title: "New Bid",
+      key: "new_bid",
+      width: 90,
       render: (text) => {
-        if (!text?.rule_applied_time) {
-          return "-";
-        }
-        return (
-          <span>
-            {dayjs(parseInt(text?.rule_applied_time) * 1000).format(
-              "MMM DD, YYYY"
-            )}
-          </span>
-        );
+        const v = text?.new_bid ?? text?.new_budget;
+        return <span>{v != null ? `$${v}` : "-"}</span>;
       },
     },
     {
-      title: "Old Value",
-      dataIndex: "old_value",
-      key: "old_value",
-      width: 100,
+      title: "Applied At",
+      width: 160,
       render: (text) => {
-        return <span>${text}</span>;
-      },
-    },
-    {
-      title: "New Value",
-      dataIndex: "new_value",
-      key: "new_value",
-      width: 120,
-      render: (text) => {
-        return <span>${text}</span>;
+        if (!text?.created_at) return "-";
+        const d = dayjs(text.created_at);
+        return <span>{d.isValid() ? d.format("MMM DD, YYYY HH:mm") : "-"}</span>;
       },
     },
     {
       title: "Remarks",
       dataIndex: "remark",
       key: "remark",
-      width: 300,
+      width: 200,
     },
   ];
 
