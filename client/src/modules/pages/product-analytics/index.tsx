@@ -292,12 +292,13 @@ const ProductAnalytics = (props) => {
           </Tag>
         ),
     },
-    {
-      title: "Brand",
-      dataIndex: "brand_name",
-      key: "brand_name",
-      width: 180,
-    },
+    // Brand is not available in advertising report data
+    // {
+    //   title: "Brand",
+    //   dataIndex: "brand_name",
+    //   key: "brand_name",
+    //   width: 180,
+    // },
     // {
     //   title: "Fulfillment Channel",
     //   dataIndex: "fulfillment_channel",
@@ -347,14 +348,14 @@ const ProductAnalytics = (props) => {
         </div>
       ),
     },
-    {
-      title: "Sales Rank",
-      dataIndex: "sales_rank",
-      key: "sales_rank",
-      width: 130,
-      sortOn: true,
-      //   sorter: (a, b) => a.salesRank - b.salesRank, // Optional: sorting by sales rank
-    },
+    // Sales Rank is not available in advertising report data
+    // {
+    //   title: "Sales Rank",
+    //   dataIndex: "sales_rank",
+    //   key: "sales_rank",
+    //   width: 130,
+    //   sortOn: true,
+    // },
     // {
     //   title: "Organic Sales",
     //   dataIndex: "organicSales",

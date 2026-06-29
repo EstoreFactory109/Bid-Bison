@@ -13,6 +13,7 @@ import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-gr
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
 import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
@@ -1900,8 +1901,10 @@ export const advertisingService = {
     const { rows, total } = await advertisingRepository.listProductList(
       dbName, { ...q, start_date, end_date }, limit, offset,
     );
+    const marketplaceName = getMarketplaceById(q.marketplace_id)?.name ?? q.marketplace_id;
     const records = rows.map((row: any) => ({
       ...row,
+      marketplace: marketplaceName,
       campaign_name: row.campaign_names_raw
         ? String(row.campaign_names_raw).split('|||').map((name: string) => ({ campaign_name: name.trim() }))
         : [],

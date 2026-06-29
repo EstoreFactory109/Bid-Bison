@@ -1663,7 +1663,7 @@ export const advertisingRepository = {
               sp.advertised_sku AS seller_sku,
               sp.campaign_status AS status,
               p.item_name, p.image_url, p.brand_name, p.price,
-              p.stock_quantity, p.sales_rank, p.marketplace,
+              p.stock_quantity, p.sales_rank, sp.marketplace_id,
               IFNULL(SUM(sp.impressions),0) AS impressions,
               IFNULL(SUM(sp.clicks),0) AS clicks,
               ROUND(IFNULL(SUM(sp.spend),0),2) AS spend,
