@@ -174,7 +174,7 @@ const KeywordSearchTermsReport = () => {
       setLoading(false);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
-      set_sum_of_all_data(response?.data?.search_term_sum_data);
+      set_sum_of_all_data(response?.data?.sum_of_column_data);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -311,16 +311,16 @@ const KeywordSearchTermsReport = () => {
       sortOn: true,
     },
     {
-      title: "Keyword Type", // Updated title
-      dataIndex: "keyword_type",
-      key_: "keyword_type",
+      title: "Match Type",
+      dataIndex: "match_type",
+      key: "match_type",
       width: 150,
       sortOn: true,
     },
     {
-      title: "Keyword Status", // Updated title
+      title: "Keyword Status",
       dataIndex: "ad_keyword_status",
-      key_: "ad_keyword_status",
+      key: "ad_keyword_status",
       width: 200,
       sortOn: true,
       render: (text, record) => {
@@ -606,11 +606,11 @@ const KeywordSearchTermsReport = () => {
               {/*begin::Header*/}
               <div className="card-header border-0">
                 <div className="card-toolbar">
-                  <div class="d-flex flex-wrap gap-4">
+                  <div className="d-flex flex-wrap gap-4">
                     <div className="position-relative">
                       <Input
                         prefix={
-                          <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                          <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                         }
                         className="form-control d-flex w-250px"
                         placeholder="Search by Search Term"

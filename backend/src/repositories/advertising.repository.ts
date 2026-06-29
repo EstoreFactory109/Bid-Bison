@@ -2400,7 +2400,7 @@ export const advertisingRepository = {
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, search_term, keyword, keyword_type, portfolio_id, keyword_id,
+      `SELECT id, search_term, keyword, keyword_type, match_type, portfolio_id, keyword_id,
               ad_keyword_status, campaign_name, ad_group_name, impressions, clicks,
               cost, sales14d, portfolio_name, campaign_type, targeting_type,
               campaign_id, ad_group_id, campaign_status, marketplace_id,
