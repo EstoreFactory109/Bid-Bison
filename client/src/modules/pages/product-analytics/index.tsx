@@ -1009,91 +1009,11 @@ const ProductAnalytics = (props) => {
                     }}
                     summary={() => (
                       <Table.Summary fixed>
-                        {/* {console.log("column_data_sum" ,column_data_sum)} */}
                         <Table.Summary.Row>
-                          <Table.Summary.Cell index={0} colSpan={2}>
+                          <Table.Summary.Cell index={0} colSpan={99}>
                             <label className="fw-bold fs-5">
                               Total {totalPage} Products
                             </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell
-                            index={3}
-                            colSpan={3}
-                          ></Table.Summary.Cell>
-                          <Table.Summary.Cell index={4}>
-                            {selected_currency_sign}{" "}
-                            {column_data_sum?.total_price}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={5}>
-                            <label className="fw-bold fs-5">
-                              {column_data_sum?.total_stock_quantity}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={6}>
-                            <label className="fw-bold fs-5">
-                              {column_data_sum?.total_sales_rank}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={7}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}
-                              {NumberWithCommas(column_data_sum?.spend)}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={8}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.clicks)}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={9}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.impressions)}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={10}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(
-                                column_data_sum?.total_ads_unit_sold
-                              )}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={11}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}{" "}
-                              {NumberWithCommas(
-                                column_data_sum?.total_ads_sales
-                              )}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={12}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.CPC)}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={13}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.CTR)}%
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={14}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.ACoS)}%
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={15}>
-                            <label className="fw-bold fs-5">
-                              {NumberWithCommas(column_data_sum?.unit_sold)}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={15}>
-                            {selected_currency_sign}
-                            {NumberWithCommas(
-                              column_data_sum?.total_organic_sales
-                            )}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={16}>
-                            {" "}
-                            {NumberWithCommas(column_data_sum?.TACoS)}%
                           </Table.Summary.Cell>
                         </Table.Summary.Row>
                       </Table.Summary>
