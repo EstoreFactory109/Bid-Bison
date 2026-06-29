@@ -19,4 +19,9 @@ router.get('/targeting/product-search-term', authMiddleware, (req, res) =>
   advertisingController.getTargetingProductSearchTermList(req, res),
 );
 
+// POST /api/v1/targeting/sync
+router.post('/targeting/sync', authMiddleware, (req, res) =>
+  advertisingController.triggerTargetingSync(req, res),
+);
+
 export default router;

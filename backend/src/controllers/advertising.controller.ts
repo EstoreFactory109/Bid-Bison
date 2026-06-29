@@ -240,6 +240,17 @@ export const advertisingController = {
     }
   },
 
+  // POST /targeting/sync
+  async triggerTargetingSync(req: Request, res: Response): Promise<void> {
+    try {
+      await advertisingService.triggerTargetingSync(req.user!.id);
+      res.status(202).json({ success: true, message: 'Targeting sync started. Data will update shortly.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // POST /advertising/campaigns/sync
   async triggerCampaignSync(req: Request, res: Response): Promise<void> {
     try {

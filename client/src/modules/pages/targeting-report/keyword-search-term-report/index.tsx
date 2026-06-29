@@ -52,6 +52,8 @@ const KeywordSearchTermsReport = () => {
   const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState();
   const [bulkOperationType, setbulkOperationType] = useState();
   const [allowApi, setAllowApi] = useState(false);
+  const [syncLoading, setSyncLoading] = useState(false);
+  const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
 
   // const [metrics_filter, set_metrics_filter] = useState({
   //   attributes_dd_data: {
@@ -256,6 +258,17 @@ const KeywordSearchTermsReport = () => {
     } else {
       message.destroy();
       DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const SyncTargeting = async () => {
+    setSyncLoading(true);
+    const response = await MakeApiCall("targeting/sync", "post", {}, true);
+    setSyncLoading(false);
+    if (response?.status) {
+      DisplayNotification("success", "Sync Started", "Keyword data will update in ~1 minute.");
+    } else {
+      DisplayNotification("error", "Sync Failed", response?.message);
     }
   };
 
@@ -1223,6 +1236,22 @@ const KeywordSearchTermsReport = () => {
                         </button>
                       </Dropdown>
                     </div>
+                    {isAdmin && (
+                      <div className="position-relative">
+                        <button
+                          className="btn btn-light-primary h-40px"
+                          disabled={syncLoading}
+                          onClick={SyncTargeting}
+                        >
+                          {syncLoading ? (
+                            <span className="spinner-border spinner-border-sm me-1" />
+                          ) : (
+                            <i className="ki-outline ki-arrows-circle fs-4 me-1" />
+                          )}
+                          Sync
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
