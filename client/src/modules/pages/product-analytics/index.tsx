@@ -23,6 +23,7 @@ const ProductAnalytics = (props) => {
   const { selectedData, setSelectedData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
+  const [syncLoading, setSyncLoading] = useState(false);
   const [list, set_list] = useState([]);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
@@ -152,6 +153,34 @@ const ProductAnalytics = (props) => {
     } else {
       setLoading(false);
       // DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const SyncProductImages = async () => {
+    if (!selected_marketplace) return;
+    setSyncLoading(true);
+    const response = await MakeApiCall(
+      "advertising/sync-product-images",
+      "post",
+      { marketplace_id: selected_marketplace },
+      true
+    );
+    setSyncLoading(false);
+    if (response?.status) {
+      DisplayNotification(
+        "success",
+        "Sync Complete",
+        `Updated ${response?.data?.updated ?? 0} / ${response?.data?.total ?? 0} product images`
+      );
+      GetProductsList({
+        ...all_filters,
+        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
+        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+        order_key: sortOrderColumns,
+        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+      });
+    } else {
+      DisplayNotification("error", "Sync Failed", response?.message);
     }
   };
 
@@ -625,7 +654,7 @@ const ProductAnalytics = (props) => {
                   <div className="position-relative">
                     <Input
                       prefix={
-                        <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                        <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                       }
                       placeholder="Search by ASIN or SKU"
                       className="form-control d-flex"
@@ -662,7 +691,7 @@ const ProductAnalytics = (props) => {
                   </div>
                 </div>
                 <div className="card-toolbar">
-                  <div class="d-flex flex-stack flex-wrap gap-4">
+                  <div className="d-flex flex-stack flex-wrap gap-4">
                     <div className="position-relative ">
                       <RangePickerESF
                         className="ant_common_input form-control d-flex"
@@ -960,6 +989,19 @@ const ProductAnalytics = (props) => {
                         </button>
                       </Popover>
                     </div>
+                    {contextValue?.data?.user_type == 1 && (
+                      <div className="position-relative">
+                        <Button
+                          type="primary"
+                          size="large"
+                          loading={syncLoading}
+                          icon={<i className="ki-outline ki-arrows-circle fs-2" />}
+                          onClick={SyncProductImages}
+                        >
+                          Sync Images
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
