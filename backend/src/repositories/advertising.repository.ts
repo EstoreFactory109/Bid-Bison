@@ -1652,13 +1652,13 @@ export const advertisingRepository = {
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
-    const fbaWhereParts: string[] = ['marketplace_id = ?'];
-    const fbaParams: unknown[] = [q.marketplace_id];
+    const ordWhereParts: string[] = [`marketplace_id = ?`, `item_status != 'Cancelled'`];
+    const ordParams: unknown[] = [q.marketplace_id];
     if (q.start_date && q.end_date) {
-      fbaWhereParts.push('date BETWEEN ? AND ?');
-      fbaParams.push(q.start_date, q.end_date);
+      ordWhereParts.push('purchase_date_n BETWEEN ? AND ?');
+      ordParams.push(q.start_date, q.end_date);
     }
-    const fbaWhere = fbaWhereParts.join(' AND ');
+    const ordWhere = ordWhereParts.join(' AND ');
 
     const [countRows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(DISTINCT sp.advertised_asin) AS total
@@ -1671,7 +1671,7 @@ export const advertisingRepository = {
               sp.advertised_sku AS seller_sku,
               sp.campaign_status AS status,
               p.item_name, p.image_url, p.brand_name, p.price,
-              p.stock_quantity, p.sales_rank, sp.marketplace_id,
+              IFNULL(p.stock_quantity, 0) AS stock_quantity, p.sales_rank, sp.marketplace_id,
               IFNULL(SUM(sp.impressions),0) AS impressions,
               IFNULL(SUM(sp.clicks),0) AS clicks,
               ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
@@ -1680,28 +1680,31 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(sp.cost)/NULLIF(SUM(sp.clicks),0),0),2) AS CPC,
               ROUND(IFNULL((SUM(sp.clicks)/NULLIF(SUM(sp.impressions),0))*100,0),2) AS CTR,
               ROUND(IFNULL((SUM(sp.cost)/NULLIF(SUM(sp.sales14d),0))*100,0),2) AS ACoS,
-              IFNULL(st.total_units_sold, 0) AS units_sold,
-              ROUND(GREATEST(IFNULL(st.total_ordered_sales, 0) - IFNULL(SUM(sp.sales14d), 0), 0), 2) AS organic_sales,
-              ROUND(IFNULL((SUM(sp.cost)/NULLIF(st.total_ordered_sales,0))*100,0),2) AS TACoS,
+              IFNULL(ord.total_units_sold, 0) AS units_sold,
+              ROUND(GREATEST(IFNULL(ord.total_ordered_sales, 0) - IFNULL(SUM(sp.sales14d), 0), 0), 2) AS organic_sales,
+              ROUND(IFNULL((SUM(sp.cost)/NULLIF(ord.total_ordered_sales,0))*100,0),2) AS TACoS,
               GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
        FROM sp_advertised_product_report sp
        LEFT JOIN (
-         SELECT asin1, item_name, image_url, brand_name, price, stock_quantity, sales_rank, marketplace
+         SELECT asin1, MAX(item_name) AS item_name, MAX(image_url) AS image_url,
+                MAX(brand_name) AS brand_name, MAX(price) AS price,
+                MAX(stock_quantity) AS stock_quantity, MAX(sales_rank) AS sales_rank,
+                MAX(marketplace) AS marketplace
          FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
        ) p ON p.asin1 = sp.advertised_asin
        LEFT JOIN (
-         SELECT child_asin,
-                SUM(units_ordered) AS total_units_sold,
-                SUM(ordered_product_sales) AS total_ordered_sales
-         FROM fba_sales_and_traffic_report
-         WHERE ${fbaWhere}
-         GROUP BY child_asin
-       ) st ON st.child_asin = sp.advertised_asin
+         SELECT asin,
+                SUM(quantity) AS total_units_sold,
+                ROUND(SUM(item_price), 2) AS total_ordered_sales
+         FROM order_report_data
+         WHERE ${ordWhere}
+         GROUP BY asin
+       ) ord ON ord.asin = sp.advertised_asin
        ${where}
        GROUP BY sp.advertised_asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [q.marketplace_id, ...fbaParams, ...params, limit, offset],
+      [q.marketplace_id, ...ordParams, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };
@@ -1741,7 +1744,7 @@ export const advertisingRepository = {
               p.item_name, p.image_url, p.price,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(spend),0),2) AS spend,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(sales14d),0),2) AS sales14d,
               IFNULL(SUM(purchases14d),0) AS orders,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
