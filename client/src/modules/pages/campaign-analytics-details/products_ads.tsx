@@ -1066,83 +1066,11 @@ const ProductAdsList = (props) => {
                     summary={() => (
                       <Table.Summary fixed>
                         <Table.Summary.Row>
-                          <Table.Summary.Cell index={0}>
+                          <Table.Summary.Cell index={0} colSpan={2} fixed="left">
                             <label className="fw-bold fs-5">
                               Total {totalPage} Products
                             </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell
-                            index={1}
-                            colSpan={3}
-                          ></Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_products_ads?.clicks}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={3}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}
-                              {sum_of_products_ads?.spend}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={4}>
-                            <label className="fw-bold fs-5">
-                              {sum_of_products_ads?.ACoS} %
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={5}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}{" "}
-                              {sum_of_products_ads?.CPC}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={6}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}{" "}
-                              {sum_of_products_ads?.CPM}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={7}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}{" "}
-                              {sum_of_products_ads?.CTR}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={8}>
-                            {sum_of_products_ads?.RoAS}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={9}>
-                            <label className="fw-bold fs-5">
-                              {/* {selected_currency_sign}{" "} */}
-                              {sum_of_products_ads?.RoAS_per}%
-                            </label>
-                          </Table.Summary.Cell>
-
-                          <Table.Summary.Cell index={10}>
-                            <label className="fw-bold fs-5">
-                              {sum_of_products_ads?.SPC} %
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={11}>
-                            <label className="fw-bold fs-5">
-                              {sum_of_products_ads?.SPM} %
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={12}>
-                            <label className="fw-bold fs-5">
-                              {sum_of_products_ads?.impressions}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={13}>
-                            <label className="fw-bold fs-5">
-                              {selected_currency_sign}{" "}
-                              {sum_of_products_ads?.sales}
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell
-                            index={14}
-                            colSpan={2}
-                          ></Table.Summary.Cell>
-                          <Table.Summary.Cell index={15}></Table.Summary.Cell>
                         </Table.Summary.Row>
                       </Table.Summary>
                     )}
