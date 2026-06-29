@@ -262,20 +262,25 @@ const ProductAnalytics = (props) => {
       title: "Status",
       dataIndex: "status",
       key: "status",
-      render: (status) => (
-        <Tag
-          className="fw-bold"
-          color={
-            status === "Active"
-              ? "#4e8935"
-              : status === "Inactive"
-              ? "#f00"
-              : "#f50"
-          }
-        >
-          {status}
-        </Tag>
-      ),
+      render: (status) => {
+        const upper = status?.toUpperCase();
+        return (
+          <Tag
+            className="fw-bold"
+            color={
+              upper === "ENABLED" || upper === "ACTIVE"
+                ? "green"
+                : upper === "PAUSED"
+                ? "orange"
+                : upper === "ARCHIVED" || upper === "INACTIVE"
+                ? "error"
+                : "default"
+            }
+          >
+            {status || "-"}
+          </Tag>
+        );
+      },
       width: 125,
     },
     {
