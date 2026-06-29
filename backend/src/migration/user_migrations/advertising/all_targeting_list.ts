@@ -6,6 +6,7 @@ import {
   index,
   int,
   mysqlTable,
+  uniqueIndex,
   varchar,
 } from 'drizzle-orm/mysql-core';
 
@@ -52,6 +53,7 @@ export const allTargetingList = mysqlTable(
     updated_at: bigint('updated_at', { mode: 'number' }),
   },
   (table) => [
+    uniqueIndex('udx_atl_keyword_campaign_mp').on(table.keyword_id, table.campaign_id, table.marketplace_id),
     index('idx-all_targeting_list-report_date').on(table.report_date),
     index('idx-all_targeting_list-keyword').on(table.keyword),
     index('idx-all_targeting_list-ad_keyword_status').on(table.ad_keyword_status),

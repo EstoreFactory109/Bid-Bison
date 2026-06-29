@@ -49,8 +49,16 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     GROUP BY keyword_id, campaign_id, marketplace_id
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
-      cost = VALUES(cost), sales14d = VALUES(sales14d),
-      ad_keyword_status = VALUES(ad_keyword_status), updated_at = VALUES(updated_at)
+      cost_per_click = VALUES(cost_per_click), click_through_rate = VALUES(click_through_rate),
+      cost = VALUES(cost), purchases7d = VALUES(purchases7d), purchases14d = VALUES(purchases14d),
+      sales7d = VALUES(sales7d), sales14d = VALUES(sales14d),
+      keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
+      campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
+      ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
+      portfolio_id = VALUES(portfolio_id), keyword_bid = VALUES(keyword_bid),
+      keyword_type = VALUES(keyword_type), match_type = VALUES(match_type),
+      targeting = VALUES(targeting), report_date = VALUES(report_date),
+      updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SP targeting insert failed userId=${data.userId}: ${err.message}`),
   );
@@ -79,7 +87,13 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     GROUP BY keyword_id, campaign_id, marketplace_id
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
+      cost_per_click = VALUES(cost_per_click), click_through_rate = VALUES(click_through_rate),
       cost = VALUES(cost), sales14d = VALUES(sales14d),
+      keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
+      campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
+      ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
+      keyword_bid = VALUES(keyword_bid), keyword_type = VALUES(keyword_type),
+      match_type = VALUES(match_type), report_date = VALUES(report_date),
       updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SB targeting insert failed userId=${data.userId}: ${err.message}`),
@@ -108,8 +122,12 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     GROUP BY targeting_id, campaign_id, marketplace_id
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
-      cost = VALUES(cost), sales14d = VALUES(sales14d),
-      updated_at = VALUES(updated_at)
+      cost_per_click = VALUES(cost_per_click), click_through_rate = VALUES(click_through_rate),
+      cost = VALUES(cost), sales14d = VALUES(sales14d), purchases14d = VALUES(purchases14d),
+      keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
+      campaign_name = VALUES(campaign_name), ad_group_name = VALUES(ad_group_name),
+      ad_group_id = VALUES(ad_group_id), targeting_type = VALUES(targeting_type),
+      report_date = VALUES(report_date), updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SD targeting insert failed userId=${data.userId}: ${err.message}`),
   );
@@ -142,9 +160,14 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     GROUP BY search_term, campaign_id, marketplace_id
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
-      cost = VALUES(cost), sales14d = VALUES(sales14d),
-      keyword = VALUES(keyword), portfolio_id = VALUES(portfolio_id),
-      updated_at = VALUES(updated_at)
+      cost = VALUES(cost), purchases7d = VALUES(purchases7d), purchases14d = VALUES(purchases14d),
+      sales7d = VALUES(sales7d), sales14d = VALUES(sales14d),
+      keyword = VALUES(keyword), keyword_id = VALUES(keyword_id),
+      keyword_type = VALUES(keyword_type), match_type = VALUES(match_type),
+      portfolio_id = VALUES(portfolio_id),
+      campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
+      ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
+      report_date = VALUES(report_date), updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SP search term insert failed userId=${data.userId}: ${err.message}`),
   );
@@ -170,8 +193,11 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     GROUP BY search_term, campaign_id, marketplace_id
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
-      cost = VALUES(cost), sales14d = VALUES(sales14d),
-      keyword = VALUES(keyword), updated_at = VALUES(updated_at)
+      cost = VALUES(cost), sales14d = VALUES(sales14d), purchases14d = VALUES(purchases14d),
+      keyword = VALUES(keyword), keyword_id = VALUES(keyword_id),
+      match_type = VALUES(match_type), campaign_name = VALUES(campaign_name),
+      ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
+      report_date = VALUES(report_date), updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SB search term insert failed userId=${data.userId}: ${err.message}`),
   );
