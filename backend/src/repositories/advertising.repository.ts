@@ -1636,7 +1636,7 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const SAFE_COLS = new Set(['spend', 'ads_sales', 'ads_unit_sold', 'clicks', 'impressions', 'ACoS']);
+    const SAFE_COLS = new Set(['spend', 'ads_sales', 'ads_unit_sold', 'clicks', 'impressions', 'ACoS', 'CPC', 'CTR', 'units_sold', 'organic_sales', 'TACoS']);
     const conds: string[] = ['sp.marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
@@ -1652,6 +1652,14 @@ export const advertisingRepository = {
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
+    const fbaWhereParts: string[] = ['marketplace_id = ?'];
+    const fbaParams: unknown[] = [q.marketplace_id];
+    if (q.start_date && q.end_date) {
+      fbaWhereParts.push('date BETWEEN ? AND ?');
+      fbaParams.push(q.start_date, q.end_date);
+    }
+    const fbaWhere = fbaWhereParts.join(' AND ');
+
     const [countRows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(DISTINCT sp.advertised_asin) AS total
        FROM sp_advertised_product_report sp ${where}`, params,
@@ -1666,12 +1674,15 @@ export const advertisingRepository = {
               p.stock_quantity, p.sales_rank, sp.marketplace_id,
               IFNULL(SUM(sp.impressions),0) AS impressions,
               IFNULL(SUM(sp.clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(sp.spend),0),2) AS spend,
+              ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
               ROUND(IFNULL(SUM(sp.sales14d),0),2) AS ads_sales,
               IFNULL(SUM(sp.purchases14d),0) AS ads_unit_sold,
               ROUND(IFNULL(SUM(sp.cost)/NULLIF(SUM(sp.clicks),0),0),2) AS CPC,
               ROUND(IFNULL((SUM(sp.clicks)/NULLIF(SUM(sp.impressions),0))*100,0),2) AS CTR,
               ROUND(IFNULL((SUM(sp.cost)/NULLIF(SUM(sp.sales14d),0))*100,0),2) AS ACoS,
+              IFNULL(st.total_units_sold, 0) AS units_sold,
+              ROUND(GREATEST(IFNULL(st.total_ordered_sales, 0) - IFNULL(SUM(sp.sales14d), 0), 0), 2) AS organic_sales,
+              ROUND(IFNULL((SUM(sp.cost)/NULLIF(st.total_ordered_sales,0))*100,0),2) AS TACoS,
               GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
        FROM sp_advertised_product_report sp
        LEFT JOIN (
@@ -1680,9 +1691,17 @@ export const advertisingRepository = {
          WHERE marketplace_id = ?
          GROUP BY asin1
        ) p ON p.asin1 = sp.advertised_asin
+       LEFT JOIN (
+         SELECT child_asin,
+                SUM(units_ordered) AS total_units_sold,
+                SUM(ordered_product_sales) AS total_ordered_sales
+         FROM fba_sales_and_traffic_report
+         WHERE ${fbaWhere}
+         GROUP BY child_asin
+       ) st ON st.child_asin = sp.advertised_asin
        ${where}
        GROUP BY sp.advertised_asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [q.marketplace_id, ...params, limit, offset],
+      [q.marketplace_id, ...fbaParams, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };
