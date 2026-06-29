@@ -118,19 +118,19 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
 
   await pool.query(`DELETE FROM all_search_term_list WHERE report_date < ?`, [cutoff]).catch(() => null);
 
-  // SP search terms — has keyword, keyword_type, sales7d/14d
+  // SP search terms — has keyword, keyword_type, portfolio_id, sales7d/14d
   await pool.query(`
     INSERT INTO all_search_term_list
       (search_term, keyword, keyword_id, keyword_type, match_type,
        campaign_name, campaign_id, campaign_type, campaign_status,
-       ad_group_name, ad_group_id, impressions, clicks, cost,
+       ad_group_name, ad_group_id, portfolio_id, impressions, clicks, cost,
        purchases7d, purchases14d, sales7d, sales14d,
        marketplace_id, profile_id, report_date, created_at, updated_at)
     SELECT
       search_term, MAX(keyword), MAX(keyword_id),
       MAX(keyword_type), MAX(match_type),
       MAX(campaign_name), campaign_id, 'SPONSORED_PRODUCTS', MAX(campaign_status),
-      MAX(ad_group_name), MAX(ad_group_id),
+      MAX(ad_group_name), MAX(ad_group_id), MAX(portfolio_id),
       SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
       SUM(purchases7d), SUM(purchases14d),
       ROUND(SUM(sales7d), 2), ROUND(SUM(sales14d), 2),
@@ -143,6 +143,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
       cost = VALUES(cost), sales14d = VALUES(sales14d),
+      keyword = VALUES(keyword), portfolio_id = VALUES(portfolio_id),
       updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SP search term insert failed userId=${data.userId}: ${err.message}`),
@@ -170,7 +171,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     ON DUPLICATE KEY UPDATE
       impressions = VALUES(impressions), clicks = VALUES(clicks),
       cost = VALUES(cost), sales14d = VALUES(sales14d),
-      updated_at = VALUES(updated_at)
+      keyword = VALUES(keyword), updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SB search term insert failed userId=${data.userId}: ${err.message}`),
   );
