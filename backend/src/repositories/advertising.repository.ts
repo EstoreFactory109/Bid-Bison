@@ -1781,7 +1781,7 @@ export const advertisingRepository = {
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id, campaign_name, campaign_status, placement_classification,
-              'SPONSORED_PRODUCTS' AS campaign_type,
+              campaign_targeting_type, 'SPONSORED_PRODUCTS' AS campaign_type,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,

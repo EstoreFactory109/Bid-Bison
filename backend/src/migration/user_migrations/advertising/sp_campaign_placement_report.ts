@@ -26,6 +26,7 @@ export const spCampaignPlacementReport = mysqlTable(
     campaign_budget_currency_code: varchar('campaign_budget_currency_code', { length: 50 }),
     impressions: int('impressions'),
     placement_classification: varchar('placement_classification', { length: 255 }),
+    campaign_targeting_type: varchar('campaign_targeting_type', { length: 100 }),
     clicks: int('clicks'),
     cost: float('cost').default(0),
     purchases1d: float('purchases1d').default(0),
