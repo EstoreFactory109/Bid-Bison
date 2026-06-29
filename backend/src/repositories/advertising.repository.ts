@@ -1690,11 +1690,12 @@ export const advertisingRepository = {
 
   async listProductAds(
     dbName: string,
-    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['spend', 'sales14d', 'clicks', 'impressions', 'ACoS', 'CPC', 'CPM', 'CTR', 'RoAS', 'SPC', 'SPM']);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
@@ -1707,6 +1708,8 @@ export const advertisingRepository = {
     }
 
     const where = `WHERE ${conds.join(' AND ')}`;
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${where}`, params,
@@ -1738,7 +1741,7 @@ export const advertisingRepository = {
          GROUP BY asin1
        ) p ON p.asin1 = advertised_asin
        ${where}
-       GROUP BY ad_id ORDER BY spend DESC LIMIT ? OFFSET ?`,
+       GROUP BY ad_id ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [q.marketplace_id, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 

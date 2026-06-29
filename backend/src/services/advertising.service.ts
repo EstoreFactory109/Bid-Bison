@@ -1899,7 +1899,7 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductList(
-      dbName, { ...q, start_date, end_date }, limit, offset,
+      dbName, { ...q, start_date, end_date, order_column: (q as any).order_key ?? q.order_column }, limit, offset,
     );
     const marketplaceName = getMarketplaceById(q.marketplace_id)?.name ?? q.marketplace_id;
     const records = rows.map((row: any) => ({
@@ -1919,7 +1919,11 @@ export const advertisingService = {
     const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductAds(
       dbName,
-      { marketplace_id: q.marketplace_id, profile_id: q.profile_id, campaign_id: q.campaign_id, asin: q.asin, start_date, end_date },
+      {
+        marketplace_id: q.marketplace_id, profile_id: q.profile_id, campaign_id: q.campaign_id,
+        asin: q.asin, start_date, end_date,
+        order_column: (q as any).order_key ?? q.order_column, order_value: q.order_value,
+      },
       limit, offset,
     );
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
