@@ -296,13 +296,13 @@ const PlacementReport = () => {
                   maxWidth: "400px",
                 }}
               >
-                {text?.campaign_name}
+                {text}
               </div>
             }
             placement="bottom"
           >
             <span className="popoverActionIconSingleLine">
-              {text?.campaign_name}
+              {text}
             </span>
           </Popover>
         );
@@ -985,56 +985,10 @@ const PlacementReport = () => {
                     summary={() => (
                       <Table.Summary fixed>
                         <Table.Summary.Row>
-                          <Table.Summary.Cell index={0} colSpan={2}>
+                          <Table.Summary.Cell index={0} colSpan={2} fixed="left">
                             <label className="fw-bold fs-5">
                               Total {totalPage} Placement
                             </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell
-                            index={1}
-                            colSpan={4}
-                          ></Table.Summary.Cell>{" "}
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.clicks || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={3}>
-                            {selected_currency_sign}{" "}
-                            {sum_of_all_data?.spend || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={4}>
-                            {sum_of_all_data?.ACoS || 0}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={5}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPC || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={6}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPM || 0}
-                          </Table.Summary.Cell>{" "}
-                          <Table.Summary.Cell index={6}>
-                            {sum_of_all_data?.CTR || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={7}>
-                            {/* {selected_currency_sign}{" "} */}
-                            {sum_of_all_data?.RoAS || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={8}>
-                            {" "}
-                            {sum_of_all_data?.RoAS_per || 0}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={10}>
-                            {sum_of_all_data?.SPC || 0}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={11}>
-                            {sum_of_all_data?.SPM || 0}%
-                          </Table.Summary.Cell>{" "}
-                          <Table.Summary.Cell index={12}>
-                            {sum_of_all_data?.impressions || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={13}>
-                            {selected_currency_sign}{" "}
-                            {sum_of_all_data?.sales || 0}
                           </Table.Summary.Cell>
                         </Table.Summary.Row>
                       </Table.Summary>

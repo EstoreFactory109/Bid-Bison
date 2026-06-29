@@ -1542,7 +1542,7 @@ export const advertisingService = {
         search:           q['search'] as string | undefined,
         start_date,
         end_date,
-        order_column:     q['order_column'] as string | undefined,
+        order_column:     (q['order_key'] ?? q['order_column']) as string | undefined,
         order_value:      q['order_value'] as string | undefined,
       },
       limit, offset,
