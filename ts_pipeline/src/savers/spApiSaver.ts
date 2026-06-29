@@ -1,5 +1,7 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
+import { fetchCatalogImages } from '../api/spApi';
+import type { SpCredentials } from '../types';
 
 type SqlValue = string | number | boolean | null | Date | Buffer;
 
@@ -257,4 +259,66 @@ export async function saveSpApiReport(
 
   logger.info('SP API report saved', { action: 'sp_save', table, rows: rows.length, eventId });
   return true;
+}
+
+// ─── Catalog Image Sync ───────────────────────────────────────────────────────
+
+/**
+ * After saving get_merchant_listings_all_data, fill in image_url for any rows
+ * in product_report_data that still have a NULL or empty image_url by querying
+ * the Amazon Catalog Items API.
+ */
+export async function syncProductImagesAfterReport(
+  conn: mysql.Connection,
+  creds: SpCredentials,
+  marketplaceId: string,
+): Promise<void> {
+  // Include ASINs from sp_advertised_product_report that either have no row in
+  // product_report_data at all (p.asin1 IS NULL) or have a row but no image yet.
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT DISTINCT sp.advertised_asin AS asin
+     FROM sp_advertised_product_report sp
+     LEFT JOIN product_report_data p
+       ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
+     WHERE sp.marketplace_id = ?
+       AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
+    [marketplaceId, marketplaceId],
+  ).catch(() => [[] as mysql.RowDataPacket[], null]);
+
+  const asins = (rows as mysql.RowDataPacket[]).map(r => String(r['asin1'] ?? r['asin'])).filter(Boolean);
+  if (!asins.length) return;
+
+  const now = Math.floor(Date.now() / 1000);
+  const BATCH = 20;
+  let updated = 0;
+
+  for (let i = 0; i < asins.length; i += BATCH) {
+    const batch = asins.slice(i, i + BATCH);
+    try {
+      const images = await fetchCatalogImages(creds, marketplaceId, batch);
+      for (const [asin, imageUrl] of Object.entries(images)) {
+        // Try to update existing row(s) first
+        const [result] = await conn.execute<mysql.ResultSetHeader>(
+          `UPDATE product_report_data SET image_url = ?
+           WHERE asin1 = ? AND marketplace_id = ?`,
+          [imageUrl, asin, marketplaceId],
+        );
+        // If no row existed, insert a minimal one so the product pages can show the image
+        if ((result as mysql.ResultSetHeader).affectedRows === 0) {
+          await conn.execute(
+            `INSERT IGNORE INTO product_report_data (asin1, marketplace_id, image_url, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [asin, marketplaceId, imageUrl, now, now],
+          ).catch(() => {});
+        }
+        updated++;
+      }
+    } catch (err) {
+      logger.warn('Catalog image batch failed', { marketplaceId, batch: batch.length, err });
+    }
+  }
+
+  if (updated > 0) {
+    logger.info('Product images synced via Catalog API', { action: 'catalog_image_sync', marketplaceId, updated, total: asins.length });
+  }
 }

@@ -2524,8 +2524,7 @@ export const advertisingRepository = {
        LEFT JOIN product_report_data p
          ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
        WHERE sp.marketplace_id = ?
-         AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')
-       LIMIT 500`,
+         AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
       [marketplaceId, marketplaceId],
     ).catch(() => [[] as RowDataPacket[], null]);
     return (rows as RowDataPacket[]).map(r => r['asin'] as string).filter(Boolean);

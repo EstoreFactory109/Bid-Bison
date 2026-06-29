@@ -214,3 +214,38 @@ export async function downloadSpReport(
   }
   return raw;
 }
+
+// ─── Catalog Items API ────────────────────────────────────────────────────────
+
+interface CatalogItemsResponse {
+  items?: Array<{
+    asin: string;
+    images?: Array<{
+      marketplaceId: string;
+      images: Array<{ variant: string; link: string }>;
+    }>;
+  }>;
+}
+
+/** Returns a map of ASIN → MAIN image URL for the given marketplace. */
+export async function fetchCatalogImages(
+  creds: SpCredentials,
+  marketplaceId: string,
+  asins: string[],
+): Promise<Record<string, string>> {
+  if (!asins.length) return {};
+  const qs = `identifiers=${encodeURIComponent(asins.join(','))}&identifiersType=ASIN&includedData=images&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
+  const data = await spRequest<CatalogItemsResponse>(
+    'GET',
+    `/catalog/2022-04-01/items?${qs}`,
+    marketplaceId,
+    creds,
+  );
+  const result: Record<string, string> = {};
+  for (const item of data.items ?? []) {
+    const mktImages = item.images?.find(x => x.marketplaceId === marketplaceId) ?? item.images?.[0];
+    const link = mktImages?.images?.find(x => x.variant === 'MAIN')?.link ?? mktImages?.images?.[0]?.link;
+    if (item.asin && link) result[item.asin] = link;
+  }
+  return result;
+}

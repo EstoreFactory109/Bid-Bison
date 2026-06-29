@@ -10,7 +10,7 @@ import {
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
 import { saveAdvData } from '../savers/advSaver';
-import { saveSpApiReport } from '../savers/spApiSaver';
+import { saveSpApiReport, syncProductImagesAfterReport } from '../savers/spApiSaver';
 import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
 import { sleep, withWorkers } from '../utils/retry';
@@ -63,6 +63,12 @@ async function handleSpEvent(
     if (hasData) {
       await setEventDone(conn, eventId);
       logger.info('SP report downloaded and saved', { userId, eventId, action: 'sp_download' });
+      // After merchant listings saves, fill in any missing product images via Catalog API
+      if (details.report_name?.toLowerCase() === 'get_merchant_listings_all_data') {
+        syncProductImagesAfterReport(conn, creds, marketplaceId).catch(err =>
+          logger.warn('Catalog image sync failed', { eventId, err }),
+        );
+      }
     } else {
       await setEventNoData(conn, eventId);
       logger.info('SP report returned NO_DATA', { userId, eventId });
