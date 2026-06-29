@@ -963,11 +963,13 @@ export interface BidSuggestionsQuery {
 export interface ProductAnalyticsQuery extends PaginationQuery, DateRangeQuery {
   marketplace_id: string;
   profile_id?: string;
+  campaign_id?: string;
   asin?: string;
   sku?: string;
   state?: string;
   order_column?: string;
   order_value?: string;
+  metric_filter?: string;
 }
 
 // Day-parting

@@ -1919,7 +1919,7 @@ export const advertisingService = {
     const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
     const { rows, total } = await advertisingRepository.listProductAds(
       dbName,
-      { marketplace_id: q.marketplace_id, profile_id: q.profile_id, asin: q.asin, start_date, end_date },
+      { marketplace_id: q.marketplace_id, profile_id: q.profile_id, campaign_id: q.campaign_id, asin: q.asin, start_date, end_date },
       limit, offset,
     );
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };

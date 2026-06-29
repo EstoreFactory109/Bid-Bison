@@ -1709,21 +1709,37 @@ export const advertisingRepository = {
     const where = `WHERE ${conds.join(' AND ')}`;
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM sp_advertised_product_report ${where}`, params,
+      `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${where}`, params,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT ad_id, advertised_asin AS asin, advertised_sku AS sku, campaign_status,
-              campaign_id, campaign_name, ad_group_id, ad_group_name, report_date,
+              campaign_id, campaign_name, ad_group_id, ad_group_name, marketplace,
+              p.item_name, p.image_url, p.price,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(spend),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
-              IFNULL(SUM(purchases14d),0) AS orders
-       FROM sp_advertised_product_report ${where}
-       GROUP BY ad_id ORDER BY report_date DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales14d,
+              IFNULL(SUM(purchases14d),0) AS orders,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM
+       FROM sp_advertised_product_report
+       LEFT JOIN (
+         SELECT asin1, item_name, image_url, price
+         FROM product_report_data
+         WHERE marketplace_id = ?
+         GROUP BY asin1
+       ) p ON p.asin1 = advertised_asin
+       ${where}
+       GROUP BY ad_id ORDER BY spend DESC LIMIT ? OFFSET ?`,
+      [q.marketplace_id, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };
