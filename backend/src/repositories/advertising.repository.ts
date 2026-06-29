@@ -2512,4 +2512,44 @@ export const advertisingRepository = {
       ),
     );
   },
+
+  async getAsinsForImageSync(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<string[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT sp.advertised_asin AS asin
+       FROM sp_advertised_product_report sp
+       LEFT JOIN product_report_data p
+         ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
+       WHERE sp.marketplace_id = ?
+         AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')
+       LIMIT 500`,
+      [marketplaceId, marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map(r => r['asin'] as string).filter(Boolean);
+  },
+
+  async upsertProductImageUrl(
+    dbName: string,
+    asin: string,
+    marketplaceId: string,
+    imageUrl: string,
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    const [result] = await pool.query<import('mysql2/promise').ResultSetHeader>(
+      `UPDATE product_report_data SET image_url = ?, updated_at = ?
+       WHERE asin1 = ? AND marketplace_id = ?`,
+      [imageUrl, now, asin, marketplaceId],
+    ).catch(() => [{ affectedRows: 0 } as import('mysql2/promise').ResultSetHeader]);
+    if ((result as import('mysql2/promise').ResultSetHeader).affectedRows === 0) {
+      await pool.query(
+        `INSERT INTO product_report_data (asin1, marketplace_id, image_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [asin, marketplaceId, imageUrl, now, now],
+      ).catch(() => {});
+    }
+  },
 };

@@ -159,6 +159,9 @@ router.get("/advertising/product-analytics/list", authMiddleware, (req, res) =>
 router.get("/advertising/product-analytics/ads", authMiddleware, (req, res) =>
   advertisingController.getProductAds(req, res),
 );
+router.post("/advertising/sync-product-images", authMiddleware, (req, res) =>
+  advertisingController.syncProductImages(req, res),
+);
 
 // ── Wave 8: Day-Parting ────────────────────────────────────────────────────
 router.get("/advertising/day-parting", authMiddleware, (req, res) =>

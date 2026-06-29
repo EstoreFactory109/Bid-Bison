@@ -2315,4 +2315,92 @@ export const advertisingService = {
     const client = new AmazonAdvertisingClient(dbName, marketplaceId);
     return client.createStoresAssets(brandEntityId, mediaType, fileBuffer, fileName);
   },
+
+  async syncProductImages(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+
+    // Get SP-API credential
+    const [credRows] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
+      `SELECT credential_details FROM user_credentials
+       WHERE credential_type = 'SP-API' AND marketplace_id = ? AND deleted_at IS NULL LIMIT 1`,
+      [marketplaceId],
+    );
+    if (!(credRows as import('mysql2/promise').RowDataPacket[]).length) {
+      throw new Error('No SP-API credential found for this marketplace');
+    }
+    const credDetails = JSON.parse(
+      (credRows as import('mysql2/promise').RowDataPacket[])[0]['credential_details'] as string,
+    ) as { client_id: string; client_secret: string; refresh_token: string; region?: string };
+
+    // Refresh LWA access token
+    const tokenRes = await fetch('https://api.amazon.com/auth/o2/token', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body:    new URLSearchParams({
+        grant_type:    'refresh_token',
+        refresh_token: credDetails.refresh_token,
+        client_id:     credDetails.client_id,
+        client_secret: credDetails.client_secret,
+      }).toString(),
+    });
+    const tokenData = await tokenRes.json() as Record<string, unknown>;
+    if (!tokenRes.ok || !tokenData['access_token']) {
+      throw new Error(`LWA token refresh failed: ${tokenData['error'] ?? 'unknown'}`);
+    }
+    const accessToken = tokenData['access_token'] as string;
+
+    // Determine SP-API host from region
+    const region = credDetails.region ?? 'us-east-1';
+    const spHost = region.startsWith('eu-')
+      ? 'sellingpartnerapi-eu.amazon.com'
+      : region === 'us-west-2'
+        ? 'sellingpartnerapi-fe.amazon.com'
+        : 'sellingpartnerapi-na.amazon.com';
+
+    // Get ASINs that need image sync
+    const asins = await advertisingRepository.getAsinsForImageSync(dbName, marketplaceId);
+    if (!asins.length) return { updated: 0, total: 0 };
+
+    // Call Catalog API in batches of 20
+    const BATCH = 20;
+    let updated = 0;
+
+    for (let i = 0; i < asins.length; i += BATCH) {
+      const batch = asins.slice(i, i + BATCH);
+      try {
+        const url = `https://${spHost}/catalog/2022-04-01/items?identifiers=${encodeURIComponent(batch.join(','))}&identifiersType=ASIN&includedData=images&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
+        const resp = await fetch(url, {
+          headers: {
+            'x-amz-access-token': accessToken,
+            'Content-Type':       'application/json',
+          },
+        });
+        if (!resp.ok) continue;
+
+        const data = await resp.json() as {
+          items?: Array<{
+            asin: string;
+            images?: Array<{
+              marketplaceId: string;
+              images: Array<{ variant: string; link: string }>;
+            }>;
+          }>;
+        };
+
+        for (const item of data.items ?? []) {
+          const mktImages = item.images?.find(x => x.marketplaceId === marketplaceId)
+            ?? item.images?.[0];
+          const link = mktImages?.images?.find(x => x.variant === 'MAIN')?.link
+            ?? mktImages?.images?.[0]?.link;
+          if (link) {
+            await advertisingRepository.upsertProductImageUrl(dbName, item.asin, marketplaceId, link);
+            updated++;
+          }
+        }
+      } catch { /* skip failed batch */ }
+    }
+
+    return { updated, total: asins.length };
+  },
 };

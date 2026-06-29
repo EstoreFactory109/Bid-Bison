@@ -1224,4 +1224,20 @@ export const advertisingController = {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
   },
+
+  // POST /api/v1/advertising/sync-product-images
+  async syncProductImages(req: Request, res: Response): Promise<void> {
+    try {
+      const { marketplace_id } = req.body as { marketplace_id?: string };
+      if (!marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const result = await advertisingService.syncProductImages(req.user!.id, marketplace_id);
+      res.status(200).json({ success: true, message: 'Product images synced.', ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
 };
