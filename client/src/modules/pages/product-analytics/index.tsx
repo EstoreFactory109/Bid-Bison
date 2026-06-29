@@ -1010,7 +1010,7 @@ const ProductAnalytics = (props) => {
                     summary={() => (
                       <Table.Summary fixed>
                         <Table.Summary.Row>
-                          <Table.Summary.Cell index={0} colSpan={99}>
+                          <Table.Summary.Cell index={0} colSpan={2} fixed="left">
                             <label className="fw-bold fs-5">
                               Total {totalPage} Products
                             </label>
