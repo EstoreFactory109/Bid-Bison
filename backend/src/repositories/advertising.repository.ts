@@ -2053,7 +2053,7 @@ export const advertisingRepository = {
 
   async listProductReportData(
     dbName: string,
-    q: { marketplace_id?: string; credential_id?: number; item_name?: string; asin1?: string; seller_sku?: string },
+    q: { marketplace_id?: string; credential_id?: number; item_name?: string; asin1?: string; seller_sku?: string; search?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -2063,9 +2063,14 @@ export const advertisingRepository = {
 
     if (q.credential_id)  { conds.push('credential_id = ?');  params.push(q.credential_id); }
     else if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
-    if (q.item_name)      { conds.push('item_name LIKE ?');   params.push(`%${q.item_name}%`); }
-    if (q.asin1)          { conds.push('asin1 LIKE ?');       params.push(`%${q.asin1}%`); }
-    if (q.seller_sku)     { conds.push('seller_sku LIKE ?');  params.push(`%${q.seller_sku}%`); }
+    if (q.search) {
+      conds.push('(item_name LIKE ? OR asin1 LIKE ? OR seller_sku LIKE ?)');
+      params.push(`%${q.search}%`, `%${q.search}%`, `%${q.search}%`);
+    } else {
+      if (q.item_name)  { conds.push('item_name LIKE ?');  params.push(`%${q.item_name}%`); }
+      if (q.asin1)      { conds.push('asin1 LIKE ?');      params.push(`%${q.asin1}%`); }
+      if (q.seller_sku) { conds.push('seller_sku LIKE ?'); params.push(`%${q.seller_sku}%`); }
+    }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
@@ -2076,7 +2081,9 @@ export const advertisingRepository = {
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, item_name, item_description, status, listing_id, seller_sku,
-              brand_name, price, quantity, asin1, image_url, marketplace_id
+              brand_name, price, quantity, stock_quantity, asin1, image_url,
+              marketplace_id, marketplace, product_id, fulfillment_channel,
+              is_non_advertised, created_at, updated_at
        FROM product_report_data ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);

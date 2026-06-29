@@ -415,29 +415,35 @@ const ProductDetails = () => {
       title: "Created at",
       dataIndex: "created_at",
       key: "created_at",
-      render: (created_at) => (
-        <span>
-          {moment(new Date(created_at * 1000)).format("MMM DD, YYYY hh:mm A")}
-          <br />
-          <small className="text-gray-500">
-            ({moment(created_at * 1000).fromNow()})
-          </small>
-        </span>
-      ),
+      render: (created_at) =>
+        created_at ? (
+          <span>
+            {moment(new Date(created_at * 1000)).format("MMM DD, YYYY hh:mm A")}
+            <br />
+            <small className="text-gray-500">
+              ({moment(created_at * 1000).fromNow()})
+            </small>
+          </span>
+        ) : (
+          <span>-</span>
+        ),
       width: 200,
     },
     {
       title: "Updated At",
       dataIndex: "updated_at",
-      render: (updated_at) => (
-        <span>
-          {moment(new Date(updated_at * 1000)).format("MMM DD, YYYY hh:mm A")}
-          <br />
-          <small className="text-gray-500">
-            ({moment(updated_at * 1000).fromNow()})
-          </small>
-        </span>
-      ),
+      render: (updated_at) =>
+        updated_at ? (
+          <span>
+            {moment(new Date(updated_at * 1000)).format("MMM DD, YYYY hh:mm A")}
+            <br />
+            <small className="text-gray-500">
+              ({moment(updated_at * 1000).fromNow()})
+            </small>
+          </span>
+        ) : (
+          <span>-</span>
+        ),
       width: 200,
     },
   ];
@@ -533,7 +539,7 @@ const ProductDetails = () => {
                       }}
                       fixed="top"
                       dataSource={list}
-                      rowKey="key"
+                      rowKey="id"
                       loading={loading}
                       pagination={false}
                     />

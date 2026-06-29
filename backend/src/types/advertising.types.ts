@@ -1316,6 +1316,7 @@ export interface ProductReportQuery extends PaginationQuery {
   item_name?: string;
   asin1?: string;
   seller_sku?: string;
+  search?: string;
   no_pagination?: boolean | string;
 }
 

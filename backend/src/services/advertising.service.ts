@@ -2159,7 +2159,8 @@ export const advertisingService = {
   async getProductReportList(userId: string, q: ProductReportQuery) {
     const { dbName } = await requireDb(userId);
     const noPagination = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
 
     let credentialId: number | undefined;
     if (q.profile_id) {
