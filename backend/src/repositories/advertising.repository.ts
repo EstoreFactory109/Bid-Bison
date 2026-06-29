@@ -1636,15 +1636,15 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const SAFE_COLS = new Set(['advertised_asin', 'spend', 'sales', 'orders', 'clicks', 'impressions', 'ACoS']);
-    const conds: string[] = ['marketplace_id = ?'];
+    const SAFE_COLS = new Set(['spend', 'ads_sales', 'ads_unit_sold', 'clicks', 'impressions', 'ACoS']);
+    const conds: string[] = ['sp.marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
-    if (q.asin)  { conds.push('advertised_asin LIKE ?'); params.push(`%${q.asin}%`); }
-    if (q.sku)   { conds.push('advertised_sku LIKE ?');  params.push(`%${q.sku}%`); }
-    if (q.state) { conds.push('campaign_status = ?');    params.push(q.state); }
+    if (q.asin)  { conds.push('sp.advertised_asin LIKE ?'); params.push(`%${q.asin}%`); }
+    if (q.sku)   { conds.push('sp.advertised_sku LIKE ?');  params.push(`%${q.sku}%`); }
+    if (q.state) { conds.push('sp.campaign_status = ?');    params.push(q.state); }
     if (q.start_date && q.end_date) {
-      conds.push('report_date BETWEEN ? AND ?');
+      conds.push('sp.report_date BETWEEN ? AND ?');
       params.push(q.start_date, q.end_date);
     }
 
@@ -1653,24 +1653,36 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT advertised_asin) AS total FROM sp_advertised_product_report ${where}`, params,
+      `SELECT COUNT(DISTINCT sp.advertised_asin) AS total
+       FROM sp_advertised_product_report sp ${where}`, params,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT advertised_asin AS asin, advertised_sku AS sku, campaign_status, ad_id,
-              campaign_id, campaign_name, ad_group_id, ad_group_name,
-              IFNULL(SUM(impressions),0) AS impressions,
-              IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(spend),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
-              IFNULL(SUM(purchases14d),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
-       FROM sp_advertised_product_report ${where}
-       GROUP BY advertised_asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+      `SELECT sp.advertised_asin AS asin1,
+              sp.advertised_sku AS seller_sku,
+              sp.campaign_status AS status,
+              p.item_name, p.image_url, p.brand_name, p.price,
+              p.stock_quantity, p.sales_rank, p.marketplace,
+              IFNULL(SUM(sp.impressions),0) AS impressions,
+              IFNULL(SUM(sp.clicks),0) AS clicks,
+              ROUND(IFNULL(SUM(sp.spend),0),2) AS spend,
+              ROUND(IFNULL(SUM(sp.sales14d),0),2) AS ads_sales,
+              IFNULL(SUM(sp.purchases14d),0) AS ads_unit_sold,
+              ROUND(IFNULL(SUM(sp.cost)/NULLIF(SUM(sp.clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(sp.clicks)/NULLIF(SUM(sp.impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(sp.cost)/NULLIF(SUM(sp.sales14d),0))*100,0),2) AS ACoS,
+              GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
+       FROM sp_advertised_product_report sp
+       LEFT JOIN (
+         SELECT asin1, item_name, image_url, brand_name, price, stock_quantity, sales_rank, marketplace
+         FROM product_report_data
+         WHERE marketplace_id = ?
+         GROUP BY asin1
+       ) p ON p.asin1 = sp.advertised_asin
+       ${where}
+       GROUP BY sp.advertised_asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [q.marketplace_id, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };

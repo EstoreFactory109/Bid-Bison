@@ -197,9 +197,9 @@ const ProductAnalytics = (props) => {
       title: "#",
       width: 20,
       fixed: "left",
-      render: (text) => (
+      render: (_, __, index) => (
         <span>
-          {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + text?.key}
+          {(all_filters?.page - 1) * all_filters?.["per-page"] + index + 1}
         </span>
       ),
     },
@@ -977,7 +977,7 @@ const ProductAnalytics = (props) => {
                     }}
                     fixed="top"
                     dataSource={list}
-                    rowKey="key"
+                    rowKey="asin1"
                     loading={loading}
                     pagination={false}
                     setSortFilters={setSortFilters}

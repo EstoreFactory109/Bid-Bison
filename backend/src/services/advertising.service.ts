@@ -1900,7 +1900,14 @@ export const advertisingService = {
     const { rows, total } = await advertisingRepository.listProductList(
       dbName, { ...q, start_date, end_date }, limit, offset,
     );
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    const records = rows.map((row: any) => ({
+      ...row,
+      campaign_name: row.campaign_names_raw
+        ? String(row.campaign_names_raw).split('|||').map((name: string) => ({ campaign_name: name.trim() }))
+        : [],
+      campaign_names_raw: undefined,
+    }));
+    return { records, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   async getProductAds(userId: string, q: ProductAnalyticsQuery) {
