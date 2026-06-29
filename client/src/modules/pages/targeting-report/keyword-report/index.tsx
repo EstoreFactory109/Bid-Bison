@@ -712,7 +712,7 @@ const Keyword = () => {
               {/*begin::Header*/}
               <div className="card-header border-0">
                 <div className="card-toolbar">
-                  <div class="d-flex  flex-wrap gap-4">
+                  <div className="d-flex  flex-wrap gap-4">
                     <div className="position-relative">
                       <Input
                         prefix={
@@ -1327,61 +1327,6 @@ const Keyword = () => {
                           : "SORT_DESC",
                       });
                     }}
-                    summary={() => (
-                      <Table.Summary fixed>
-                        <Table.Summary.Row>
-                          <Table.Summary.Cell index={0} colSpan={3}>
-                            <label className="fw-bold fs-5">
-                              Total {totalPage} Keywords
-                            </label>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell
-                            index={1}
-                            colSpan={6}
-                          ></Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.clicks}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={3}>
-                            {selected_currency_sign}{" "}
-                            {sum_of_all_data?.spend || 0}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={4}>
-                            {sum_of_all_data?.ACoS}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={5}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPC}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={6}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPM}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={6}>
-                            {sum_of_all_data?.CTR}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={7}>
-                            {/* {selected_currency_sign}  */}
-                            {sum_of_all_data?.RoAS}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={8}>
-                            {sum_of_all_data?.RoAS_per}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={10}>
-                            {sum_of_all_data?.SPC}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={11}>
-                            {sum_of_all_data?.SPM}%
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={12}>
-                            {sum_of_all_data?.impressions}
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={13}>
-                            {selected_currency_sign} {sum_of_all_data?.sales}
-                          </Table.Summary.Cell>
-                        </Table.Summary.Row>
-                      </Table.Summary>
-                    )}
                   />
                 </div>
                 <Pagination
