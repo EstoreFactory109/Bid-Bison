@@ -989,7 +989,7 @@ const ProductAnalytics = (props) => {
                         </button>
                       </Popover>
                     </div>
-                    {contextValue?.data?.user_type == 1 && (
+                    {(contextValue as any)?.data?.isAdmin == 1 && (
                       <div className="position-relative">
                         <Button
                           type="primary"
