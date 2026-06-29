@@ -2371,24 +2371,33 @@ export const advertisingRepository = {
     dbName: string,
     q: {
       marketplace_id?: string; profile_id?: string; campaign_name?: string; campaign_type?: string;
-      keyword?: string; search_term?: string; portfolio_id?: string;
-      order_column?: string; order_value?: string;
+      campaign_status?: string; keyword?: string; search_term?: string; match_type?: string;
+      ad_keyword_status?: string; targeting_type?: string; portfolio_id?: string;
+      start_date?: string; end_date?: string; order_column?: string; order_value?: string;
     },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
     const pool = getTenantPool(dbName);
-    const SAFE_COLS = new Set(['search_term', 'clicks', 'cost', 'sales14d', 'ACoS', 'RoAS', 'CTR']);
+    const SAFE_COLS = new Set(['search_term', 'keyword', 'match_type', 'clicks', 'cost', 'sales14d', 'ACoS', 'RoAS', 'CTR', 'CPC']);
     const conds: string[] = [];
     const params: unknown[] = [];
 
-    if (q.marketplace_id) { conds.push('marketplace_id = ?');    params.push(q.marketplace_id); }
-    if (q.profile_id)     { conds.push('profile_id = ?');        params.push(q.profile_id); }
-    if (q.campaign_name)  { conds.push('campaign_name LIKE ?');  params.push(`%${q.campaign_name}%`); }
-    if (q.campaign_type)  { conds.push('campaign_type = ?');     params.push(q.campaign_type); }
-    if (q.keyword)        { conds.push('keyword LIKE ?');        params.push(`%${q.keyword}%`); }
-    if (q.search_term)    { conds.push('search_term LIKE ?');    params.push(`%${q.search_term}%`); }
-    if (q.portfolio_id)   { conds.push('portfolio_id = ?');      params.push(q.portfolio_id); }
+    if (q.marketplace_id)    { conds.push('marketplace_id = ?');           params.push(q.marketplace_id); }
+    if (q.profile_id)        { conds.push('profile_id = ?');               params.push(q.profile_id); }
+    if (q.campaign_name)     { conds.push('campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_type)     { conds.push('campaign_type = ?');            params.push(q.campaign_type); }
+    if (q.campaign_status)   { conds.push('campaign_status = ?');          params.push(q.campaign_status); }
+    if (q.keyword)           { conds.push('keyword LIKE ?');               params.push(`%${q.keyword}%`); }
+    if (q.search_term)       { conds.push('search_term LIKE ?');           params.push(`%${q.search_term}%`); }
+    if (q.match_type)        { conds.push('UPPER(match_type) = UPPER(?)'); params.push(q.match_type); }
+    if (q.ad_keyword_status) { conds.push('UPPER(ad_keyword_status) = UPPER(?)'); params.push(q.ad_keyword_status); }
+    if (q.targeting_type)    { conds.push('targeting_type = ?');           params.push(q.targeting_type); }
+    if (q.portfolio_id)      { conds.push('portfolio_id = ?');             params.push(q.portfolio_id); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'cost';

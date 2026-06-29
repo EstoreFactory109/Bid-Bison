@@ -95,7 +95,7 @@ const KeywordSearchTermsReport = () => {
     campaign_type: null,
     campaign_name: null,
     campaign_status: null,
-    keyword_type: null,
+    match_type: null,
     ad_keyword_status: null,
     keyword: null,
     search_term: null,
@@ -865,15 +865,15 @@ const KeywordSearchTermsReport = () => {
                         options={[
                           {
                             label: "Enabled",
-                            value: "enabled",
+                            value: "ENABLED",
                           },
                           {
                             label: "Paused",
-                            value: "paused",
+                            value: "PAUSED",
                           },
                           {
                             label: "Archived",
-                            value: "archived",
+                            value: "ARCHIVED",
                           },
                         ]}
                         allowClear
@@ -915,25 +915,25 @@ const KeywordSearchTermsReport = () => {
                         options={[
                           {
                             label: "Exact",
-                            value: "exact",
+                            value: "EXACT",
                           },
                           {
                             label: "Broad",
-                            value: "broad",
+                            value: "BROAD",
                           },
                           {
                             label: "Phrase",
-                            value: "phrase",
+                            value: "PHRASE",
                           },
                         ]}
                         allowClear
-                        value={all_filters?.keyword_type}
+                        value={all_filters?.match_type}
                         onChange={(e) => {
                           const apiObj = {
                             ...all_filters,
                             page: 1,
                             "per-page": DefaultPerPage,
-                            keyword_type: e,
+                            match_type: e,
                           };
                           set_all_filters(apiObj);
                           setLoading(true);

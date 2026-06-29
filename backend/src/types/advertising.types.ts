@@ -1362,9 +1362,15 @@ export interface TargetingSearchTermQuery extends PaginationQuery {
   profile_id?: string;
   campaign_name?: string;
   campaign_type?: string;
+  campaign_status?: string;
   keyword?: string;
   search_term?: string;
+  match_type?: string;
+  ad_keyword_status?: string;
+  targeting_type?: string;
   portfolio_id?: string;
+  start_date?: string;
+  end_date?: string;
   order_column?: string;
   order_value?: string;
 }
