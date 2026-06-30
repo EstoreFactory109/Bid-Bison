@@ -1,5 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
-import { campaignSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
+import { bidSyncQueue, campaignSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -1841,6 +1841,14 @@ export const advertisingService = {
     }
 
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async backfillKeywordBids(userId: string, body: { marketplace_id: string }): Promise<{ jobId: string }> {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+    const jobId = `bid_sync_${userId}_${Date.now()}`;
+    await bidSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId: body.marketplace_id }, { jobId });
+    return { jobId };
   },
 
   // ── Wave 8: Product & Category Targeting ───────────────────────────────────

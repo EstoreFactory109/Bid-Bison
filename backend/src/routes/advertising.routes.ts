@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authMiddleware } from "../middleware/auth.middleware.js";
+import { adminMiddleware } from "../middleware/admin.middleware.js";
 import { advertisingController } from "../controllers/advertising.controller.js";
 import { upload } from "../utils/upload.util.js";
 
@@ -135,6 +136,9 @@ router.put("/advertising/keyword-targeting/update-bid", authMiddleware, (req, re
 );
 router.put("/advertising/keyword-targeting/update-state", authMiddleware, (req, res) =>
   advertisingController.updateKeywordStates(req, res),
+);
+router.post("/advertising/keyword-targeting/sync-bids", authMiddleware, adminMiddleware, (req, res) =>
+  advertisingController.backfillKeywordBids(req, res),
 );
 
 // ── Wave 8: Product & Category Targeting ───────────────────────────────────

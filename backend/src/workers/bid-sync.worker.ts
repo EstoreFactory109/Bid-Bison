@@ -1,0 +1,90 @@
+import { Worker } from 'bullmq';
+import { redisConnection } from '../queues/redis.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { QUEUE_NAMES } from '../lib/queue.js';
+import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import { logger } from '../utils/logger.js';
+
+interface BidSyncJobData {
+  userId: string;
+  dbName: string;
+  marketplaceId: string;
+}
+
+async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
+  const { dbName, marketplaceId, userId } = data;
+  const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+
+  logger.info(`bid-sync: fetching SP keyword bids userId=${userId} marketplace=${marketplaceId}`);
+  const keywords = await client.listAllSpKeywords();
+  logger.info(`bid-sync: fetched ${keywords.length} SP keywords`);
+
+  if (!keywords.length) return;
+
+  const pool = getTenantPool(dbName);
+  const BATCH = 200;
+  let updated = 0;
+
+  for (let i = 0; i < keywords.length; i += BATCH) {
+    const batch = keywords.slice(i, i + BATCH);
+    const caseExpr = batch.map(() => 'WHEN ? THEN ?').join(' ');
+    const inPlaceholders = batch.map(() => '?').join(',');
+    const bidParams = batch.flatMap(k => [k.keywordId, k.bid]);
+    const inParams = batch.map(k => k.keywordId);
+
+    const [res] = await pool.query(
+      `UPDATE all_targeting_list
+       SET keyword_bid = CASE keyword_id ${caseExpr} ELSE keyword_bid END,
+           updated_at = UNIX_TIMESTAMP()
+       WHERE keyword_id IN (${inPlaceholders}) AND marketplace_id = ?`,
+      [...bidParams, ...inParams, marketplaceId],
+    ).catch(() => [null]);
+    if (res) updated += (res as any).affectedRows ?? 0;
+
+    // Update sp_targeting_report so future targeting syncs also pick up correct bids
+    await pool.query(
+      `UPDATE sp_targeting_report
+       SET keyword_bid = CASE keyword_id ${caseExpr} ELSE keyword_bid END,
+           updated_at = UNIX_TIMESTAMP()
+       WHERE keyword_id IN (${inPlaceholders}) AND marketplace_id = ?`,
+      [...bidParams, ...inParams, marketplaceId],
+    ).catch(() => null);
+  }
+
+  logger.info(`bid-sync: updated ${updated} rows in all_targeting_list userId=${userId}`);
+}
+
+let lastError = '';
+
+const bidSyncWorker = new Worker<BidSyncJobData>(
+  QUEUE_NAMES.BID_SYNC,
+  async (job) => {
+    await syncKeywordBids(job.data);
+  },
+  {
+    connection: redisConnection,
+    concurrency: 1,
+    autorun: false,
+  },
+);
+
+bidSyncWorker.on('completed', (job) => {
+  logger.info(`bid-sync completed jobId=${job.id} userId=${job.data.userId}`);
+});
+
+bidSyncWorker.on('failed', (job, err) => {
+  logger.error(`bid-sync failed jobId=${job?.id} userId=${job?.data.userId}: ${err.message}`);
+});
+
+bidSyncWorker.on('error', (err) => {
+  const text = err.message || String(err);
+  if (text === lastError) return;
+  lastError = text;
+  logger.error(`bid-sync worker error: ${text}`);
+});
+
+void bidSyncWorker.run().catch((err) => {
+  logger.error(`bid-sync worker failed to start: ${String(err)}`);
+});
+
+export { bidSyncWorker };

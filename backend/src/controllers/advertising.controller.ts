@@ -764,6 +764,22 @@ export const advertisingController = {
     }
   },
 
+  // POST /api/v1/advertising/keyword-targeting/sync-bids
+  async backfillKeywordBids(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as { marketplace_id: string };
+      if (!body.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.backfillKeywordBids(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Bid sync started. Keyword bids will update shortly.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // ── Wave 8: Product & Category Targeting ───────────────────────────────────
 
   // GET /api/v1/advertising/product-targeting

@@ -21,6 +21,7 @@ export const QUEUE_NAMES = {
   KEYWORD_HARVESTING:    'keyword-harvesting',
   CAMPAIGN_EXECUTION:    'campaign-execution',
   EVENT_SEEDER:          'event-seeder',
+  BID_SYNC:              'bid-sync',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -55,3 +56,4 @@ export const campaignExecutionQueue = makeQueue<CampaignExecutionJobData>(QUEUE_
 // from user_data_scheduler config — replacing the PHP scheduler seeder.
 // Concurrency 1, generous timeout (5 min) for large user bases.
 export const seederQueue            = makeQueue<Record<string, never>>(QUEUE_NAMES.EVENT_SEEDER, 2, 60_000, 'fixed');
+export const bidSyncQueue           = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.BID_SYNC, 2, 30_000);

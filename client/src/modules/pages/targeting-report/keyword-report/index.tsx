@@ -52,6 +52,7 @@ const Keyword = () => {
   const [sum_of_all_data, set_sum_of_all_data] = useState({});
   const [budgetAmount, setBudgetAmount] = useState("");
   const [keywordStatus, setKeywordStatus] = useState(null);
+  const [syncBidsLoading, setSyncBidsLoading] = useState(false);
 
   const [selectedKeyword, setSelectedKeyword] = useState([]);
   const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState();
@@ -239,6 +240,31 @@ const Keyword = () => {
     set_all_filters({ ...all_filters, page: 1, "per-page": DefaultPerPage });
     setLoading(true);
     GetKeywordList(apiObj);
+  };
+
+  const SyncKeywordBids = async () => {
+    if (!selected_marketplace) {
+      DisplayNotification("error", "Error", "Please select a marketplace first.");
+      return;
+    }
+    setSyncBidsLoading(true);
+    const response = await MakeApiCall(
+      "advertising/keyword-targeting/sync-bids",
+      "post",
+      { marketplace_id: selected_marketplace },
+      true,
+      false
+    );
+    setSyncBidsLoading(false);
+    if (response?.status) {
+      DisplayNotification(
+        "success",
+        "Sync Started",
+        "Keyword bids are being synced from Amazon. Refresh the page in a minute to see updated bids."
+      );
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
   };
 
   const UpdateKeyword = async (body) => {
@@ -1294,6 +1320,25 @@ const Keyword = () => {
                         </button>
                       </Dropdown>
                     </div>
+                    {contextValue?.data?.user_type == 1 && (
+                      <div className="position-relative">
+                        <button
+                          className="btn btn-light-primary btn-sm"
+                          disabled={syncBidsLoading}
+                          onClick={SyncKeywordBids}
+                        >
+                          {syncBidsLoading ? (
+                            <span
+                              className="spinner-border spinner-border-sm me-2"
+                              role="status"
+                            />
+                          ) : (
+                            <i className="ki-outline ki-arrows-circle fs-2 me-1" />
+                          )}
+                          Sync Bids
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

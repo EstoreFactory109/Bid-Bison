@@ -618,4 +618,29 @@ export class AmazonAdvertisingClient {
   async getBudgetRecommendedEvents(campaignId: string): Promise<unknown> {
     return this.get<unknown>(`/v2/sp/campaigns/${campaignId}/budget/recommendations/events`);
   }
+
+  async listAllSpKeywords(): Promise<{ keywordId: string; bid: number }[]> {
+    const all: { keywordId: string; bid: number }[] = [];
+    let nextToken: string | undefined;
+
+    do {
+      const body: Record<string, unknown> = { count: 500 };
+      if (nextToken) body['nextToken'] = nextToken;
+
+      const resp = await this.post<{
+        nextToken?: string;
+        keywords?: Array<{ keywordId: string; bid?: number }>;
+      }>('/sp/keywords/list', body, 'application/vnd.spKeyword.v3+json');
+
+      const keywords = resp.keywords ?? [];
+      for (const kw of keywords) {
+        if (kw.keywordId && kw.bid != null) {
+          all.push({ keywordId: kw.keywordId, bid: kw.bid });
+        }
+      }
+      nextToken = resp.nextToken;
+    } while (nextToken);
+
+    return all;
+  }
 }
