@@ -248,13 +248,46 @@ const Keyword = () => {
       return;
     }
     setSyncBidsLoading(true);
-    const response = await MakeApiCall(
-      "advertising/keyword-targeting/sync-bids",
-      "post",
-      { marketplace_id: selected_marketplace },
-      true,
-      false
-    );
+
+    // When admin is browsing as a client (isAdmin == "1"), use the stored admin
+    // token so adminMiddleware accepts the request, and pass the client's user ID
+    // so the service uses the client's tenant DB.
+    const isAdminBrowsing = String(contextValue?.data?.isAdmin) === "1";
+    const adminData = isAdminBrowsing
+      ? safeJsonParse(localStorage.getItem("admin_data"))
+      : null;
+    const adminToken = adminData?.token ?? null;
+    const targetUserId = isAdminBrowsing
+      ? (safeJsonParse(localStorage.getItem("user_data") ?? "null") as any)?.id ?? null
+      : null;
+
+    const body: Record<string, unknown> = { marketplace_id: selected_marketplace };
+    if (targetUserId) body["target_user_id"] = String(targetUserId);
+
+    let response;
+    if (adminToken) {
+      // Bypass the default axios interceptor so the admin token is sent, not the
+      // client's session token.
+      const { default: axios } = await import("axios");
+      const { API_BASE_URL } = await import("../../../core/api/endpointConfig");
+      try {
+        const res = await axios.post(`${API_BASE_URL}advertising/keyword-targeting/sync-bids`, body, {
+          headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        });
+        response = { status: true, message: res.data?.message };
+      } catch (err: any) {
+        response = { status: false, message: err?.response?.data?.message ?? "Request failed" };
+      }
+    } else {
+      response = await MakeApiCall(
+        "advertising/keyword-targeting/sync-bids",
+        "post",
+        body,
+        true,
+        false
+      );
+    }
+
     setSyncBidsLoading(false);
     if (response?.status) {
       DisplayNotification(
@@ -1320,7 +1353,7 @@ const Keyword = () => {
                         </button>
                       </Dropdown>
                     </div>
-                    {contextValue?.data?.user_type == 1 && (
+                    {(contextValue?.data?.user_type == 1 || String(contextValue?.data?.isAdmin) === "1") && (
                       <div className="position-relative">
                         <button
                           className="btn btn-light-primary btn-sm"
