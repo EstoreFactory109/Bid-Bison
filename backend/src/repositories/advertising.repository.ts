@@ -2131,8 +2131,11 @@ export const advertisingRepository = {
     const conds: string[] = [];
     const params: unknown[] = [];
 
-    if (q.credential_id)  { conds.push('credential_id = ?');  params.push(q.credential_id); }
-    else if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    // The pipeline (spApiSaver) never writes credential_id — rows are always NULL
+    // there. Filter by marketplace_id (always populated) and fall back to
+    // credential_id only when marketplace_id is absent.
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    else if (q.credential_id) { conds.push('credential_id = ?'); params.push(q.credential_id); }
     if (q.search) {
       conds.push('(item_name LIKE ? OR asin1 LIKE ? OR seller_sku LIKE ?)');
       params.push(`%${q.search}%`, `%${q.search}%`, `%${q.search}%`);
