@@ -6,6 +6,7 @@ import { logger } from '../utils/logger';
 const KEY_MAP: Record<string, string> = {
   date:                              'report_date',
   keywordText:                       'keyword',
+  bid:                               'keyword_bid',
   eCPAddToCart:                      'e_cp_add_to_cart',
   eCPBrandSearch:                    'e_cp_brand_search',
   newToBrandECPDetailPageView:       'new_to_brand_ecp_detail_page_view',
