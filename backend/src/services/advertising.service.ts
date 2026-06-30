@@ -42,7 +42,7 @@ import type {
   KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
-  DaypartingScheduleInput, DaypartingQuery, MutationResult,
+  DaypartingQuery, MutationResult,
   KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
   CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
   CheckProductByAsinRequest, NegativeTargetingBrandRequest, ProductTargetingByAsinRequest,
@@ -2050,62 +2050,51 @@ export const advertisingService = {
 
   async listDayparting(userId: string, q: DaypartingQuery) {
     const { dbName } = await requireDb(userId);
-    const rows = await advertisingRepository.listDayparting(dbName, q);
-    return (rows as Record<string, unknown>[]).map(r => ({
-      ...r,
-      schedule: r['schedule_data'] ? (() => {
-        try { return JSON.parse(r['schedule_data'] as string); } catch { return null; }
-      })() : null,
-      is_currently_active: r['schedule_data'] ? (() => {
-        try {
-          const s = normalizeSchedule(JSON.parse(r['schedule_data'] as string) as Record<string, unknown>);
-          return isCurrentlyActive(s);
-        } catch { return false; }
-      })() : false,
-    }));
+    return advertisingRepository.listDayparting(dbName, q);
   },
 
-  async createDayparting(userId: string, body: DaypartingScheduleInput) {
+  async createDayparting(userId: string, body: Record<string, unknown>) {
     const { dbName } = await requireDb(userId);
-    if (!body.marketplace_id) throw new Error('marketplace_id is required');
-    if (!body.campaign_id)    throw new Error('campaign_id is required');
-    if (!body.timezone)       throw new Error('timezone is required');
-    if (!body.windows?.length) throw new Error('At least one window is required');
-
-    const schedule = normalizeSchedule({
-      timezone: body.timezone,
-      windows:  body.windows,
-    });
+    if (!body['marketplace_id']) throw new Error('marketplace_id is required');
+    if (!body['profile_name'] && !body['name']) throw new Error('profile_name is required');
 
     const id = await advertisingRepository.createDayparting(dbName, {
-      marketplace_id: body.marketplace_id,
-      campaign_id:    body.campaign_id,
-      campaign_name:  body.campaign_name,
-      timezone:       body.timezone,
-      status:         body.status ?? 'ACTIVE',
-      schedule_data:  serializeSchedule(schedule),
+      name:                    String(body['profile_name'] ?? body['name'] ?? ''),
+      campaign_type:           String(body['campaign_type'] ?? ''),
+      marketplace_id:          String(body['marketplace_id']),
+      days_data:               JSON.stringify(body['days_data'] ?? {}),
+      timing_data:             JSON.stringify(body['timing_data'] ?? {}),
+      campaign_list:           (body['campaign_list'] as Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string; ad_group?: unknown[]; keyword_type?: unknown[]; keyword?: unknown[] }>) ?? [],
+      dayparting_configuration: (body['dayparting_configuration'] as Array<{ day_name: string; time_value: string; cell_value: number }>) ?? [],
     });
 
     return { id, message: 'Day-parting schedule created.' };
   },
 
-  async updateDayparting(userId: string, id: number, body: Partial<DaypartingScheduleInput>) {
+  async updateDayparting(userId: string, id: number, body: Record<string, unknown>) {
     const { dbName } = await requireDb(userId);
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
 
-    const updates: Record<string, unknown> = {};
-    if (body.campaign_name !== undefined) updates['campaign_name'] = body.campaign_name;
-    if (body.timezone !== undefined)      updates['timezone'] = body.timezone;
-    if (body.status !== undefined)        updates['status'] = body.status;
+    const updates: Parameters<typeof advertisingRepository.updateDayparting>[2] = {};
+    if (body['profile_name'] !== undefined || body['name'] !== undefined)
+      updates.name = String(body['profile_name'] ?? body['name']);
+    if (body['campaign_type'] !== undefined)
+      updates.campaign_type = String(body['campaign_type']);
+    if (body['marketplace_id'] !== undefined)
+      updates.marketplace_id = String(body['marketplace_id']);
+    if (body['days_data'] !== undefined)
+      updates.days_data = JSON.stringify(body['days_data']);
+    if (body['timing_data'] !== undefined)
+      updates.timing_data = JSON.stringify(body['timing_data']);
+    if (body['status'] !== undefined)
+      updates.status = body['status'] as number | string;
+    if (body['campaign_list'] !== undefined)
+      updates.campaign_list = body['campaign_list'] as typeof updates.campaign_list;
+    if (body['dayparting_configuration'] !== undefined)
+      updates.dayparting_configuration = body['dayparting_configuration'] as typeof updates.dayparting_configuration;
 
-    if (body.windows?.length) {
-      const tz = body.timezone ?? String((existing as Record<string, unknown>)['timezone'] ?? 'UTC');
-      const schedule = normalizeSchedule({ timezone: tz, windows: body.windows });
-      updates['schedule_data'] = serializeSchedule(schedule);
-    }
-
-    await advertisingRepository.updateDayparting(dbName, id, updates as Parameters<typeof advertisingRepository.updateDayparting>[2]);
+    await advertisingRepository.updateDayparting(dbName, id, updates);
     return { message: 'Day-parting schedule updated.' };
   },
 
@@ -2114,7 +2103,7 @@ export const advertisingService = {
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
     await advertisingRepository.toggleDaypartingStatus(dbName, id, status);
-    return { message: `Day-parting schedule ${status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
+    return { message: `Day-parting schedule ${status === '1' || status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
   },
 
   async deleteDayparting(userId: string, id: number) {

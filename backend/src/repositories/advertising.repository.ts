@@ -1851,27 +1851,36 @@ export const advertisingRepository = {
     q: { marketplace_id: string; campaign_id?: string; status?: string },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = ['marketplace_id = ?', 'deleted_at IS NULL'];
-    const params: unknown[] = [q.marketplace_id];
+    const conds: string[] = [];
+    const params: unknown[] = [];
 
-    if (q.campaign_id) { conds.push('campaign_id = ?'); params.push(q.campaign_id); }
-    if (q.status)      { conds.push('status = ?');      params.push(q.status); }
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.status !== undefined && q.status !== null) { conds.push('status = ?'); params.push(q.status); }
+
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, marketplace_id, campaign_id, campaign_name, timezone, status,
-              schedule_data, created_at, updated_at
-       FROM adv_day_parting WHERE ${conds.join(' AND ')} ORDER BY id DESC`,
+      `SELECT id, name, campaign_type, marketplace_id, status FROM day_parting_data ${where} ORDER BY id DESC`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
-    return rows as RowDataPacket[];
+
+    const result: RowDataPacket[] = [];
+    for (const row of rows as RowDataPacket[]) {
+      const [campaigns] = await pool.query<RowDataPacket[]>(
+        `SELECT id, campaign_id, campaign_name, ad_group_id, keyword_type, keyword, marketplace_id
+         FROM day_parting_campaign WHERE day_parting_id = ?`,
+        [row['id']],
+      ).catch(() => [[] as RowDataPacket[], null]);
+      result.push({ ...row, campaign_list: campaigns as RowDataPacket[] } as RowDataPacket);
+    }
+
+    return result;
   },
 
   async getDaypartingById(dbName: string, id: number): Promise<RowDataPacket | null> {
     const pool = getTenantPool(dbName);
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, marketplace_id, campaign_id, campaign_name, timezone, status,
-              schedule_data, created_at, updated_at
-       FROM adv_day_parting WHERE id = ? AND deleted_at IS NULL`,
+      `SELECT id, name, campaign_type, marketplace_id, status FROM day_parting_data WHERE id = ?`,
       [id],
     ).catch(() => [[] as RowDataPacket[], null]);
     return (rows as RowDataPacket[])[0] ?? null;
@@ -1880,57 +1889,108 @@ export const advertisingRepository = {
   async createDayparting(
     dbName: string,
     data: {
-      marketplace_id: string; campaign_id: string; campaign_name?: string;
-      timezone: string; status: string; schedule_data: string;
+      name: string; campaign_type: string; marketplace_id: string;
+      days_data: string; timing_data: string;
+      campaign_list: Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string; ad_group?: unknown[]; keyword_type?: unknown[]; keyword?: unknown[] }>;
+      dayparting_configuration: Array<{ day_name: string; time_value: string; cell_value: number }>;
     },
   ): Promise<number> {
     const pool = getTenantPool(dbName);
+    const now = Date.now();
+
     const [result] = await pool.query<ResultSetHeader>(
-      `INSERT INTO adv_day_parting
-         (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [
-        data.marketplace_id, data.campaign_id, data.campaign_name ?? null,
-        data.timezone, data.status, data.schedule_data,
-      ],
+      `INSERT INTO day_parting_data (name, campaign_type, marketplace_id, days_data, timing_data, created_at, updated_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+      [data.name, data.campaign_type, data.marketplace_id, data.days_data, data.timing_data, now, now],
     );
-    return result.insertId;
+    const dayPartingId = result.insertId;
+
+    for (const c of data.campaign_list) {
+      await pool.query(
+        `INSERT INTO day_parting_campaign (day_parting_id, campaign_id, campaign_name, campaign_type, ad_group_id, keyword_type, keyword, marketplace_id, created_at, updated_at, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [dayPartingId, c.campaign_id, c.campaign_name ?? null, data.campaign_type,
+         JSON.stringify(c.ad_group ?? []), JSON.stringify(c.keyword_type ?? []), JSON.stringify(c.keyword ?? []),
+         c.marketplace_id ?? data.marketplace_id, now, now],
+      ).catch(() => null);
+    }
+
+    for (const cfg of data.dayparting_configuration) {
+      await pool.query(
+        `INSERT INTO day_parting_configuration (day_parting_id, day_name, time_value, cell_value, marketplace_id, created_at, updated_at, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+        [dayPartingId, cfg.day_name, cfg.time_value, cfg.cell_value, data.marketplace_id, now, now],
+      ).catch(() => null);
+    }
+
+    return dayPartingId;
   },
 
   async updateDayparting(
     dbName: string,
     id: number,
-    data: { campaign_name?: string; timezone?: string; status?: string; schedule_data?: string },
+    data: {
+      name?: string; campaign_type?: string; marketplace_id?: string;
+      days_data?: string; timing_data?: string; status?: number | string;
+      campaign_list?: Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string; ad_group?: unknown[]; keyword_type?: unknown[]; keyword?: unknown[] }>;
+      dayparting_configuration?: Array<{ day_name: string; time_value: string; cell_value: number }>;
+    },
   ): Promise<void> {
     const pool = getTenantPool(dbName);
-    const sets: string[] = ['updated_at = NOW()'];
-    const params: unknown[] = [];
+    const now = Date.now();
+    const sets: string[] = ['updated_at = ?'];
+    const params: unknown[] = [now];
 
-    if (data.campaign_name !== undefined) { sets.push('campaign_name = ?'); params.push(data.campaign_name); }
-    if (data.timezone      !== undefined) { sets.push('timezone = ?');      params.push(data.timezone); }
-    if (data.status        !== undefined) { sets.push('status = ?');        params.push(data.status); }
-    if (data.schedule_data !== undefined) { sets.push('schedule_data = ?'); params.push(data.schedule_data); }
+    if (data.name !== undefined)         { sets.push('name = ?');          params.push(data.name); }
+    if (data.campaign_type !== undefined) { sets.push('campaign_type = ?'); params.push(data.campaign_type); }
+    if (data.days_data !== undefined)    { sets.push('days_data = ?');     params.push(data.days_data); }
+    if (data.timing_data !== undefined)  { sets.push('timing_data = ?');   params.push(data.timing_data); }
+    if (data.status !== undefined)       { sets.push('status = ?');        params.push(data.status); }
 
     await pool.query(
-      `UPDATE adv_day_parting SET ${sets.join(', ')} WHERE id = ?`,
+      `UPDATE day_parting_data SET ${sets.join(', ')} WHERE id = ?`,
       [...params, id],
     ).catch(() => null);
+
+    if (data.campaign_list !== undefined) {
+      await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
+      for (const c of data.campaign_list) {
+        await pool.query(
+          `INSERT INTO day_parting_campaign (day_parting_id, campaign_id, campaign_name, campaign_type, ad_group_id, keyword_type, keyword, marketplace_id, created_at, updated_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          [id, c.campaign_id, c.campaign_name ?? null, data.campaign_type ?? null,
+           JSON.stringify(c.ad_group ?? []), JSON.stringify(c.keyword_type ?? []), JSON.stringify(c.keyword ?? []),
+           c.marketplace_id ?? data.marketplace_id ?? null, now, now],
+        ).catch(() => null);
+      }
+    }
+
+    if (data.dayparting_configuration !== undefined) {
+      await pool.query(`DELETE FROM day_parting_configuration WHERE day_parting_id = ?`, [id]).catch(() => null);
+      for (const cfg of data.dayparting_configuration) {
+        await pool.query(
+          `INSERT INTO day_parting_configuration (day_parting_id, day_name, time_value, cell_value, marketplace_id, created_at, updated_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+          [id, cfg.day_name, cfg.time_value, cfg.cell_value, data.marketplace_id ?? null, now, now],
+        ).catch(() => null);
+      }
+    }
   },
 
   async toggleDaypartingStatus(dbName: string, id: number, status: string): Promise<void> {
     const pool = getTenantPool(dbName);
+    const now = Date.now();
     await pool.query(
-      `UPDATE adv_day_parting SET status = ?, updated_at = NOW() WHERE id = ?`,
-      [status, id],
+      `UPDATE day_parting_data SET status = ?, updated_at = ? WHERE id = ?`,
+      [status, now, id],
     ).catch(() => null);
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
     const pool = getTenantPool(dbName);
-    await pool.query(
-      `UPDATE adv_day_parting SET deleted_at = NOW(), updated_at = NOW() WHERE id = ?`,
-      [id],
-    ).catch(() => null);
+    await pool.query(`DELETE FROM day_parting_configuration WHERE day_parting_id = ?`, [id]).catch(() => null);
+    await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
+    await pool.query(`DELETE FROM day_parting_data WHERE id = ?`, [id]).catch(() => null);
   },
 
   // ── Wave 8: Portfolio campaign listing ────────────────────────────────────

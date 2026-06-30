@@ -859,7 +859,7 @@ const KeywordSearchTerm = (props) => {
                                             state: "ENABLED",
                                             bid: d?.bid,
                                             ad_group_id: sd?.ad_group_id,
-                                            keyword_text: st?.search_term_text,
+                                            keyword_text: st?.search_term,
                                             marketplace_id:
                                               selected_marketplace,
                                             advertising_type: d?.campaign_type,

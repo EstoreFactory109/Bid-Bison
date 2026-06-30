@@ -11,7 +11,7 @@ import type {
   KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
-  DaypartingScheduleInput, DaypartingQuery,
+  DaypartingQuery,
   KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
   CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
   CheckProductByAsinRequest, NegativeTargetingBrandRequest, ProductTargetingByAsinRequest,
@@ -921,9 +921,9 @@ export const advertisingController = {
   // POST /api/v1/advertising/day-parting
   async createDayparting(req: Request, res: Response): Promise<void> {
     try {
-      const body = req.body as DaypartingScheduleInput;
-      if (!body.marketplace_id || !body.campaign_id || !body.timezone) {
-        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and timezone are required' });
+      const body = req.body as Record<string, unknown>;
+      if (!body['marketplace_id']) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
         return;
       }
       const data = await advertisingService.createDayparting(req.user!.id, body);
@@ -939,7 +939,7 @@ export const advertisingController = {
     try {
       const id = Number(req.params['id']);
       if (!id) { res.status(400).json({ success: false, message: 'id is required' }); return; }
-      const data = await advertisingService.updateDayparting(req.user!.id, id, req.body as Partial<DaypartingScheduleInput>);
+      const data = await advertisingService.updateDayparting(req.user!.id, id, req.body as Record<string, unknown>);
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
