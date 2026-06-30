@@ -1793,7 +1793,7 @@ export const advertisingRepository = {
     }
 
     const where = `WHERE ${conds.join(' AND ')}`;
-    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
@@ -1802,8 +1802,10 @@ export const advertisingRepository = {
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT campaign_id, campaign_name, campaign_status, placement_classification,
-              campaign_targeting_type, 'SPONSORED_PRODUCTS' AS campaign_type,
+      `SELECT campaign_id, MAX(campaign_name) AS campaign_name,
+              MAX(campaign_status) AS campaign_status, placement_classification,
+              MAX(campaign_targeting_type) AS campaign_targeting_type,
+              'SPONSORED_PRODUCTS' AS campaign_type,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
