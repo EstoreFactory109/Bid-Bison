@@ -2443,59 +2443,59 @@ export const advertisingRepository = {
     const conds: string[] = [];
     const params: unknown[] = [];
 
-    if (q.marketplace_id)    { conds.push('astl.marketplace_id = ?');           params.push(q.marketplace_id); }
-    if (q.profile_id)        { conds.push('astl.profile_id = ?');               params.push(q.profile_id); }
-    if (q.campaign_name)     { conds.push('astl.campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
-    if (q.campaign_type)     { conds.push('astl.campaign_type = ?');            params.push(q.campaign_type); }
-    if (q.campaign_status)   { conds.push('astl.campaign_status = ?');          params.push(q.campaign_status); }
-    if (q.keyword)           { conds.push('astl.keyword LIKE ?');               params.push(`%${q.keyword}%`); }
-    if (q.search_term)       { conds.push('astl.search_term LIKE ?');           params.push(`%${q.search_term}%`); }
-    if (q.match_type)        { conds.push('UPPER(astl.match_type) = UPPER(?)'); params.push(q.match_type); }
-    if (q.ad_keyword_status) { conds.push('UPPER(COALESCE(astl.ad_keyword_status, atl.ad_keyword_status)) = UPPER(?)'); params.push(q.ad_keyword_status); }
-    if (q.targeting_type)    { conds.push('astl.targeting_type = ?');           params.push(q.targeting_type); }
-    if (q.portfolio_id)      { conds.push('astl.portfolio_id = ?');             params.push(q.portfolio_id); }
+    if (q.marketplace_id)    { conds.push('marketplace_id = ?');           params.push(q.marketplace_id); }
+    if (q.profile_id)        { conds.push('profile_id = ?');               params.push(q.profile_id); }
+    if (q.campaign_name)     { conds.push('campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_type)     { conds.push('campaign_type = ?');            params.push(q.campaign_type); }
+    if (q.campaign_status)   { conds.push('campaign_status = ?');          params.push(q.campaign_status); }
+    if (q.keyword)           { conds.push('keyword LIKE ?');               params.push(`%${q.keyword}%`); }
+    if (q.search_term)       { conds.push('search_term LIKE ?');           params.push(`%${q.search_term}%`); }
+    if (q.match_type)        { conds.push('UPPER(match_type) = UPPER(?)'); params.push(q.match_type); }
+    if (q.ad_keyword_status) { conds.push('UPPER(ad_keyword_status) = UPPER(?)'); params.push(q.ad_keyword_status); }
+    if (q.targeting_type)    { conds.push('targeting_type = ?');           params.push(q.targeting_type); }
+    if (q.portfolio_id)      { conds.push('portfolio_id = ?');             params.push(q.portfolio_id); }
     if (q.start_date && q.end_date) {
-      conds.push('astl.report_date BETWEEN ? AND ?');
+      conds.push('report_date BETWEEN ? AND ?');
       params.push(q.start_date, q.end_date);
     }
 
-    const joinClause = `FROM all_search_term_list astl
-      LEFT JOIN all_targeting_list atl
-        ON atl.keyword_id = astl.keyword_id
-        AND atl.campaign_id = astl.campaign_id
-        AND atl.marketplace_id = astl.marketplace_id`;
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'cost';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total ${joinClause} ${where}`, params,
+      `SELECT COUNT(*) AS total FROM all_search_term_list ${where}`, params,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT astl.id, astl.search_term, astl.keyword, astl.keyword_type, astl.match_type,
-              astl.portfolio_id, astl.keyword_id,
-              COALESCE(astl.ad_keyword_status, atl.ad_keyword_status) AS ad_keyword_status,
-              astl.campaign_name, astl.ad_group_name, astl.impressions, astl.clicks,
-              astl.cost, astl.sales14d, astl.portfolio_name, astl.campaign_type, astl.targeting_type,
-              astl.campaign_id, astl.ad_group_id, astl.campaign_status, astl.marketplace_id,
-              ROUND(IFNULL(astl.sales14d/NULLIF(astl.cost,0),0),2) AS RoAS,
-              ROUND(IFNULL((astl.sales14d/NULLIF(astl.cost,0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL((astl.cost/NULLIF(astl.sales14d,0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(astl.sales14d/NULLIF(astl.clicks,0),0),2) AS SPC,
-              ROUND(IFNULL(astl.cost/NULLIF(astl.clicks,0),0),2) AS CPC,
-              ROUND(IFNULL((astl.cost/NULLIF(astl.impressions,0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((astl.sales14d/NULLIF(astl.impressions,0))*1000,0),2) AS SPM,
-              ROUND(IFNULL((astl.clicks/NULLIF(astl.impressions,0))*100,0),2) AS CTR
-       ${joinClause} ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      `SELECT id, search_term, keyword, keyword_type, match_type, portfolio_id, keyword_id,
+              COALESCE(ad_keyword_status, (
+                SELECT atl.ad_keyword_status FROM all_targeting_list atl
+                WHERE atl.keyword_id = t.keyword_id
+                  AND atl.campaign_id = t.campaign_id
+                  AND atl.marketplace_id = t.marketplace_id
+                LIMIT 1
+              )) AS ad_keyword_status,
+              campaign_name, ad_group_name, impressions, clicks,
+              cost, sales14d, portfolio_name, campaign_type, targeting_type,
+              campaign_id, ad_group_id, campaign_status, marketplace_id,
+              ROUND(IFNULL(sales14d/NULLIF(cost,0),0),2) AS RoAS,
+              ROUND(IFNULL((sales14d/NULLIF(cost,0))*100,0),2) AS RoAS_per,
+              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(sales14d/NULLIF(clicks,0),0),2) AS SPC,
+              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
+              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((sales14d/NULLIF(impressions,0))*1000,0),2) AS SPM,
+              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+       FROM all_search_term_list t ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     const [sumRows] = await pool.query<RowDataPacket[]>(
-      `SELECT SUM(astl.impressions) AS total_impressions, SUM(astl.clicks) AS total_clicks,
-              ROUND(SUM(astl.cost),2) AS total_cost, ROUND(SUM(astl.sales14d),2) AS total_sales
-       ${joinClause} ${where}`,
+      `SELECT SUM(impressions) AS total_impressions, SUM(clicks) AS total_clicks,
+              ROUND(SUM(cost),2) AS total_cost, ROUND(SUM(sales14d),2) AS total_sales
+       FROM all_search_term_list ${where}`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
