@@ -2382,13 +2382,44 @@ export const advertisingService = {
 
   async getDaypartingKeywordListLegacy(userId: string, q: DaypartingKeywordQuery) {
     const { dbName } = await requireDb(userId);
+
+    // campaign_ids / ad_group_ids arrive as JSON-stringified arrays from the frontend
+    const parseIds = (raw?: string): string[] | undefined => {
+      if (!raw || raw === 'null' || raw === '[]' || raw === '') return undefined;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return (parsed as unknown[]).map(String).filter(Boolean);
+      } catch { /* fall through to comma-split */ }
+      return raw.split(',').map(s => s.trim()).filter(Boolean);
+    };
+
+    const campaignIds = parseIds(q.campaign_ids);
+    const adGroupIds = parseIds(q.ad_group_ids);
+
+    if (q.type === 'ad_group') {
+      return advertisingRepository.listAdGroupsByCampaigns(dbName, {
+        marketplace_id: q.marketplace_id ?? '',
+        campaign_ids: campaignIds,
+      });
+    }
+
+    const parseKeywordTypes = (raw?: string): string[] | undefined => {
+      if (!raw || raw === 'null' || raw === '[]' || raw === '') return undefined;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return (parsed as unknown[]).map(String).filter(Boolean);
+      } catch { /* fall through */ }
+      return [raw];
+    };
+
     return advertisingRepository.getDaypartingKeywords(dbName, {
       campaign_type: q.campaign_type,
-      campaign_ids: q.campaign_ids ? q.campaign_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
-      ad_group_ids: q.ad_group_ids ? q.ad_group_ids.split(',').map(s => s.trim()).filter(Boolean) : undefined,
-      keyword_types: q.keyword_type ? [q.keyword_type] : undefined,
+      campaign_ids: campaignIds,
+      ad_group_ids: adGroupIds,
+      keyword_types: parseKeywordTypes(q.keyword_type),
       keywords: q.keyword ? [q.keyword] : undefined,
       search: q.search,
+      type: q.type,
     });
   },
 

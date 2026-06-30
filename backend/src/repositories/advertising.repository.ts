@@ -2402,6 +2402,7 @@ export const advertisingRepository = {
       keywords?: string[];
       match_type?: string;
       search?: string;
+      type?: string;
     },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
@@ -2416,6 +2417,16 @@ export const advertisingRepository = {
     if (q.search)               { conds.push('keyword LIKE ?');     params.push(`%${q.search}%`); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    if (q.type === 'keyword_type') {
+      // Return distinct keyword_type rows; use MAX(keyword_id) as id for dropdown value
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT MAX(keyword_id) AS id, keyword_type, MAX(campaign_id) AS campaign_id, MAX(campaign_name) AS campaign_name
+         FROM sp_targeting_report ${where} GROUP BY keyword_type ORDER BY keyword_type LIMIT 100`,
+        params,
+      ).catch(() => [[] as RowDataPacket[], null]);
+      return rows as RowDataPacket[];
+    }
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT DISTINCT keyword_id, keyword, keyword_type, match_type, ad_keyword_status,

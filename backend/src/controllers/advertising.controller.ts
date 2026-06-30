@@ -1209,7 +1209,7 @@ export const advertisingController = {
       const id = Number(req.params['id']);
       if (!id) { res.status(400).json({ success: false, message: 'id is required' }); return; }
       const data = await advertisingService.getDaypartingConfigurationById(req.user!.id, id);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
@@ -1219,7 +1219,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as DaypartingKeywordQuery;
       const data = await advertisingService.getDaypartingKeywordListLegacy(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json(data);
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
