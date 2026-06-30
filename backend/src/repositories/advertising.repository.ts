@@ -77,31 +77,30 @@ export const advertisingRepository = {
     q: { marketplace_id: string; campaign_ids?: string[] },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = ['marketplace_id = ?'];
-    const params: unknown[] = [q.marketplace_id];
+    const conds: string[] = [];
+    const params: unknown[] = [];
 
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
     if (q.campaign_ids?.length) {
       conds.push(`campaign_id IN (${q.campaign_ids.map(() => '?').join(',')})`);
       params.push(...q.campaign_ids);
     }
 
-    const where = `WHERE ${conds.join(' AND ')}`;
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
-    // sp_search_term_report is reliably populated by the pipeline and contains
-    // campaign_id + ad_group_id pairs for all SP ad groups with activity.
-    // Fallback to sp_campaign_ad_group_report if no rows found there.
+    // sp_targeting_report has ad_group_name confirmed; sp_search_term_report may not have that column.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, campaign_name
-       FROM sp_search_term_report ${where} ORDER BY ad_group_name`,
+      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name
+       FROM sp_targeting_report ${where} ORDER BY ad_group_name LIMIT 1000`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     if ((rows as RowDataPacket[]).length > 0) return rows as RowDataPacket[];
 
-    // Fallback: sp_campaign_ad_group_report (populated by SP ad group report sync)
+    // Fallback: sp_search_term_report (ad_group_name may be absent; use ad_group_id as label)
     const [fallbackRows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, campaign_name
-       FROM sp_campaign_ad_group_report ${where} ORDER BY ad_group_name`,
+      `SELECT DISTINCT campaign_id, ad_group_id, COALESCE(ad_group_name, ad_group_id) AS ad_group_name, campaign_name
+       FROM sp_search_term_report ${where} ORDER BY ad_group_id LIMIT 1000`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
