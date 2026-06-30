@@ -167,6 +167,40 @@ export class AdminController {
       res.status(500).json({ error: 'Failed to retrieve worker status' });
     }
   }
+
+  // GET /api/v1/admin/settings/payment-collection
+  async getPaymentCollection(req: Request, res: Response): Promise<void> {
+    try {
+      const collectCard = await adminService.getStripeCollectCard();
+      res.json({ data: { collect_card: collectCard } });
+    } catch (err) {
+      logger.error('admin: getPaymentCollection failed', { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: 'Failed to retrieve payment collection setting' });
+    }
+  }
+
+  // POST /api/v1/admin/settings/payment-collection  { collect_card: boolean }
+  async setPaymentCollection(req: Request, res: Response): Promise<void> {
+    try {
+      const { collect_card } = req.body as { collect_card?: unknown };
+      if (typeof collect_card !== 'boolean') {
+        res.status(400).json({ error: 'collect_card (boolean) is required' });
+        return;
+      }
+      await adminService.setStripeCollectCard(collect_card);
+      logger.info(`admin: stripe collect_card set to ${collect_card} by user=${req.user?.id}`);
+      res.json({
+        status: true,
+        message: collect_card
+          ? 'Card collection enabled — checkout will require a credit card.'
+          : 'Card collection disabled — checkout will not require a credit card.',
+        data: { collect_card },
+      });
+    } catch (err) {
+      logger.error('admin: setPaymentCollection failed', { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: 'Failed to update payment collection setting' });
+    }
+  }
 }
 
 export const adminController = new AdminController();

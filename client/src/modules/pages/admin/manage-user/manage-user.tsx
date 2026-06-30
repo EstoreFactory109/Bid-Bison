@@ -16,7 +16,7 @@ import {
 } from "../../../../config";
 import moment from "moment";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Input, Popconfirm, message } from "antd";
+import { Input, Popconfirm, Switch, Tooltip, message } from "antd";
 import AddUser from "./lib/add-user";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
@@ -77,6 +77,9 @@ const ManageUser = () => {
   const [user_data, set_user_data] = useState<Record<string, unknown>>({});
   const [isSwitching, setIsSwitching] = useState(false);
   const [totalPage, setTotalPage] = useState(0);
+  // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
+  const [collectCard, setCollectCard] = useState<boolean | null>(null);
+  const [cardToggleLoading, setCardToggleLoading] = useState(false);
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -197,6 +200,49 @@ const ManageUser = () => {
   useEffect(() => {
     GetUserList(all_filters);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Stripe card-collection toggle ---------------------------------------
+
+  const GetCardCollection = useCallback(async () => {
+    const response = await MakeApiCall(
+      "admin/settings/payment-collection",
+      "get",
+      null,
+      true
+    );
+    if (response?.status) {
+      setCollectCard(
+        Boolean((response?.data as any)?.collect_card)
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    GetCardCollection();
+  }, [GetCardCollection]);
+
+  const ToggleCardCollection = async (next: boolean) => {
+    setCardToggleLoading(true);
+    const response = await MakeApiCall(
+      "admin/settings/payment-collection",
+      "post",
+      { collect_card: next },
+      true
+    );
+    setCardToggleLoading(false);
+    if (response?.status) {
+      setCollectCard(next);
+      DisplayNotification(
+        "success",
+        "Saved",
+        next
+          ? "Checkout will now collect a credit card."
+          : "Checkout will not collect a credit card (free-trial launch offer)."
+      );
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
 
   // ── Business logic (unchanged) ------------------------------------------
 
@@ -472,7 +518,23 @@ const ManageUser = () => {
               </div>
             </div>
             <div className="col-md-6 text-md-end">
-              <div className="d-flex justify-content-end">
+              <div className="d-flex justify-content-end align-items-center gap-3">
+                {/* Global Stripe checkout card-collection toggle */}
+                <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
+                  <span className="d-flex align-items-center gap-2">
+                    <span className="fw-semibold fs-7 text-gray-700">
+                      Collect card at checkout
+                    </span>
+                    <Switch
+                      checked={collectCard ?? false}
+                      loading={cardToggleLoading || collectCard === null}
+                      disabled={collectCard === null}
+                      checkedChildren="On"
+                      unCheckedChildren="Off"
+                      onChange={ToggleCardCollection}
+                    />
+                  </span>
+                </Tooltip>
                 <span
                   className="btn fs-7 btn-primary fw-bold"
                   style={{ display: "none" }}

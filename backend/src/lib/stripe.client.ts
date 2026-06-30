@@ -37,23 +37,35 @@ export class StripeClient {
     successUrl: string;
     cancelUrl: string;
     trialPeriodDays?: number;
+    /**
+     * When true (default) the card is collected & authenticated at checkout, so
+     * the subscription can auto-charge at trial end. When false, no card is
+     * collected (used for the no-card launch offer); since Stripe then cannot
+     * auto-charge, the trial pauses the subscription if no card was added.
+     */
+    collectCard?: boolean;
   }): Promise<Stripe.Checkout.Session> {
     const stripe = getStripe();
+    const collectCard = params.collectCard !== false;
     return stripe.checkout.sessions.create({
       customer: params.customerId,
       mode: 'subscription',
       line_items: [{ price: params.priceId, quantity: 1 }],
       success_url: params.successUrl,
       cancel_url: params.cancelUrl,
-      // Always collect & authenticate the card, even when a trial means $0 is
-      // due today — required so the subscription can auto-charge at trial end.
-      payment_method_collection: 'always',
+      // 'always': collect a card even when a trial means $0 is due today, so the
+      // subscription can auto-charge at trial end.
+      // 'if_required': nothing is due during a trial, so no card is collected.
+      payment_method_collection: collectCard ? 'always' : 'if_required',
       ...(params.trialPeriodDays
         ? {
             subscription_data: {
               trial_period_days: params.trialPeriodDays,
               trial_settings: {
-                end_behavior: { missing_payment_method: 'cancel' },
+                // With a card on file Stripe charges at trial end (cancel only
+                // if it somehow went missing). With no card, pause instead so
+                // the account survives until the user adds one.
+                end_behavior: { missing_payment_method: collectCard ? 'cancel' : 'pause' },
               },
             },
           }

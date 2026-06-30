@@ -1,6 +1,7 @@
 import { stripeClient } from '../lib/stripe.client.js';
 import { getEnvPlanByPriceId, getFormattedPlans, ensureDbPlans } from '../lib/stripe-plans.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { normalizePlanName, getPlanModules, getPlanFeatures, getPlanLimits } from '../utils/plan-access.util.js';
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
 import { toPublic } from './auth.service.js';
@@ -22,6 +23,10 @@ import type {
   ChangePlanRequest,
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
+
+// Free-trial length (days) applied to every plan when the admin "collect card"
+// toggle is OFF — i.e. the no-credit-card launch offer (3 months).
+const LAUNCH_OFFER_TRIAL_DAYS = 90;
 
 // Compute the end of a billing period from anchor timestamp + interval
 function computeNextPeriod(anchor: number, interval: BillingInterval): number {
@@ -120,15 +125,20 @@ async function createCheckoutSession(
     await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
   }
 
-  // Trial days come from the env plan definition (PRO = 14, MANAGEMENT = 0).
-  // The card is always collected & authenticated at checkout; with a trial,
-  // $0 is due today and Stripe auto-charges when the trial ends.
+  // Admin-controlled global toggle (master DB). When ON (default) the card is
+  // collected at checkout and the trial follows the env plan definition
+  // (PRO = 14, MANAGEMENT = 0). When OFF — the no-card launch offer — no card
+  // is collected and every plan gets the LAUNCH_OFFER_TRIAL_DAYS free trial.
+  const collectCard = await appSettingsRepository.getStripeCollectCard();
+  const trialPeriodDays = collectCard ? envPlan.trialPeriodDays : LAUNCH_OFFER_TRIAL_DAYS;
+
   const session = await stripeClient.createCheckoutSession({
     customerId: stripeCustomerId,
     priceId,
     successUrl,
     cancelUrl,
-    trialPeriodDays: envPlan.trialPeriodDays,
+    trialPeriodDays,
+    collectCard,
   });
 
   return { url: session.url ?? '', session_id: session.id };
