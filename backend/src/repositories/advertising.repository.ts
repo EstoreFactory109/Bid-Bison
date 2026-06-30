@@ -1815,7 +1815,11 @@ export const advertisingRepository = {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id, MAX(campaign_name) AS campaign_name,
               MAX(campaign_status) AS campaign_status, placement_classification,
-              MAX(campaign_targeting_type) AS campaign_targeting_type,
+              -- column not present in live sp_campaign_placement_report tables (schema
+              -- drift); referencing it threw ER_BAD_FIELD_ERROR which the .catch below
+              -- swallowed, leaving the page blank. No data source for it (advertising_campaigns
+              -- is empty), so return NULL until ingestion populates targeting type.
+              NULL AS campaign_targeting_type,
               'SPONSORED_PRODUCTS' AS campaign_type,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
