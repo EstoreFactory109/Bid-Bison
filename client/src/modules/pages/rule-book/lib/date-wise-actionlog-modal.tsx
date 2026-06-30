@@ -125,10 +125,10 @@ export default function (props) {
     {
       title: "Date",
       key: "date",
-      render: (text) => {
-        if (!text?.date) return "-";
-        const d = dayjs(text.date);
-        return <span>{d.isValid() ? d.format("MMM DD, YYYY") : String(text.date)}</span>;
+      render: (_, record: any) => {
+        if (!record?.date) return "-";
+        const d = dayjs(record.date);
+        return d.isValid() ? d.format("MMM DD, YYYY") : String(record.date);
       },
     },
     {

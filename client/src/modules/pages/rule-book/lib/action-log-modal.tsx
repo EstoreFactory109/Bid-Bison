@@ -78,9 +78,13 @@ export default function (props) {
     },
     {
       title: "Date",
-      dataIndex: "date",
       key: "date",
       width: 110,
+      render: (_, record: any) => {
+        if (!record?.date) return "-";
+        const d = dayjs(record.date);
+        return d.isValid() ? d.format("MMM DD, YYYY") : String(record.date);
+      },
     },
     {
       title: "Status",
