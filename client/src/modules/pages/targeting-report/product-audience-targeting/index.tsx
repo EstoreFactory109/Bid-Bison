@@ -36,6 +36,8 @@ const ProductAudienceTargeting = () => {
     "per-page": DefaultPerPage,
     search: "",
     marketplace_id: null,
+    status: null,
+    fulfillment_channel: null,
   });
 
   useEffect(() => {
@@ -163,12 +165,6 @@ const ProductAudienceTargeting = () => {
       width: 100,
     },
     {
-      title: "Brand",
-      dataIndex: "brand_name",
-      key: "brand_name",
-      width: 130,
-    },
-    {
       title: "Price",
       dataIndex: "price",
       key: "price",
@@ -228,6 +224,55 @@ const ProductAudienceTargeting = () => {
                           "per-page": DefaultPerPage,
                           search: (e.target as HTMLInputElement).value,
                         };
+                        setLoading(true);
+                        GetProductList(apiObj);
+                      }}
+                    />
+                  </div>
+                  <div className="position-relative">
+                    <Select
+                      className="w-150px"
+                      size="large"
+                      placeholder="Status"
+                      allowClear
+                      options={[
+                        { label: "Active", value: "Active" },
+                        { label: "Inactive", value: "Inactive" },
+                        { label: "Incomplete", value: "Incomplete" },
+                      ]}
+                      value={all_filters?.status}
+                      onChange={(e) => {
+                        const apiObj = {
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                          status: e ?? null,
+                        };
+                        set_all_filters(apiObj);
+                        setLoading(true);
+                        GetProductList(apiObj);
+                      }}
+                    />
+                  </div>
+                  <div className="position-relative">
+                    <Select
+                      className="w-150px"
+                      size="large"
+                      placeholder="Fulfillment"
+                      allowClear
+                      options={[
+                        { label: "FBA", value: "AMAZON_NA" },
+                        { label: "FBM", value: "DEFAULT" },
+                      ]}
+                      value={all_filters?.fulfillment_channel}
+                      onChange={(e) => {
+                        const apiObj = {
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                          fulfillment_channel: e ?? null,
+                        };
+                        set_all_filters(apiObj);
                         setLoading(true);
                         GetProductList(apiObj);
                       }}

@@ -2123,7 +2123,7 @@ export const advertisingRepository = {
 
   async listProductReportData(
     dbName: string,
-    q: { marketplace_id?: string; credential_id?: number; item_name?: string; asin1?: string; seller_sku?: string; search?: string },
+    q: { marketplace_id?: string; credential_id?: number; item_name?: string; asin1?: string; seller_sku?: string; search?: string; status?: string; fulfillment_channel?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -2144,6 +2144,8 @@ export const advertisingRepository = {
       if (q.asin1)      { conds.push('asin1 LIKE ?');      params.push(`%${q.asin1}%`); }
       if (q.seller_sku) { conds.push('seller_sku LIKE ?'); params.push(`%${q.seller_sku}%`); }
     }
+    if (q.status)               { conds.push('status = ?');               params.push(q.status); }
+    if (q.fulfillment_channel)  { conds.push('fulfillment_channel = ?');  params.push(q.fulfillment_channel); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
