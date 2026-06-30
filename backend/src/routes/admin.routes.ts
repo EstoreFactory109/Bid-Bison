@@ -28,4 +28,8 @@ router.get('/admin/metrics',                                     ...auth, (req, 
 router.get('/admin/circuit-breakers',                            ...auth, (req, res) => adminController.getCircuitBreakers(req, res));
 router.get('/admin/workers',                                     ...auth, (req, res) => adminController.getWorkerStatus(req, res));
 
+// ── Payment settings ────────────────────────────────────────────────────────
+router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));
+router.post('/admin/settings/payment-collection',                ...auth, (req, res) => adminController.setPaymentCollection(req, res));
+
 export default router;

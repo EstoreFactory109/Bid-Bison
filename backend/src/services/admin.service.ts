@@ -29,6 +29,7 @@ import type {
   CircuitBreakerStatus,
 } from '../types/advertising.types.js';
 import type { RowDataPacket } from 'mysql2/promise';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 
 /** Returns every YYYY-MM-DD date from start through end (inclusive), capped at 90 days. */
 function buildDateRange(start?: string, end?: string): string[] {
@@ -235,6 +236,18 @@ export class AdminService {
       nodeVersion: process.version,
       checkedAt: new Date().toISOString(),
     };
+  }
+
+  // ── Payment settings ──────────────────────────────────────────────────────
+
+  /** Whether Stripe checkout currently collects a card (global toggle). */
+  async getStripeCollectCard(): Promise<boolean> {
+    return appSettingsRepository.getStripeCollectCard();
+  }
+
+  /** Flip the global "collect card at checkout" toggle. */
+  async setStripeCollectCard(collect: boolean): Promise<void> {
+    await appSettingsRepository.setStripeCollectCard(collect);
   }
 }
 
