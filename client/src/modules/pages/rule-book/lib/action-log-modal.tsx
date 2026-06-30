@@ -155,7 +155,13 @@ export default function (props) {
       width: 160,
       render: (text) => {
         if (!text?.created_at) return "-";
-        const d = dayjs(text.created_at);
+        const raw = String(text.created_at);
+        // created_at was historically stored as MySQL YYYYMMDDHHMMSS in a BIGINT
+        // (e.g. 20260630052700). Detect that format and reparse it properly.
+        const isDateTimeInt = /^\d{14}$/.test(raw);
+        const d = isDateTimeInt
+          ? dayjs(raw.replace(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/, "$1-$2-$3 $4:$5:$6"))
+          : dayjs(Number(raw));
         return <span>{d.isValid() ? d.format("MMM DD, YYYY HH:mm") : "-"}</span>;
       },
     },

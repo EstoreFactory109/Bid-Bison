@@ -90,7 +90,7 @@ async function writeLog(
         keyword_id, keyword_text, match_type,
         old_bid, new_bid, old_budget, new_budget,
         display_change_text, remark, marketplace_id, status, created_at, updated_at)
-     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, NOW(),NOW())`,
+     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`,
     [
       p.date, p.rule_type, p.rule_id, p.master_rule_id, p.advertising_type ?? null,
       p.campaign_id ?? null, p.campaign_name ?? null,

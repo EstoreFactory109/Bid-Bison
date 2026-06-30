@@ -1,4 +1,5 @@
 import { message } from "antd";
+import dayjs from "dayjs";
 import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -123,8 +124,12 @@ export default function (props) {
     },
     {
       title: "Date",
-      dataIndex: "date",
       key: "date",
+      render: (text) => {
+        if (!text?.date) return "-";
+        const d = dayjs(text.date);
+        return <span>{d.isValid() ? d.format("MMM DD, YYYY") : String(text.date)}</span>;
+      },
     },
     {
       title: "Success Count",
