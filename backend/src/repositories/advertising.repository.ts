@@ -1779,7 +1779,18 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const SAFE_COLS = new Set(['placement_classification', 'campaign_name', 'impressions', 'clicks', 'spend', 'sales14d', 'ACoS', 'RoAS', 'CPC', 'CTR']);
+    const ORDER_EXPR: Record<string, string> = {
+      spend:                  'SUM(cost)',
+      impressions:            'SUM(impressions)',
+      clicks:                 'SUM(clicks)',
+      sales14d:               'SUM(sales14d)',
+      ACoS:                   '(SUM(cost)/NULLIF(SUM(sales14d),0))*100',
+      RoAS:                   'SUM(sales14d)/NULLIF(SUM(cost),0)',
+      CPC:                    'SUM(cost)/NULLIF(SUM(clicks),0)',
+      CTR:                    '(SUM(clicks)/NULLIF(SUM(impressions),0))*100',
+      placement_classification: 'placement_classification',
+      campaign_name:          'MAX(campaign_name)',
+    };
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
@@ -1793,7 +1804,7 @@ export const advertisingRepository = {
     }
 
     const where = `WHERE ${conds.join(' AND ')}`;
-    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
+    const orderExpr = (q.order_column && ORDER_EXPR[q.order_column]) ? ORDER_EXPR[q.order_column] : ORDER_EXPR['spend'];
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
@@ -1822,7 +1833,7 @@ export const advertisingRepository = {
        FROM sp_campaign_placement_report
        ${where}
        GROUP BY campaign_id, placement_classification
-       ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+       ORDER BY ${orderExpr} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
