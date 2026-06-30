@@ -16,6 +16,7 @@ export const QUEUE_NAMES = {
   REPORT_SYNC:           'report-sync',
   CAMPAIGN_SYNC:         'campaign-sync',
   TARGETING_SYNC:        'targeting-sync',
+  ORDER_SYNC:            'order-sync',
   DAYPARTING_EXECUTION:  'dayparting-execution',
   KEYWORD_HARVESTING:    'keyword-harvesting',
   CAMPAIGN_EXECUTION:    'campaign-execution',
@@ -46,6 +47,7 @@ export const ruleEvaluationQueue    = makeQueue<RuleEvaluationJobData>(QUEUE_NAM
 export const reportSyncQueue        = makeQueue<ReportSyncJobData>(QUEUE_NAMES.REPORT_SYNC, 5, 30_000);
 export const campaignSyncQueue      = makeQueue<CampaignSyncJobData>(QUEUE_NAMES.CAMPAIGN_SYNC, 3, 20_000);
 export const targetingSyncQueue      = makeQueue<{ userId: string; dbName: string }>(QUEUE_NAMES.TARGETING_SYNC, 2, 15_000);
+export const orderSyncQueue          = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.ORDER_SYNC, 2, 15_000);
 export const daypartingExecutionQueue  = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.DAYPARTING_EXECUTION, 2, 15_000);
 export const keywordHarvestingQueue    = makeQueue<{ userId: string; dbName: string; marketplaceId: string; mode: string; masterRuleId?: number }>(QUEUE_NAMES.KEYWORD_HARVESTING, 2, 30_000);
 export const campaignExecutionQueue = makeQueue<CampaignExecutionJobData>(QUEUE_NAMES.CAMPAIGN_EXECUTION, 2, 60_000, 'fixed');

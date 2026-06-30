@@ -24,12 +24,14 @@ import { GlobalContext } from "../../../../commonContext";
 const ProductDetails = () => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
+  const [syncLoading, setSyncLoading] = useState(false);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
+  const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
 
   const [all_filters, set_all_filters] = useState({
     page: 1,
@@ -72,6 +74,23 @@ const ProductDetails = () => {
       });
     } else {
       setLoading(false);
+    }
+  };
+
+  const SyncOrders = async () => {
+    if (!selected_marketplace) return;
+    setSyncLoading(true);
+    const response = await MakeApiCall(
+      "advertising/orders/sync",
+      "post",
+      { marketplace_id: selected_marketplace },
+      true
+    );
+    setSyncLoading(false);
+    if (response?.status) {
+      DisplayNotification("success", "Sync Started", "Order data will update in ~5 minutes.");
+    } else {
+      DisplayNotification("error", "Sync Failed", response?.message);
     }
   };
 
@@ -514,6 +533,22 @@ const ProductDetails = () => {
                         }}
                       />
                     </div>
+                    {isAdmin && (
+                      <div className="position-relative">
+                        <button
+                          className="btn btn-light-primary h-40px"
+                          disabled={syncLoading}
+                          onClick={SyncOrders}
+                        >
+                          {syncLoading ? (
+                            <span className="spinner-border spinner-border-sm me-1" />
+                          ) : (
+                            <i className="ki-outline ki-arrows-circle fs-4 me-1" />
+                          )}
+                          Sync Orders
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

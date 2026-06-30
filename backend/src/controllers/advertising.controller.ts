@@ -267,6 +267,22 @@ export const advertisingController = {
     }
   },
 
+  // POST /advertising/orders/sync
+  async triggerOrderSync(req: Request, res: Response): Promise<void> {
+    try {
+      const { marketplace_id } = req.body as { marketplace_id?: string };
+      if (!marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      await advertisingService.triggerOrderSync(req.user!.id, marketplace_id);
+      res.status(202).json({ success: true, message: 'Order sync started. Order data will update in ~5 minutes.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // ── Wave 5: Rule Management ───────────────────────────────────────────────
 
   // GET /api/v1/rule-management/get-create-rule-dd-values

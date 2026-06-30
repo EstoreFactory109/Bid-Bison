@@ -79,6 +79,9 @@ router.get("/advertising/campaigns/export", authMiddleware, (req, res) =>
 router.post("/advertising/campaigns/sync", authMiddleware, (req, res) =>
   advertisingController.triggerCampaignSync(req, res),
 );
+router.post("/advertising/orders/sync", authMiddleware, (req, res) =>
+  advertisingController.triggerOrderSync(req, res),
+);
 
 // Campaign health & KPI evaluation
 router.get("/advertising/campaigns/health", authMiddleware, (req, res) =>

@@ -1,5 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
-import { campaignSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
+import { campaignSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -890,6 +890,13 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const jobId = `user_campaign_sync_${userId}_${marketplaceId}_${Date.now()}`;
     await campaignSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId }, { jobId });
+    return { jobId };
+  },
+
+  async triggerOrderSync(userId: string, marketplaceId: string): Promise<{ jobId: string }> {
+    const { dbName } = await requireDb(userId);
+    const jobId = `user_order_sync_${userId}_${marketplaceId}_${Date.now()}`;
+    await orderSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId }, { jobId });
     return { jobId };
   },
 

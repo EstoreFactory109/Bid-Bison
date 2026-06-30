@@ -108,14 +108,23 @@ async function saveTsv(
 
   const now = Math.floor(Date.now() / 1000);
 
-  const enriched = rows.map(r => ({
-    ...r,
-    system_event_process_id: eventId,
-    marketplace_id:           marketplaceId,
-    region,
-    created_at:               now,
-    updated_at:               now,
-  })) as Record<string, unknown>[];
+  const enriched = rows.map(r => {
+    const base: Record<string, unknown> = {
+      ...r,
+      system_event_process_id: eventId,
+      marketplace_id:           marketplaceId,
+      region,
+      created_at:               now,
+      updated_at:               now,
+    };
+    // Derive purchase_date_n (DATE) from purchase_date (raw timestamp string)
+    if (table === 'order_report_data' && r.purchase_date && !base.purchase_date_n) {
+      try {
+        base.purchase_date_n = new Date(r.purchase_date).toISOString().slice(0, 10);
+      } catch { /* leave null if unparseable */ }
+    }
+    return base;
+  }) as Record<string, unknown>[];
 
   // Only insert columns that actually exist in the table — future-proofs against
   // Amazon adding new fields to a report without us updating the schema first.
