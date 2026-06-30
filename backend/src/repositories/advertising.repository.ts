@@ -2344,7 +2344,8 @@ export const advertisingRepository = {
     q: {
       marketplace_id?: string; profile_id?: string; campaign_name?: string; campaign_type?: string;
       keyword?: string; match_type?: string; ad_keyword_status?: string;
-      targeting_type?: string; order_column?: string; order_value?: string;
+      targeting_type?: string; start_date?: string; end_date?: string;
+      order_column?: string; order_value?: string;
     },
     limit: number,
     offset: number,
@@ -2362,6 +2363,10 @@ export const advertisingRepository = {
     if (q.match_type)        { conds.push('match_type = ?');        params.push(q.match_type); }
     if (q.ad_keyword_status) { conds.push('ad_keyword_status = ?'); params.push(q.ad_keyword_status); }
     if (q.targeting_type)    { conds.push('targeting_type = ?');    params.push(q.targeting_type); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';

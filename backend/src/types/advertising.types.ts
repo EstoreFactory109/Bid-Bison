@@ -1353,6 +1353,8 @@ export interface TargetingKeywordListQuery extends PaginationQuery {
   match_type?: string;
   ad_keyword_status?: string;
   targeting_type?: string;
+  start_date?: string;
+  end_date?: string;
   order_column?: string;
   order_value?: string;
 }
