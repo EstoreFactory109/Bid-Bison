@@ -24,6 +24,7 @@ const ProductAnalytics = (props) => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [syncLoading, setSyncLoading] = useState(false);
+  const [orderSyncLoading, setOrderSyncLoading] = useState(false);
   const [list, set_list] = useState([]);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
@@ -179,6 +180,23 @@ const ProductAnalytics = (props) => {
         order_key: sortOrderColumns,
         order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
       });
+    } else {
+      DisplayNotification("error", "Sync Failed", response?.message);
+    }
+  };
+
+  const SyncOrders = async () => {
+    if (!selected_marketplace) return;
+    setOrderSyncLoading(true);
+    const response = await MakeApiCall(
+      "advertising/orders/sync",
+      "post",
+      { marketplace_id: selected_marketplace },
+      true
+    );
+    setOrderSyncLoading(false);
+    if (response?.status) {
+      DisplayNotification("success", "Sync Started", "Order data will update in ~5 minutes.");
     } else {
       DisplayNotification("error", "Sync Failed", response?.message);
     }
@@ -999,6 +1017,19 @@ const ProductAnalytics = (props) => {
                           onClick={SyncProductImages}
                         >
                           Sync Images
+                        </Button>
+                      </div>
+                    )}
+                    {(contextValue as any)?.data?.isAdmin == 1 && (
+                      <div className="position-relative">
+                        <Button
+                          type="default"
+                          size="large"
+                          loading={orderSyncLoading}
+                          icon={<i className="ki-outline ki-arrows-circle fs-2" />}
+                          onClick={SyncOrders}
+                        >
+                          Sync Orders
                         </Button>
                       </div>
                     )}
