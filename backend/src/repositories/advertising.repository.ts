@@ -1655,7 +1655,7 @@ export const advertisingRepository = {
     const ordWhereParts: string[] = [`marketplace_id = ?`, `item_status != 'Cancelled'`];
     const ordParams: unknown[] = [q.marketplace_id];
     if (q.start_date && q.end_date) {
-      ordWhereParts.push('purchase_date_n BETWEEN ? AND ?');
+      ordWhereParts.push('DATE(purchase_date) BETWEEN ? AND ?');
       ordParams.push(q.start_date, q.end_date);
     }
     const ordWhere = ordWhereParts.join(' AND ');
@@ -1671,7 +1671,7 @@ export const advertisingRepository = {
               sp.advertised_sku AS seller_sku,
               sp.campaign_status AS status,
               p.item_name, p.image_url, p.brand_name, p.price,
-              IFNULL(p.stock_quantity, 0) AS stock_quantity, p.sales_rank, sp.marketplace_id,
+              COALESCE(NULLIF(p.stock_quantity, 0), p.quantity, 0) AS stock_quantity, p.sales_rank, sp.marketplace_id,
               IFNULL(SUM(sp.impressions),0) AS impressions,
               IFNULL(SUM(sp.clicks),0) AS clicks,
               ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
@@ -1688,8 +1688,8 @@ export const advertisingRepository = {
        LEFT JOIN (
          SELECT asin1, MAX(item_name) AS item_name, MAX(image_url) AS image_url,
                 MAX(brand_name) AS brand_name, MAX(price) AS price,
-                MAX(stock_quantity) AS stock_quantity, MAX(sales_rank) AS sales_rank,
-                MAX(marketplace) AS marketplace
+                MAX(stock_quantity) AS stock_quantity, MAX(quantity) AS quantity,
+                MAX(sales_rank) AS sales_rank, MAX(marketplace) AS marketplace
          FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
