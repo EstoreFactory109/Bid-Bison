@@ -495,37 +495,6 @@ const Profile = () => {
       {/* ── Main body card ────────────────────────────────────────── */}
       <div className="profile-body-card">
 
-        {/* Avatar / upload */}
-        <div className="upload-label">Upload</div>
-        <div className="upload-zone" onClick={() => fileInputRef.current?.click()}>
-          {userData?.photo ? (
-            <img
-              src={`${PhotoUrl}${userData.photo}`}
-              alt="Profile"
-              className="upload-avatar-img"
-              onError={(e) => {
-                (e.target as HTMLImageElement).style.display = "none";
-              }}
-            />
-          ) : (
-            <div className="upload-avatar-initials">{userInitial}</div>
-          )}
-          <div className="upload-icon">
-            <i className="fas fa-cloud-upload-alt" />
-          </div>
-          <div className="upload-hint">Drag &amp; drop to upload or</div>
-          <span className="upload-choose-btn">Choose File</span>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/jpg"
-            style={{ display: "none" }}
-            onChange={() => {
-              /* TODO: wire to file-upload API once endpoint is available */
-            }}
-          />
-        </div>
-
         {/* Form fields — 2-column grid */}
         <div className="profile-form-grid">
 
@@ -702,77 +671,7 @@ const Profile = () => {
         </div>
       </div>
 
-      {/* ── Primary Marketplace card ──────────────────────────────── */}
-      <div className="profile-section-card">
-        <div className="mkt-label">Primary Marketplace</div>
-
-        {isUpdateMarketplace ? (
-          <div className="d-flex align-items-center gap-3 flex-wrap">
-            <Select
-              variant="filled"
-              size="large"
-              style={{ width: 240 }}
-              options={Object.entries(configMarketplaceObj)?.map(([key, val]) => ({
-                label: (
-                  <>
-                    <img
-                      src={`/assets/media/domainImage/${key}.png`}
-                      style={{ height: "18px", marginRight: "8px" }}
-                      loading="lazy"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src =
-                          "/assets/media/domainImage/red-flag.png";
-                      }}
-                    />
-                    {val as string}
-                  </>
-                ),
-                value: key,
-              }))}
-              value={selectedMarketplace}
-              onChange={(e) => {
-                setIsMarketplaceLoading(true);
-                UpdatePrimaryMarketplace({ marketplace_id: e });
-              }}
-              loading={isMarketplaceLoading}
-              disabled={isMarketplaceLoading}
-            />
-            <button
-              className="btn-secondary-action"
-              onClick={() => setIsUpdateMarketplace(false)}
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <div className="mkt-row">
-            <div className="mkt-info">
-              <img
-                src={`/assets/media/domainImage/${contextValue?.data?.primary_marketplace}.png`}
-                className="mkt-flag"
-                loading="lazy"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    "/assets/media/domainImage/red-flag.png";
-                }}
-              />
-              <span className="mkt-name">
-                {configMarketplaceObj[contextValue?.data?.primary_marketplace]}
-              </span>
-              <span className="mkt-id">
-                — {contextValue?.data?.primary_marketplace}
-              </span>
-            </div>
-            <button
-              className="btn-secondary-action"
-              onClick={() => setIsUpdateMarketplace(true)}
-            >
-              <i className="fas fa-edit" />
-              Change
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Primary Marketplace card hidden */}
     </ProfileOuter>
   );
 };
