@@ -5,6 +5,7 @@ import {
   reportSyncQueue,
   campaignSyncQueue,
   targetingSyncQueue,
+  bidSyncQueue,
   daypartingExecutionQueue,
   keywordHarvestingQueue,
   seederQueue,
@@ -257,6 +258,21 @@ async function scheduleTargetingSync(
   }
 }
 
+async function scheduleBidSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    for (const { marketplace_id } of user.marketplaces) {
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+      // Daily 5 AM — runs 2 hours after targeting-sync so real bids overwrite the 0s from Amazon reports
+      await bidSyncQueue.add('sync-bids', jobData, {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.BID_SYNC, user.id, marketplace_id, 'daily'),
+        repeat: { pattern: '0 5 * * *' },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add bid-sync job: ${err.message}`));
+    }
+  }
+}
+
 /**
  * Register a daily 05:00 AM job that seeds `system_event_processes` rows
  * from each user's `user_data_scheduler` config.
@@ -310,6 +326,7 @@ export const schedulerService = {
       scheduleCampaignSync(users),
       scheduleReportSync(users),
       scheduleTargetingSync(users),
+      scheduleBidSync(users),
       scheduleDayparting(users),
       scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
@@ -372,6 +389,18 @@ export const schedulerService = {
           ),
         ),
       ]);
+
+      // Bid sync: daily 5 AM — populates keyword_bid after targeting-sync (3 AM) zeros it out
+      await bidSyncQueue.add('sync-bids',
+        { userId, dbName, marketplaceId: marketplace_id },
+        { jobId: makeMarketplaceJobId(QUEUE_NAMES.BID_SYNC, userId, marketplace_id, 'daily'), repeat: { pattern: '0 5 * * *' } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add bid-sync job: ${err.message}`));
+
+      // Also run immediately on onboarding so new user sees real bids right away
+      await bidSyncQueue.add('sync-bids',
+        { userId, dbName, marketplaceId: marketplace_id },
+        { jobId: `${QUEUE_NAMES.BID_SYNC}_onboard_${userId}_${marketplace_id}` },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate bid-sync job: ${err.message}`));
 
       // Keyword harvesting: daily 6AM for new user
       await keywordHarvestingQueue.add('harvest-keywords',
