@@ -693,7 +693,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.getSearchTermData(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -1154,7 +1154,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as ProductReportQuery;
       const data = await advertisingService.getProductReportList(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
@@ -1196,7 +1196,7 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as TargetingProductSearchTermQuery;
       const data = await advertisingService.getTargetingProductSearchTermList(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }

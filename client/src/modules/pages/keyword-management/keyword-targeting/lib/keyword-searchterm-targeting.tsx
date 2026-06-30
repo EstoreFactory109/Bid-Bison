@@ -91,7 +91,7 @@ const KeywordSearchTerm = (props) => {
     );
     if (response?.status) {
       setLoading(false);
-      const addKeys = response?.data?.map((d) => {
+      const addKeys = response?.data?.records?.map((d) => {
         return {
           ...d,
           selected_search_term: d?.search_term_list?.map((st) => {

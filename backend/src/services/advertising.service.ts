@@ -1679,7 +1679,7 @@ export const advertisingService = {
         CTR: row['CTR'],
       });
     }
-    return [...grouped.values()];
+    return { records: [...grouped.values()] };
   },
 
   async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {
