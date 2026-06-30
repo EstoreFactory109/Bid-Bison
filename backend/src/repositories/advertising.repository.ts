@@ -2511,22 +2511,40 @@ export const advertisingRepository = {
 
   async listProductSearchTermsFromAllSearchTerms(
     dbName: string,
-    q: { marketplace_id?: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string },
+    q: {
+      marketplace_id?: string; profile_id?: string; campaign_id?: string; asin?: string;
+      start_date?: string; end_date?: string; campaign_type?: string; campaign_name?: string;
+      campaign_status?: string; keyword_type?: string; ad_keyword_status?: string;
+      search_term?: string; order_column?: string; order_value?: string;
+    },
     limit: number,
     offset: number,
-  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+  ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
     const pool = getTenantPool(dbName);
+    const SAFE_COLS = new Set(['search_term', 'keyword', 'keyword_type', 'match_type', 'clicks', 'cost', 'sales14d', 'ACoS', 'RoAS', 'CTR', 'CPC', 'CPM']);
     // targeting_type is never populated by the targeting-sync worker; filter by
     // match_type instead to get product-targeting search terms (ASIN/category targets).
     const conds: string[] = [`match_type IN ('TARGETING_EXPRESSION','TARGETING_EXPRESSION_PREDEFINED')`];
     const params: unknown[] = [];
 
-    if (q.marketplace_id) { conds.push('marketplace_id = ?');  params.push(q.marketplace_id); }
-    if (q.profile_id)     { conds.push('profile_id = ?');      params.push(q.profile_id); }
-    if (q.campaign_id)    { conds.push('campaign_id = ?');     params.push(q.campaign_id); }
-    if (q.asin)           { conds.push('search_term LIKE ?');  params.push(`%${q.asin}%`); }
+    if (q.marketplace_id)    { conds.push('marketplace_id = ?');           params.push(q.marketplace_id); }
+    if (q.profile_id)        { conds.push('profile_id = ?');               params.push(q.profile_id); }
+    if (q.campaign_id)       { conds.push('campaign_id = ?');              params.push(q.campaign_id); }
+    if (q.asin)              { conds.push('search_term LIKE ?');           params.push(`%${q.asin}%`); }
+    if (q.campaign_name)     { conds.push('campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_type)     { conds.push('campaign_type = ?');            params.push(q.campaign_type); }
+    if (q.campaign_status)   { conds.push('campaign_status = ?');          params.push(q.campaign_status); }
+    if (q.keyword_type)      { conds.push('UPPER(keyword_type) = UPPER(?)'); params.push(q.keyword_type); }
+    if (q.ad_keyword_status) { conds.push('UPPER(ad_keyword_status) = UPPER(?)'); params.push(q.ad_keyword_status); }
+    if (q.search_term)       { conds.push('search_term LIKE ?');           params.push(`%${q.search_term}%`); }
+    if (q.start_date && q.end_date) {
+      conds.push('report_date BETWEEN ? AND ?');
+      params.push(q.start_date, q.end_date);
+    }
 
     const where = `WHERE ${conds.join(' AND ')}`;
+    const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'cost';
+    const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS total FROM all_search_term_list ${where}`, params,
@@ -2534,17 +2552,43 @@ export const advertisingRepository = {
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, search_term, keyword, campaign_id, campaign_name, ad_group_id,
-              ad_group_name, impressions, clicks, cost, sales14d,
-              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+      `SELECT id, search_term, keyword, keyword_id, keyword_type, match_type, portfolio_id,
+              COALESCE(ad_keyword_status, (
+                SELECT atl.ad_keyword_status FROM all_targeting_list atl
+                WHERE atl.keyword_id = t.keyword_id
+                  AND atl.campaign_id = t.campaign_id
+                  AND atl.marketplace_id = t.marketplace_id
+                LIMIT 1
+              )) AS ad_keyword_status,
+              campaign_id, campaign_name, campaign_type, campaign_status,
+              ad_group_id, ad_group_name, impressions, clicks, cost, sales14d,
               ROUND(IFNULL(sales14d/NULLIF(cost,0),0),2) AS RoAS,
+              ROUND(IFNULL((sales14d/NULLIF(cost,0))*100,0),2) AS RoAS_per,
+              ROUND(IFNULL((cost/NULLIF(sales14d,0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(sales14d/NULLIF(clicks,0),0),2) AS SPC,
               ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
+              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((sales14d/NULLIF(impressions,0))*1000,0),2) AS SPM,
               ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
-       FROM all_search_term_list ${where} ORDER BY cost DESC LIMIT ? OFFSET ?`,
+       FROM all_search_term_list t ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
-    return { rows: rows as RowDataPacket[], total };
+    const [sumRows] = await pool.query<RowDataPacket[]>(
+      `SELECT SUM(clicks) AS clicks, ROUND(SUM(cost),2) AS spend,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per,
+              ROUND(SUM(sales14d),2) AS sales
+       FROM all_search_term_list ${where}`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const sumData = (sumRows as RowDataPacket[])[0] ?? null;
+
+    return { rows: rows as RowDataPacket[], total, sumData };
   },
 
   // ── Wave 9: Update campaign_filter on users table (main DB) ──────────────

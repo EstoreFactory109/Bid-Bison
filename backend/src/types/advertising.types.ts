@@ -1399,6 +1399,14 @@ export interface TargetingProductSearchTermQuery extends PaginationQuery {
   asin?: string;
   start_date?: string;
   end_date?: string;
+  campaign_type?: string;
+  campaign_name?: string;
+  campaign_status?: string;
+  keyword_type?: string;
+  ad_keyword_status?: string;
+  search_term?: string;
+  order_column?: string;
+  order_value?: string;
 }
 
 // ── Wave 9: Budget recommended events ────────────────────────────────────────

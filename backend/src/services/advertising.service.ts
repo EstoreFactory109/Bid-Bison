@@ -2377,8 +2377,8 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
     const { limit, offset, page } = buildPagination(q.page, perPage);
-    const { rows, total } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    const { rows, total, sumData } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), search_term_sum_data: sumData };
   },
 
   // ── Wave 9: Day-Parting Legacy ────────────────────────────────────────────
