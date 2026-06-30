@@ -29,10 +29,13 @@ export default function (props) {
           >
             <div className="row">
               {campaignList?.map((d, i) => {
+                const label = typeof d === "object" && d !== null
+                  ? (d?.campaign_name ?? d?.campaign_id ?? JSON.stringify(d))
+                  : String(d ?? "");
                 return (
                   <>
                     <div className="">
-                      <label className="fw-bold fs-6">{d}</label>
+                      <label className="fw-bold fs-6">{label}</label>
                     </div>
                     <div className="separator separator-dashed my-3" />
                   </>

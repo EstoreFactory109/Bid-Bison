@@ -506,12 +506,14 @@ const DaypartingConfiguration = (props) => {
             className="d-flex justify-content-between"
             style={{
               padding: "4px 8px",
-              border: "1px solid lightgrey",
+              border: "1px solid rgba(128,128,128,0.3)",
               borderRadius: "5px",
               background:
                 NumberWithCommas(value) == 0
-                  ? "#fff1c9"
-                  : NumberWithCommas(value) > 1 && "#e4f2e4",
+                  ? "rgba(255,193,7,0.18)"
+                  : NumberWithCommas(value) > 1
+                  ? "rgba(40,199,111,0.18)"
+                  : "transparent",
             }}
           >
             <label>{NumberWithCommas(value)}</label>
@@ -1001,7 +1003,7 @@ const DaypartingConfiguration = (props) => {
                         className="ki-outline ki-right cursor-pointer"
                         style={{
                           fontSize: "25px",
-                          background: "#deedde",
+                          background: "rgba(40,199,111,0.15)",
                           borderRadius: "5px",
                         }}
                       />
@@ -1094,7 +1096,7 @@ const DaypartingConfiguration = (props) => {
                         className="ki-outline ki-right"
                         style={{
                           fontSize: "25px",
-                          background: "#deedde",
+                          background: "rgba(40,199,111,0.15)",
                           borderRadius: "5px",
                         }}
                       />
@@ -1195,7 +1197,7 @@ const DaypartingConfiguration = (props) => {
                         className="ki-outline ki-right"
                         style={{
                           fontSize: "25px",
-                          background: "#deedde",
+                          background: "rgba(40,199,111,0.15)",
                           borderRadius: "5px",
                         }}
                       />
