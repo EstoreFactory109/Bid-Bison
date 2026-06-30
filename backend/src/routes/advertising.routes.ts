@@ -133,6 +133,9 @@ router.post("/advertising/keyword-targeting/create-negative-keywords", authMiddl
 router.put("/advertising/keyword-targeting/update-bid", authMiddleware, (req, res) =>
   advertisingController.updateKeywordBids(req, res),
 );
+router.put("/advertising/keyword-targeting/update-state", authMiddleware, (req, res) =>
+  advertisingController.updateKeywordStates(req, res),
+);
 
 // ── Wave 8: Product & Category Targeting ───────────────────────────────────
 router.get("/advertising/product-targeting", authMiddleware, (req, res) =>

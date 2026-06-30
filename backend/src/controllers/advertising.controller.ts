@@ -8,7 +8,7 @@ import type {
   CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
   UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
   CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
-  KeywordTargetingQuery, SearchTermQuery,
+  KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
   DaypartingScheduleInput, DaypartingQuery,
@@ -742,6 +742,22 @@ export const advertisingController = {
       }
       const data = await advertisingService.updateKeywordBids(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Keyword bids processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/keyword-targeting/update-state
+  async updateKeywordStates(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as KeywordStateUpdateRequest;
+      if (!body.marketplace_id || !Array.isArray(body.updates)) {
+        res.status(400).json({ success: false, message: 'marketplace_id and updates[] are required' });
+        return;
+      }
+      const data = await advertisingService.updateKeywordStates(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Keyword states processed.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

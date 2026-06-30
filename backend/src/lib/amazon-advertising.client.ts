@@ -420,9 +420,31 @@ export class AmazonAdvertisingClient {
     return this.normalizeUpdateResponse(raw);
   }
 
+  async bulkUpdateKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    const keywords = updates.map(u => ({ keywordId: u.keywordId, state: u.state }));
+    const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
+  async bulkUpdateSpTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const targets = updates.map(u => ({ targetId: u.targetId, bid: u.bid }));
+    const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
+  async bulkUpdateSpTargetStates(updates: { targetId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    const targets = updates.map(u => ({ targetId: u.targetId, state: u.state }));
+    const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+    return this.normalizeUpdateResponse(raw);
+  }
+
   // ── Sponsored Brands bid updates (AI Strategies — SB) ───────────────────────
   async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.put<AdApiUpdateResponse[]>('/v2/sb/keywords', updates);
+  }
+
+  async bulkUpdateSbKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sb/keywords', updates.map(u => ({ keywordId: u.keywordId, state: u.state })));
   }
 
   async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
@@ -432,6 +454,10 @@ export class AmazonAdvertisingClient {
   // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────
   async bulkUpdateSdTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.put<AdApiUpdateResponse[]>('/v2/sd/targets', updates);
+  }
+
+  async bulkUpdateSdTargetStates(updates: { targetId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    return this.put<AdApiUpdateResponse[]>('/v2/sd/targets', updates.map(u => ({ targetId: u.targetId, state: u.state })));
   }
 
   // ── Product / category targeting ────────────────────────────────────────────

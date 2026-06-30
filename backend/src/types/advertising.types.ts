@@ -881,11 +881,26 @@ export interface CreateNegativeKeywordsRequest {
 export interface KeywordBidUpdateItem {
   keyword_id: string;
   bid: number;
+  campaign_type?: string;
+  targeting_type?: string;
 }
 
 export interface KeywordBidUpdateRequest {
   marketplace_id: string;
   updates: KeywordBidUpdateItem[];
+  dry_run?: boolean | string;
+}
+
+export interface KeywordStateUpdateItem {
+  keyword_id: string;
+  state: 'ENABLED' | 'PAUSED';
+  campaign_type?: string;
+  targeting_type?: string;
+}
+
+export interface KeywordStateUpdateRequest {
+  marketplace_id: string;
+  updates: KeywordStateUpdateItem[];
   dry_run?: boolean | string;
 }
 

@@ -222,6 +222,25 @@ const Keyword = () => {
     };
     GetKeywordList(apiObj);
   };
+  const refreshList = () => {
+    const apiObj = {
+      ...all_filters,
+      page: 1,
+      "per-page": DefaultPerPage,
+      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
+      metric_filter:
+        metrics_filter_obj?.length > 0
+          ? JSON.stringify(metrics_filter_obj)
+          : [],
+      order_column: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+    };
+    set_all_filters({ ...all_filters, page: 1, "per-page": DefaultPerPage });
+    setLoading(true);
+    GetKeywordList(apiObj);
+  };
+
   const UpdateKeyword = async (body) => {
     message.destroy();
     message.loading("Loading", 0);
@@ -232,31 +251,38 @@ const Keyword = () => {
       true,
       false
     );
+    message.destroy();
     if (response?.status) {
-      message.destroy();
-      set_all_filters({
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-      });
-      const apiObj = {
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      };
-      setLoading(true);
-      GetKeywordList(apiObj);
-      DisplayNotification("success", "Success", response?.message);
+      refreshList();
+      DisplayNotification(
+        "success",
+        "Updated Successfully",
+        "Bid updated. Changes will reflect on Amazon shortly — please check tomorrow for confirmation."
+      );
     } else {
-      message.destroy();
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const UpdateKeywordState = async (body) => {
+    message.destroy();
+    message.loading("Loading", 0);
+    const response = await MakeApiCall(
+      "advertising/keyword-targeting/update-state",
+      "put",
+      body,
+      true,
+      false
+    );
+    message.destroy();
+    if (response?.status) {
+      refreshList();
+      DisplayNotification(
+        "success",
+        "Updated Successfully",
+        "Status updated. Changes will reflect on Amazon shortly — please check tomorrow for confirmation."
+      );
+    } else {
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -351,19 +377,18 @@ const Keyword = () => {
                     onClick={() => {
                       const data = {
                         marketplace_id: selected_marketplace,
-                        campaign_type: record?.campaign_type,
-                        [record?.campaign_type === "SPONSORED_PRODUCTS"
-                          ? "sp_keyword_id"
-                          : record?.campaign_type === "SPONSORED_BRANDS"
-                          ? "sb_keyword_id"
-                          : "keyword_id"]: record?.keyword_id,
-                        keyword_state: keywordStatus,
-                        // keyword_bid: budgetAmount,
+                        updates: [
+                          {
+                            keyword_id: record?.keyword_id,
+                            state: keywordStatus,
+                            campaign_type: record?.campaign_type,
+                            targeting_type: record?.targeting_type,
+                          },
+                        ],
                       };
                       message.destroy();
                       message.loading("Loading...", 0);
-                      console.log(data, "-data");
-                      UpdateKeyword(data);
+                      UpdateKeywordState(data);
                     }}
                     disabled={!keywordStatus}
                   >
@@ -423,6 +448,8 @@ const Keyword = () => {
                           {
                             keyword_id: record?.keyword_id,
                             bid: Number(budgetAmount),
+                            campaign_type: record?.campaign_type,
+                            targeting_type: record?.targeting_type,
                           },
                         ],
                       };

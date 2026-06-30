@@ -39,7 +39,7 @@ import type {
   CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
   UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
   CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
-  KeywordTargetingQuery, SearchTermQuery,
+  KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
   DaypartingScheduleInput, DaypartingQuery, MutationResult,
@@ -1752,14 +1752,29 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const payloads = body.updates.map(u => ({ keywordId: u.keyword_id, bid: u.bid }));
-        const results = await client.bulkUpdateKeywordBids(payloads);
-        for (let i = 0; i < body.updates.length; i++) {
-          const event = createAuditEvent(
-            'keyword', body.updates[i]!.keyword_id, 'UPDATE_BID',
-            null, { bid: body.updates[i]!.bid, api_result: results[i] ?? null }, mode,
-          );
-          history.actions.push(event);
+
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
+        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
+        const untyped    = body.updates.filter(u => !u.campaign_type);
+
+        if (spKeywords.length || untyped.length)
+          await client.bulkUpdateKeywordBids([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, bid: u.bid })));
+        if (spTargets.length)
+          await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid })));
+        if (sbKeywords.length)
+          await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({ keywordId: u.keyword_id, bid: u.bid })));
+        if (sdTargets.length)
+          await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid })));
+
+        const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+        for (const u of body.updates) {
+          await tenantPool.query(
+            `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+            [u.bid, u.keyword_id, body.marketplace_id],
+          ).catch(() => null);
+          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
         }
       } catch (err) {
         for (const u of body.updates) {
@@ -1772,6 +1787,56 @@ export const advertisingService = {
     } else {
       for (const u of body.updates) {
         history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
+      }
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async updateKeywordStates(userId: string, body: KeywordStateUpdateRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    if (!isDryRun) {
+      try {
+        const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
+        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
+        const untyped    = body.updates.filter(u => !u.campaign_type);
+
+        if (spKeywords.length || untyped.length)
+          await client.bulkUpdateKeywordStates([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, state: u.state })));
+        if (spTargets.length)
+          await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state })));
+        if (sbKeywords.length)
+          await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state })));
+        if (sdTargets.length)
+          await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state })));
+
+        const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+        for (const u of body.updates) {
+          await tenantPool.query(
+            `UPDATE all_targeting_list SET ad_keyword_status = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+            [u.state, u.keyword_id, body.marketplace_id],
+          ).catch(() => null);
+          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode));
+        }
+      } catch (err) {
+        for (const u of body.updates) {
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode);
+          event.status = 'failed';
+          event.error = err instanceof Error ? err.message : 'Amazon API error';
+          history.actions.push(event);
+        }
+      }
+    } else {
+      for (const u of body.updates) {
+        history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode));
       }
     }
 
