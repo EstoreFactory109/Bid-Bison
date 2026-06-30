@@ -391,7 +391,7 @@ const Keyword = () => {
       render: (text, record) => {
         return (
           <div>
-            {record?.keyword_bid ? (
+            {record?.keyword_bid != null ? (
               <>
                 <span>
                   {selected_currency_sign}
@@ -419,14 +419,12 @@ const Keyword = () => {
                     onClick={() => {
                       const data = {
                         marketplace_id: selected_marketplace,
-                        campaign_type: record?.campaign_type,
-                        [record?.campaign_type === "SPONSORED_PRODUCTS"
-                          ? "sp_keyword_id"
-                          : record?.campaign_type === "SPONSORED_BRANDS"
-                          ? "sb_keyword_id"
-                          : "keyword_id"]: record?.keyword_id,
-                        // keyword_state: record?.ad_keyword_status,
-                        keyword_bid: budgetAmount,
+                        updates: [
+                          {
+                            keyword_id: record?.keyword_id,
+                            bid: Number(budgetAmount),
+                          },
+                        ],
                       };
                       message.destroy();
                       message.loading("Loading...", 0);
