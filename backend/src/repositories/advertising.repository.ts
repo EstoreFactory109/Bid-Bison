@@ -2513,7 +2513,9 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = ['targeting_type = \'TARGETING_EXPRESSION\''];
+    // targeting_type is never populated by the targeting-sync worker; filter by
+    // match_type instead to get product-targeting search terms (ASIN/category targets).
+    const conds: string[] = [`match_type IN ('TARGETING_EXPRESSION','TARGETING_EXPRESSION_PREDEFINED')`];
     const params: unknown[] = [];
 
     if (q.marketplace_id) { conds.push('marketplace_id = ?');  params.push(q.marketplace_id); }

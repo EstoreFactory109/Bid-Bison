@@ -135,122 +135,63 @@ const ProductAudienceTargeting = () => {
   const columns = [
     {
       title: "#",
-      dataIndex: "key",
-      key: "key",
+      width: 60,
+      render: (_: unknown, __: unknown, i: number) => i + 1,
     },
     {
-      title: "Target",
-      dataIndex: "target",
-      key: "target",
-      width: 150,
+      title: "Product Name",
+      dataIndex: "item_name",
+      key: "item_name",
+      width: 220,
     },
     {
-      title: "Amazon Resource ID",
-      dataIndex: "amazon_resource_id",
-      key: "amazon_resource_id",
-      width: 180,
+      title: "ASIN",
+      dataIndex: "asin1",
+      key: "asin1",
+      width: 130,
     },
     {
-      title: "Target State",
-      dataIndex: "target_state",
-      key: "target_state",
-      width: 120,
+      title: "SKU",
+      dataIndex: "seller_sku",
+      key: "seller_sku",
+      width: 130,
     },
     {
-      title: "Suggested Bid",
-      dataIndex: "suggested_bid",
-      key: "suggested_bid",
-      width: 120,
-    },
-    {
-      title: "Target Bid",
-      dataIndex: "target_bid",
-      key: "target_bid",
-      width: 120,
-    },
-    {
-      title: "Active Bid",
-      dataIndex: "active_bid",
-      key: "active_bid",
-      width: 120,
-    },
-    {
-      title: "Ad Group Name",
-      dataIndex: "ad_group_name",
-      key: "ad_group_name",
-      width: 150,
-    },
-    // {
-    //   title: "Advertising Account",
-    //   dataIndex: "advertising_account",
-    //   key: "advertising_account",
-    //   width: 180,
-    // },
-    // {
-    //   title: "Country",
-    //   dataIndex: "country",
-    //   key: "country",
-    //   width: 120,
-    // },
-    // {
-    //   title: "Region",
-    //   dataIndex: "region",
-    //   key: "region",
-    //   width: 120,
-    // },
-    {
-      title: "Campaign Name",
-      dataIndex: "campaign_name",
-      key: "campaign_name",
-      width: 150,
-    },
-    {
-      title: "Campaign Type",
-      dataIndex: "campaign_type",
-      key: "campaign_type",
-      width: 150,
-    },
-    {
-      title: "Campaign Targeting Type",
-      dataIndex: "campaign_targeting_type",
-      key: "campaign_targeting_type",
-      width: 180,
-    },
-    {
-      title: "Campaign State",
-      dataIndex: "campaign_state",
-      key: "campaign_state",
-      width: 150,
-    },
-    {
-      title: "Clicks",
-      dataIndex: "clicks",
-      key: "clicks",
+      title: "Status",
+      dataIndex: "status",
+      key: "status",
       width: 100,
     },
     {
-      title: "Cost",
-      dataIndex: "cost",
-      key: "cost",
-      width: 100,
+      title: "Brand",
+      dataIndex: "brand_name",
+      key: "brand_name",
+      width: 130,
     },
     {
-      title: "ACoS",
-      dataIndex: "acos",
-      key: "acos",
+      title: "Price",
+      dataIndex: "price",
+      key: "price",
       width: 100,
-    },
-    {
-      title: "Sales (14 Day)",
-      dataIndex: "sales_14_day",
-      key: "sales_14_day",
-      width: 150,
-      render: (sales) => (
-        <span className="fw-bold">
+      render: (val: number) => (
+        <span>
           {selected_currency_sign}
-          {NumberWithCommas(sales || 0)}
+          {NumberWithCommas(val || 0)}
         </span>
       ),
+    },
+    {
+      title: "Stock",
+      dataIndex: "stock_quantity",
+      key: "stock_quantity",
+      width: 90,
+      render: (val: number) => NumberWithCommas(val || 0),
+    },
+    {
+      title: "Fulfillment",
+      dataIndex: "fulfillment_channel",
+      key: "fulfillment_channel",
+      width: 120,
     },
   ];
 

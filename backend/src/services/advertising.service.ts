@@ -1646,10 +1646,40 @@ export const advertisingService = {
   async getSearchTermData(userId: string, q: SearchTermQuery) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
-    const { rows, total } = await advertisingRepository.listSearchTerms(
+    const { rows } = await advertisingRepository.listSearchTerms(
       dbName, { ...q, start_date, end_date }, 500, 0,
     );
-    return rows;
+
+    // Group flat rows by keyword+campaign+ad_group for the harvesting UI.
+    // The frontend card-per-keyword design expects each item to have a nested
+    // search_term_list with the individual search terms that triggered it.
+    const grouped = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      const key = `${row['keyword']}::${row['campaign_id']}::${row['ad_group_id']}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          keyword: row['keyword'],
+          match_type: row['match_type'],
+          campaign_id: row['campaign_id'],
+          campaign_name: row['campaign_name'],
+          ad_group_id: row['ad_group_id'],
+          search_term_list: [],
+        });
+      }
+      (grouped.get(key)!['search_term_list'] as unknown[]).push({
+        id: row['search_term'],
+        search_term: row['search_term'],
+        impressions: row['impressions'],
+        clicks: row['clicks'],
+        cost: row['spend'],
+        sales7d: row['sales'],
+        purchases7d: row['orders'],
+        ACoS: row['ACoS'],
+        CPC: row['CPC'],
+        CTR: row['CTR'],
+      });
+    }
+    return [...grouped.values()];
   },
 
   async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {
