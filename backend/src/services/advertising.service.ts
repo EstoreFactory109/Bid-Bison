@@ -2152,10 +2152,13 @@ export const advertisingService = {
 
   async getAdGroupListForCreation(userId: string, body: AdGroupListRequest) {
     const { dbName } = await requireDb(userId);
-    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    const params: Record<string, string> = {};
-    if (body.listing_type) params['listingType'] = body.listing_type;
-    return client.getAdGroupList(params);
+    const campaignIds = (body.campaign_list ?? [])
+      .map(c => c.campaign_id)
+      .filter(Boolean);
+    return advertisingRepository.listAdGroupsByCampaigns(dbName, {
+      marketplace_id: body.marketplace_id,
+      campaign_ids: campaignIds.length ? campaignIds : undefined,
+    });
   },
 
   async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {

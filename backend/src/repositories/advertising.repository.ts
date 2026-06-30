@@ -72,6 +72,27 @@ export const advertisingRepository = {
     return rows;
   },
 
+  async listAdGroupsByCampaigns(
+    dbName: string,
+    q: { marketplace_id: string; campaign_ids?: string[] },
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+
+    if (q.campaign_ids?.length) {
+      conds.push(`campaign_id IN (${q.campaign_ids.map(() => '?').join(',')})`);
+      params.push(...q.campaign_ids);
+    }
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, ad_group_state AS state, default_bid, advertising_type, targeting_type
+       FROM advertising_campaign_ad_groups WHERE ${conds.join(' AND ')} ORDER BY ad_group_name`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
   async getPortfolioCampaignMetrics(
     dbName: string,
     marketplaceId: string,
