@@ -5,6 +5,7 @@ import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '.
 import { sendOtpEmail } from './mail.service.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
+import { logger } from '../utils/logger.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
   SignupInput,
@@ -124,9 +125,33 @@ export const authService = {
       schedulerService.registerForUser(String(verifiedUser.id), verifiedUser.db_name).catch(() => {});
     }
 
+    // Launch offer: when the admin "collect card at checkout" toggle is OFF,
+    // start a no-card free trial immediately so the user lands in the app
+    // already trialing. No-op when the toggle is ON. Never blocks signup — the
+    // user can still subscribe via Checkout if this fails.
+    let finalUser = verifiedUser;
+    if (verifiedUser.db_name) {
+      try {
+        // Dynamic import avoids a static circular dependency
+        // (subscription.service imports toPublic from this module).
+        const { subscriptionService } = await import('./subscription.service.js');
+        const started = await subscriptionService.startLaunchTrialIfEnabled(
+          String(verifiedUser.id),
+          verifiedUser.db_name,
+          verifiedUser.email,
+          verifiedUser.name,
+        );
+        if (started) {
+          finalUser = (await userRepository.findById(user.id)) ?? verifiedUser;
+        }
+      } catch (err) {
+        logger.warn(`completeSignup: launch trial start failed for userId=${verifiedUser.id}: ${String(err)}`);
+      }
+    }
+
     return {
-      auth_token: generateToken(verifiedUser),
-      user_data: { ...toPublic(verifiedUser), login_source: 'signup' },
+      auth_token: generateToken(finalUser),
+      user_data: { ...toPublic(finalUser), login_source: 'signup' },
     };
   },
 

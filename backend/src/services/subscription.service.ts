@@ -1,5 +1,5 @@
 import { stripeClient } from '../lib/stripe.client.js';
-import { getEnvPlanByPriceId, getFormattedPlans, ensureDbPlans } from '../lib/stripe-plans.js';
+import { getEnvPlanByPriceId, getEnvPlans, getFormattedPlans, ensureDbPlans } from '../lib/stripe-plans.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { normalizePlanName, getPlanModules, getPlanFeatures, getPlanLimits } from '../utils/plan-access.util.js';
@@ -142,6 +142,68 @@ async function createCheckoutSession(
   });
 
   return { url: session.url ?? '', session_id: session.id };
+}
+
+// ── Launch offer: auto-start a no-card trial at signup ─────────────────────────
+
+/**
+ * When the admin "collect card at checkout" toggle is OFF, start a 90-day
+ * no-card trial for a freshly signed-up user so they land in the app already
+ * trialing — no Checkout, no card.
+ *
+ * No-op (and never throws to the caller's flow) when:
+ *   - the toggle is ON (normal paid flow — user subscribes via Checkout),
+ *   - no Pro plan is configured,
+ *   - the user already has a live (active/trialing) subscription.
+ *
+ * Returns true if a trial was started, false otherwise.
+ */
+async function startLaunchTrialIfEnabled(
+  userId: string,
+  dbName: string,
+  email: string,
+  name: string,
+): Promise<boolean> {
+  const collectCard = await appSettingsRepository.getStripeCollectCard();
+  if (collectCard) return false; // normal flow — nothing to auto-provision
+
+  // Use the Pro plan for the launch trial (fall back to the first env plan).
+  const envPlans = getEnvPlans();
+  const plan = envPlans.find((p) => p.key === 'pro') ?? envPlans[0];
+  if (!plan) {
+    logger.warn('launch-trial: no env plan configured — skipping auto-trial');
+    return false;
+  }
+
+  // Keep the DB plan mirror fresh so the webhook/sync FK lookups resolve
+  await ensureDbPlans();
+
+  // Don't double-subscribe
+  const existing = await subscriptionRepository.getSubscription(dbName, userId);
+  if (existing && (existing.status === 'active' || existing.status === 'trialing')) {
+    return false;
+  }
+
+  // Ensure a Stripe customer exists
+  let stripeCustomerId: string;
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  if (stripeInfo?.stripe_id) {
+    stripeCustomerId = stripeInfo.stripe_id;
+  } else {
+    const customer = await stripeClient.createCustomer(email, name);
+    stripeCustomerId = customer.id;
+    await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
+  }
+
+  const stripeSub = await stripeClient.createTrialSubscription(
+    stripeCustomerId,
+    plan.priceId,
+    LAUNCH_OFFER_TRIAL_DAYS,
+  );
+
+  await syncSubscriptionFromStripe({ userId, dbName }, stripeSub);
+  logger.info(`launch-trial: started ${LAUNCH_OFFER_TRIAL_DAYS}-day no-card trial userId=${userId} plan=${plan.key}`);
+  return true;
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -738,6 +800,7 @@ async function addPlan(data: Parameters<typeof subscriptionRepository.insertPlan
 export const subscriptionService = {
   getPlans,
   createCheckoutSession,
+  startLaunchTrialIfEnabled,
   createBillingPortalSession,
   getSubscriptionStatus,
   getSubscriptionDetails,
