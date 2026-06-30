@@ -55,7 +55,8 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
       campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
-      portfolio_id = VALUES(portfolio_id), keyword_bid = VALUES(keyword_bid),
+      portfolio_id = VALUES(portfolio_id),
+      keyword_bid = IF(VALUES(keyword_bid) > 0, VALUES(keyword_bid), keyword_bid),
       keyword_type = VALUES(keyword_type), match_type = VALUES(match_type),
       targeting = VALUES(targeting), report_date = VALUES(report_date),
       updated_at = VALUES(updated_at)
@@ -92,7 +93,8 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
       campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
-      keyword_bid = VALUES(keyword_bid), keyword_type = VALUES(keyword_type),
+      keyword_bid = IF(VALUES(keyword_bid) > 0, VALUES(keyword_bid), keyword_bid),
+      keyword_type = VALUES(keyword_type),
       match_type = VALUES(match_type), report_date = VALUES(report_date),
       updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
