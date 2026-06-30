@@ -2140,17 +2140,33 @@ export const advertisingRepository = {
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
+    // product_report_data accumulates duplicate rows per SKU (no unique key; each
+    // report ingestion inserts a fresh copy). Collapse to one row per SKU at read
+    // time with GROUP BY, taking MAX() per column so the best value survives —
+    // e.g. a non-empty image_url from an older copy isn't lost to a newer blank one.
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM product_report_data ${where}`, params,
+      `SELECT COUNT(*) AS total FROM (
+         SELECT 1 FROM product_report_data ${where}
+         GROUP BY marketplace_id, seller_sku, asin1
+       ) g`, params,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, item_name, item_description, status, listing_id, seller_sku,
-              brand_name, price, quantity, stock_quantity, asin1, image_url,
-              marketplace_id, marketplace, product_id, fulfillment_channel,
-              is_non_advertised, created_at, updated_at
-       FROM product_report_data ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      `SELECT MAX(id) AS id,
+              MAX(item_name) AS item_name, MAX(item_description) AS item_description,
+              MAX(status) AS status, MAX(listing_id) AS listing_id,
+              seller_sku,
+              MAX(brand_name) AS brand_name, MAX(price) AS price, MAX(quantity) AS quantity,
+              COALESCE(NULLIF(MAX(stock_quantity), 0), MAX(quantity), 0) AS stock_quantity,
+              asin1, MAX(image_url) AS image_url,
+              marketplace_id, MAX(marketplace) AS marketplace, MAX(product_id) AS product_id,
+              MAX(fulfillment_channel) AS fulfillment_channel,
+              MAX(is_non_advertised) AS is_non_advertised,
+              MAX(created_at) AS created_at, MAX(updated_at) AS updated_at
+       FROM product_report_data ${where}
+       GROUP BY marketplace_id, seller_sku, asin1
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 

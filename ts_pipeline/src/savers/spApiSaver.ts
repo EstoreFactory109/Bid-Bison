@@ -117,6 +117,22 @@ async function saveTsv(
       created_at:               now,
       updated_at:               now,
     };
+
+    // Merchant listings → product_report_data: the report's `quantity` is the
+    // stock for MERCHANT-FULFILLED (MFN) listings only. For FBA listings the
+    // merchant quantity is 0 — their stock is authoritative from the FBA inventory
+    // report (see syncFbaStockAfterReport), so we insert NULL and let the overlay
+    // fill it rather than writing a spurious 0.
+    // NB: stock_quantity is set on EVERY row (NULL for FBA) so the key is always
+    // present — saveTsv derives its insert columns from the first row's keys, so a
+    // conditionally-present key would be dropped for the whole batch.
+    if (table === 'product_report_data') {
+      const fc = String(base.fulfillment_channel ?? '').toUpperCase();
+      const isFba = fc.startsWith('AMAZON');
+      const q = base.quantity;
+      base.stock_quantity = isFba ? null : (q === undefined || q === '' ? null : q);
+    }
+
     // Derive purchase_date_n (DATE) from purchase_date (raw timestamp string)
     if (table === 'order_report_data' && r.purchase_date && !base.purchase_date_n) {
       try {
@@ -266,8 +282,58 @@ export async function saveSpApiReport(
 
   await saveTsv(conn, table, rows, eventId, marketplaceId, region);
 
+  // FBA is the authoritative stock source for FBA listings (their merchant
+  // `quantity` is 0). Re-apply fulfillable units onto product_report_data after
+  // EITHER the FBA inventory report (fresh data) OR the merchant-listings report
+  // (which just inserted new product rows that default FBA stock to 0). Running it
+  // on both eliminates any ordering gap between the two reports. Best-effort: a
+  // failure here must never fail the report save itself.
+  if (table === 'get_fba_myi_all_inventory_data' || table === 'product_report_data') {
+    try {
+      const affected = await syncFbaStockAfterReport(conn, marketplaceId);
+      logger.info('FBA stock propagated to product_report_data', { action: 'sp_save', marketplaceId, rows: affected });
+    } catch (err) {
+      logger.warn('FBA stock propagation failed', { action: 'sp_save', marketplaceId, err: String(err) });
+    }
+  }
+
   logger.info('SP API report saved', { action: 'sp_save', table, rows: rows.length, eventId });
   return true;
+}
+
+// ─── FBA Stock Sync ───────────────────────────────────────────────────────────
+
+/**
+ * Copy each SKU's latest FBA fulfillable quantity into product_report_data so the
+ * product-list page reflects real FBA stock. Matched on seller_sku within one
+ * marketplace, using the most recent inventory snapshot per SKU (MAX(id)). Only
+ * stock fields are touched — user-entered/enrichment columns (cogs, gst_slab,
+ * price, image_url, …) and merchant-fulfilled SKUs (absent from this report) are
+ * left untouched. Returns the number of product_report_data rows updated.
+ */
+export async function syncFbaStockAfterReport(
+  conn: mysql.Connection,
+  marketplaceId: string,
+): Promise<number> {
+  const [res] = await conn.execute<mysql.ResultSetHeader>(
+    `UPDATE product_report_data p
+     JOIN (
+       SELECT fi.sku, fi.afn_fulfillable_quantity AS qty
+       FROM get_fba_myi_all_inventory_data fi
+       JOIN (
+         SELECT sku, MAX(id) AS max_id
+         FROM get_fba_myi_all_inventory_data
+         WHERE marketplace_id = ? AND sku IS NOT NULL AND sku != ''
+         GROUP BY sku
+       ) latest ON latest.sku = fi.sku AND latest.max_id = fi.id
+     ) src ON src.sku = p.seller_sku
+     SET p.stock_quantity     = src.qty,
+         p.stock_availability = (src.qty > 0),
+         p.updated_at         = UNIX_TIMESTAMP()
+     WHERE p.marketplace_id = ?`,
+    [marketplaceId, marketplaceId],
+  );
+  return (res as mysql.ResultSetHeader).affectedRows;
 }
 
 // ─── Catalog Image Sync ───────────────────────────────────────────────────────

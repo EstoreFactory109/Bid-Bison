@@ -8,7 +8,8 @@
     "dev": "ts-node src/index.ts",
     "test:run": "ts-node src/test.ts",
     "rescue":   "ts-node src/scripts/rescueFailed.ts",
-    "backfill": "ts-node src/scripts/backfillDate.ts"
+    "backfill": "ts-node src/scripts/backfillDate.ts",
+    "sync-stock": "ts-node src/scripts/syncStock.ts"
   },
   "dependencies": {
     "@aws-sdk/client-sts": "^3.500.0",
