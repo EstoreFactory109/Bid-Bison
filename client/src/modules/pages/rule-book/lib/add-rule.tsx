@@ -2018,6 +2018,24 @@ function AddRuleBookModal(props) {
                               ""
                             )}
                           </div>
+                          {(d?.bid_change_type === "decrease_bids_percent" ||
+                            d?.bid_change_type === "decrease_bids_value") && (
+                            <div className="mt-2">
+                              <Alert
+                                type="warning"
+                                showIcon
+                                message={
+                                  <>
+                                    <strong>Min Bid Floor:</strong> Keywords
+                                    whose current bid is already at or below the
+                                    min value will be{" "}
+                                    <strong>skipped</strong> — the rule will
+                                    never raise a bid.
+                                  </>
+                                }
+                              />
+                            </div>
+                          )}
                         </>
                       </Panel>
                     </Collapse>

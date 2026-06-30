@@ -26,6 +26,12 @@ export function computeNewBid(
     if (bid_change_type === 'SET_TO')   newBid = bid_value;
   }
 
+  // For DECREASE rules: if the current bid is already at/below the floor, don't
+  // let the min_bid clamp raise it — that would turn a decrease rule into an
+  // implicit increase.  Skip the clamp and return unchanged.
+  if (bid_change_type === 'DECREASE' && min_bid !== undefined && currentBid <= min_bid) {
+    return Math.max(0, Math.round(currentBid * 100) / 100);
+  }
   if (min_bid !== undefined && newBid < min_bid) newBid = min_bid;
   if (max_bid !== undefined && newBid > max_bid) newBid = max_bid;
   if (max_afford_bid !== undefined && newBid > max_afford_bid) newBid = max_afford_bid;
