@@ -472,8 +472,7 @@ const KeywordSearchTerm = (props) => {
                             ({ selected_campaign_id }) =>
                               selected_campaign_id === campaign_id
                           );
-                        })
-                        .flatMap(({ ad_group_list }) => ad_group_list);
+                        });
 
                       const selectedCampaingList =
                         search_term_filters?.targeting_type === "MANUAL"
@@ -750,7 +749,7 @@ const KeywordSearchTerm = (props) => {
                                 options={
                                   filtersAdGroup?.map((list) => {
                                     return {
-                                      label: list?.name,
+                                      label: list?.ad_group_name ?? list?.name,
                                       value: list?.ad_group_id,
                                       ...list,
                                     };
