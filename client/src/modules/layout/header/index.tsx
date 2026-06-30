@@ -258,12 +258,12 @@ const Header = (props) => {
             <span className="d-flex align-items-center ">
               <img
                 alt="Logo"
-                src="assets/media/esf_favicon.png"
+                src="/assets/media/esf_favicon.png"
                 className="theme-light-show h-35px"
               />
               <img
                 alt="Logo"
-                src="assets/media/esf_favicon.png"
+                src="/assets/media/esf_favicon.png"
                 className="theme-dark-show h-35px"
               />
             </span>
