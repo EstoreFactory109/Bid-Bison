@@ -87,24 +87,27 @@ export const advertisingRepository = {
     }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const andWhere = conds.length ? `AND ${conds.join(' AND ')}` : '';
 
-    // sp_targeting_report has ad_group_name confirmed; sp_search_term_report may not have that column.
+    // all_targeting_list covers SP + SB + SD — best primary source for ad groups
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name
-       FROM sp_targeting_report ${where} ORDER BY ad_group_name LIMIT 1000`,
+      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name, campaign_type
+       FROM all_targeting_list
+       WHERE ad_group_id IS NOT NULL AND ad_group_id != '' ${andWhere}
+       ORDER BY ad_group_name LIMIT 2000`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     if ((rows as RowDataPacket[]).length > 0) return rows as RowDataPacket[];
 
-    // Fallback: sp_search_term_report (ad_group_name may be absent; use ad_group_id as label)
-    const [fallbackRows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, ad_group_id, COALESCE(ad_group_name, ad_group_id) AS ad_group_name, campaign_name
-       FROM sp_search_term_report ${where} ORDER BY ad_group_id LIMIT 1000`,
+    // Fallback: sp_targeting_report (SP only, but has ad_group_name)
+    const [spRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name
+       FROM sp_targeting_report ${where} ORDER BY ad_group_name LIMIT 1000`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
-    return fallbackRows as RowDataPacket[];
+    return spRows as RowDataPacket[];
   },
 
   async getPortfolioCampaignMetrics(
