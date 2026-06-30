@@ -24,7 +24,8 @@ export default function ({ show, onHide, cred, contextValue, connectedList = [] 
       true
     );
     if (response?.status) {
-      setList(response?.data);
+      const respBody = response?.data as any;
+      setList(Array.isArray(respBody) ? respBody : (respBody?.data ?? respBody?.records ?? []));
       setLoading(false);
       // DisplayNotification("success", "Success", response?.message);
     } else {

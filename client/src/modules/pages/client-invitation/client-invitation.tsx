@@ -67,7 +67,8 @@ function ClientInvitation() {
     );
     if (response?.status) {
       message.destroy();
-      setList(response?.data);
+      const respBody = response?.data as any;
+      setList(Array.isArray(respBody) ? respBody : (respBody?.data ?? respBody?.records ?? []));
       setLoading(false);
       // window.close();
       // DisplayNotification("success", "Success", response?.message);

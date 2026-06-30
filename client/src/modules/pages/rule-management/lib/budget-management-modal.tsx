@@ -120,7 +120,11 @@ export default function (props) {
     );
     if (response?.status) {
       message.destroy();
-      setEventList(response?.data);
+      setEventList(
+        Array.isArray(response?.data)
+          ? response.data
+          : ((response?.data as any)?.data ?? (response?.data as any)?.records ?? []),
+      );
       DisplayNotification("success", "Success", response?.message);
       setEventLoading(false);
     } else {

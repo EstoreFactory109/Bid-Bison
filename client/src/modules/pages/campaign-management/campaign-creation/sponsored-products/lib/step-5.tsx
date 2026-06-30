@@ -122,7 +122,9 @@ const SPStep5 = (props) => {
 
     if (response?.status) {
       set_keyword_loading(false);
-      const transformedData = response?.data.map((item) => {
+      const respBody = response?.data as any;
+      const suggArr = Array.isArray(respBody) ? respBody : (respBody?.data ?? respBody?.records ?? []);
+      const transformedData = suggArr.map((item) => {
         const { bid_info, ...rest } = item;
         return { ...rest, ...bid_info };
       });

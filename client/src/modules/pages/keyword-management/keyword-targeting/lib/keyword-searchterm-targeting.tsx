@@ -134,7 +134,10 @@ const KeywordSearchTerm = (props) => {
       true
     );
     if (response?.status) {
-      setAdGroupList(response?.data || []);
+      {
+        const body = response?.data as any;
+        setAdGroupList(Array.isArray(body) ? body : (body?.data ?? body?.records ?? []));
+      }
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -166,8 +169,13 @@ const KeywordSearchTerm = (props) => {
       true
     );
     if (response?.status) {
-      setAutoCampaignList(response?.data);
-      GetAdGroupList(response?.data);
+      // MakeApiCall returns { data: <body> } and the body is
+      // { success, message, data: [...] }. Extract the array defensively so a
+      // body object never reaches .map() (was crashing: "X.map is not a function").
+      const body = response?.data as any;
+      const campaigns = Array.isArray(body) ? body : (body?.data ?? body?.records ?? []);
+      setAutoCampaignList(campaigns);
+      GetAdGroupList(campaigns);
       // DisplayNotification("success", "Success", response?.message);
     } else {
       setAutoCampaignList([]);

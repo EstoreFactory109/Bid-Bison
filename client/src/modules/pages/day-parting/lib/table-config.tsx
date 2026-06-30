@@ -129,9 +129,11 @@ const DaypartingConfiguration = (props) => {
       true
     );
     if (response?.status) {
-      setAllCampaign(response?.data);
+      const respBody = response?.data as any;
+      const campaignArr = Array.isArray(respBody) ? respBody : (respBody?.data ?? respBody?.records ?? []);
+      setAllCampaign(campaignArr);
       if (flag === "create") {
-        setSelectedCampaign(response?.data);
+        setSelectedCampaign(campaignArr);
       }
       // if (flag === "update" || flag === "view" || flag === "clone") {
       //   setLoading(true);

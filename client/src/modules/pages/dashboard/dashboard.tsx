@@ -281,7 +281,11 @@ const Dashboard = () => {
     );
     if (response?.status) {
       setActiveCampaignCardLoading(false);
-      setActiveCampaignCardData(response?.data);
+      setActiveCampaignCardData(
+        Array.isArray(response?.data)
+          ? response.data
+          : ((response?.data as any)?.data ?? (response?.data as any)?.records ?? []),
+      );
     } else {
       setActiveCampaignCardLoading(false);
       setActiveCampaignCardData([]);
@@ -297,7 +301,11 @@ const Dashboard = () => {
     );
     if (response?.status) {
       setPerformanceMetricsCardLoading(false);
-      setPerformanceMetricsCardData(response?.data);
+      setPerformanceMetricsCardData(
+        Array.isArray(response?.data)
+          ? response.data
+          : ((response?.data as any)?.data ?? (response?.data as any)?.records ?? []),
+      );
     } else {
       setPerformanceMetricsCardLoading(false);
       setPerformanceMetricsCardData([]);

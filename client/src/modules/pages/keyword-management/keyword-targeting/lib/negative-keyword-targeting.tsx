@@ -87,7 +87,9 @@ const NegativeKeywordTargeting = (props) => {
     if (response?.status) {
       setLoading(false);
 
-      const addKeys = response?.data?.map((d) => {
+      const body = response?.data as any;
+      const records = Array.isArray(body) ? body : (body?.records ?? body?.data ?? []);
+      const addKeys = records.map((d) => {
         return {
           ...d,
           selected_search_term: d?.search_term_list?.map((st) => {
@@ -130,7 +132,8 @@ const NegativeKeywordTargeting = (props) => {
       true
     );
     if (response?.status) {
-      setAdGroupList(response?.data || []);
+      const body = response?.data as any;
+      setAdGroupList(Array.isArray(body) ? body : (body?.data ?? body?.records ?? []));
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -162,8 +165,10 @@ const NegativeKeywordTargeting = (props) => {
       true
     );
     if (response?.status) {
-      setAutoCampaignList(response?.data);
-      GetAdGroupList(response?.data);
+      const body = response?.data as any;
+      const campaigns = Array.isArray(body) ? body : (body?.data ?? body?.records ?? []);
+      setAutoCampaignList(campaigns);
+      GetAdGroupList(campaigns);
       // DisplayNotification("success", "Success", response?.message);
     } else {
       setAutoCampaignList([]);
