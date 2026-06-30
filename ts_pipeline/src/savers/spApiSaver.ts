@@ -153,14 +153,22 @@ async function saveTsv(
     return;
   }
 
-  // Delete existing rows for same marketplace + date range before inserting
-  const dates = [...new Set(rows.map(r => r.date ?? r.purchase_date ?? r.last_update_date ?? '').filter(Boolean))];
+  // Delete existing rows for same marketplace + date range before inserting.
+  // Only reference date columns that actually exist in THIS table — tables differ
+  // (e.g. order_report_data has purchase_date but no `date`), and a missing column
+  // here threw "Unknown column 'date'" which aborted the entire save (orders never
+  // ingested → units_sold / organic_sales blank).
+  const dateCols = ['date', 'purchase_date', 'last_update_date'].filter(c => existingCols.has(c));
+  const dates = dateCols.length
+    ? [...new Set(rows.map(r => r.date ?? r.purchase_date ?? r.last_update_date ?? '').filter(Boolean))]
+    : [];
   await conn.beginTransaction();
   try {
     if (dates.length) {
+      const cond = dateCols.map(c => `\`${c}\` IN (${dates.map(() => '?').join(',')})`).join(' OR ');
       await conn.execute(
-        `DELETE FROM \`${table}\` WHERE marketplace_id = ? AND (date IN (${dates.map(() => '?').join(',')}) OR purchase_date IN (${dates.map(() => '?').join(',')}) OR last_update_date IN (${dates.map(() => '?').join(',')}))`,
-        [marketplaceId, ...dates, ...dates, ...dates],
+        `DELETE FROM \`${table}\` WHERE marketplace_id = ? AND (${cond})`,
+        [marketplaceId, ...dateCols.flatMap(() => dates)],
       );
     }
 
