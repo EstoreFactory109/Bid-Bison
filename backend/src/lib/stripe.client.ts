@@ -78,6 +78,26 @@ export class StripeClient {
     return stripe.checkout.sessions.retrieve(sessionId);
   }
 
+  /**
+   * Create a subscription directly (no Checkout, no card) that starts in a free
+   * trial. Used for the no-card launch offer so a new user is trialing the
+   * moment they sign up. With no payment method on file, Stripe cannot charge at
+   * trial end, so the subscription pauses instead.
+   */
+  async createTrialSubscription(
+    customerId: string,
+    priceId: string,
+    trialPeriodDays: number,
+  ): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.create({
+      customer: customerId,
+      items: [{ price: priceId }],
+      trial_period_days: trialPeriodDays,
+      trial_settings: { end_behavior: { missing_payment_method: 'pause' } },
+    });
+  }
+
   async createBillingPortalSession(
     customerId: string,
     returnUrl: string,
