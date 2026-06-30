@@ -139,14 +139,14 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
   // SP search terms — has keyword, keyword_type, portfolio_id, sales7d/14d
   await pool.query(`
     INSERT INTO all_search_term_list
-      (search_term, keyword, keyword_id, keyword_type, match_type,
+      (search_term, keyword, keyword_id, keyword_type, match_type, ad_keyword_status,
        campaign_name, campaign_id, campaign_type, campaign_status,
        ad_group_name, ad_group_id, portfolio_id, impressions, clicks, cost,
        purchases7d, purchases14d, sales7d, sales14d,
        marketplace_id, profile_id, report_date, created_at, updated_at)
     SELECT
       search_term, MAX(keyword), MAX(keyword_id),
-      MAX(keyword_type), MAX(match_type),
+      MAX(keyword_type), MAX(match_type), MAX(ad_keyword_status),
       MAX(campaign_name), campaign_id, 'SPONSORED_PRODUCTS', MAX(campaign_status),
       MAX(ad_group_name), MAX(ad_group_id), MAX(portfolio_id),
       SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
@@ -164,7 +164,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       sales7d = VALUES(sales7d), sales14d = VALUES(sales14d),
       keyword = VALUES(keyword), keyword_id = VALUES(keyword_id),
       keyword_type = VALUES(keyword_type), match_type = VALUES(match_type),
-      portfolio_id = VALUES(portfolio_id),
+      ad_keyword_status = VALUES(ad_keyword_status), portfolio_id = VALUES(portfolio_id),
       campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
       report_date = VALUES(report_date), updated_at = VALUES(updated_at)
@@ -175,12 +175,12 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
   // SB search terms — has keyword (not keyword_text), sales/purchases (no 7d split)
   await pool.query(`
     INSERT INTO all_search_term_list
-      (search_term, keyword, keyword_id, match_type,
+      (search_term, keyword, keyword_id, match_type, ad_keyword_status,
        campaign_name, campaign_id, campaign_type,
        ad_group_name, ad_group_id, impressions, clicks, cost, sales14d, purchases14d,
        marketplace_id, profile_id, report_date, created_at, updated_at)
     SELECT
-      search_term, MAX(keyword), MAX(keyword_id), MAX(match_type),
+      search_term, MAX(keyword), MAX(keyword_id), MAX(match_type), MAX(ad_keyword_status),
       MAX(campaign_name), campaign_id, 'SPONSORED_BRANDS',
       MAX(ad_group_name), MAX(ad_group_id),
       SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
@@ -195,12 +195,25 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       impressions = VALUES(impressions), clicks = VALUES(clicks),
       cost = VALUES(cost), sales14d = VALUES(sales14d), purchases14d = VALUES(purchases14d),
       keyword = VALUES(keyword), keyword_id = VALUES(keyword_id),
-      match_type = VALUES(match_type), campaign_name = VALUES(campaign_name),
+      match_type = VALUES(match_type), ad_keyword_status = VALUES(ad_keyword_status),
+      campaign_name = VALUES(campaign_name),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
       report_date = VALUES(report_date), updated_at = VALUES(updated_at)
   `, [nowSec, nowSec, cutoff]).catch((err: Error) =>
     logger.warn(`targeting-sync: SB search term insert failed userId=${data.userId}: ${err.message}`),
   );
+
+  // Backfill ad_keyword_status for any rows still NULL (existing data before this fix)
+  await pool.query(`
+    UPDATE all_search_term_list astl
+    INNER JOIN all_targeting_list atl
+      ON atl.keyword_id = astl.keyword_id
+      AND atl.campaign_id = astl.campaign_id
+      AND atl.marketplace_id = astl.marketplace_id
+    SET astl.ad_keyword_status = atl.ad_keyword_status,
+        astl.updated_at = UNIX_TIMESTAMP()
+    WHERE astl.ad_keyword_status IS NULL AND atl.ad_keyword_status IS NOT NULL
+  `).catch(() => null);
 
   logger.info(`targeting-sync: completed for userId=${data.userId} dbName=${data.dbName}`);
 }
