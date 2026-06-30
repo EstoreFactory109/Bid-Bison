@@ -1843,14 +1843,11 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async backfillKeywordBids(userId: string, body: { marketplace_id: string; target_user_id?: string }): Promise<{ jobId: string }> {
-    // When an admin triggers this while browsing as a client, target_user_id is the
-    // client's ID so we use their tenant DB rather than the admin's.
-    const effectiveUserId = body.target_user_id ?? userId;
-    const { dbName } = await requireDb(effectiveUserId);
+  async backfillKeywordBids(userId: string, body: { marketplace_id: string }): Promise<{ jobId: string }> {
+    const { dbName } = await requireDb(userId);
     if (!body.marketplace_id) throw new Error('marketplace_id is required');
-    const jobId = `bid_sync_${effectiveUserId}_${Date.now()}`;
-    await bidSyncQueue.add('user-trigger', { userId: String(effectiveUserId), dbName, marketplaceId: body.marketplace_id }, { jobId });
+    const jobId = `bid_sync_${userId}_${Date.now()}`;
+    await bidSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId: body.marketplace_id }, { jobId });
     return { jobId };
   },
 

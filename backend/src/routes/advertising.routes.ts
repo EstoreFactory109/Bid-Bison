@@ -137,7 +137,7 @@ router.put("/advertising/keyword-targeting/update-bid", authMiddleware, (req, re
 router.put("/advertising/keyword-targeting/update-state", authMiddleware, (req, res) =>
   advertisingController.updateKeywordStates(req, res),
 );
-router.post("/advertising/keyword-targeting/sync-bids", authMiddleware, adminMiddleware, (req, res) =>
+router.post("/advertising/keyword-targeting/sync-bids", authMiddleware, (req, res) =>
   advertisingController.backfillKeywordBids(req, res),
 );
 
