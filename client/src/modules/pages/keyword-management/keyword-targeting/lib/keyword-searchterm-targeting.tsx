@@ -77,7 +77,7 @@ const KeywordSearchTerm = (props) => {
         profile_id: getProfileId(),
       };
       GetSearchtermlist(data);
-      GetAllCampaigns(campaign_filters);
+      GetAllCampaigns({ ...campaign_filters, marketplace_id: selected_marketplace });
     }
   }, [selected_marketplace, (contextValue as any)?.data?.selected_account]);
 

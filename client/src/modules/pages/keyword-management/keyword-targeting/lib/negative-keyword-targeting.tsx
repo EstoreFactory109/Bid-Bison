@@ -72,7 +72,7 @@ const NegativeKeywordTargeting = (props) => {
         marketplace_id: selected_marketplace,
       };
       GetSearchtermlist(data);
-      GetAllCampaigns(campaign_filters);
+      GetAllCampaigns({ ...campaign_filters, marketplace_id: selected_marketplace });
     }
   }, [selected_marketplace]);
 

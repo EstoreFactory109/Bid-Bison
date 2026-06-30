@@ -77,34 +77,60 @@ export const advertisingRepository = {
     q: { marketplace_id: string; campaign_ids?: string[] },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = [];
-    const params: unknown[] = [];
 
-    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    // Build WHERE fragments for each table. We repeat params for each sub-select in the UNION.
+    const conds: string[] = ['ad_group_id IS NOT NULL', "ad_group_id != ''"];
+    const baseParams: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); baseParams.push(q.marketplace_id); }
     if (q.campaign_ids?.length) {
       conds.push(`campaign_id IN (${q.campaign_ids.map(() => '?').join(',')})`);
-      params.push(...q.campaign_ids);
+      baseParams.push(...q.campaign_ids);
     }
 
-    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const andWhere = conds.length ? `AND ${conds.join(' AND ')}` : '';
+    const where = `WHERE ${conds.join(' AND ')}`;
+    // Repeat params for all 4 sub-selects in the UNION
+    const allParams = [...baseParams, ...baseParams, ...baseParams, ...baseParams];
 
-    // all_targeting_list covers SP + SB + SD — best primary source for ad groups
+    // UNION across all ad-group sources so we always find data regardless of which
+    // pipeline/worker has run. DISTINCT via outer GROUP BY dedups across sources.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name, campaign_type
-       FROM all_targeting_list
-       WHERE ad_group_id IS NOT NULL AND ad_group_id != '' ${andWhere}
-       ORDER BY ad_group_name LIMIT 2000`,
-      params,
+      `SELECT campaign_id, ad_group_id, MAX(ad_group_name) AS ad_group_name,
+              MAX(campaign_name) AS campaign_name, MAX(campaign_type) AS campaign_type
+       FROM (
+         SELECT campaign_id, ad_group_id, ad_group_name, campaign_name, campaign_type
+         FROM all_targeting_list ${where}
+         UNION ALL
+         SELECT campaign_id, ad_group_id, ad_group_name, campaign_name, 'SPONSORED_PRODUCTS' AS campaign_type
+         FROM sp_campaign_ad_group_report ${where}
+         UNION ALL
+         SELECT campaign_id, ad_group_id, ad_group_name, campaign_name, 'SPONSORED_BRANDS' AS campaign_type
+         FROM sb_ad_group_report ${where}
+         UNION ALL
+         SELECT campaign_id, ad_group_id, ad_group_name, campaign_name, 'SPONSORED_DISPLAY' AS campaign_type
+         FROM sd_ad_group_report ${where}
+       ) t
+       GROUP BY campaign_id, ad_group_id
+       ORDER BY ad_group_name
+       LIMIT 2000`,
+      allParams,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     if ((rows as RowDataPacket[]).length > 0) return rows as RowDataPacket[];
 
-    // Fallback: sp_targeting_report (SP only, but has ad_group_name)
+    // Last resort: sp_targeting_report (raw SP report data)
+    const spConds = ['marketplace_id = ?'];
+    const spParams: unknown[] = [q.marketplace_id ?? ''];
+    if (q.campaign_ids?.length) {
+      spConds.push(`campaign_id IN (${q.campaign_ids.map(() => '?').join(',')})`);
+      spParams.push(...q.campaign_ids);
+    }
     const [spRows] = await pool.query<RowDataPacket[]>(
       `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name, campaign_name
-       FROM sp_targeting_report ${where} ORDER BY ad_group_name LIMIT 1000`,
-      params,
+       FROM sp_targeting_report
+       WHERE ${spConds.join(' AND ')} AND ad_group_id IS NOT NULL AND ad_group_id != ''
+       ORDER BY ad_group_name LIMIT 1000`,
+      spParams,
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return spRows as RowDataPacket[];
