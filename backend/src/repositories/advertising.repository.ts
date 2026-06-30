@@ -85,12 +85,27 @@ export const advertisingRepository = {
       params.push(...q.campaign_ids);
     }
 
+    const where = `WHERE ${conds.join(' AND ')}`;
+
+    // sp_search_term_report is reliably populated by the pipeline and contains
+    // campaign_id + ad_group_id pairs for all SP ad groups with activity.
+    // Fallback to sp_campaign_ad_group_report if no rows found there.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, ad_group_state AS state, default_bid, advertising_type, targeting_type
-       FROM advertising_campaign_ad_groups WHERE ${conds.join(' AND ')} ORDER BY ad_group_name`,
+      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, campaign_name
+       FROM sp_search_term_report ${where} ORDER BY ad_group_name`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
-    return rows as RowDataPacket[];
+
+    if ((rows as RowDataPacket[]).length > 0) return rows as RowDataPacket[];
+
+    // Fallback: sp_campaign_ad_group_report (populated by SP ad group report sync)
+    const [fallbackRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id, ad_group_id, ad_group_name AS name, ad_group_name, campaign_name
+       FROM sp_campaign_ad_group_report ${where} ORDER BY ad_group_name`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return fallbackRows as RowDataPacket[];
   },
 
   async getPortfolioCampaignMetrics(
