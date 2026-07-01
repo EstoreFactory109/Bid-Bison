@@ -1,6 +1,6 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
 import { Alert, Modal, Popconfirm, Table, message } from "antd";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import AdList from "./adList";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -20,6 +20,10 @@ const AdsApi = (props) => {
   const [adListModal, setAdListModal] = useState(false);
   const [adList, setAdList] = useState<unknown[]>([]);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
+  // Tracks the OAuth authorization code already handled, so the callback is
+  // processed exactly once even if the effect re-runs (navigate clears the
+  // ?code= param, which re-triggers this effect).
+  const processedCodeRef = useRef<string | null>(null);
 
   // useEffect(() => {
   //   const newAdvClientId = cred?.advertising_client_id;
@@ -40,23 +44,33 @@ const AdsApi = (props) => {
   // }, []);
 
   const GenerateAdRefreshToekn = async (data) => {
-    const response = await MakeApiCall(
-      `user-credential/generate-refresh-ad-token`,
-      "post",
-      data,
-      true
-    );
-    if (response?.status) {
+    try {
+      const response = await MakeApiCall(
+        `user-credential/generate-refresh-ad-token`,
+        "post",
+        data,
+        true
+      );
+      if (response?.status) {
+        localStorage.removeItem("adCode");
+        // response.data is the full backend body: { success, message, data: profiles[] }
+        const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
+        setAdList(profiles);
+        setAdListModal(true);
+        DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);
+      } else {
+        DisplayNotification("error", "Error", response?.message);
+      }
+    } catch (err) {
+      DisplayNotification(
+        "error",
+        "Error",
+        "Failed to connect the advertising account. Please try again."
+      );
+    } finally {
+      // Always dismiss the blocking spinner, whatever happened above — otherwise
+      // the page shows an endless "Loading..." after the OAuth redirect.
       message.destroy();
-      localStorage.removeItem("adCode");
-      // response.data is the full backend body: { success, message, data: profiles[] }
-      const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
-      setAdList(profiles);
-      setAdListModal(true);
-      DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);
-    } else {
-      message.destroy();
-      DisplayNotification("error", "Error", response?.message);
     }
   };
 
@@ -93,7 +107,7 @@ const AdsApi = (props) => {
       }
       // return console.log(urlDecode(location), "location");
     }
-  }, [location || contextValue?.data?.selected_sub_user]);
+  }, [location.pathname, location.search]);
 
   const decodeStatePayload = (state) => {
     if (!state) return {};
@@ -123,12 +137,19 @@ const AdsApi = (props) => {
         getList("Advertising-API");
         return;
       }
+      // Handle each authorization code once. navigate() below strips ?code= and
+      // re-triggers this effect; the guard stops a second exchange with a stale code.
+      if (processedCodeRef.current === code) {
+        return;
+      }
+      processedCodeRef.current = code;
       localStorage.setItem("adCode", code);
-      navigate(location?.pathname);
       message.destroy();
       message.loading("Loading...", 0);
+      // replace:true so the code isn't kept in history (no re-trigger on back/refresh)
+      navigate(location?.pathname, { replace: true });
       GenerateAdRefreshToekn({
-        ad_code: localStorage.getItem("adCode"),
+        ad_code: code,
         marketplace_id: resolvedMarketplaceId,
         seller_name: resolvedSellerName,
       });
