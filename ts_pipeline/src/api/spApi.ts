@@ -149,10 +149,21 @@ export async function createSpReport(
   dataStartTime: string,
   dataEndTime: string,
 ): Promise<string> {
+  // Amazon cancels date-range reports (orders, sales & traffic, financial, …) whose
+  // window is empty. The event seeder sets data_start_time == data_end_time (same day),
+  // producing a zero-width window that gets CANCELLED. Expand such windows to cover the
+  // full start day so date-range reports generate; snapshot reports (merchant listings,
+  // FBA inventory) ignore the window, so this is harmless for them.
+  const startD = new Date(dataStartTime);
+  let endD = new Date(dataEndTime);
+  if (!(endD.getTime() > startD.getTime())) {
+    endD = new Date(startD.getTime() + 24 * 60 * 60 * 1000 - 1); // start day 23:59:59.999
+  }
+
   const body: Record<string, unknown> = {
     reportType,
-    dataStartTime: new Date(dataStartTime).toISOString(),
-    dataEndTime:   new Date(dataEndTime).toISOString(),
+    dataStartTime: startD.toISOString(),
+    dataEndTime:   endD.toISOString(),
     marketplaceIds: [marketplaceId],
   };
 
