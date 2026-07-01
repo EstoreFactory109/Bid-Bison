@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { userRepository } from '../repositories/user.repository.js';
 import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
-import { sendOtpEmail } from './mail.service.js';
+import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.service.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { logger } from '../utils/logger.js';
@@ -148,6 +148,14 @@ export const authService = {
         logger.warn(`completeSignup: launch trial start failed for userId=${verifiedUser.id}: ${String(err)}`);
       }
     }
+
+    // Fire both emails non-fatally — don't block signup if email delivery fails
+    sendWelcomeEmail(finalUser.email, finalUser.name ?? 'there').catch((err: unknown) => {
+      logger.warn(`completeSignup: welcome email failed for userId=${finalUser.id}: ${String(err)}`);
+    });
+    sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email).catch((err: unknown) => {
+      logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
+    });
 
     return {
       auth_token: generateToken(finalUser),
