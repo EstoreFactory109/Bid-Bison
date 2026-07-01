@@ -867,7 +867,8 @@ const Dashboard = () => {
             type="info"
             showIcon
             message="No advertising data available for the selected profile and date range."
-            description="Report data is still being processed. Please check back later or try a different profile."
+            description="Report data is still being processed. Please check back later or try a different profile. 
+            Data sync can take 4–24 hours."
             style={{ marginBottom: 16 }}
           />
         );
