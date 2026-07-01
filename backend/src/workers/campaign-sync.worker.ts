@@ -174,9 +174,9 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
     [data.marketplaceId],
   );
 
-  const profiles = credRows
-    .map(r => String(r['profile_id'] ?? ''))
-    .filter(Boolean);
+  const profiles = [...new Set(
+    credRows.map(r => String(r['profile_id'] ?? '')).filter(Boolean),
+  )];
 
   if (!profiles.length) {
     logger.info(`campaign-sync: no Advertising-API credentials for marketplace=${data.marketplaceId} userId=${data.userId}`);
@@ -197,19 +197,21 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
         const c = normalizeListItem(item as Record<string, unknown>);
         if (!c) continue;
         try {
-          // UPDATE first — filter by profile_id so two accounts on the same marketplace
-          // never overwrite each other's campaigns.
+          // UPDATE first — match on (campaign_id, marketplace_id) only so that
+          // legacy rows with profile_id=NULL get updated in place rather than
+          // leaving an orphan row that doubles the campaign count.
           const [upd] = await pool.query(
             `UPDATE all_campaign_list
              SET campaign_name=?, state=?, budget_amount=?, budget_type=?,
                  portfolio_id=?, start_date=?, end_date=?, targeting_settings=?,
-                 ad_type=?, updated_at=?
-             WHERE campaign_id=? AND marketplace_id=? AND profile_id=?`,
+                 ad_type=?, profile_id=?, updated_at=?
+             WHERE campaign_id=? AND marketplace_id=?
+             LIMIT 1`,
             [
               c.name ?? null, c.state ?? null, c.budget ?? null, c.budgetType ?? null,
               c.portfolioId ?? null, c.startDate ?? null, c.endDate ?? null,
-              c.targetingType ?? null, entry.adType, nowSec,
-              c.campaignId, data.marketplaceId, profileId,
+              c.targetingType ?? null, entry.adType, profileId, nowSec,
+              c.campaignId, data.marketplaceId,
             ],
           );
           if ((upd as { affectedRows: number }).affectedRows === 0) {

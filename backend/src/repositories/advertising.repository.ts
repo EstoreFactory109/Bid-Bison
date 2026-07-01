@@ -32,17 +32,22 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) as total FROM all_campaign_list ${where}`, params,
+      `SELECT COUNT(DISTINCT campaign_id) as total FROM all_campaign_list ${where}`, params,
     );
     const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, ad_type, campaign_id, portfolio_id, campaign_name, start_date, end_date,
-              state, delivery_status, bid_strategy, budget_type, budget_amount, budget_currency,
-              targeting_settings, marketplace, marketplace_id, profile_id, status
-       FROM all_campaign_list
-       ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+      `SELECT t.id, t.ad_type, t.campaign_id, t.portfolio_id, t.campaign_name, t.start_date, t.end_date,
+              t.state, t.delivery_status, t.bid_strategy, t.budget_type, t.budget_amount, t.budget_currency,
+              t.targeting_settings, t.marketplace, t.marketplace_id, t.profile_id, t.status
+       FROM all_campaign_list t
+       INNER JOIN (
+         SELECT campaign_id, MAX(id) AS max_id
+         FROM all_campaign_list ${where}
+         GROUP BY campaign_id
+       ) dedup ON t.id = dedup.max_id
+       ORDER BY t.${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, ...params, limit, offset],
     );
     return { rows, total };
   },
