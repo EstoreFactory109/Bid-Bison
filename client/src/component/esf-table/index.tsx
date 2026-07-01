@@ -36,12 +36,14 @@ const EsfTable = (props) => {
         },
       };
     }
+    const activeSortCol = sortFilters?.replace(/^-/, "") ?? "";
     return {
-      defaultSortOrder: sortFilters
-        ? sortFilters?.startsWith("-")
-          ? "ascend"
-          : "descend"
-        : "",
+      sortOrder:
+        activeSortCol && activeSortCol === d.dataIndex
+          ? sortFilters?.startsWith("-")
+            ? "ascend"
+            : "descend"
+          : undefined,
       sorter: () => {},
     };
   };
