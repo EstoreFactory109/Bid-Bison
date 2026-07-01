@@ -40,9 +40,7 @@ const Dashboard = () => {
     []
   );
   const [targetingCardData, setTargetingCardData] = useState([]);
-  const [performanceMetricsCardData, setPerformanceMetricsCardData] = useState(
-    []
-  );
+  const [performanceMetricsCardData, setPerformanceMetricsCardData] = useState<Record<string, any>>({});
   const [advDailyTrendData, setAdvDailyTrendData] = useState([]);
   const [apiResAdvDailyTrends, setApiResAdvDailyTrends] = useState({});
   const [chartXAxis, setchartXAxis] = useState([]);
@@ -51,7 +49,7 @@ const Dashboard = () => {
   const [prevChartSeries, setPrevChartSeries] = useState([]);
   const [selectedTab, setSelectedTab] = useState("current");
 
-  const [activeCampaignCardData, setActiveCampaignCardData] = useState([]);
+  const [activeCampaignCardData, setActiveCampaignCardData] = useState<Record<string, any>>({});
   const [exportPerformanceTrendGraph, setExportPerformanceTrendGraph] =
     useState([]);
   const [activeKeywordList, setActiveKeywordList] = useState([]);
@@ -164,6 +162,13 @@ const Dashboard = () => {
   }, [contextValue?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
 
   const GetMarketplace = async () => {
+    setActiveCampaignCardLoading(true);
+    setPerformanceMetricsCardLoading(true);
+    setTargetingCardLoading(true);
+    setTargetingCardGraphLoading(true);
+    setDailyPerformanceTrendChartLoading(true);
+    setActiveCampaignCardData({});
+    setPerformanceMetricsCardData({});
     const marketplace = await GetMarketplaceDropdown();
     if (marketplace?.marketplace_list?.length > 0) {
       const marketplace_id = getPreferredMarketplaceId(marketplace.marketplace_list);
@@ -281,14 +286,10 @@ const Dashboard = () => {
     );
     if (response?.status) {
       setActiveCampaignCardLoading(false);
-      setActiveCampaignCardData(
-        Array.isArray(response?.data)
-          ? response.data
-          : ((response?.data as any)?.data ?? (response?.data as any)?.records ?? []),
-      );
+      setActiveCampaignCardData(response?.data ?? {});
     } else {
       setActiveCampaignCardLoading(false);
-      setActiveCampaignCardData([]);
+      setActiveCampaignCardData({});
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -301,14 +302,10 @@ const Dashboard = () => {
     );
     if (response?.status) {
       setPerformanceMetricsCardLoading(false);
-      setPerformanceMetricsCardData(
-        Array.isArray(response?.data)
-          ? response.data
-          : ((response?.data as any)?.data ?? (response?.data as any)?.records ?? []),
-      );
+      setPerformanceMetricsCardData(response?.data ?? {});
     } else {
       setPerformanceMetricsCardLoading(false);
-      setPerformanceMetricsCardData([]);
+      setPerformanceMetricsCardData({});
       DisplayNotification("error", "Error", response?.message);
     }
   };
