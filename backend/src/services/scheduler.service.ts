@@ -244,10 +244,12 @@ async function scheduleTargetingSync(
   for (const user of users) {
     const jobData = { userId: user.id, dbName: user.db_name };
 
-    // Daily 3 AM rebuild — after ts_pipeline has finished downloading reports
+    // Every 4 hours — keeps all_targeting_list fresh after ts_pipeline downloads new reports.
+    // ts_pipeline requester runs every 30 min, Amazon takes ~30-60 min, downloader every 5 min,
+    // so data appears in sp_targeting_report within ~2 hours; 4-hour cadence catches it promptly.
     await targetingSyncQueue.add('sync-targeting', jobData, {
-      jobId: makeDailyJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'daily'),
-      repeat: { pattern: '0 3 * * *' },
+      jobId: makeDailyJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'repeat'),
+      repeat: { pattern: '0 */4 * * *' },
     }).catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
 
     // Immediate rebuild on startup (once per day)
@@ -376,6 +378,13 @@ export const schedulerService = {
         // Immediate targeting list rebuild for new user
         targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
           jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_${userId}`,
+        }),
+        // Delayed follow-up 2 hours after onboarding — ts_pipeline needs ~1-2 hours
+        // to request reports from Amazon and download them into sp_targeting_report.
+        // This ensures all_targeting_list is populated once the pipeline finishes.
+        targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+          jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_followup_${userId}`,
+          delay: 2 * 60 * 60 * 1000,
         }),
         // report-sync: one job per ad-type so each can fail/retry independently
         ...adTypes.map(adType =>
