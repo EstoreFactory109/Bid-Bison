@@ -5,6 +5,7 @@ import Profile from "./lib/profile";
 import SpApi from "./lib/sp-api";
 import AdsApi from "./lib/ads-api";
 import SubscriptionPlan from "./lib/subscription-plan";
+import Support from "./lib/support";
 import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
@@ -23,30 +24,21 @@ const Setting = () => {
   // app_config (LWA ids, return URLs) is the same for both tabs
   const [appConfig, setAppConfig] = useState({});
 
-  const [selectedTabs, setSelectedTabs] = useState(
-    location?.pathname?.includes("callbacksp")
+  const resolveTab = (pathname: string) =>
+    pathname.includes("callbacksp")
       ? "2"
-      : location?.pathname?.includes("callbackads")
+      : pathname.includes("callbackads")
       ? "3"
-      : location?.pathname?.includes("subscription-plan")
+      : pathname.includes("subscription-plan") || pathname.includes("subscription/checkout-success")
       ? "4"
-      : location?.pathname?.includes("subscription/checkout-success")
-      ? "4"
-      : "1"
-  );
+      : pathname.includes("support")
+      ? "5"
+      : "1";
+
+  const [selectedTabs, setSelectedTabs] = useState(resolveTab(location?.pathname ?? ""));
 
   useEffect(() => {
-    setSelectedTabs(
-      location?.pathname?.includes("callbacksp")
-        ? "2"
-        : location?.pathname?.includes("callbackads")
-        ? "3"
-        : location?.pathname?.includes("subscription-plan")
-        ? "4"
-        : location?.pathname?.includes("subscription/checkout-success")
-        ? "4"
-        : "1"
-    );
+    setSelectedTabs(resolveTab(location?.pathname ?? ""));
   }, [location]);
 
   /**
@@ -115,6 +107,7 @@ const Setting = () => {
       />
     ),
     "Subscription Plan": <SubscriptionPlan />,
+    "Support": <Support />,
   };
 
   const menus = {
@@ -122,6 +115,7 @@ const Setting = () => {
     2: "callbacksp",
     3: "callbackads",
     4: "subscription-plan",
+    5: "support",
   };
 
   return (
@@ -138,6 +132,7 @@ const Setting = () => {
           "Seller Account Details",
           "Advertising Account Details",
           "Subscription Plan",
+          "Support",
         ].map((_, i) => {
           const id = String(i + 1);
           return {

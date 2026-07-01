@@ -1,4 +1,5 @@
 import React from "react";
+import { Link } from "react-router-dom";
 
 const Footer = () => {
   return (
@@ -16,14 +17,14 @@ const Footer = () => {
         {/*begin::Menu*/}
         <ul className="menu menu-gray-600 menu-hover-primary fw-semibold order-1">
           <li className="menu-item">
-            <a href="#" target="_blank" rel="noreferrer" className="menu-link px-2">
+            <a href="https://www.bidbison.com/" className="menu-link px-2">
               About
             </a>
           </li>
           <li className="menu-item">
-            <a href="#" target="_blank" rel="noreferrer" className="menu-link px-2">
+            <Link to="/support" className="menu-link px-2">
               Support
-            </a>
+            </Link>
           </li>
         </ul>
         {/*end::Menu*/}

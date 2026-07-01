@@ -109,6 +109,11 @@ export default [
     exact: true,
   },
   {
+    path: "/support",
+    component: <Setting />,
+    exact: true,
+  },
+  {
     path: "/subscription/checkout-success",
     component: <SubscriptionSuccess />,
     exact: true,

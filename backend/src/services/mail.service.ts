@@ -229,6 +229,77 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
   }
 }
 
+// ─── Support contact (sent to NOTIFY_EMAILS list) ────────────────────────────
+
+export async function sendSupportEmail(fromUserEmail: string, subject: string, message: string): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Support Request — Bid Bison</title></head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Support Request</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:#EFF6FF;color:#1E40AF;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                &#128172; New Support Message
+              </td></tr>
+            </table>
+            <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#0F1923;">${subject.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</h1>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
+              <tr>
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">From</div>
+                  <a href="mailto:${fromUserEmail}" style="font-size:15px;color:#E8A020;text-decoration:none;">${fromUserEmail}</a>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:20px 24px;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:10px;">Message</div>
+                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${message.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:0;font-size:13px;color:#94A3B8;">Reply directly to <a href="mailto:${fromUserEmail}" style="color:#E8A020;text-decoration:none;">${fromUserEmail}</a> to respond.</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison support system.</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  try {
+    const info = await transporter.sendMail({
+      from:     `"Bid Bison Support" <${fromEmail}>`,
+      to:       NOTIFY_EMAILS,
+      replyTo:  fromUserEmail,
+      subject:  `[Support] ${subject}`,
+      html,
+    });
+    console.log(`[mail] Support email sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send support email:`, err);
+    throw err;
+  }
+}
+
 // ─── New-user notification (sent to NOTIFY_EMAILS list) ──────────────────────
 
 export async function sendNewUserNotification(name: string, email: string): Promise<void> {
