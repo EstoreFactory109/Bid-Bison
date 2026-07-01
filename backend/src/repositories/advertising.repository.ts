@@ -32,7 +32,7 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT campaign_id, ad_type) as total FROM all_campaign_list ${where}`, params,
+      `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
     );
     const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
 
@@ -931,7 +931,7 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT campaign_id, ad_type) as total FROM all_campaign_list ${where}`, params,
+      `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
     );
     const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
 
