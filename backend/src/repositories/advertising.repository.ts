@@ -47,7 +47,7 @@ export const advertisingRepository = {
          GROUP BY campaign_id
        ) dedup ON t.id = dedup.max_id
        ORDER BY t.${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, ...params, limit, offset],
+      [...params, limit, offset],
     );
     return { rows, total };
   },
