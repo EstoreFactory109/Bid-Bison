@@ -969,12 +969,21 @@ export const advertisingRepository = {
     if (q.targeting_settings){ conds.push('targeting_settings = ?'); params.push(q.targeting_settings); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    // all_campaign_list can hold multiple rows per campaign (no unique key; sync
+    // appends rather than upserts). De-duplicate to one row per (campaign_id,
+    // ad_type) keeping the newest (MAX(id)) — identical grain to the paginated
+    // listCampaigns() path, so both endpoints report the same campaign count.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy, budget_type,
-              start_date, end_date, budget_amount, targeting_settings, portfolio_id,
-              marketplace_id, profile_id,
-              top_of_search_placement, product_pages_placement
-       FROM all_campaign_list ${where}`,
+      `SELECT t.id, t.campaign_id, t.campaign_name, t.ad_type, t.state, t.bid_strategy, t.budget_type,
+              t.start_date, t.end_date, t.budget_amount, t.targeting_settings, t.portfolio_id,
+              t.marketplace_id, t.profile_id,
+              t.top_of_search_placement, t.product_pages_placement
+       FROM all_campaign_list t
+       INNER JOIN (
+         SELECT campaign_id, ad_type, MAX(id) AS max_id
+         FROM all_campaign_list ${where}
+         GROUP BY campaign_id, ad_type
+       ) dedup ON t.id = dedup.max_id`,
       params,
     );
     return rows;

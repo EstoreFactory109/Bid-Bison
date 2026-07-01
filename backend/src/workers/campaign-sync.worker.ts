@@ -153,6 +153,61 @@ async function fetchAllCampaigns(
   return all;
 }
 
+// Tenant DBs for which the all_campaign_list identity index has been ensured
+// this process — so the one-time cleanup + DDL runs at most once per tenant here.
+const identityIndexEnsured = new Set<string>();
+
+/**
+ * Ensure `all_campaign_list` holds exactly one row per campaign identity
+ * (campaign_id, marketplace_id, ad_type) — the key the sync upsert matches on.
+ *
+ * Historically the UPDATE-then-INSERT was not atomic (worker concurrency + legacy
+ * rows with a different profile_id), so duplicates accumulated and inflated the
+ * campaign count shown to users. This:
+ *   1. collapses any existing duplicates to the newest row (MAX(id)) per identity,
+ *   2. adds a UNIQUE index so future writes dedupe atomically via the
+ *      INSERT ... ON DUPLICATE KEY UPDATE above.
+ *
+ * Idempotent and fully guarded — a failure is logged and never aborts a sync, and
+ * is left un-memoized so it is retried on the next run.
+ */
+async function ensureCampaignIdentityIndex(
+  pool: ReturnType<typeof getTenantPool>,
+  dbName: string,
+): Promise<void> {
+  if (identityIndexEnsured.has(dbName)) return;
+  try {
+    await pool.query(
+      `DELETE t FROM all_campaign_list t
+       JOIN (
+         SELECT MAX(id) AS keep_id, campaign_id, marketplace_id, ad_type
+         FROM all_campaign_list
+         GROUP BY campaign_id, marketplace_id, ad_type
+       ) k
+         ON t.campaign_id    <=> k.campaign_id
+        AND t.marketplace_id <=> k.marketplace_id
+        AND t.ad_type        <=> k.ad_type
+       WHERE t.id <> k.keep_id`,
+    );
+    const [idxRows] = await pool.query<RowDataPacket[]>(
+      `SHOW INDEX FROM all_campaign_list WHERE Key_name = 'uq_all_campaign_identity'`,
+    );
+    if ((idxRows as RowDataPacket[]).length === 0) {
+      await pool.query(
+        `ALTER TABLE all_campaign_list
+         ADD UNIQUE INDEX uq_all_campaign_identity (campaign_id, marketplace_id, ad_type)`,
+      );
+    }
+    identityIndexEnsured.add(dbName);
+    logger.info(`campaign-sync: ensured all_campaign_list identity index for ${dbName}`);
+  } catch (err) {
+    logger.warn(
+      `campaign-sync: ensureCampaignIdentityIndex failed for ${dbName}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    // Intentionally not memoized on failure — retried on the next sync.
+  }
+}
+
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -182,6 +237,10 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
     logger.info(`campaign-sync: no Advertising-API credentials for marketplace=${data.marketplaceId} userId=${data.userId}`);
     return;
   }
+
+  // One-time-per-process cleanup: collapse duplicate campaign rows and enforce the
+  // identity unique index so the upserts below can dedupe atomically. Guarded.
+  await ensureCampaignIdentityIndex(pool, data.dbName);
 
   let totalUpserted = 0;
 
@@ -215,12 +274,23 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
             ],
           );
           if ((upd as { affectedRows: number }).affectedRows === 0) {
+            // ON DUPLICATE KEY UPDATE guards the race where a concurrent job
+            // inserted the same (campaign_id, marketplace_id, ad_type) after our
+            // UPDATE found 0 rows. It only triggers once the uq_all_campaign_identity
+            // unique index exists (added by ensureCampaignIdentityIndex); without
+            // the index it is inert and behaves like a plain INSERT.
             await pool.query(
               `INSERT INTO all_campaign_list
                  (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id,
                   start_date, end_date, targeting_settings, marketplace_id, profile_id, ad_type,
                   created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE
+                 campaign_name=VALUES(campaign_name), state=VALUES(state),
+                 budget_amount=VALUES(budget_amount), budget_type=VALUES(budget_type),
+                 portfolio_id=VALUES(portfolio_id), start_date=VALUES(start_date),
+                 end_date=VALUES(end_date), targeting_settings=VALUES(targeting_settings),
+                 profile_id=VALUES(profile_id), updated_at=VALUES(updated_at)`,
               [
                 c.campaignId, c.name ?? null, c.state ?? null, c.budget ?? null,
                 c.budgetType ?? null, c.portfolioId ?? null,
