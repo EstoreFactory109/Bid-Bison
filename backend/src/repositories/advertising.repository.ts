@@ -32,7 +32,7 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT campaign_id) as total FROM all_campaign_list ${where}`, params,
+      `SELECT COUNT(DISTINCT campaign_id, ad_type) as total FROM all_campaign_list ${where}`, params,
     );
     const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
 
@@ -42,9 +42,9 @@ export const advertisingRepository = {
               t.targeting_settings, t.marketplace, t.marketplace_id, t.profile_id, t.status
        FROM all_campaign_list t
        INNER JOIN (
-         SELECT campaign_id, MAX(id) AS max_id
+         SELECT campaign_id, ad_type, MAX(id) AS max_id
          FROM all_campaign_list ${where}
-         GROUP BY campaign_id
+         GROUP BY campaign_id, ad_type
        ) dedup ON t.id = dedup.max_id
        ORDER BY t.${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -931,17 +931,22 @@ export const advertisingRepository = {
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) as total FROM all_campaign_list ${where}`, params,
+      `SELECT COUNT(DISTINCT campaign_id, ad_type) as total FROM all_campaign_list ${where}`, params,
     );
     const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy, budget_type,
-              start_date, end_date, budget_amount, targeting_settings, portfolio_id,
-              marketplace_id, profile_id,
-              top_of_search_placement, product_pages_placement
-       FROM all_campaign_list
-       ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      `SELECT t.id, t.campaign_id, t.campaign_name, t.ad_type, t.state, t.bid_strategy, t.budget_type,
+              t.start_date, t.end_date, t.budget_amount, t.targeting_settings, t.portfolio_id,
+              t.marketplace_id, t.profile_id,
+              t.top_of_search_placement, t.product_pages_placement
+       FROM all_campaign_list t
+       INNER JOIN (
+         SELECT campaign_id, ad_type, MAX(id) AS max_id
+         FROM all_campaign_list ${where}
+         GROUP BY campaign_id, ad_type
+       ) dedup ON t.id = dedup.max_id
+       ORDER BY t.${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
     return { rows, total };

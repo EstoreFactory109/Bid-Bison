@@ -204,14 +204,14 @@ async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
             `UPDATE all_campaign_list
              SET campaign_name=?, state=?, budget_amount=?, budget_type=?,
                  portfolio_id=?, start_date=?, end_date=?, targeting_settings=?,
-                 ad_type=?, profile_id=?, updated_at=?
-             WHERE campaign_id=? AND marketplace_id=?
+                 profile_id=?, updated_at=?
+             WHERE campaign_id=? AND marketplace_id=? AND ad_type=?
              LIMIT 1`,
             [
               c.name ?? null, c.state ?? null, c.budget ?? null, c.budgetType ?? null,
               c.portfolioId ?? null, c.startDate ?? null, c.endDate ?? null,
-              c.targetingType ?? null, entry.adType, profileId, nowSec,
-              c.campaignId, data.marketplaceId,
+              c.targetingType ?? null, profileId, nowSec,
+              c.campaignId, data.marketplaceId, entry.adType,
             ],
           );
           if ((upd as { affectedRows: number }).affectedRows === 0) {
