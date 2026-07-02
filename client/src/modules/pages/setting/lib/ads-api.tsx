@@ -55,6 +55,14 @@ const AdsApi = (props) => {
         localStorage.removeItem("adCode");
         // response.data is the full backend body: { success, message, data: profiles[] }
         const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
+        // If this OAuth was triggered by the onboarding flow, redirect back there
+        if (localStorage.getItem('onboarding_oauth_in_progress') === 'ads') {
+          localStorage.removeItem('onboarding_oauth_in_progress');
+          localStorage.setItem('onboarding_ads_connected', '1');
+          localStorage.setItem('onboarding_profiles', JSON.stringify(profiles));
+          navigate('/onboarding-user');
+          return;
+        }
         setAdList(profiles);
         setAdListModal(true);
         DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);

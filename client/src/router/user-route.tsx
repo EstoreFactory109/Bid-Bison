@@ -6,6 +6,7 @@ import AdGroupList from "../modules/pages/campaign-analytics-details/ad_group";
 import ProductAdsList from "../modules/pages/campaign-analytics-details/products_ads";
 import Campaign from "../modules/pages/campaign-management";
 import Dashboard from "../modules/pages/dashboard/dashboard";
+import OnboardingUser from "../modules/pages/onboarding";
 import Dayparting from "../modules/pages/day-parting/day-parting";
 import KeywordTargeting from "../modules/pages/keyword-management/keyword-targeting/keyword-targeting";
 import ProductDetails from "../modules/pages/master-table/product-details";
@@ -23,6 +24,11 @@ import ProductAudienceTargeting from "../modules/pages/targeting-report/product-
 import ProductTargetSearchterm from "../modules/pages/targeting-report/product-target-search-term";
 import UserAccounts from "../modules/pages/user-accounts/user-account";
 export default [
+  {
+    path: "/onboarding-user",
+    component: <OnboardingUser />,
+    exact: true,
+  },
   {
     path: "/dashboard",
     component: <Dashboard />,

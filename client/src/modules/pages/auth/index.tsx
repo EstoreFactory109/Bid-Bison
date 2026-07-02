@@ -28,6 +28,30 @@ function Login() {
     password: "",
   });
 
+  const checkOnboardingAndRedirect = async () => {
+    // Admin users skip the onboarding check
+    if (localStorage.getItem("user_type") === "1") {
+      navigate("/manage-user");
+      return;
+    }
+    try {
+      const res = await MakeApiCall<{ spConnected: boolean; adsConnected: boolean }>(
+        "onboarding/status",
+        "get",
+        null,
+        true
+      );
+      if (res?.status && (res?.data as any)?.spConnected && (res?.data as any)?.adsConnected) {
+        setRedirect(true);
+      } else {
+        navigate("/onboarding-user");
+      }
+    } catch {
+      // On error fall back to normal redirect
+      setRedirect(true);
+    }
+  };
+
   const submit = async () => {
     localStorage.clear()
     setLoading(true);
@@ -48,7 +72,7 @@ function Login() {
         if (response?.data?.user_data?.user_type == 2) {
           GetSubUserList();
         } else {
-          setRedirect(true);
+          checkOnboardingAndRedirect();
         }
       }, 800);
     } else {

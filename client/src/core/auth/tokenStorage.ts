@@ -64,4 +64,6 @@ export const clearSession = (): void => {
   safeCookie.remove(STORAGE_KEYS.TEMP_USER_TOKEN);
   // Clear remaining session data from localStorage (user_data, user_type, etc.)
   safeLocal.clear();
+  // Clear the onboarding credentials cache so the next login re-checks
+  sessionStorage.removeItem('onboarding_credentials_ok');
 };

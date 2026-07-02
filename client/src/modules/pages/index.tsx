@@ -9,6 +9,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
 import { GlobalContext } from "../../commonContext";
+import { MakeApiCall } from "../../apis/make-api-call";
+
+// Paths that are part of the OAuth/onboarding flow — never redirect away from these
+const ONBOARDING_BYPASS = new Set(['/onboarding-user', '/callbacksp', '/callbackads']);
+// sessionStorage key: set to '1' once credentials confirmed, cleared on logout/new session
+const CRED_CACHE_KEY = 'onboarding_credentials_ok';
 
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
@@ -89,6 +95,35 @@ const PageIndex = () => {
         setShowPlanAlert(false);
       }
     }
+  }, [location.pathname, isTokenChecking]);
+
+  // Onboarding guard: redirect to /onboarding-user if SP-API or Ads credentials
+  // are not yet connected. Runs on every route change so direct URL access is blocked.
+  // Bypasses callback paths (OAuth must process first) and caches the passing result
+  // in sessionStorage to avoid repeated API calls within the same session.
+  useEffect(() => {
+    if (isTokenChecking) return;
+    if (!hasAuthToken()) return;
+    if (ONBOARDING_BYPASS.has(location.pathname)) return;
+
+    const userType = localStorage.getItem('user_type');
+    // Admins and agency accounts skip the onboarding check
+    if (userType === '1' || userType === '2') return;
+
+    // Fast path: already confirmed this session
+    if (sessionStorage.getItem(CRED_CACHE_KEY) === '1') return;
+
+    (MakeApiCall('onboarding/status', 'get', null, true) as Promise<any>)
+      .then((res) => {
+        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) {
+          sessionStorage.setItem(CRED_CACHE_KEY, '1');
+        } else {
+          navigate('/onboarding-user', { replace: true });
+        }
+      })
+      .catch(() => {
+        // On network error don't block the user — fail open
+      });
   }, [location.pathname, isTokenChecking]);
 
   useLayoutEffect(() => {

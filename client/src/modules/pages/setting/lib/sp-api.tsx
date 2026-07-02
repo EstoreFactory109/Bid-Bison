@@ -1,7 +1,7 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
 import { Alert, Modal, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
 import { DisplayNotification, urlDecode } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -12,6 +12,7 @@ import SpApiLwaModal from "./sp-api-lwa-modal";
 const SpApi = (props) => {
   const { loading, list, getList, cred, setLoading } = props;
   const location = useLocation();
+  const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
 
@@ -25,6 +26,13 @@ const SpApi = (props) => {
     if (response?.status) {
       message.destroy();
       message.success(response?.message || "-");
+      // If this OAuth was triggered by the onboarding flow, redirect back there
+      if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
+        localStorage.removeItem('onboarding_oauth_in_progress');
+        localStorage.setItem('onboarding_sp_connected', '1');
+        navigate('/onboarding-user');
+        return;
+      }
       setTimeout(() => {
         window.location.replace("/callbacksp");
       }, 1000);

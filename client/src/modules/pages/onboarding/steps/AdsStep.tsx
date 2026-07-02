@@ -1,0 +1,71 @@
+import React from 'react';
+import { Button } from 'antd';
+import { DisplayNotification } from '../../../../config';
+
+interface Props {
+  cred: any;
+  marketplaceId: string;
+  marketplaceName: string;
+  connected: boolean;
+}
+
+export default function AdsStep({ cred, marketplaceId, marketplaceName, connected }: Props) {
+  const handleConnect = () => {
+    const clientId = cred?.advertising_client_id;
+    const redirectUrl = cred?.advertising_return_url;
+    if (!clientId || !redirectUrl) {
+      DisplayNotification('error', 'Error', 'Advertising OAuth configuration is missing.');
+      return;
+    }
+    const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
+    const sellerName = userData?.name ?? '';
+    const statePayload = { marketplace_id: marketplaceId, seller_name: sellerName, ts: Date.now() };
+    const encodedState = btoa(unescape(encodeURIComponent(JSON.stringify(statePayload))))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const url = new URL('https://www.amazon.com/ap/oa');
+    url.searchParams.append('client_id', clientId);
+    url.searchParams.append('redirect_uri', redirectUrl);
+    url.searchParams.append('response_type', 'code');
+    url.searchParams.append('scope', 'advertising::campaign_management');
+    url.searchParams.append('state', encodedState);
+    localStorage.setItem('onboarding_oauth_in_progress', 'ads');
+    window.location.href = url.toString();
+  };
+
+  return (
+    <div>
+      <div className={`oauth-card${connected ? ' connected' : ''}`}>
+        <div className={`oauth-icon-wrap${connected ? ' connected' : ''}`}>
+          <i className={`fab fa-amazon oauth-icon${connected ? ' connected' : ''}`} />
+        </div>
+        <div className="oauth-info">
+          <h4 className="oauth-title">Amazon Advertising</h4>
+          <p className="oauth-desc">
+            Connect your Advertising account for <strong>{marketplaceName}</strong> to manage campaigns, bid optimization, and performance analytics.
+          </p>
+          {connected ? (
+            <span className="oauth-connected-badge">
+              <i className="ki-outline ki-check-circle" /> Connected successfully
+            </span>
+          ) : (
+            <Button
+              size="large"
+              style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+              onClick={handleConnect}
+              disabled={!cred}
+            >
+              <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
+              Connect Ads Account
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="oauth-note">
+        <i className="ki-outline ki-information-2 oauth-note-icon" />
+        <span>
+          You'll be redirected to Amazon to authorize advertising access. After granting access, you'll be returned here to select your advertising profiles.
+        </span>
+      </div>
+    </div>
+  );
+}
