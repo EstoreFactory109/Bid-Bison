@@ -327,6 +327,7 @@
   align-items: center;
   gap: 24px;
   max-width: 560px;
+  margin: 0 auto;
   transition: border-color 0.3s, background 0.3s;
   background: var(--color-surface);
 }
@@ -335,9 +336,9 @@
   background: rgba(18, 183, 106, 0.04);
 }
 .oauth-icon-wrap {
-  width: 60px;
-  height: 60px;
-  border-radius: 14px;
+  width: 76px;
+  height: 76px;
+  border-radius: 16px;
   background: var(--color-surface-raised);
   display: flex;
   align-items: center;
@@ -351,9 +352,11 @@
   border-color: rgba(18, 183, 106, 0.3);
 }
 .oauth-icon {
-  font-size: 26px;
+  font-size: 40px;
   color: var(--color-text-primary);
   transition: color 0.3s;
+  line-height: 1;
+  display: block;
 }
 .oauth-icon.connected {
   color: #12B76A;
@@ -398,6 +401,8 @@
   border-radius: 10px;
   border: 1px solid var(--color-border);
   max-width: 560px;
+  margin-left: auto;
+  margin-right: auto;
   line-height: 1.6;
 }
 .oauth-note-icon {
