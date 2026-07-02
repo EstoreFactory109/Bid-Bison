@@ -31,7 +31,8 @@ axiosInstance.interceptors.request.use((config) => {
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error?.response?.status === 401) {
+    const isLoginEndpoint = (error?.config?.url as string | undefined)?.includes("login");
+    if (error?.response?.status === 401 && !isLoginEndpoint) {
       clearSession();
       window.location.assign("/sign-in");
     }

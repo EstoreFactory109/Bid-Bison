@@ -57,12 +57,12 @@ function Login() {
   };
 
   const submit = async () => {
-    localStorage.clear()
     setLoading(true);
     const response = await MakeApiCall<LoginResponseData>("login", "post", {
       ...userInfo,
     });
     if (response?.status) {
+      localStorage.clear();
       const migrationStatus = Number(response?.data?.user_data?.migration_status);
       if (migrationStatus === 0 || migrationStatus === 2) {
         SetUserInformation(contextValue, response?.data);
@@ -81,7 +81,7 @@ function Login() {
       }, 800);
     } else {
       setLoading(false);
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Invalid email or password.");
       if (response?.message === "Email is not verified") {
         localStorage.setItem("verify_user", JSON.stringify({ email: userInfo.email }));
         navigate("/sign-up");
@@ -208,6 +208,7 @@ function Login() {
                     placeholder="Email"
                     name="email"
                     autoComplete="off"
+                    value={userInfo.email}
                     className="form-control h-60px bg-transparent auth-input"
                     onChange={(e) => {
                       const val = e.target.value.trim();
@@ -227,6 +228,7 @@ function Login() {
                     name="password"
                     size="large"
                     autoComplete="off"
+                    value={userInfo.password}
                     className="ant_common_input auth-input h-60px bg-transparent"
                     onChange={(e) => {
                       setUserInfo({ ...userInfo, password: e.target.value });
