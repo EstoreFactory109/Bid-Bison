@@ -1800,7 +1800,7 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const SAFE_COLS = new Set(['spend', 'sales14d', 'clicks', 'impressions', 'ACoS', 'CPC', 'CPM', 'CTR', 'RoAS', 'SPC', 'SPM']);
+    const SAFE_COLS = new Set(['spend', 'sales14d', 'clicks', 'impressions', 'ACoS', 'CPC', 'CPM', 'CTR', 'RoAS', 'RoAS_per', 'SPC', 'SPM', 'orders', 'price', 'item_name', 'ad_group_name', 'campaign_name']);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
