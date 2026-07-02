@@ -1840,10 +1840,14 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM
        FROM sp_advertised_product_report
        LEFT JOIN (
-         SELECT asin1, item_name, image_url, price
-         FROM product_report_data
-         WHERE marketplace_id = ?
-         GROUP BY asin1
+         SELECT p2.asin1, p2.item_name, p2.image_url, p2.price
+         FROM product_report_data p2
+         INNER JOIN (
+           SELECT asin1, MAX(id) AS max_id
+           FROM product_report_data
+           WHERE marketplace_id = ?
+           GROUP BY asin1
+         ) latest ON p2.id = latest.max_id
        ) p ON p.asin1 = advertised_asin
        ${where}
        GROUP BY ad_id ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
