@@ -23,10 +23,13 @@ function Login() {
   const contextValue = useContext(GlobalContext);
   const [redirect, setRedirect] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [emailError, setEmailError] = useState("");
   const [userInfo, setUserInfo] = useState({
     email: "",
     password: "",
   });
+
+  const EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 
   const checkOnboardingAndRedirect = async () => {
     // Admin users skip the onboarding check
@@ -207,9 +210,14 @@ function Login() {
                     autoComplete="off"
                     className="form-control h-60px bg-transparent auth-input"
                     onChange={(e) => {
-                      setUserInfo({ ...userInfo, email: e.target.value });
+                      const val = e.target.value.trim();
+                      setUserInfo({ ...userInfo, email: val });
+                      setEmailError(val && !EMAIL_RE.test(val) ? "Enter a valid email address" : "");
                     }}
                   />
+                  {emailError && (
+                    <div className="text-danger fs-7 mt-1">{emailError}</div>
+                  )}
                 </div>
 
                 <div className="fv-row mb-3">
@@ -235,7 +243,7 @@ function Login() {
                 <div className="d-grid mb-10">
                   <button
                     type="submit"
-                    disabled={!userInfo?.email || !userInfo?.password}
+                    disabled={!userInfo?.email || !userInfo?.password || !!emailError}
                     className="btn h-50px auth-submit-btn"
                   >
                     {loading ? (

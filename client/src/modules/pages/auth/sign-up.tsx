@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
+import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { Alert, Input, Select } from "antd";
-import { hasAuthToken } from "../../../core/auth/tokenStorage";
+import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 
 type VerifyUserStored = {
   id?: string;
@@ -16,9 +17,14 @@ type VerifyOtpResponseData = {
   message?: string;
 };
 
+const EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
+
 function SignUp() {
   const navigate = useNavigate();
+  const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(false);
+  const [redirect, setRedirect] = useState(false);
+  const [emailError, setEmailError] = useState("");
   const [password, set_password] = useState("");
   const [userID, setUserID] = useState("");
   const [isShowOTP, setIsShowOTP] = useState(false);
@@ -81,20 +87,47 @@ function SignUp() {
 
   const VerifyUserOTP = async () => {
     setLoading(true);
-    const response = await MakeApiCall<VerifyOtpResponseData>("verify-otp", "post", {
-      email: userInfo.email || verifyUserData?.email,
+    const emailVal = userInfo.email || verifyUserData?.email || "";
+    const verifyRes = await MakeApiCall<VerifyOtpResponseData>("verify-otp", "post", {
+      email: emailVal,
       otp: optValue.trim(),
       purpose: "signup",
     });
-    if (response?.status) {
-      localStorage.clear();
-      DisplayNotification("success", "Success", response?.data?.message);
+    if (!verifyRes?.status) {
       setLoading(false);
-      navigate("/sign-in");
-    } else {
-      setLoading(false);
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", verifyRes?.message);
+      return;
     }
+    // Auto-login if we have the password (not available when redirected from login page)
+    if (password) {
+      const loginRes = await MakeApiCall("login", "post", { email: emailVal, password });
+      if ((loginRes as any)?.status) {
+        localStorage.clear();
+        const ud = (loginRes as any)?.data?.user_data ?? {};
+        contextValue?.updateCommonGlobalVal({
+          isAdmin: 0,
+          user_data: JSON.stringify(ud),
+          user_type: ud?.user_type,
+          primary_marketplace: ud?.default_marketplace || null,
+          selected_sub_user: ud?.sub_user?.name || null,
+        });
+        localStorage.setItem("isAdmin", "0");
+        localStorage.setItem("primary_marketplace", ud?.default_marketplace || null);
+        localStorage.setItem("user_data", JSON.stringify(ud));
+        localStorage.setItem("user_type", String(ud?.user_type ?? ""));
+        localStorage.setItem("selected_sub_user", ud?.sub_user?.name || null);
+        setAuthToken((loginRes as any)?.data?.auth_token);
+        setSubUserToken(ud?.sub_user?.auth_token);
+        setLoading(false);
+        setRedirect(true);
+        return;
+      }
+    }
+    // Fallback: no password or login failed — go to sign-in
+    localStorage.clear();
+    DisplayNotification("success", "Success", verifyRes?.data?.message ?? "Email verified! Please sign in.");
+    setLoading(false);
+    navigate("/sign-in");
   };
 
   const onChange = (text) => {
@@ -105,7 +138,7 @@ function SignUp() {
     onChange,
   };
 
-  if (hasAuthToken()) {
+  if (hasAuthToken() || redirect) {
     return (
       <Navigate
         to={
@@ -147,6 +180,10 @@ function SignUp() {
                   if (loading) return;
                   if (Object.entries(verifyUserData)?.length > 0) {
                     if (optValue?.trim()) VerifyUserOTP();
+                    return;
+                  }
+                  if (!userInfo.email || !EMAIL_RE.test(userInfo.email)) {
+                    setEmailError("Enter a valid email address");
                     return;
                   }
                   submit();
@@ -263,12 +300,14 @@ function SignUp() {
                       style={{ height: '50px' }}
                       value={userInfo?.email}
                       onChange={(e) => {
-                        setUserInfo({
-                          ...userInfo,
-                          email: e.target.value,
-                        });
+                        const val = e.target.value.trim();
+                        setUserInfo({ ...userInfo, email: val });
+                        setEmailError(val && !EMAIL_RE.test(val) ? "Enter a valid email address" : "");
                       }}
                     />
+                    {emailError && Object.entries(verifyUserData)?.length === 0 && (
+                      <div className="text-danger fs-7 mt-1">{emailError}</div>
+                    )}
                   </div>
                   {Object.entries(verifyUserData)?.length === 0 && (
                     <div className="col-md-12 fv-row">
@@ -291,7 +330,7 @@ function SignUp() {
                     <>
                       {" "}
                       <div className="mt-10 d-grid">
-                        <Input.OTP variant="filled" {...sharedProps} />
+                        <Input.OTP variant="filled" autoFocus {...sharedProps} />
                       </div>
                       <div className="d-grid mt-10">
                         <button
