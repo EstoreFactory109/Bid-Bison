@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { userRepository } from '../repositories/user.repository.js';
 import type { RowDataPacket } from 'mysql2/promise';
 
 const router = Router();
@@ -8,7 +9,11 @@ router.use(authMiddleware);
 
 router.get('/onboarding/status', async (req, res) => {
   try {
-    const user = req.user!;
+    const user = await userRepository.findById(req.user!.id);
+    if (!user?.db_name) {
+      res.json({ status: true, data: { spConnected: false, adsConnected: false } });
+      return;
+    }
     const pool = getTenantPool(user.db_name);
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT credential_type FROM user_credentials
