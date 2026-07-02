@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Input, message } from 'antd';
+import { Alert, Button, Input, message } from 'antd';
 import { MakeApiCall } from '../../../../apis/make-api-call';
 import { DisplayNotification } from '../../../../config';
 
@@ -46,32 +46,35 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
     } catch { return []; }
   }, []);
 
-  const profiles = useMemo(
-    () =>
-      rawProfiles.filter(
-        (p) => p.accountInfo?.marketplaceStringId === marketplaceId
-      ),
-    [rawProfiles, marketplaceId]
-  );
-
+  // Default selection: prefer a profile that matches the seller's marketplace,
+  // otherwise fall back to the first available profile.
   const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const match = profiles.find((p) => p.profileId);
-    return match?.profileId ?? null;
+    const preferred = rawProfiles.find(
+      (p) => p.profileId && p.accountInfo?.marketplaceStringId === marketplaceId
+    );
+    return preferred?.profileId ?? rawProfiles.find((p) => p.profileId)?.profileId ?? null;
   });
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
 
   const visibleProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return profiles;
-    return profiles.filter((p) => {
-      const name = (p.accountInfo?.name ?? '').toLowerCase();
-      const id = (p.profileId ?? '').toLowerCase();
-      const country = (p.countryCode ?? '').toLowerCase();
-      const type = (p.accountInfo?.type ?? '').toLowerCase();
-      return name.includes(q) || id.includes(q) || country.includes(q) || type.includes(q);
+    if (!q) return rawProfiles;
+    return rawProfiles.filter((p) => {
+      const mktId = String(p.accountInfo?.marketplaceStringId ?? '');
+      const fields = [
+        p.accountInfo?.name,
+        p.profileId,
+        p.countryCode,
+        p.accountInfo?.type,
+        mktId,
+        marketplaceNames[mktId],
+      ];
+      // Fields can be numbers (e.g. profileId) — coerce before matching so a
+      // stray non-string value never throws (which surfaced as "something went wrong").
+      return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
     });
-  }, [profiles, search]);
+  }, [rawProfiles, search]);
 
   const handleSave = async () => {
     if (!selectedId) {
@@ -103,13 +106,13 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
     }
   };
 
-  if (profiles.length === 0) {
+  if (rawProfiles.length === 0) {
     return (
       <div>
         <div className="profile-empty">
           <i className="ki-outline ki-information-2" style={{ fontSize: 32, opacity: 0.35, display: 'block', marginBottom: 12 }} />
-          No advertising profile was found for {marketplaceName || 'your marketplace'}.
-          Reconnect your advertising account or choose a different profile from Settings later.
+          No advertising profiles were found for your account.
+          Reconnect your advertising account and try again.
         </div>
         <div className="onb-footer" style={{ marginTop: 24 }}>
           <div />
@@ -136,8 +139,15 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
   return (
     <div>
       <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 16 }}>
-        Select one advertising profile for <strong>{marketplaceName}</strong>. Only one profile per marketplace is allowed.
+        Select one advertising profile to connect{marketplaceName ? <> — ideally the one for <strong>{marketplaceName}</strong></> : null}.
+        Use the search below to find it. Only one profile can be connected here.
       </p>
+      <Alert
+        type="warning"
+        showIcon
+        message="Use the same Amazon account and marketplace you connected as your Seller account. Selecting a profile from a different account or marketplace will cause your Seller and Advertising data to mismatch."
+        style={{ marginBottom: 16, fontSize: 13 }}
+      />
       <Input
         allowClear
         size="large"

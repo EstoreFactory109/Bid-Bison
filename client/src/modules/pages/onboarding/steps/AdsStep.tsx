@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
 
@@ -10,6 +10,7 @@ interface Props {
 }
 
 export default function AdsStep({ cred, marketplaceId, marketplaceName, connected }: Props) {
+  const [redirecting, setRedirecting] = useState(false);
   const handleConnect = () => {
     const clientId = cred?.advertising_client_id;
     const redirectUrl = cred?.advertising_return_url;
@@ -29,6 +30,7 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
     url.searchParams.append('scope', 'advertising::campaign_management');
     url.searchParams.append('state', encodedState);
     localStorage.setItem('onboarding_oauth_in_progress', 'ads');
+    setRedirecting(true);
     window.location.href = url.toString();
   };
 
@@ -61,10 +63,11 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
               size="large"
               style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
               onClick={handleConnect}
-              disabled={!cred}
+              disabled={!cred || redirecting}
+              loading={redirecting}
             >
               <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
-              Connect Ads Account
+              {redirecting ? 'Redirecting to Amazon…' : 'Connect Ads Account'}
             </Button>
           )}
         </div>

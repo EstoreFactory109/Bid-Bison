@@ -15,29 +15,40 @@ const SpApi = (props) => {
   const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
+  // True while a seller OAuth callback is being processed. Hides the "Connect"
+  // button so the user can't start a second seller connection mid-flow.
+  const [connecting, setConnecting] = useState(false);
 
   const GenerateSPRefreshToken = async (data) => {
-    const response = await MakeApiCall(
-      `user-credential/generate-refresh-token`,
-      "post",
-      data,
-      true
-    );
-    if (response?.status) {
-      message.destroy();
-      message.success(response?.message || "-");
-      // If this OAuth was triggered by the onboarding flow, redirect back there
-      if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
-        localStorage.removeItem('onboarding_oauth_in_progress');
-        localStorage.setItem('onboarding_sp_connected', '1');
-        navigate('/onboarding-user');
-        return;
+    try {
+      const response = await MakeApiCall(
+        `user-credential/generate-refresh-token`,
+        "post",
+        data,
+        true
+      );
+      if (response?.status) {
+        message.destroy();
+        message.success(response?.message || "-");
+        // If this OAuth was triggered by the onboarding flow, redirect back there
+        if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
+          localStorage.removeItem('onboarding_oauth_in_progress');
+          localStorage.setItem('onboarding_sp_connected', '1');
+          navigate('/onboarding-user');
+          return;
+        }
+        // Keep the button hidden until the page reloads below.
+        setTimeout(() => {
+          window.location.replace("/callbacksp");
+        }, 1000);
+      } else {
+        message.warning(response?.message);
+        setConnecting(false);
       }
-      setTimeout(() => {
-        window.location.replace("/callbacksp");
-      }, 1000);
-    } else {
-      message.warning(response?.message);
+    } catch {
+      message.destroy();
+      DisplayNotification("error", "Error", "Failed to connect the seller account. Please try again.");
+      setConnecting(false);
     }
   };
 
@@ -67,6 +78,7 @@ const SpApi = (props) => {
         seller_name: state?.split("!!")?.[1] || "",
         marketplace_id: state?.split("!!")?.[2] || "",
       };
+      setConnecting(true);
       message.destroy();
       message.loading("Loading...");
       GenerateSPRefreshToken(dataView);
@@ -145,14 +157,16 @@ const SpApi = (props) => {
               <h3 className="fw-bold m-0 ">Seller Account Details</h3>
             </div>
             <div className="card-toolbar" data-select2-id="select2-data-8-sylk">
-              <span
-                onClick={() => {
-                  setIsOpenLwaModal(true);
-                }}
-                className="btn btn-warning fs-7 fw-bolder text-dark"
-              >
-                <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
-              </span>
+              {!connecting && (
+                <span
+                  onClick={() => {
+                    setIsOpenLwaModal(true);
+                  }}
+                  className="btn btn-warning fs-7 fw-bolder text-dark"
+                >
+                  <i className="fab fa-amazon text-dark fs-2" /> Connect to Seller Account
+                </span>
+              )}
             </div>
           </div>
           <div className="card-body py-2">

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
 
@@ -30,6 +30,7 @@ interface Props {
 }
 
 export default function SellerStep({ cred, marketplaceId, marketplaceName, connected }: Props) {
+  const [redirecting, setRedirecting] = useState(false);
   const handleConnect = () => {
     const appId = cred?.lwa_application_id;
     const returnUrl =
@@ -45,6 +46,7 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
     const base = SELLER_CENTRAL_URLS[marketplaceId] ?? 'https://sellercentral.amazon.com';
     const redirectUri = encodeURIComponent(returnUrl);
     localStorage.setItem('onboarding_oauth_in_progress', 'sp');
+    setRedirecting(true);
     window.location.href =
       `${base}/apps/authorize/consent?application_id=${appId}&state=${email}!!${name}!!${marketplaceId}&version=beta&redirect_uri=${redirectUri}`;
   };
@@ -78,10 +80,11 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
               size="large"
               style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
               onClick={handleConnect}
-              disabled={!cred}
+              disabled={!cred || redirecting}
+              loading={redirecting}
             >
               <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
-              Connect Seller Account
+              {redirecting ? 'Redirecting to Amazon…' : 'Connect Seller Account'}
             </Button>
           )}
         </div>
