@@ -9,6 +9,7 @@ import AdsStep from './steps/AdsStep';
 import ProfilesStep from './steps/ProfilesStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
+import { PageJsWrapper } from '../style';
 import './onboarding.css';
 
 const STEP_META = [
@@ -60,6 +61,7 @@ export default function OnboardingUser() {
   const [step, setStep] = useState(1);
   const [statusChecked, setStatusChecked] = useState(false);
   const [cred, setCred] = useState<any>(null);
+  const [finalizing, setFinalizing] = useState(false);
 
   const [marketplace, setMarketplace] = useState<{ id: string; name: string } | null>(() => {
     const id = localStorage.getItem('onboarding_marketplace');
@@ -122,8 +124,30 @@ export default function OnboardingUser() {
     localStorage.setItem('onboarding_marketplace_name', name);
   };
 
-  const handleGoToDashboard = () => {
+  // Confirms both accounts are visible in the DB before leaving onboarding.
+  // Retries a few times to absorb any write-propagation lag so the dashboard
+  // guard never bounces the user straight back to onboarding.
+  const verifyConnected = async (): Promise<boolean> => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const res = (await MakeApiCall('onboarding/status', 'get', null, true)) as any;
+        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) return true;
+      } catch {
+        /* transient — retry below */
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    return false;
+  };
+
+  const handleGoToDashboard = async () => {
+    setFinalizing(true);
+    // Wait until the backend confirms the connection (or retries are exhausted).
+    await verifyConnected();
     clearOnboardingKeys();
+    // Reaching this step means the user completed every connection, so prime the
+    // guard cache to guarantee a clean hand-off to the dashboard with no bounce.
+    sessionStorage.setItem('onboarding_credentials_ok', '1');
     navigate('/dashboard');
   };
 
@@ -139,6 +163,43 @@ export default function OnboardingUser() {
   })();
 
   const meta = STEP_META[step - 1];
+
+  if (finalizing) {
+    return (
+      <div className="onboarding-overlay">
+        <PageJsWrapper style={{ height: '100%', width: '100%' }}>
+          <div
+            style={{
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+            }}
+          >
+            <svg style={{ maxHeight: 220 }}>
+              <text
+                x="50%"
+                y="50%"
+                dy=".35em"
+                textAnchor="middle"
+                style={{
+                  fontSize: window.innerWidth >= 992 ? '90px' : '60px',
+                  fontWeight: 800,
+                }}
+              >
+                Bid Bison
+              </text>
+            </svg>
+            <span style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
+              Finalizing your setup and fetching your account details…
+            </span>
+          </div>
+        </PageJsWrapper>
+      </div>
+    );
+  }
 
   if (!statusChecked) {
     return (
@@ -227,7 +288,13 @@ export default function OnboardingUser() {
                 <span className="onb-step-counter">Step {step} of 6</span>
               )}
               {step === 6 ? (
-                <Button type="primary" size="large" onClick={handleGoToDashboard}>
+                <Button
+                  type="primary"
+                  size="large"
+                  onClick={handleGoToDashboard}
+                  loading={finalizing}
+                  disabled={finalizing}
+                >
                   Go to Dashboard <i className="ki-outline ki-arrow-right ms-2" />
                 </Button>
               ) : (

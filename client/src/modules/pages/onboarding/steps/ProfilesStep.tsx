@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, message } from 'antd';
+import { Button, Input, message } from 'antd';
 import { MakeApiCall } from '../../../../apis/make-api-call';
 import { DisplayNotification } from '../../../../config';
 
@@ -59,6 +59,19 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
     return match?.profileId ?? null;
   });
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+
+  const visibleProfiles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter((p) => {
+      const name = (p.accountInfo?.name ?? '').toLowerCase();
+      const id = (p.profileId ?? '').toLowerCase();
+      const country = (p.countryCode ?? '').toLowerCase();
+      const type = (p.accountInfo?.type ?? '').toLowerCase();
+      return name.includes(q) || id.includes(q) || country.includes(q) || type.includes(q);
+    });
+  }, [profiles, search]);
 
   const handleSave = async () => {
     if (!selectedId) {
@@ -125,8 +138,23 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
       <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 16 }}>
         Select one advertising profile for <strong>{marketplaceName}</strong>. Only one profile per marketplace is allowed.
       </p>
+      <Input
+        allowClear
+        size="large"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder="Search by profile name, ID, country, or type…"
+        prefix={<i className="ki-outline ki-magnifier" style={{ fontSize: 16, opacity: 0.6 }} />}
+        style={{ marginBottom: 16, maxWidth: 420 }}
+      />
+      {visibleProfiles.length === 0 ? (
+        <div className="profile-empty" style={{ padding: '24px 0' }}>
+          <i className="ki-outline ki-magnifier" style={{ fontSize: 28, opacity: 0.35, display: 'block', marginBottom: 10 }} />
+          No profiles match “{search}”.
+        </div>
+      ) : (
       <div className="profile-grid">
-        {profiles.map((p) => {
+        {visibleProfiles.map((p) => {
           const id = p.profileId ?? '';
           const isSelected = selectedId === id;
           const mktId = p.accountInfo?.marketplaceStringId ?? '';
@@ -172,6 +200,7 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
           );
         })}
       </div>
+      )}
 
       <div className="onb-footer" style={{ marginTop: 28 }}>
         <div>

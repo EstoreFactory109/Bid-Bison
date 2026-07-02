@@ -20,6 +20,10 @@ const AdsApi = (props) => {
   const [adListModal, setAdListModal] = useState(false);
   const [adList, setAdList] = useState<unknown[]>([]);
   const [isOpenLwaModal, setIsOpenLwaModal] = useState(false);
+  // True while an ads OAuth callback is being processed. Combined with the
+  // profile-selection modal, this hides the "Connect" button so the user can't
+  // start a second ads connection mid-flow (which allowed adding extra accounts).
+  const [connecting, setConnecting] = useState(false);
   // Tracks the OAuth authorization code already handled, so the callback is
   // processed exactly once even if the effect re-runs (navigate clears the
   // ?code= param, which re-triggers this effect).
@@ -79,6 +83,7 @@ const AdsApi = (props) => {
       // Always dismiss the blocking spinner, whatever happened above — otherwise
       // the page shows an endless "Loading..." after the OAuth redirect.
       message.destroy();
+      setConnecting(false);
     }
   };
 
@@ -151,6 +156,7 @@ const AdsApi = (props) => {
         return;
       }
       processedCodeRef.current = code;
+      setConnecting(true);
       localStorage.setItem("adCode", code);
       message.destroy();
       message.loading("Loading...", 0);
@@ -251,14 +257,16 @@ const AdsApi = (props) => {
                   <i className="ki-outline ki-send fs-2 " />
                 </button>
               </Popconfirm>
-              <button
-                className="btn btn-warning fs-7 fw-bolder text-dark"
-                onClick={() => {
-                  setIsOpenLwaModal(true);
-                }}
-              >
-                <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
-              </button>
+              {!(connecting || adListModal) && (
+                <button
+                  className="btn btn-warning fs-7 fw-bolder text-dark"
+                  onClick={() => {
+                    setIsOpenLwaModal(true);
+                  }}
+                >
+                  <i className="fab fa-amazon text-dark fs-2" /> Connect to Ads Account
+                </button>
+              )}
             </div>
           </div>
           <div className="card-body py-2">
