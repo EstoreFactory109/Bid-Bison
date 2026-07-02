@@ -46,21 +46,23 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
     } catch { return []; }
   }, []);
 
-  // Default selection: prefer a profile that matches the seller's marketplace,
-  // otherwise fall back to the first available profile.
+  // Only show advertising profiles for the SAME marketplace the seller connected.
+  // A USA seller should see only USA ad profiles, not every profile on the account.
+  const profiles = useMemo(
+    () => rawProfiles.filter((p) => p.accountInfo?.marketplaceStringId === marketplaceId),
+    [rawProfiles, marketplaceId]
+  );
+
   const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const preferred = rawProfiles.find(
-      (p) => p.profileId && p.accountInfo?.marketplaceStringId === marketplaceId
-    );
-    return preferred?.profileId ?? rawProfiles.find((p) => p.profileId)?.profileId ?? null;
+    return profiles.find((p) => p.profileId)?.profileId ?? null;
   });
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
 
   const visibleProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return rawProfiles;
-    return rawProfiles.filter((p) => {
+    if (!q) return profiles;
+    return profiles.filter((p) => {
       const mktId = String(p.accountInfo?.marketplaceStringId ?? '');
       const fields = [
         p.accountInfo?.name,
@@ -74,7 +76,7 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
       // stray non-string value never throws (which surfaced as "something went wrong").
       return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
     });
-  }, [rawProfiles, search]);
+  }, [profiles, search]);
 
   const handleSave = async () => {
     if (!selectedId) {
@@ -106,13 +108,13 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
     }
   };
 
-  if (rawProfiles.length === 0) {
+  if (profiles.length === 0) {
     return (
       <div>
         <div className="profile-empty">
           <i className="ki-outline ki-information-2" style={{ fontSize: 32, opacity: 0.35, display: 'block', marginBottom: 12 }} />
-          No advertising profiles were found for your account.
-          Reconnect your advertising account and try again.
+          No advertising profile was found for {marketplaceName || 'your marketplace'}.
+          Make sure you authorized the advertising account for the same marketplace, then reconnect.
         </div>
         <div className="onb-footer" style={{ marginTop: 24 }}>
           <div />
@@ -139,8 +141,8 @@ export default function ProfilesStep({ marketplaceId, marketplaceName, onComplet
   return (
     <div>
       <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 16 }}>
-        Select one advertising profile to connect{marketplaceName ? <> — ideally the one for <strong>{marketplaceName}</strong></> : null}.
-        Use the search below to find it. Only one profile can be connected here.
+        Select one advertising profile for <strong>{marketplaceName || 'your marketplace'}</strong>.
+        Only profiles for this marketplace are shown, and only one can be connected.
       </p>
       <Alert
         type="warning"
