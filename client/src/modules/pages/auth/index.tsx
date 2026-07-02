@@ -42,6 +42,7 @@ function Login() {
         true
       );
       if (res?.status && (res?.data as any)?.spConnected && (res?.data as any)?.adsConnected) {
+        sessionStorage.setItem("onboarding_credentials_ok", "1");
         setRedirect(true);
       } else {
         navigate("/onboarding-user");

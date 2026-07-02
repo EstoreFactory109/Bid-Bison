@@ -26,24 +26,60 @@ const PageIndex = () => {
   const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
 
   useEffect(() => {
-    if (hasAuthToken()) {
-      const userData = safeJsonParse(localStorage.getItem("user_data"));
-      const migrationStatus = Number(userData?.migration_status);
-      if (migrationStatus === 0 || migrationStatus === 2) {
-        navigate("/account-setup", { replace: true });
-        return;
-      }
-      setIsTokenChecking(false);
-      const path =
-        location?.pathname === "/"
-          ? localStorage.getItem("user_type") == "1"
-            ? "/manage-user"
-            : "/dashboard"
-          : `${location?.pathname}${location?.search}`;
-      navigate(path, { replace: true });
-    } else {
+    if (!hasAuthToken()) {
       navigate("/sign-in");
+      return;
     }
+
+    const userData = safeJsonParse(localStorage.getItem("user_data"));
+    const migrationStatus = Number(userData?.migration_status);
+    if (migrationStatus === 0 || migrationStatus === 2) {
+      navigate("/account-setup", { replace: true });
+      return;
+    }
+
+    const userType = localStorage.getItem("user_type");
+    const intendedPath =
+      location?.pathname === "/"
+        ? userType === "1" ? "/manage-user" : "/dashboard"
+        : `${location?.pathname}${location?.search}`;
+
+    // Admins, agency users, and bypass paths skip the credentials check entirely
+    if (
+      userType === "1" ||
+      userType === "2" ||
+      ONBOARDING_BYPASS.has(location.pathname)
+    ) {
+      setIsTokenChecking(false);
+      navigate(intendedPath, { replace: true });
+      return;
+    }
+
+    // Fast path: credentials already confirmed this session — no API call needed
+    if (sessionStorage.getItem(CRED_CACHE_KEY) === "1") {
+      setIsTokenChecking(false);
+      navigate(intendedPath, { replace: true });
+      return;
+    }
+
+    // Keep isTokenChecking=true (loading screen) until we know where to send the user.
+    // This prevents ANY dashboard content from flashing before the redirect.
+    (MakeApiCall("onboarding/status", "get", null, true) as Promise<any>)
+      .then((res) => {
+        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) {
+          sessionStorage.setItem(CRED_CACHE_KEY, "1");
+          setIsTokenChecking(false);
+          navigate(intendedPath, { replace: true });
+        } else {
+          setIsTokenChecking(false);
+          navigate("/onboarding-user", { replace: true });
+        }
+      })
+      .catch(() => {
+        // On network error fail open — don't block the user
+        setIsTokenChecking(false);
+        navigate(intendedPath, { replace: true });
+      });
   }, []);
 
   useEffect(() => {
