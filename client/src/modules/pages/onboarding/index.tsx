@@ -29,8 +29,8 @@ const STEP_META = [
     desc: 'Connect your Amazon Advertising account to enable campaign management, bid optimization, and performance analytics.',
   },
   {
-    title: 'Select Ad Profiles',
-    desc: "Choose which advertising profiles you'd like to manage with BidBison. You can always adjust this later from Settings.",
+    title: 'Select Ad Profile',
+    desc: 'Choose the advertising profile for your marketplace. Only one profile per marketplace is allowed.',
   },
   {
     title: "You're All Set!",
@@ -206,6 +206,7 @@ export default function OnboardingUser() {
           )}
           {step === 5 && (
             <ProfilesStep
+              marketplaceId={marketplace?.id ?? ''}
               marketplaceName={marketplace?.name ?? ''}
               onComplete={() => saveStep(6)}
             />
@@ -216,15 +217,11 @@ export default function OnboardingUser() {
         </div>
 
         {/* ── Footer — hidden on step 5 (ProfilesStep manages its own buttons) ── */}
+        {/* Onboarding is forward-only: no Back button so users can't revisit
+            completed steps and re-trigger account connections. */}
         {step !== 5 && (
           <div className="onb-footer">
-            <div>
-              {step > 1 && step < 6 && (
-                <Button size="large" onClick={() => saveStep(step - 1)}>
-                  <i className="ki-outline ki-arrow-left me-2" /> Back
-                </Button>
-              )}
-            </div>
+            <div />
             <div className="onb-footer-right">
               {step < 6 && (
                 <span className="onb-step-counter">Step {step} of 6</span>

@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { users, subscriptionPlans, agencySellerMapping } from '../db/schema.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { logger } from '../utils/logger.js';
 
 type DrizzleColumn = {
   name: string;
@@ -139,6 +141,78 @@ async function applyTable(connection: PoolConnection, table: DrizzleTable): Prom
   }
 }
 
+/**
+ * Enforces "one active account per marketplace, per credential type" at the
+ * database level — the race-condition backstop for the application checks.
+ *
+ * Because deletes are soft (deleted_at is set), a plain UNIQUE(credential_type,
+ * marketplace_id) would block reconnecting after a delete. Instead we key the
+ * unique index off a STORED generated column that is NULL for soft-deleted rows
+ * (MySQL allows unlimited NULLs in a unique index). SP-API and Advertising-API
+ * for the same marketplace stay distinct because credential_type is part of the key.
+ *
+ * Runs the necessary dedup FIRST — CREATE UNIQUE INDEX fails if duplicates exist.
+ * Idempotent: safe to run on every startup / migration.
+ */
+async function enforceCredentialUniqueness(connection: PoolConnection): Promise<void> {
+  // 1. Collapse existing active duplicates: keep the newest active row per
+  //    (credential_type, marketplace_id); soft-delete the rest.
+  await connection
+    .query(
+      `UPDATE user_credentials uc
+       JOIN (
+         SELECT credential_type, marketplace_id, MAX(id) AS keep_id
+         FROM user_credentials
+         WHERE deleted_at IS NULL
+           AND marketplace_id IS NOT NULL
+           AND credential_type IS NOT NULL
+         GROUP BY credential_type, marketplace_id
+         HAVING COUNT(*) > 1
+       ) dup
+         ON dup.credential_type = uc.credential_type
+        AND dup.marketplace_id  = uc.marketplace_id
+       SET uc.deleted_at = UNIX_TIMESTAMP(),
+           uc.status     = 0,
+           uc.updated_at = UNIX_TIMESTAMP()
+       WHERE uc.deleted_at IS NULL
+         AND uc.id <> dup.keep_id`
+    )
+    .catch((err: unknown) => {
+      logger.warn(`enforceCredentialUniqueness: dedup step failed — ${(err as Error).message}`);
+    });
+
+  // 2. Add the soft-delete-aware generated column if it doesn't exist yet.
+  const [colRows] = await connection.query(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'user_credentials'
+       AND COLUMN_NAME = 'active_marketplace_key'`
+  );
+  if ((colRows as unknown[]).length === 0) {
+    await connection.query(
+      `ALTER TABLE user_credentials
+       ADD COLUMN active_marketplace_key VARCHAR(255)
+       GENERATED ALWAYS AS (
+         IF(deleted_at IS NULL, CONCAT(credential_type, '::', marketplace_id), NULL)
+       ) STORED`
+    );
+  }
+
+  // 3. Create the unique index if it doesn't exist yet.
+  const [idxRows] = await connection.query(
+    `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'user_credentials'
+       AND INDEX_NAME = 'uq_active_marketplace_cred'`
+  );
+  if ((idxRows as unknown[]).length === 0) {
+    await connection.query(
+      `CREATE UNIQUE INDEX uq_active_marketplace_cred
+       ON user_credentials (active_marketplace_key)`
+    );
+  }
+}
+
 async function resolveMigrationFiles(): Promise<string[]> {
   const currentFile = fileURLToPath(import.meta.url);
   const currentDir = dirname(currentFile);
@@ -186,6 +260,11 @@ export const userDbMigrationService = {
         SET prd.credential_id = sp.cred_id
         WHERE prd.credential_id IS NULL
       `).catch(() => {});
+
+      // Enforce one active account per marketplace at the DB level (race-safe).
+      await enforceCredentialUniqueness(connection).catch((err: unknown) => {
+        logger.warn(`migrateDatabase: enforceCredentialUniqueness failed for ${dbName} — ${(err as Error).message}`);
+      });
     } finally {
       // Reset database context to the main DB before returning to the pool.
       // Without this the connection stays pointed at the user's DB, and subsequent
@@ -209,6 +288,37 @@ export const userDbMigrationService = {
  *
  * Safe to call on every startup — existing data is never touched.
  */
+/**
+ * Applies the credential-uniqueness constraint (generated column + unique index)
+ * to every already-provisioned tenant DB. Runs once at startup so existing
+ * tenants get the race-safe guard without waiting for a full re-migration.
+ * Fully idempotent and non-fatal — a failure on one tenant never blocks startup.
+ */
+export const credentialConstraintService = {
+  async enforceForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        await enforceCredentialUniqueness(connection);
+        applied += 1;
+      } catch (err) {
+        logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
+        connection.release();
+      }
+    }
+    logger.info(`credentialConstraint: uniqueness enforced for ${applied}/${tenants.length} tenants`);
+  },
+};
+
 export const mainDbMigrationService = {
   async syncSchema(): Promise<void> {
     const connection = await pool.getConnection();

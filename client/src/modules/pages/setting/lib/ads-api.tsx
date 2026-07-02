@@ -296,7 +296,7 @@ const AdsApi = (props) => {
       <Alert
         type="warning"
         showIcon
-        message="One advertising profile is allowed per marketplace. Connecting a second profile to a marketplace that already has one connected is not permitted."
+        message="One Advertising profile is allowed per marketplace. Connect the Advertising account for the SAME marketplace and seller as your Seller Central account so your data links correctly. A second profile on a marketplace that already has one is not permitted."
         className="mb-5"
       />
       <div id="amazon-root" />

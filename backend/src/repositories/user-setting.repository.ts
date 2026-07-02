@@ -128,25 +128,34 @@ export const userSettingRepository = {
   async insertCredential(dbName: string, data: CredentialInsert): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Math.floor(Date.now() / 1000);
-    await pool.query(
-      `INSERT INTO user_credentials
-        (app_id, app_type, credential_type, credential_details, marketplace_id, marketplace, region, status, is_cogs_consider, profile_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        data.app_id ?? null,
-        data.app_type,
-        data.credential_type,
-        data.credential_details,
-        data.marketplace_id,
-        data.marketplace,
-        data.region,
-        data.status ?? 1,
-        data.is_cogs_consider ?? 0,
-        data.profile_id ?? null,
-        now,
-        now,
-      ],
-    );
+    try {
+      await pool.query(
+        `INSERT INTO user_credentials
+          (app_id, app_type, credential_type, credential_details, marketplace_id, marketplace, region, status, is_cogs_consider, profile_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          data.app_id ?? null,
+          data.app_type,
+          data.credential_type,
+          data.credential_details,
+          data.marketplace_id,
+          data.marketplace,
+          data.region,
+          data.status ?? 1,
+          data.is_cogs_consider ?? 0,
+          data.profile_id ?? null,
+          now,
+          now,
+        ],
+      );
+    } catch (err) {
+      // Unique-index backstop tripped by a concurrent request (race condition).
+      if ((err as { code?: string }).code === 'ER_DUP_ENTRY') {
+        const kind = data.credential_type === 'SP-API' ? 'seller account' : 'advertising profile';
+        throw new Error(`This marketplace already has a connected ${kind}`);
+      }
+      throw err;
+    }
   },
 
   async findCredentialByProfileId(
@@ -154,13 +163,29 @@ export const userSettingRepository = {
     profileId: string | number,
   ): Promise<RowDataPacket | null> {
     const pool = getTenantPool(dbName);
-    // Check the top-level column first (fast); fall back to JSON_EXTRACT for rows
-    // saved before profile_id was added to the INSERT statement.
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM user_credentials
+       WHERE app_type = 'Marketplace'
+         AND credential_type = 'Advertising-API'
+         AND deleted_at IS NULL
+         AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) = ?
+       LIMIT 1`,
+      [String(profileId)],
+    );
+    return rows[0] ?? null;
+  },
+
+  async findCredentialByProfileIdAny(
+    dbName: string,
+    profileId: string | number,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT * FROM user_credentials
        WHERE app_type = 'Marketplace'
          AND credential_type = 'Advertising-API'
          AND COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) = ?
+       ORDER BY deleted_at IS NULL DESC, id DESC
        LIMIT 1`,
       [String(profileId)],
     );
@@ -172,7 +197,7 @@ export const userSettingRepository = {
     const now = Math.floor(Date.now() / 1000);
     await pool.query(
       `UPDATE user_credentials
-       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, updated_at = ?
+       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, deleted_at = NULL, deleted_by = NULL, updated_at = ?
        WHERE id = ?`,
       [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
     );

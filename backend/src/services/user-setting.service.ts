@@ -11,6 +11,25 @@ import {
 } from '../utils/amazon-oauth.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
+import { sendAccountConnectedNotification } from './mail.service.js';
+
+function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
+  const types = new Set(rows.map((r) => String(r['credential_type'])));
+  return types.has('SP-API') && types.has('Advertising-API');
+}
+
+async function notifyIfAccountsJustConnected(userId: string, dbName: string, hadBothBefore: boolean): Promise<void> {
+  if (hadBothBefore) return;
+  const rows = await userSettingRepository.listCredentials(dbName);
+  if (!credentialsFullyConnected(rows)) return;
+
+  const user = await userRepository.findById(userId);
+  if (!user?.email) return;
+
+  sendAccountConnectedNotification(user.name ?? 'Unknown', user.email).catch((err: unknown) => {
+    console.error(`[user-setting] Account-connected notification failed for userId=${userId}:`, err);
+  });
+}
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {
   // aws_iam_access_key / aws_iam_secret_key are the column names used in the
@@ -51,6 +70,13 @@ async function saveSpCredential(
   appCfg: ReturnType<typeof resolveAppConfig>,
   isCogsConsider: number,
 ): Promise<void> {
+  const existingMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(
+    dbName, 'SP-API', marketplaceId,
+  );
+  if (existingMarketplace) {
+    throw new Error('This marketplace already has a connected seller account');
+  }
+
   const mkt = getMarketplaceById(marketplaceId);
   const credentialDetails = JSON.stringify({
     access_token:       tokenResponse.access_token,
@@ -136,22 +162,11 @@ export const userSettingService = {
     },
   ): Promise<void> {
     const { dbName } = await requireUserDb(userId);
+    const credentialsBefore = await userSettingRepository.listCredentials(dbName);
+    const hadBothBefore = credentialsFullyConnected(credentialsBefore);
+
     const rawCfg = await userSettingRepository.getAppConfig(dbName);
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
-
-    // If we have a sellingPartnerId, check by (marketplace + seller ID) so two
-    // different seller accounts on the same marketplace can both be connected.
-    // Fall back to marketplace-only check when no seller ID is provided.
-    const existing = input.selling_partner_id
-      ? await userSettingRepository.findSpCredentialBySellerAndMarketplace(
-          dbName, input.marketplace_id, input.selling_partner_id,
-        )
-      : await userSettingRepository.findCredentialByTypeAndMarketplace(
-          dbName, 'SP-API', input.marketplace_id,
-        );
-    if (existing) {
-      throw new Error('This seller account has already been added for this marketplace');
-    }
 
     const tokenResp = await exchangeCodeForTokens(
       input.spapi_oauth_code,
@@ -184,6 +199,8 @@ export const userSettingService = {
         otherId, _mktOther?.name ?? null, _mktOther?.region_name ?? null,
       ).catch(() => {});
     }
+
+    await notifyIfAccountsJustConnected(userId, dbName, hadBothBefore);
   },
 
   async updateSpCredential(
@@ -207,6 +224,13 @@ export const userSettingService = {
     const sellingPartnerId = (details['selling_partner_id'] as string) ?? null;
 
     for (const marketplaceId of input.other_marketplace_ids) {
+      const existingMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(
+        dbName, 'SP-API', marketplaceId,
+      );
+      if (existingMarketplace) {
+        throw new Error('This marketplace already has a connected seller account');
+      }
+
       await saveSpCredential(
         dbName, userId, tokenResp,
         marketplaceId, sellerName, sellingPartnerId,
@@ -259,10 +283,31 @@ export const userSettingService = {
     if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
     if (!user.amazon_advertising_response) throw new Error('No advertising profiles found. Please connect advertising first.');
 
+    const credentialsBefore = await userSettingRepository.listCredentials(user.db_name);
+    const hadBothBefore = credentialsFullyConnected(credentialsBefore);
+
     const rawCfg = await userSettingRepository.getAppConfig(user.db_name);
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
 
     const allProfiles = JSON.parse(user.amazon_advertising_response) as Array<Record<string, unknown>>;
+
+    const marketplaceIdsInBatch = new Set<string>();
+    for (const adProfileId of adProfileIds) {
+      const profileId = String(adProfileId);
+      const profileData = allProfiles.find((p) => String(p['profileId']) === profileId) ?? null;
+      if (!profileData) {
+        throw new Error(`Advertising profile ${profileId} was not found. Please reconnect your advertising account.`);
+      }
+      const accountInfo = (profileData['accountInfo'] as Record<string, unknown>) ?? {};
+      const marketplaceId = (accountInfo['marketplaceStringId'] as string) ?? null;
+      if (!marketplaceId) {
+        throw new Error('Advertising profile is missing marketplace information');
+      }
+      if (marketplaceIdsInBatch.has(marketplaceId)) {
+        throw new Error('Only one advertising profile is allowed per marketplace');
+      }
+      marketplaceIdsInBatch.add(marketplaceId);
+    }
 
     for (const adProfileId of adProfileIds) {
       const profileId = String(adProfileId);
@@ -297,9 +342,9 @@ export const userSettingService = {
         region,
       });
 
-      const existing = await userSettingRepository.findCredentialByProfileId(user.db_name, profileId);
-      if (existing) {
-        await userSettingRepository.updateCredentialById(user.db_name, existing['id'] as number, {
+      const existingByProfile = await userSettingRepository.findCredentialByProfileIdAny(user.db_name, profileId);
+      if (existingByProfile) {
+        await userSettingRepository.updateCredentialById(user.db_name, existingByProfile['id'] as number, {
           app_type:           'Marketplace',
           credential_type:    'Advertising-API',
           credential_details: credentialDetails,
@@ -310,6 +355,15 @@ export const userSettingService = {
           profile_id:         profileId,
         });
       } else {
+        if (marketplaceId) {
+          const existingByMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(
+            user.db_name, 'Advertising-API', marketplaceId,
+          );
+          if (existingByMarketplace) {
+            throw new Error('This marketplace already has a connected advertising profile');
+          }
+        }
+
         await userSettingRepository.insertCredential(user.db_name, {
           app_id:             null,
           app_type:           'Marketplace',
@@ -353,6 +407,8 @@ export const userSettingService = {
     // for every marketplace that was just connected. Without this, the user would
     // have to log out and back in before the first sync fires.
     schedulerService.registerForUser(userId, user.db_name).catch(() => {});
+
+    await notifyIfAccountsJustConnected(userId, user.db_name, hadBothBefore);
   },
 
   async deleteCredential(userId: string, credentialId: number): Promise<void> {

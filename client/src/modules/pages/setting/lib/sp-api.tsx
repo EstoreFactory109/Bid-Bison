@@ -190,7 +190,7 @@ const SpApi = (props) => {
       <Alert
         type="warning"
         showIcon
-        message="One seller account is allowed per marketplace. Connecting a second seller account to the same marketplace is not permitted."
+        message="One Seller account is allowed per marketplace. Connect the Seller and Advertising accounts for the SAME marketplace and seller so your data links correctly. A second account on a marketplace that already has one is not permitted."
         className="mb-5"
       />
       {isOpenLwaModal && (

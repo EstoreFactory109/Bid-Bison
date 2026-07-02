@@ -118,15 +118,16 @@ export default function AdList(props: {
 
   useEffect(() => {
     if (!show) return;
-    if (!advertisingList?.length) {
-      setSelectedKeys([]);
-      return;
-    }
+    setSelectedKeys([]);
+    if (!advertisingList?.length) return;
     const preselected: React.Key[] = [];
-    advertisingList.forEach((e) => {
+    for (const e of advertisingList) {
       const match = data.find((d) => d.profileId === e.profile_id);
-      if (match) preselected.push(match.key);
-    });
+      if (match) {
+        preselected.push(match.key);
+        break;
+      }
+    }
     setSelectedKeys(preselected);
   }, [show, advertisingList, data]);
 
@@ -176,9 +177,9 @@ export default function AdList(props: {
   }, [filteredRows, page, perPage]);
 
   const rowSelection = {
+    type: 'radio' as const,
     selectedRowKeys: selectedKeys,
-    onChange: (keys: React.Key[]) => setSelectedKeys(keys),
-    preserveSelectedRowKeys: true,
+    onChange: (keys: React.Key[]) => setSelectedKeys(keys.slice(0, 1)),
     getCheckboxProps: (record: AdProfileRow) => {
       const mktId = record?.accountInfo?.marketplaceStringId ?? "";
       const connectedProfileId = connectedByMarketplace[mktId];
@@ -223,6 +224,16 @@ export default function AdList(props: {
   };
 
   const submit = (value: { ad_profile_ids: string[] }) => {
+    if (value.ad_profile_ids.length !== 1) {
+      message.error('Please select exactly one advertising profile.');
+      return;
+    }
+    const selectedRow = data.find((row) => row.profileId === value.ad_profile_ids[0]);
+    const mktId = selectedRow?.accountInfo?.marketplaceStringId ?? "";
+    if (mktId && connectedByMarketplace[mktId] && connectedByMarketplace[mktId] !== value.ad_profile_ids[0]) {
+      message.error('This marketplace already has a connected advertising profile.');
+      return;
+    }
     message.destroy();
     message.loading("Loading...", 0);
     SaveADCredentials(value);
@@ -297,7 +308,7 @@ export default function AdList(props: {
         <Alert
           type="warning"
           showIcon
-          message="One profile per marketplace — selecting a profile for a marketplace that already has a connected profile is not allowed."
+          message="Select one profile only — each marketplace can have a single connected advertising profile."
           style={{ textAlign: "left", fontSize: 12 }}
         />
         <div className="d-flex justify-content-end gap-2">

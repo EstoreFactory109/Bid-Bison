@@ -37,6 +37,12 @@ function Login() {
       navigate("/manage-user");
       return;
     }
+    // Admin impersonation via switch-user skips onboarding
+    if (localStorage.getItem("isAdmin") === "1") {
+      sessionStorage.setItem("onboarding_credentials_ok", "1");
+      setRedirect(true);
+      return;
+    }
     try {
       const res = await MakeApiCall<{ spConnected: boolean; adsConnected: boolean }>(
         "onboarding/status",

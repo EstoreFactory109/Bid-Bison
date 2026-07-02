@@ -333,6 +333,7 @@ const ManageUser = () => {
       "selected_sub_user",
       response?.user_data?.sub_user?.name || null
     );
+    sessionStorage.setItem("onboarding_credentials_ok", "1");
   };
 
   // ── Pagination -----------------------------------------------------------

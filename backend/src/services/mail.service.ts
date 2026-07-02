@@ -300,6 +300,94 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
   }
 }
 
+function accountConnectedEmailHtml(name: string, userEmail: string, connectedAt: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Amazon Accounts Connected — Bid Bison</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:#DCFCE7;color:#166534;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                &#10003; Accounts Connected
+              </td></tr>
+            </table>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A user connected their Amazon accounts</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">Seller Central (SP-API) and Advertising API are both connected for this user.</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">
+              <tr>
+                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${name}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
+                  <a href="mailto:${userEmail}" style="font-size:16px;color:#E8A020;text-decoration:none;">${userEmail}</a>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:18px 24px;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Connected</div>
+                  <div style="font-size:16px;color:#0F1923;">${connectedAt}</div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+// ─── Account-connected notification (sent to NOTIFY_EMAILS list) ─────────────
+
+export async function sendAccountConnectedNotification(name: string, email: string): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const connectedAt = new Date().toLocaleString('en-IN', {
+    timeZone:  'Asia/Kolkata',
+    dateStyle: 'long',
+    timeStyle: 'short',
+  }) + ' IST';
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `Amazon accounts connected — ${name} (${email})`,
+      html:    accountConnectedEmailHtml(name, email, connectedAt),
+    });
+    console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send account-connected notification:`, err);
+    throw err;
+  }
+}
+
 // ─── New-user notification (sent to NOTIFY_EMAILS list) ──────────────────────
 
 export async function sendNewUserNotification(name: string, email: string): Promise<void> {

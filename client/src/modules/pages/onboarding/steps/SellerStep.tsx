@@ -92,6 +92,16 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
           You'll be redirected to Amazon Seller Central to authorize BidBison. After granting access, you'll be brought back here automatically.
         </span>
       </div>
+      <div
+        className="oauth-note"
+        style={{ background: 'rgba(255,153,0,0.08)', borderColor: 'rgba(255,153,0,0.35)', marginTop: 12 }}
+      >
+        <i className="ki-outline ki-shield-cross oauth-note-icon" style={{ color: '#B25E00' }} />
+        <span>
+          <strong>Important:</strong> Connect the Seller account for <strong>{marketplaceName || 'this marketplace'}</strong>. In the next step
+          you'll connect the Advertising account for the <strong>same marketplace and seller</strong>. Only one of each is allowed per marketplace.
+        </span>
+      </div>
     </div>
   );
 }

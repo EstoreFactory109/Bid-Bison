@@ -68,7 +68,8 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'User Credentials Added' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on update user credentials';
-      res.status(500).json({ success: false, message: msg });
+      const status = msg.includes('already') ? 400 : 500;
+      res.status(status).json({ success: false, message: msg });
     }
   },
 
@@ -129,7 +130,8 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'Ad Profile Id has been Added' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on add advertising profile id';
-      res.status(500).json({ success: false, message: msg });
+      const status = msg.includes('already') || msg.includes('allowed') || msg.includes('not found') ? 400 : 500;
+      res.status(status).json({ success: false, message: msg });
     }
   },
 };

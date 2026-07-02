@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Button, message } from 'antd';
 import { MakeApiCall } from '../../../../apis/make-api-call';
 import { DisplayNotification } from '../../../../config';
@@ -34,75 +34,85 @@ interface AdProfile {
 }
 
 interface Props {
+  marketplaceId: string;
   marketplaceName: string;
   onComplete: () => void;
 }
 
-export default function ProfilesStep({ marketplaceName, onComplete }: Props) {
-  const rawProfiles: AdProfile[] = (() => {
+export default function ProfilesStep({ marketplaceId, marketplaceName, onComplete }: Props) {
+  const rawProfiles: AdProfile[] = useMemo(() => {
     try {
       return JSON.parse(localStorage.getItem('onboarding_profiles') || '[]');
     } catch { return []; }
-  })();
+  }, []);
 
-  const [selected, setSelected] = useState<Set<string>>(() => {
-    // Pre-select all by default
-    const ids = new Set<string>();
-    rawProfiles.forEach((p) => { if (p.profileId) ids.add(p.profileId); });
-    return ids;
+  const profiles = useMemo(
+    () =>
+      rawProfiles.filter(
+        (p) => p.accountInfo?.marketplaceStringId === marketplaceId
+      ),
+    [rawProfiles, marketplaceId]
+  );
+
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const match = profiles.find((p) => p.profileId);
+    return match?.profileId ?? null;
   });
   const [saving, setSaving] = useState(false);
 
-  const toggle = (id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
-
   const handleSave = async () => {
-    if (selected.size === 0) {
-      // Skip profiles — just advance
-      onComplete();
+    if (!selectedId) {
+      DisplayNotification('error', 'Error', 'Please select one advertising profile to continue.');
       return;
     }
     setSaving(true);
     message.destroy();
-    message.loading('Saving profiles...', 0);
+    message.loading('Saving profile...', 0);
     try {
       const res = await MakeApiCall(
         'user-credential/save-ad-profile',
         'post',
-        { ad_profile_ids: Array.from(selected) },
+        { ad_profile_ids: [selectedId] },
         true,
       ) as any;
       message.destroy();
       if (res?.status) {
+        sessionStorage.setItem('onboarding_credentials_ok', '1');
         onComplete();
       } else {
-        DisplayNotification('error', 'Error', res?.message || 'Failed to save profiles');
+        DisplayNotification('error', 'Error', res?.message || 'Failed to save profile');
       }
     } catch {
       message.destroy();
-      DisplayNotification('error', 'Error', 'Failed to save profiles. Please try again.');
+      DisplayNotification('error', 'Error', 'Failed to save profile. Please try again.');
     } finally {
       setSaving(false);
     }
   };
 
-  if (rawProfiles.length === 0) {
+  if (profiles.length === 0) {
     return (
       <div>
         <div className="profile-empty">
           <i className="ki-outline ki-information-2" style={{ fontSize: 32, opacity: 0.35, display: 'block', marginBottom: 12 }} />
-          No advertising profiles were found. You can connect additional profiles later from Settings.
+          No advertising profile was found for {marketplaceName || 'your marketplace'}.
+          Reconnect your advertising account or choose a different profile from Settings later.
         </div>
         <div className="onb-footer" style={{ marginTop: 24 }}>
           <div />
           <div className="onb-footer-right">
-            <Button type="primary" size="large" onClick={onComplete}>
-              Continue <i className="ki-outline ki-arrow-right ms-2" />
+            <Button
+              type="primary"
+              size="large"
+              onClick={() => {
+                // Not a step-back: the advertising connection produced no usable
+                // profile for this marketplace, so restart the Ads connect step.
+                localStorage.removeItem('onboarding_ads_connected');
+                localStorage.removeItem('onboarding_profiles');
+                window.location.reload();
+              }}
+            >
+              Reconnect Advertising <i className="ki-outline ki-arrow-right ms-2" />
             </Button>
           </div>
         </div>
@@ -112,20 +122,23 @@ export default function ProfilesStep({ marketplaceName, onComplete }: Props) {
 
   return (
     <div>
+      <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 16 }}>
+        Select one advertising profile for <strong>{marketplaceName}</strong>. Only one profile per marketplace is allowed.
+      </p>
       <div className="profile-grid">
-        {rawProfiles.map((p) => {
+        {profiles.map((p) => {
           const id = p.profileId ?? '';
-          const isSelected = selected.has(id);
+          const isSelected = selectedId === id;
           const mktId = p.accountInfo?.marketplaceStringId ?? '';
           return (
             <div
               key={id}
               className={`profile-card${isSelected ? ' selected' : ''}`}
-              onClick={() => toggle(id)}
-              role="checkbox"
+              onClick={() => setSelectedId(id)}
+              role="radio"
               aria-checked={isSelected}
               tabIndex={0}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') toggle(id); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSelectedId(id); }}
             >
               {isSelected && (
                 <span className="profile-sel-check" aria-hidden="true">
@@ -163,19 +176,16 @@ export default function ProfilesStep({ marketplaceName, onComplete }: Props) {
       <div className="onb-footer" style={{ marginTop: 28 }}>
         <div>
           <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-            {selected.size} of {rawProfiles.length} profile{rawProfiles.length !== 1 ? 's' : ''} selected
+            {selectedId ? '1 profile selected' : 'Select a profile to continue'}
           </span>
         </div>
         <div className="onb-footer-right">
-          <Button size="large" onClick={onComplete} disabled={saving}>
-            Skip
-          </Button>
           <Button
             type="primary"
             size="large"
             onClick={handleSave}
             loading={saving}
-            disabled={selected.size === 0}
+            disabled={!selectedId}
           >
             Save & Continue <i className="ki-outline ki-arrow-right ms-2" />
           </Button>

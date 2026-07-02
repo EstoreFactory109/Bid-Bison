@@ -16,6 +16,12 @@ const ONBOARDING_BYPASS = new Set(['/onboarding-user', '/callbacksp', '/callback
 // sessionStorage key: set to '1' once credentials confirmed, cleared on logout/new session
 const CRED_CACHE_KEY = 'onboarding_credentials_ok';
 
+function shouldSkipOnboardingCheck(): boolean {
+  if (localStorage.getItem('isAdmin') === '1') return true;
+  const userData = safeJsonParse(localStorage.getItem('user_data'));
+  return userData?.login_source === 'switch_user';
+}
+
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
   const navigate = useNavigate();
@@ -44,10 +50,11 @@ const PageIndex = () => {
         ? userType === "1" ? "/manage-user" : "/dashboard"
         : `${location?.pathname}${location?.search}`;
 
-    // Admins, agency users, and bypass paths skip the credentials check entirely
+    // Admins, agency users, admin switch sessions, and bypass paths skip the credentials check
     if (
       userType === "1" ||
       userType === "2" ||
+      shouldSkipOnboardingCheck() ||
       ONBOARDING_BYPASS.has(location.pathname)
     ) {
       setIsTokenChecking(false);
@@ -143,8 +150,8 @@ const PageIndex = () => {
     if (ONBOARDING_BYPASS.has(location.pathname)) return;
 
     const userType = localStorage.getItem('user_type');
-    // Admins and agency accounts skip the onboarding check
-    if (userType === '1' || userType === '2') return;
+    // Admins, agency accounts, and admin switch sessions skip the onboarding check
+    if (userType === '1' || userType === '2' || shouldSkipOnboardingCheck()) return;
 
     // Fast path: already confirmed this session
     if (sessionStorage.getItem(CRED_CACHE_KEY) === '1') return;

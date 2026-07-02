@@ -75,6 +75,16 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
           You'll be redirected to Amazon to authorize advertising access. After granting access, you'll be returned here to select your advertising profiles.
         </span>
       </div>
+      <div
+        className="oauth-note"
+        style={{ background: 'rgba(255,153,0,0.08)', borderColor: 'rgba(255,153,0,0.35)', marginTop: 12 }}
+      >
+        <i className="ki-outline ki-shield-cross oauth-note-icon" style={{ color: '#B25E00' }} />
+        <span>
+          <strong>Important:</strong> Connect the Advertising account for the <strong>same {marketplaceName || 'marketplace'}</strong> and
+          seller you connected in the previous step. Only <strong>one Seller and one Advertising account per marketplace</strong> can be linked.
+        </span>
+      </div>
     </div>
   );
 }
