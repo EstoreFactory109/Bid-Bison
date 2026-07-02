@@ -344,6 +344,18 @@ export const userSettingService = {
 
       const existingByProfile = await userSettingRepository.findCredentialByProfileIdAny(user.db_name, profileId);
       if (existingByProfile) {
+        // Re-activating/updating a profile row must not step on another active
+        // profile that already owns this marketplace. Without this check the
+        // update path (which clears deleted_at) could create a second active
+        // credential for the same marketplace before the DB index rejects it.
+        if (marketplaceId) {
+          const marketplaceOwner = await userSettingRepository.findCredentialByTypeAndMarketplace(
+            user.db_name, 'Advertising-API', marketplaceId,
+          );
+          if (marketplaceOwner && (marketplaceOwner['id'] as number) !== (existingByProfile['id'] as number)) {
+            throw new Error('This marketplace already has a connected advertising profile');
+          }
+        }
         await userSettingRepository.updateCredentialById(user.db_name, existingByProfile['id'] as number, {
           app_type:           'Marketplace',
           credential_type:    'Advertising-API',

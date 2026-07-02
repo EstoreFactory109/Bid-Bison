@@ -195,12 +195,22 @@ export const userSettingRepository = {
   async updateCredentialById(dbName: string, id: number, data: CredentialInsert): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Math.floor(Date.now() / 1000);
-    await pool.query(
-      `UPDATE user_credentials
-       SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, deleted_at = NULL, deleted_by = NULL, updated_at = ?
-       WHERE id = ?`,
-      [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
-    );
+    try {
+      await pool.query(
+        `UPDATE user_credentials
+         SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, deleted_at = NULL, deleted_by = NULL, updated_at = ?
+         WHERE id = ?`,
+        [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
+      );
+    } catch (err) {
+      // Reactivating a soft-deleted row (deleted_at = NULL) can collide with the
+      // unique active-marketplace index. Surface a friendly message instead of a 500.
+      if ((err as { code?: string }).code === 'ER_DUP_ENTRY') {
+        const kind = data.credential_type === 'SP-API' ? 'seller account' : 'advertising profile';
+        throw new Error(`This marketplace already has a connected ${kind}`);
+      }
+      throw err;
+    }
   },
 
   async findTimezone(
