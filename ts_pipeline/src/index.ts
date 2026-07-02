@@ -5,6 +5,7 @@ import * as cron from 'node-cron';
 import mysql from 'mysql2/promise';
 import { runReportRequester }  from './crons/reportRequester';
 import { runReportDownloader } from './crons/reportDownloader';
+import { runImageSyncer }      from './crons/imageSyncer';
 import { getMasterPool, closeMasterPool } from './db/masterDb';
 import { connectUserDb }       from './db/userDb';
 import {
@@ -15,12 +16,14 @@ import {
 } from './db/queries';
 import { logger }              from './utils/logger';
 
-const REQUESTER_SCHEDULE  = process.env.REQUESTER_CRON_SCHEDULE  ?? '*/10 * * * *';
-const DOWNLOADER_SCHEDULE = process.env.DOWNLOADER_CRON_SCHEDULE ?? '*/5 * * * *';
+const REQUESTER_SCHEDULE   = process.env.REQUESTER_CRON_SCHEDULE   ?? '*/10 * * * *';
+const DOWNLOADER_SCHEDULE  = process.env.DOWNLOADER_CRON_SCHEDULE  ?? '*/5 * * * *';
+const IMAGE_SYNCER_SCHEDULE = process.env.IMAGE_SYNCER_CRON_SCHEDULE ?? '0 */4 * * *';
 
 // Guards: prevent overlap if a cycle is still running when the next fires
-let requesterRunning  = false;
-let downloaderRunning = false;
+let requesterRunning   = false;
+let downloaderRunning  = false;
+let imageSyncerRunning = false;
 
 function scheduleRequester(): void {
   cron.schedule(REQUESTER_SCHEDULE, async () => {
@@ -56,12 +59,29 @@ function scheduleDownloader(): void {
   });
 }
 
+function scheduleImageSyncer(): void {
+  cron.schedule(IMAGE_SYNCER_SCHEDULE, async () => {
+    if (imageSyncerRunning) {
+      logger.warn('ImageSyncer still running — skipping this tick');
+      return;
+    }
+    imageSyncerRunning = true;
+    try {
+      await runImageSyncer();
+    } catch (err) {
+      logger.error('Unhandled error in image-syncer cycle', { error: String(err) });
+    } finally {
+      imageSyncerRunning = false;
+    }
+  });
+}
+
 async function shutdown(signal: string): Promise<void> {
   logger.info(`${signal} received — shutting down gracefully`);
 
   // Wait up to 60s for running cycles to finish
   const deadline = Date.now() + 60_000;
-  while ((requesterRunning || downloaderRunning) && Date.now() < deadline) {
+  while ((requesterRunning || downloaderRunning || imageSyncerRunning) && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 1000));
   }
 
@@ -121,8 +141,9 @@ async function recoverStuckEvents(): Promise<void> {
 }
 
 logger.info('ts-pipeline starting', {
-  requesterSchedule:  REQUESTER_SCHEDULE,
-  downloaderSchedule: DOWNLOADER_SCHEDULE,
+  requesterSchedule:   REQUESTER_SCHEDULE,
+  downloaderSchedule:  DOWNLOADER_SCHEDULE,
+  imageSyncerSchedule: IMAGE_SYNCER_SCHEDULE,
 });
 
 recoverStuckEvents().catch(err =>
@@ -130,5 +151,6 @@ recoverStuckEvents().catch(err =>
 ).then(() => {
   scheduleRequester();
   scheduleDownloader();
-  logger.info('Both crons scheduled — pipeline running');
+  scheduleImageSyncer();
+  logger.info('All crons scheduled — pipeline running');
 });
