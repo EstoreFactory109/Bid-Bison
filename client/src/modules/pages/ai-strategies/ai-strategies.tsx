@@ -5,6 +5,7 @@ import { GlobalContext } from "../../../commonContext";
 import {
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
@@ -84,7 +85,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
     if (marketplace?.marketplace_list?.length > 0) {
-      const first = marketplace?.marketplace_list[0];
+      const prefId = getPreferredMarketplaceId(marketplace?.marketplace_list);
+      const first = marketplace?.marketplace_list.find((m: any) => m.marketplace_id === prefId) ?? marketplace?.marketplace_list[0];
       setMarketplaceList(marketplace?.marketplace_list);
       setSelectedMarketplace(first?.marketplace_id);
       setMarketplaceName(first?.marketplace || first?.marketplace_name || "");

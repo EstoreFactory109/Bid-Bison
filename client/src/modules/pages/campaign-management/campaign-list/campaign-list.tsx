@@ -29,6 +29,7 @@ import {
   DownloadCsvUsingApi,
   ENDPOINT,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   getArrayPayload,
   isNot2000SeriesYear,
   NumberWithCommas,
@@ -252,26 +253,26 @@ const CampaignList = (props) => {
     if (marketplace?.marketplace_list?.length > 0) {
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(
-        marketplace?.marketplace_list[0]?.marketplace_id
+        getPreferredMarketplaceId(marketplace?.marketplace_list)
       );
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(
         marketplace?.currency_list[
-          marketplace?.marketplace_list[0]?.marketplace_id
+          getPreferredMarketplaceId(marketplace?.marketplace_list)
         ]
       );
       set_all_filters({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
       });
       GetCampaignList({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
         profile_id: selected_profile_id,
         start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
         end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
       });
-      GetPortfolioList(marketplace?.marketplace_list[0]?.marketplace_id);
+      GetPortfolioList(getPreferredMarketplaceId(marketplace?.marketplace_list));
     } else {
       setLoading(false);
     }

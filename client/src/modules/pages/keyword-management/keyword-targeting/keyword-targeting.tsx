@@ -5,6 +5,7 @@ import { GlobalContext } from "../../../../commonContext";
 import {
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
 } from "../../../../config";
 import { Select } from "antd";
@@ -53,12 +54,12 @@ const KeywordTargeting = (props) => {
     if (marketplace?.marketplace_list?.length > 0) {
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(
-        marketplace?.marketplace_list[0]?.marketplace_id
+        getPreferredMarketplaceId(marketplace?.marketplace_list)
       );
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(
         marketplace?.currency_list[
-          marketplace?.marketplace_list[0]?.marketplace_id
+          getPreferredMarketplaceId(marketplace?.marketplace_list)
         ]
       );
     } else {

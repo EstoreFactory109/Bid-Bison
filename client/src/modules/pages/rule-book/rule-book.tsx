@@ -11,6 +11,7 @@ import {
   DefaultPerPage,
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
 } from "../../../config";
 import AddRuleBookModal from "./lib/add-rule";
@@ -97,24 +98,24 @@ const RuleBook = () => {
     if (marketplace?.marketplace_list?.length > 0) {
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(
-        marketplace?.marketplace_list[0]?.marketplace_id
+        getPreferredMarketplaceId(marketplace?.marketplace_list)
       );
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(
         marketplace?.currency_list[
-          marketplace?.marketplace_list[0]?.marketplace_id
+          getPreferredMarketplaceId(marketplace?.marketplace_list)
         ]
       );
       set_all_filters({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
       });
-      GetCampaignList(marketplace?.marketplace_list[0]?.marketplace_id);
+      GetCampaignList(getPreferredMarketplaceId(marketplace?.marketplace_list));
       GetRuleManagementList({
         ...all_filters,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
       });
-      GetPortfolioList(marketplace?.marketplace_list[0]?.marketplace_id);
+      GetPortfolioList(getPreferredMarketplaceId(marketplace?.marketplace_list));
     } else {
       setLoading(false);
     }

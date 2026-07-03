@@ -5,6 +5,7 @@ import {
   DefaultPerPage,
   DisplayNotification,
   GetMarketplaceDropdown,
+  getPreferredMarketplaceId,
   GetMarketplaceList,
 } from "../../../../config";
 import { RecommendationStyle } from "./style";
@@ -84,20 +85,20 @@ const RecommendationAndAlerts = () => {
     if (marketplace?.marketplace_list?.length > 0) {
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(
-        marketplace?.marketplace_list[0]?.marketplace_id
+        getPreferredMarketplaceId(marketplace?.marketplace_list)
       );
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(
         marketplace?.currency_list[
-          marketplace?.marketplace_list[0]?.marketplace_id
+          getPreferredMarketplaceId(marketplace?.marketplace_list)
         ]
       );
       set_product_list_filter({
         ...product_list_filter,
-        marketplace_id: marketplace?.marketplace_list[0]?.marketplace_id,
+        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
       });
-      GetNotificationList(marketplace?.marketplace_list[0]?.marketplace_id);
-      GetAlertsList(marketplace?.marketplace_list[0]?.marketplace_id);
+      GetNotificationList(getPreferredMarketplaceId(marketplace?.marketplace_list));
+      GetAlertsList(getPreferredMarketplaceId(marketplace?.marketplace_list));
     } else {
       setLoading(false);
     }
