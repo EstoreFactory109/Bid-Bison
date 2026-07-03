@@ -119,11 +119,9 @@ const KeywordTargeting = (props) => {
               placeholder="Select Marketplace"
               options={GetMarketplaceList(marketplace_list)}
               value={selected_marketplace}
-              onChange={(e) => {
-                set_selected_marketplace(e);
-                set_selected_currency_sign(currency_list[e]);
-                setLoading(true);
-              }}
+              open={false}
+              suffixIcon={null}
+              style={{ pointerEvents: 'none' }}
             />
           </div>
         </div>

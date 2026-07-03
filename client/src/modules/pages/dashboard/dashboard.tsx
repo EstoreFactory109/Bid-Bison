@@ -650,42 +650,9 @@ const Dashboard = () => {
                     placeholder="Select Marketplace"
                     options={GetMarketplaceList(marketplace_list)}
                     value={selected_marketplace}
-                    onChange={(e) => {
-                      set_selected_marketplace(e);
-                      set_selected_currency_sign(currency_list[e]);
-                      const GraphCardpAiObj = {
-                        ...all_filter,
-                        marketplace_id: e,
-                        profile_id: getSelectedProfileId(contextValue),
-                        start_date: moment(all_filter?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: moment(all_filter?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        prev_start_date: moment(
-                          all_filter?.prev_start_date?.$d
-                        ).format("YYYY-MM-DD"),
-                        prev_end_date: moment(
-                          all_filter?.prev_end_date?.$d
-                        ).format("YYYY-MM-DD"),
-                      };
-                      set_all_filters({ ...all_filter, marketplace_id: e });
-                      setTargetingCardGraphLoading(true);
-                      GetTargetingCardGraphData(GraphCardpAiObj);
-
-                      setPerformanceMetricsCardLoading(true);
-                      GetPerformanceMetricsCardData(GraphCardpAiObj);
-
-                      setActiveCampaignCardLoading(true);
-                      GetActiveCampaignCardData(GraphCardpAiObj);
-
-                      setTargetingCardLoading(true);
-                      GetTargetingCardData(GraphCardpAiObj);
-
-                      setDailyPerformanceTrendChartLoading(true);
-                      GetDailyPerformanceTrendGraph(GraphCardpAiObj);
-                    }}
+                    open={false}
+                    suffixIcon={null}
+                    style={{ pointerEvents: 'none' }}
                   />
                 </div>
                 <div className="position-relative w-250px">

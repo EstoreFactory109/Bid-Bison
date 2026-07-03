@@ -853,31 +853,9 @@ const PortfolioList = (props) => {
                         placeholder="Select Marketplace"
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
-                        onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetPortfolioList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        open={false}
+                        suffixIcon={null}
+                        style={{ pointerEvents: 'none' }}
                       />
                     </div>
                     <div className="position-relative me-2">

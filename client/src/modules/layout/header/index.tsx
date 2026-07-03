@@ -1,4 +1,4 @@
-import { BellOutlined, MoonOutlined, ShopOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
+import { BellOutlined, DownOutlined, MoonOutlined, ShopOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
 import React, { useContext, useEffect, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -58,22 +58,13 @@ const Header = (props) => {
         return { profileId, name, row, details };
       });
 
-    // Append last 6 digits of profile_id when multiple accounts share the same name
-    const nameCount: Record<string, number> = {};
-    rawParsed.forEach(({ name }) => { nameCount[name] = (nameCount[name] ?? 0) + 1; });
-
-    const parsed: AccountOption[] = rawParsed.map(({ profileId, name, row }) => {
-      const label = nameCount[name] > 1 && profileId
-        ? `${name} (···${profileId.slice(-6)})`
-        : name;
-      return {
-        value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
-        label,
-        profile_id: profileId,
-        credential_type: row?.credential_type,
-        marketplace_id: row?.marketplace_id ?? null,
-      };
-    });
+    const parsed: AccountOption[] = rawParsed.map(({ profileId, name, row }) => ({
+      value: profileId ?? `${row?.credential_type}:${row?.marketplace_id}`,
+      label: name,
+      profile_id: profileId,
+      credential_type: row?.credential_type,
+      marketplace_id: row?.marketplace_id ?? null,
+    }));
     setAccountList(parsed);
 
     if (parsed.length === 1) {
@@ -232,8 +223,22 @@ const Header = (props) => {
                     setAccountSwitching(true);
                     setTimeout(() => setAccountSwitching(false), 1500);
                   }}
-                  options={accountList.map((a) => ({ value: a.value, label: a.label }))}
-                  suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
+                  options={accountList.map((a) => ({
+                    value: a.value,
+                    label: (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        {a.marketplace_id && (
+                          <img
+                            src={`/assets/media/domainImage/${a.marketplace_id}.png`}
+                            style={{ width: 18, height: 18, objectFit: 'contain' }}
+                            onError={(e) => { (e.target as HTMLImageElement).src = '/assets/media/domainImage/red-flag.png'; }}
+                          />
+                        )}
+                        <span>{a.label}</span>
+                      </div>
+                    ),
+                  }))}
+                  suffixIcon={accountSwitching ? undefined : <DownOutlined />}
                 />
               </div>
             )}
@@ -273,7 +278,7 @@ const Header = (props) => {
             {accountList.length > 1 && (
               <div className="d-flex d-lg-none align-items-center me-2">
                 <Select
-                  style={{ minWidth: 140, maxWidth: 180 }}
+                  style={{ minWidth: 200, maxWidth: 260 }}
                   size="small"
                   loading={accountSwitching}
                   value={(() => {
@@ -291,8 +296,22 @@ const Header = (props) => {
                     setAccountSwitching(true);
                     setTimeout(() => setAccountSwitching(false), 1500);
                   }}
-                  options={accountList.map((a) => ({ value: a.value, label: a.label }))}
-                  suffixIcon={accountSwitching ? undefined : <ShopOutlined />}
+                  options={accountList.map((a) => ({
+                    value: a.value,
+                    label: (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        {a.marketplace_id && (
+                          <img
+                            src={`/assets/media/domainImage/${a.marketplace_id}.png`}
+                            style={{ width: 18, height: 18, objectFit: 'contain' }}
+                            onError={(e) => { (e.target as HTMLImageElement).src = '/assets/media/domainImage/red-flag.png'; }}
+                          />
+                        )}
+                        <span>{a.label}</span>
+                      </div>
+                    ),
+                  }))}
+                  suffixIcon={accountSwitching ? undefined : <DownOutlined />}
                 />
               </div>
             )}

@@ -427,14 +427,13 @@ const AdvertisementReport = () => {
 
                             <div className="mt-2 w-100">
                               <Select
-                                style={{ width: "290px" }}
+                                style={{ width: "290px", pointerEvents: 'none' }}
                                 size="large"
                                 placeholder="Select Marketplace"
                                 options={GetMarketplaceList(marketplace_list)}
                                 value={selectedMarketplace}
-                                onChange={(e) => {
-                                  setSelectedMarketplace(e);
-                                }}
+                                open={false}
+                                suffixIcon={null}
                               />
                             </div>
 

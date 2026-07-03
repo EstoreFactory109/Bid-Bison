@@ -318,7 +318,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                   placeholder="Select marketplace"
                   options={GetMarketplaceList(marketplaceList)}
                   value={selectedMarketplace}
-                  onChange={onMarketplaceChange}
+                  open={false}
+                  suffixIcon={null}
+                  style={{ pointerEvents: 'none' }}
                 />
               </div>
             </div>

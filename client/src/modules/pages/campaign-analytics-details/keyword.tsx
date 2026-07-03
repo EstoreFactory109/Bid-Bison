@@ -413,37 +413,9 @@ const KeywordList = (props) => {
                         placeholder="Select Marketplace"
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
-                        onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
-                          set_all_filters({
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                          });
-                          const apiObj = {
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          setLoading(true);
-                          GetKeywordsList(apiObj);
-                        }}
+                        open={false}
+                        suffixIcon={null}
+                        style={{ pointerEvents: 'none' }}
                       />
                     </div>
                     <div className="position-relative me-2">

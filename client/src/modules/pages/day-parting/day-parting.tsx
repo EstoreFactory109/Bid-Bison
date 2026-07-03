@@ -315,19 +315,9 @@ const Dayparting = () => {
                       placeholder="Select Marketplace"
                       options={GetMarketplaceList(marketplace_list)}
                       value={selected_marketplace}
-                      onChange={(e) => {
-                        set_selected_marketplace(e);
-                        set_selected_currency_sign(currency_list[e]);
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          marketplace_id: e,
-                        };
-                        set_all_filters(apiObj);
-                        setLoading(true);
-                        GetDaypartingList(apiObj);
-                      }}
+                      open={false}
+                      suffixIcon={null}
+                      style={{ pointerEvents: 'none' }}
                     />
                   </div>
                   {!isOpenDaypartingConfig && (
