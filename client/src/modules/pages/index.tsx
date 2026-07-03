@@ -11,8 +11,8 @@ import { hasAuthToken } from "../../core/auth/tokenStorage";
 import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
 
-// Paths that are part of the OAuth/onboarding flow — never redirect away from these
-const ONBOARDING_BYPASS = new Set(['/onboarding-user', '/callbacksp', '/callbackads']);
+// OAuth callback paths — skip credential check entirely so the OAuth token exchange can complete
+const ONBOARDING_BYPASS = new Set(['/callbacksp', '/callbackads', '/add-amazon-account']);
 // sessionStorage key: set to '1' once credentials confirmed, cleared on logout/new session
 const CRED_CACHE_KEY = 'onboarding_credentials_ok';
 
@@ -45,12 +45,14 @@ const PageIndex = () => {
     }
 
     const userType = localStorage.getItem("user_type");
+    // Treat /onboarding-user like / — connected users should land on dashboard, not onboarding
+    const isOnOnboarding = location.pathname === '/onboarding-user';
     const intendedPath =
-      location?.pathname === "/"
+      location?.pathname === "/" || isOnOnboarding
         ? userType === "1" ? "/manage-user" : "/dashboard"
         : `${location?.pathname}${location?.search}`;
 
-    // Admins, agency users, admin switch sessions, and bypass paths skip the credentials check
+    // Admins, agency users, admin switch sessions, and OAuth callback paths skip the credentials check
     if (
       userType === "1" ||
       userType === "2" ||
@@ -64,8 +66,9 @@ const PageIndex = () => {
 
     // Fast path: credentials already confirmed this session — no API call needed
     if (sessionStorage.getItem(CRED_CACHE_KEY) === "1") {
+      // Connected user trying to reach onboarding → send to dashboard
       setIsTokenChecking(false);
-      navigate(intendedPath, { replace: true });
+      navigate(isOnOnboarding ? (userType === "1" ? "/manage-user" : "/dashboard") : intendedPath, { replace: true });
       return;
     }
 
@@ -73,17 +76,29 @@ const PageIndex = () => {
     // This prevents ANY dashboard content from flashing before the redirect.
     (MakeApiCall("onboarding/status", "get", null, true) as Promise<any>)
       .then((res) => {
-        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) {
+        // MakeApiCall wraps httpClient which wraps axios, so the server's JSON lives at res.data.
+        // Backend envelope: { status: bool, data: { spConnected, adsConnected } }
+        // → full shape seen here: { status: true, data: { status: bool, data: { spConnected, adsConnected } } }
+        const backendConfirmed = res?.status === true && res?.data?.status === true;
+        const spOk = res?.data?.data?.spConnected;
+        const adsOk = res?.data?.data?.adsConnected;
+
+        if (backendConfirmed && spOk && adsOk) {
           sessionStorage.setItem(CRED_CACHE_KEY, "1");
           setIsTokenChecking(false);
           navigate(intendedPath, { replace: true });
-        } else {
+        } else if (backendConfirmed) {
+          // Backend explicitly confirmed credentials are missing — send to onboarding
           setIsTokenChecking(false);
           navigate("/onboarding-user", { replace: true });
+        } else {
+          // API or backend error — fail open so transient errors never lock out a connected user
+          setIsTokenChecking(false);
+          navigate(intendedPath, { replace: true });
         }
       })
       .catch(() => {
-        // On network error fail open — don't block the user
+        // Network error — fail open
         setIsTokenChecking(false);
         navigate(intendedPath, { replace: true });
       });
@@ -150,22 +165,35 @@ const PageIndex = () => {
     if (ONBOARDING_BYPASS.has(location.pathname)) return;
 
     const userType = localStorage.getItem('user_type');
-    // Admins, agency accounts, and admin switch sessions skip the onboarding check
     if (userType === '1' || userType === '2' || shouldSkipOnboardingCheck()) return;
 
-    // Fast path: already confirmed this session
-    if (sessionStorage.getItem(CRED_CACHE_KEY) === '1') return;
+    const isOnOnboarding = location.pathname === '/onboarding-user';
+
+    // Fast path: credentials already confirmed this session
+    if (sessionStorage.getItem(CRED_CACHE_KEY) === '1') {
+      // Connected user trying to reach onboarding → send to dashboard
+      if (isOnOnboarding) navigate('/dashboard', { replace: true });
+      return;
+    }
 
     (MakeApiCall('onboarding/status', 'get', null, true) as Promise<any>)
       .then((res) => {
-        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) {
+        const backendConfirmed = res?.status === true && res?.data?.status === true;
+        const spOk = res?.data?.data?.spConnected;
+        const adsOk = res?.data?.data?.adsConnected;
+
+        if (backendConfirmed && spOk && adsOk) {
           sessionStorage.setItem(CRED_CACHE_KEY, '1');
-        } else {
-          navigate('/onboarding-user', { replace: true });
+          // Connected user trying to reach onboarding → send to dashboard
+          if (isOnOnboarding) navigate('/dashboard', { replace: true });
+        } else if (backendConfirmed) {
+          // Credentials missing — send to onboarding only if not already there
+          if (!isOnOnboarding) navigate('/onboarding-user', { replace: true });
         }
+        // else: API or backend error — fail open
       })
       .catch(() => {
-        // On network error don't block the user — fail open
+        // Network error — fail open
       });
   }, [location.pathname, isTokenChecking]);
 

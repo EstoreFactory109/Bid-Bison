@@ -1,0 +1,331 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Button, message } from 'antd';
+import { MakeApiCall } from '../../../apis/make-api-call';
+import MarketplaceStep from '../onboarding/steps/MarketplaceStep';
+import SellerStep from '../onboarding/steps/SellerStep';
+import AdsStep from '../onboarding/steps/AdsStep';
+
+const STEPS = ['Choose Marketplace', 'Connect Seller', 'Connect Ads', 'Select Profile'];
+
+const ADD_ACCOUNT_KEYS = [
+  'add_account_current_step',
+  'add_account_marketplace',
+  'add_account_marketplace_name',
+  'add_account_sp_connected',
+  'add_account_ads_connected',
+  'add_account_profiles',
+  'add_account_oauth_in_progress',
+];
+
+function clearKeys() {
+  ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
+}
+
+export default function AddAmazonAccount() {
+  const navigate = useNavigate();
+
+  const [step, setStep] = useState(() => {
+    return Number(localStorage.getItem('add_account_current_step') || '0');
+  });
+
+  const [marketplaceId, setMarketplaceId] = useState(
+    () => localStorage.getItem('add_account_marketplace') || ''
+  );
+  const [marketplaceName, setMarketplaceName] = useState(
+    () => localStorage.getItem('add_account_marketplace_name') || ''
+  );
+
+  const [cred, setCred] = useState<any>(null);
+  const [existingSpIds, setExistingSpIds] = useState<string[]>([]);
+  const [profiles, setProfiles] = useState<any[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const spConnected = !!localStorage.getItem('add_account_sp_connected');
+  const adsConnected = !!localStorage.getItem('add_account_ads_connected');
+
+  // Load app config and existing SP marketplaces to exclude
+  useEffect(() => {
+    (MakeApiCall('user-credentials?credential_type=SP-API', 'get', null, true) as Promise<any>).then((res) => {
+      if (res?.status) {
+        const data = res?.data as any;
+        setCred(data?.app_config ?? {});
+        const ids: string[] = (data?.list ?? [])
+          .map((r: any) => r.marketplace_id)
+          .filter(Boolean);
+        setExistingSpIds(ids);
+      }
+    });
+  }, []);
+
+  // Load profiles when at step 3 (handles page refresh mid-flow)
+  useEffect(() => {
+    if (step === 3 && profiles.length === 0) {
+      const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
+      const raw: any[] = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
+      const filtered = raw.filter(
+        (p) => p?.accountInfo?.marketplaceStringId === mktId
+      );
+      setProfiles(filtered);
+      if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
+    }
+  }, [step]);
+
+  const handleSelectMarketplace = (id: string, name: string) => {
+    setMarketplaceId(id);
+    setMarketplaceName(name);
+  };
+
+  const handleNext = () => {
+    if (step === 0) {
+      if (!marketplaceId) { message.error('Please select a marketplace'); return; }
+      localStorage.setItem('add_account_marketplace', marketplaceId);
+      localStorage.setItem('add_account_marketplace_name', marketplaceName);
+      localStorage.setItem('add_account_current_step', '1');
+      setStep(1);
+      return;
+    }
+    if (step === 1) {
+      localStorage.setItem('add_account_current_step', '2');
+      setStep(2);
+      return;
+    }
+    if (step === 2) {
+      const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
+      const raw: any[] = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
+      const filtered = raw.filter((p) => p?.accountInfo?.marketplaceStringId === mktId);
+      setProfiles(filtered);
+      if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
+      localStorage.setItem('add_account_current_step', '3');
+      setStep(3);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!selectedProfileId) { message.error('Please select a profile'); return; }
+    setSaving(true);
+    const res: any = await MakeApiCall(
+      'user-credential/save-ad-profile',
+      'post',
+      { ad_profile_ids: [selectedProfileId] },
+      true
+    );
+    if (res?.status) {
+      message.success('Amazon account connected successfully!');
+      clearKeys();
+      sessionStorage.setItem('onboarding_credentials_ok', '1');
+      navigate('/setting');
+    } else {
+      message.error(res?.message || 'Failed to save profile');
+      setSaving(false);
+    }
+  };
+
+  const handleCancel = () => {
+    clearKeys();
+    navigate('/setting');
+  };
+
+  return (
+    <div style={{ maxWidth: 740, margin: '0 auto', padding: '32px 16px' }}>
+      {/* Step indicator */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 36 }}>
+        {STEPS.map((label, i) => (
+          <React.Fragment key={i}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 120 }}>
+              <div
+                style={{
+                  width: 36, height: 36, borderRadius: '50%',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: i < step ? '#12B76A' : i === step ? '#FF9900' : '#E4E6EF',
+                  color: i <= step ? (i < step ? '#fff' : '#000') : '#9aa1b9',
+                  fontWeight: 700, fontSize: 15,
+                  border: i === step ? '2px solid #FF9900' : '2px solid transparent',
+                  transition: 'all 0.2s',
+                  flexShrink: 0,
+                }}
+              >
+                {i < step
+                  ? <i className="ki-outline ki-check" style={{ fontSize: 16, color: '#fff' }} />
+                  : i + 1}
+              </div>
+              <span style={{
+                fontSize: 12, marginTop: 6, textAlign: 'center', whiteSpace: 'nowrap',
+                color: i === step ? '#FF9900' : i < step ? '#12B76A' : '#9aa1b9',
+                fontWeight: i === step ? 600 : 400,
+              }}>
+                {label}
+              </span>
+            </div>
+            {i < STEPS.length - 1 && (
+              <div style={{
+                flex: 1, height: 2,
+                background: i < step ? '#12B76A' : '#E4E6EF',
+                margin: '0 4px', marginBottom: 22,
+                transition: 'background 0.2s',
+              }} />
+            )}
+          </React.Fragment>
+        ))}
+      </div>
+
+      <div className="card">
+        <div className="card-body p-8">
+          {/* Step 0: Choose Marketplace */}
+          {step === 0 && (
+            <>
+              <h4 className="fw-bold mb-2">Choose Marketplace</h4>
+              <p className="text-muted fs-6 mb-6">
+                Select the Amazon marketplace you want to add. Marketplaces already connected to your account are not shown.
+              </p>
+              <MarketplaceStep
+                selectedId={marketplaceId || null}
+                onSelect={handleSelectMarketplace}
+                excludeIds={existingSpIds}
+              />
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
+                <Button
+                  disabled={!marketplaceId}
+                  onClick={handleNext}
+                  style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                >
+                  Continue
+                </Button>
+              </div>
+            </>
+          )}
+
+          {/* Step 1: Connect Seller */}
+          {step === 1 && (
+            <>
+              <h4 className="fw-bold mb-2">Connect Seller Account</h4>
+              <p className="text-muted fs-6 mb-6">
+                Connect your Amazon Seller Central account for <strong>{marketplaceName}</strong>.
+              </p>
+              {cred !== null && (
+                <SellerStep
+                  cred={cred}
+                  marketplaceId={marketplaceId}
+                  marketplaceName={marketplaceName}
+                  connected={spConnected}
+                  storagePrefix="add_account"
+                />
+              )}
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
+                {spConnected && (
+                  <Button
+                    onClick={handleNext}
+                    style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                  >
+                    Continue
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Step 2: Connect Ads */}
+          {step === 2 && (
+            <>
+              <h4 className="fw-bold mb-2">Connect Advertising Account</h4>
+              <p className="text-muted fs-6 mb-6">
+                Connect your Amazon Advertising account for <strong>{marketplaceName}</strong>.
+              </p>
+              {cred !== null && (
+                <AdsStep
+                  cred={cred}
+                  marketplaceId={marketplaceId}
+                  marketplaceName={marketplaceName}
+                  connected={adsConnected}
+                  storagePrefix="add_account"
+                />
+              )}
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
+                {adsConnected && (
+                  <Button
+                    onClick={handleNext}
+                    style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                  >
+                    Continue
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Step 3: Select Profile */}
+          {step === 3 && (
+            <>
+              <h4 className="fw-bold mb-2">Select Advertising Profile</h4>
+              <p className="text-muted fs-6 mb-6">
+                Choose the advertising profile for <strong>{marketplaceName}</strong>.
+              </p>
+
+              {profiles.length === 0 ? (
+                <div className="text-center py-8 text-muted fs-6">
+                  No advertising profiles found for {marketplaceName}.
+                  <br />
+                  Please go back and re-authorize your Advertising account.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {profiles.map((p: any) => {
+                    const isSelected = selectedProfileId === p.profileId;
+                    return (
+                      <div
+                        key={p.profileId}
+                        onClick={() => setSelectedProfileId(p.profileId)}
+                        style={{
+                          display: 'flex', alignItems: 'center', padding: '14px 16px',
+                          borderRadius: 8, cursor: 'pointer',
+                          border: `2px solid ${isSelected ? '#FF9900' : '#E4E6EF'}`,
+                          background: isSelected ? 'rgba(255,153,0,0.06)' : '#fff',
+                          transition: 'all 0.15s',
+                        }}
+                      >
+                        <div style={{
+                          width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
+                          border: `2px solid ${isSelected ? '#FF9900' : '#ccc'}`,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          marginRight: 14,
+                        }}>
+                          {isSelected && (
+                            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#FF9900' }} />
+                          )}
+                        </div>
+                        <div>
+                          <div style={{ fontWeight: 600, color: '#1a1a2e', fontSize: 14 }}>
+                            {p.accountInfo?.name || p.profileId}
+                          </div>
+                          <div style={{ color: '#9aa1b9', fontSize: 12, marginTop: 2 }}>
+                            {p.countryCode} · Profile ID: {p.profileId}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
+                <Button
+                  disabled={!selectedProfileId || saving}
+                  loading={saving}
+                  onClick={handleSaveProfile}
+                  style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                >
+                  Connect Account
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

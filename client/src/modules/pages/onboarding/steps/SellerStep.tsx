@@ -27,9 +27,10 @@ interface Props {
   marketplaceId: string;
   marketplaceName: string;
   connected: boolean;
+  storagePrefix?: string;
 }
 
-export default function SellerStep({ cred, marketplaceId, marketplaceName, connected }: Props) {
+export default function SellerStep({ cred, marketplaceId, marketplaceName, connected, storagePrefix = 'onboarding' }: Props) {
   const [redirecting, setRedirecting] = useState(false);
   const handleConnect = () => {
     const appId = cred?.lwa_application_id;
@@ -45,7 +46,7 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
     const name = (userData?.name ?? '').replace(/\s/g, '');
     const base = SELLER_CENTRAL_URLS[marketplaceId] ?? 'https://sellercentral.amazon.com';
     const redirectUri = encodeURIComponent(returnUrl);
-    localStorage.setItem('onboarding_oauth_in_progress', 'sp');
+    localStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'sp');
     setRedirecting(true);
     window.location.href =
       `${base}/apps/authorize/consent?application_id=${appId}&state=${email}!!${name}!!${marketplaceId}&version=beta&redirect_uri=${redirectUri}`;

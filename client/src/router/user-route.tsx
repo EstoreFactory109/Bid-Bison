@@ -1,3 +1,4 @@
+import AddAmazonAccount from "../modules/pages/add-amazon-account";
 import AdvertisementReport from "../modules/pages/advertisement-report/advertisement-report";
 import AiStrategies from "../modules/pages/ai-strategies/ai-strategies";
 import CentralLog from "../modules/pages/application-logs/central-log";
@@ -92,6 +93,11 @@ export default [
   {
     path: "/recommendation-alerts",
     component: <RecommendationAndAlerts />,
+    exact: true,
+  },
+  {
+    path: "/add-amazon-account",
+    component: <AddAmazonAccount />,
     exact: true,
   },
   {

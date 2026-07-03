@@ -59,6 +59,14 @@ const AdsApi = (props) => {
         localStorage.removeItem("adCode");
         // response.data is the full backend body: { success, message, data: profiles[] }
         const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
+        // If this OAuth was triggered by the add-account flow, redirect back there
+        if (localStorage.getItem('add_account_oauth_in_progress') === 'ads') {
+          localStorage.removeItem('add_account_oauth_in_progress');
+          localStorage.setItem('add_account_ads_connected', '1');
+          localStorage.setItem('add_account_profiles', JSON.stringify(profiles));
+          navigate('/add-amazon-account');
+          return;
+        }
         // If this OAuth was triggered by the onboarding flow, redirect back there
         if (localStorage.getItem('onboarding_oauth_in_progress') === 'ads') {
           localStorage.removeItem('onboarding_oauth_in_progress');

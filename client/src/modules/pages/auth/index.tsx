@@ -50,14 +50,24 @@ function Login() {
         null,
         true
       );
-      if (res?.status && (res?.data as any)?.spConnected && (res?.data as any)?.adsConnected) {
+      // MakeApiCall wraps httpClient which wraps axios: server JSON is at res.data
+      // Backend envelope: { status: bool, data: { spConnected, adsConnected } }
+      const backendConfirmed = res?.status === true && (res?.data as any)?.status === true;
+      const spOk = (res?.data as any)?.data?.spConnected;
+      const adsOk = (res?.data as any)?.data?.adsConnected;
+
+      if (backendConfirmed && spOk && adsOk) {
         sessionStorage.setItem("onboarding_credentials_ok", "1");
         setRedirect(true);
-      } else {
+      } else if (backendConfirmed) {
+        // Backend explicitly confirmed credentials are missing
         navigate("/onboarding-user");
+      } else {
+        // API or backend error — fail open, let PageIndex guard handle it
+        setRedirect(true);
       }
     } catch {
-      // On error fall back to normal redirect
+      // Network error — fail open
       setRedirect(true);
     }
   };

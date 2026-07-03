@@ -7,9 +7,10 @@ interface Props {
   marketplaceId: string;
   marketplaceName: string;
   connected: boolean;
+  storagePrefix?: string;
 }
 
-export default function AdsStep({ cred, marketplaceId, marketplaceName, connected }: Props) {
+export default function AdsStep({ cred, marketplaceId, marketplaceName, connected, storagePrefix = 'onboarding' }: Props) {
   const [redirecting, setRedirecting] = useState(false);
   const handleConnect = () => {
     const clientId = cred?.advertising_client_id;
@@ -29,7 +30,7 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
     url.searchParams.append('response_type', 'code');
     url.searchParams.append('scope', 'advertising::campaign_management');
     url.searchParams.append('state', encodedState);
-    localStorage.setItem('onboarding_oauth_in_progress', 'ads');
+    localStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'ads');
     setRedirecting(true);
     window.location.href = url.toString();
   };

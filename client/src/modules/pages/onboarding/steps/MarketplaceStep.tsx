@@ -10,9 +10,10 @@ interface Region {
 interface Props {
   selectedId: string | null;
   onSelect: (id: string, name: string) => void;
+  excludeIds?: string[];
 }
 
-export default function MarketplaceStep({ selectedId, onSelect }: Props) {
+export default function MarketplaceStep({ selectedId, onSelect, excludeIds = [] }: Props) {
   const [regions, setRegions] = useState<Region[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -43,7 +44,7 @@ export default function MarketplaceStep({ selectedId, onSelect }: Props) {
       {regions.map((region) => (
         <React.Fragment key={region.name}>
           <div className="marketplace-region-label">{region.name}</div>
-          {Object.entries(region.marketplace_list).map(([id, name]) => (
+          {Object.entries(region.marketplace_list).filter(([id]) => !excludeIds.includes(id)).map(([id, name]) => (
             <div
               key={id}
               className={`marketplace-card${selectedId === id ? ' selected' : ''}`}

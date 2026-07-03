@@ -30,6 +30,13 @@ const SpApi = (props) => {
       if (response?.status) {
         message.destroy();
         message.success(response?.message || "-");
+        // If this OAuth was triggered by the add-account flow, redirect back there
+        if (localStorage.getItem('add_account_oauth_in_progress') === 'sp') {
+          localStorage.removeItem('add_account_oauth_in_progress');
+          localStorage.setItem('add_account_sp_connected', '1');
+          navigate('/add-amazon-account');
+          return;
+        }
         // If this OAuth was triggered by the onboarding flow, redirect back there
         if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
           localStorage.removeItem('onboarding_oauth_in_progress');
