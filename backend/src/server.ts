@@ -16,6 +16,7 @@ import './workers/keyword-harvesting.worker.js';
 import './workers/campaign-execution.worker.js';
 import './workers/event-seeder.worker.js';     // seeds system_event_processes from user_data_scheduler
 import './workers/bid-sync.worker.js';
+import './workers/email-sequence.worker.js';
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.

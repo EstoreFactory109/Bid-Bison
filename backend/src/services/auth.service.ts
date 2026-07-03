@@ -3,6 +3,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
 import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.service.js';
+import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { logger } from '../utils/logger.js';
@@ -156,6 +157,18 @@ export const authService = {
     sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email).catch((err: unknown) => {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
+
+    // Queue a 15-minute check: if they've connected by then, send welcome-connected;
+    // otherwise send welcome-not-connected and schedule 3 daily follow-ups.
+    emailSequenceQueue
+      .add(
+        'signup-check',
+        { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
+        { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
+      )
+      .catch((err: unknown) => {
+        logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
+      });
 
     return {
       auth_token: generateToken(finalUser),

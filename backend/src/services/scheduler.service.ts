@@ -11,6 +11,7 @@ import {
   seederQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
+import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -275,6 +276,25 @@ async function scheduleBidSync(
   }
 }
 
+async function scheduleWeeklyEmails(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  for (const user of users) {
+    await emailSequenceQueue
+      .add(
+        'weekly-performance',
+        { type: 'weekly-performance', userId: user.id, email: '', name: '', dbName: user.db_name },
+        {
+          jobId:  `email-weekly-${user.id}`,
+          repeat: { pattern: '0 8 * * 1' }, // every Monday 08:00 AM
+        },
+      )
+      .catch((err: Error) =>
+        logger.warn(`scheduler: failed to add weekly-email job for userId=${user.id}: ${err.message}`),
+      );
+  }
+}
+
 /**
  * Register a daily 05:00 AM job that seeds `system_event_processes` rows
  * from each user's `user_data_scheduler` config.
@@ -332,6 +352,7 @@ export const schedulerService = {
       scheduleDayparting(users),
       scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
+      scheduleWeeklyEmails(users),
     ]);
 
     logger.info('scheduler: all recurring jobs registered');
@@ -425,6 +446,15 @@ export const schedulerService = {
 
       logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
     }
+
+    // Weekly performance email for new user
+    await emailSequenceQueue
+      .add(
+        'weekly-performance',
+        { type: 'weekly-performance', userId, email: '', name: '', dbName },
+        { jobId: `email-weekly-${userId}`, repeat: { pattern: '0 8 * * 1' } },
+      )
+      .catch((err: Error) => logger.warn(`scheduler: failed to add weekly-email for userId=${userId}: ${err.message}`));
 
     // Seed initial system_event_processes rows immediately so the Python
     // scheduler doesn't have to wait until 01:00 AM for the first cycle.

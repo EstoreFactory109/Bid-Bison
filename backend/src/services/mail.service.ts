@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 
-const smtpHost = process.env['SMTP_HOST'] ?? 'email-smtp.us-east-1.amazonaws.com';
+const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
+const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison/demo';
 const smtpPort = Number(process.env['SMTP_PORT'] ?? '587');
 const smtpUser = process.env['SMTP_USER_NAME'];
 const smtpPass = process.env['SMTP_PASSWORD'];
@@ -300,13 +301,19 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
   }
 }
 
-function accountConnectedEmailHtml(name: string, userEmail: string, connectedAt: string): string {
+function accountConnectedEmailHtml(
+  name: string,
+  userEmail: string,
+  credentialType: string,
+  marketplace: string,
+  connectedAt: string,
+): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Amazon Accounts Connected — Bid Bison</title>
+  <title>Amazon Account Connected — Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -326,27 +333,39 @@ function accountConnectedEmailHtml(name: string, userEmail: string, connectedAt:
           <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
               <tr><td style="background-color:#DCFCE7;color:#166534;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-                &#10003; Accounts Connected
+                &#10003; Account Connected
               </td></tr>
             </table>
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A user connected their Amazon accounts</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">Seller Central (SP-API) and Advertising API are both connected for this user.</p>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A user connected an Amazon account</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">The following account was just connected on Bid Bison.</p>
             <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">
               <tr>
-                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
                   <div style="font-size:16px;font-weight:600;color:#0F1923;">${name}</div>
                 </td>
               </tr>
               <tr>
-                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
                   <a href="mailto:${userEmail}" style="font-size:16px;color:#E8A020;text-decoration:none;">${userEmail}</a>
                 </td>
               </tr>
               <tr>
-                <td style="padding:18px 24px;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Connected</div>
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Account Type</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${credentialType}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplace</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${marketplace}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:16px 24px;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Connected At</div>
                   <div style="font-size:16px;color:#0F1923;">${connectedAt}</div>
                 </td>
               </tr>
@@ -367,7 +386,12 @@ function accountConnectedEmailHtml(name: string, userEmail: string, connectedAt:
 
 // ─── Account-connected notification (sent to NOTIFY_EMAILS list) ─────────────
 
-export async function sendAccountConnectedNotification(name: string, email: string): Promise<void> {
+export async function sendAccountConnectedNotification(
+  name: string,
+  email: string,
+  credentialType: string,
+  marketplace: string,
+): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
   const connectedAt = new Date().toLocaleString('en-IN', {
     timeZone:  'Asia/Kolkata',
@@ -378,12 +402,343 @@ export async function sendAccountConnectedNotification(name: string, email: stri
     const info = await transporter.sendMail({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `Amazon accounts connected — ${name} (${email})`,
-      html:    accountConnectedEmailHtml(name, email, connectedAt),
+      subject: `[${credentialType}] ${name} connected ${marketplace} — Bid Bison`,
+      html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt),
     });
     console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send account-connected notification:`, err);
+    throw err;
+  }
+}
+
+// ─── Sequence email helpers ───────────────────────────────────────────────────
+
+function sequenceBase(title: string, body: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>${title}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr>
+          <td style="background-color:#0F1923;padding:28px 40px;border-radius:12px 12px 0 0;text-align:center;">
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
+            <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Amazon Advertising Intelligence</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#FFFFFF;padding:44px 40px;border-radius:0 0 12px 12px;">
+            ${body}
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0 0 4px;font-size:12px;color:#94A3B8;line-height:1.6;">
+              Questions? Reply to this email or contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
+            </p>
+            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+function ctaButton(text: string, url: string): string {
+  return `<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">${text}</a>
+  </td></tr></table>`;
+}
+
+function demoBlock(): string {
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:28px;">
+  <tr><td style="padding:20px 24px;">
+    <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Schedule a Free Demo</div>
+    <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of BidBison? Book a 30-minute call with our team.</p>
+    <a href="${demoCalUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a Demo Call</a>
+  </td></tr>
+</table>`;
+}
+
+// ─── Welcome: account connected ───────────────────────────────────────────────
+
+export async function sendWelcomeConnectedEmail(email: string, name: string): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your Amazon accounts are connected and your first data sync is underway. Here&#8217;s what happens next.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#9989; Accounts linked</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Seller Central and Advertising API are both connected.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Data syncing now</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Your first full sync typically takes a few hours. Your dashboard will populate as data arrives.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Bid automation ready</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend — no coding required.</div>
+      </td></tr>
+    </table>
+    ${ctaButton('Go to Dashboard &#8594;', appUrl)}
+    ${demoBlock()}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Welcome, ${firstName} — your Amazon accounts are connected!`,
+      html:    sequenceBase('Welcome to Bid Bison', body),
+    });
+    console.log(`[mail] welcome-connected sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] welcome-connected failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Welcome: account NOT yet connected ──────────────────────────────────────
+
+export async function sendWelcomeNotConnectedEmail(email: string, name: string): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your account is ready. One step left — connect your Amazon accounts to start seeing your data.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+      <tr><td style="padding:20px 24px;">
+        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Connect two things:</div>
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">1. Amazon Seller Central</strong> — for sales, orders, and inventory data
+          </td></tr>
+          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">2. Amazon Advertising API</strong> — for campaign metrics and bid automation
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+    ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
+    ${demoBlock()}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `${firstName}, one step left — connect your Amazon accounts`,
+      html:    sequenceBase('Connect Your Amazon Accounts', body),
+    });
+    console.log(`[mail] welcome-not-connected sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] welcome-not-connected failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Follow-up emails (day 1 / 2 / 3) ────────────────────────────────────────
+
+const FOLLOWUP_COPY: Record<1 | 2 | 3, { subject: string; headline: string; body: string }> = {
+  1: {
+    subject: `Still with you — connect your Amazon accounts to get started`,
+    headline: `Don't leave your data on the table`,
+    body: `Connecting takes less than 5 minutes. Once you link Seller Central and Advertising API, BidBison starts pulling in your campaign performance, sales, and inventory data automatically.`,
+  },
+  2: {
+    subject: `Quick reminder — your BidBison dashboard is waiting`,
+    headline: `Your competitors aren't waiting`,
+    body: `Sellers who use automated bid rules and daily performance tracking cut wasted spend by an average of 30%. Your dashboard is ready — it just needs your Amazon accounts to bring it to life.`,
+  },
+  3: {
+    subject: `Last nudge from us — need help connecting?`,
+    headline: `Need a hand getting set up?`,
+    body: `If you hit any roadblocks connecting your Amazon accounts, our team is happy to walk you through it live. Book a free 30-minute setup call and we'll get you sorted in one session.`,
+  },
+};
+
+export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 | 3): Promise<void> {
+  const firstName  = name.split(' ')[0] ?? name;
+  const copy       = FOLLOWUP_COPY[num];
+  const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">${copy.headline}</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${copy.body}</p>
+    ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
+    ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a free setup call</a></p>`}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: copy.subject,
+      html:    sequenceBase('Bid Bison — Action Needed', body),
+    });
+    console.log(`[mail] followup-${num} sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] followup-${num} failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Data arrived (sent to user after first sync completes) ──────────────────
+
+export async function sendDataArrivedEmail(email: string, name: string): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const body = `
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
+      <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
+        <span style="font-size:28px;line-height:60px;">&#127881;</span>
+      </td></tr></table>
+    </td></tr></table>
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Your data has arrived, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations — your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Campaign analytics</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">See impressions, clicks, spend, and ROAS across all your campaigns in one view.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Bid automation</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Create rules to auto-adjust bids based on ACOS, conversion rate, or day-of-week performance.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Sales reporting</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Track organic vs. paid sales, orders, and revenue by marketplace from a single dashboard.</div>
+      </td></tr>
+    </table>
+    ${ctaButton('View Your Dashboard &#8594;', appUrl)}
+    ${demoBlock()}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
+      html:    sequenceBase('Your Data Has Arrived', body),
+    });
+    console.log(`[mail] data-arrived sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] data-arrived failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Weekly performance email ─────────────────────────────────────────────────
+
+type WeeklyMetrics = { spend: number; sales: number; impressions: number; clicks: number } | null;
+
+function fmtCurrency(n: number): string {
+  return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function fmtNumber(n: number): string {
+  return n.toLocaleString('en-US');
+}
+function fmtRoas(spend: number, sales: number): string {
+  if (!spend) return '—';
+  return (sales / spend).toFixed(2) + 'x';
+}
+
+export async function sendWeeklyPerformanceEmail(
+  email: string,
+  name: string,
+  metrics: WeeklyMetrics,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const now   = new Date();
+  const start = new Date(now); start.setDate(now.getDate() - 7);
+  const range = `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+
+  const metricsRows = metrics
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
+        <tr>
+          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
+            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Spend</div>
+            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtCurrency(metrics.spend)}</div>
+          </td>
+          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
+            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Sales</div>
+            <div style="font-size:20px;font-weight:700;color:#12B76A;">${fmtCurrency(metrics.sales)}</div>
+          </td>
+          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
+            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ROAS</div>
+            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtRoas(metrics.spend, metrics.sales)}</div>
+          </td>
+          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;text-align:center;width:25%;">
+            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Clicks</div>
+            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtNumber(metrics.clicks)}</div>
+          </td>
+        </tr>
+      </table>`
+    : `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;background-color:#F8FAFB;">
+        <tr><td style="padding:20px 24px;text-align:center;">
+          <p style="margin:0;font-size:14px;color:#64748B;line-height:1.6;">No campaign data available for this week yet.<br>Your metrics will appear here once your reports have synced.</p>
+        </td></tr>
+      </table>`;
+
+  const body = `
+    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Report</h1>
+    <p style="margin:0 0 24px;font-size:14px;color:#94A3B8;">${range}</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, here&#8217;s a snapshot of your Amazon advertising performance over the past 7 days.</p>
+    ${metricsRows}
+    ${ctaButton('View Full Dashboard &#8594;', appUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
+      Want to improve these numbers? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a strategy call</a>
+    </p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Your weekly Amazon performance report — ${range}`,
+      html:    sequenceBase('Weekly Performance Report', body),
+    });
+    console.log(`[mail] weekly-performance sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] weekly-performance failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Alert email ──────────────────────────────────────────────────────────────
+
+export async function sendAlertEmail(
+  email: string,
+  name: string,
+  alertType: string,
+  alertMessage: string,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const escapedMsg = alertMessage.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = `
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:20px;">
+      <table cellpadding="0" cellspacing="0">
+        <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+          &#9888; ${alertType.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+        </td></tr>
+      </table>
+    </td></tr></table>
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">Action Required, ${firstName}</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#475569;line-height:1.7;white-space:pre-wrap;">${escapedMsg}</p>
+    ${ctaButton('View Dashboard &#8594;', appUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
+      Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a call with our team</a>
+    </p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `[Alert] ${alertType} — action needed in your BidBison account`,
+      html:    sequenceBase('BidBison Alert', body),
+    });
+    console.log(`[mail] alert sent to ${email} type="${alertType}" — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] alert failed for ${email}:`, err);
     throw err;
   }
 }

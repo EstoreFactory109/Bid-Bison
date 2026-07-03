@@ -12,23 +12,48 @@ import {
 import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendAccountConnectedNotification } from './mail.service.js';
+import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 
 function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
   const types = new Set(rows.map((r) => String(r['credential_type'])));
   return types.has('SP-API') && types.has('Advertising-API');
 }
 
-async function notifyIfAccountsJustConnected(userId: string, dbName: string, hadBothBefore: boolean): Promise<void> {
-  if (hadBothBefore) return;
+/**
+ * Fires when both SP-API and Advertising-API are present after a credential save —
+ * including re-connects (no hadBothBefore guard). Sends the team notification and
+ * queues the user-facing "data arrived" email with a 15-hour delay.
+ * A daily jobId prevents duplicate data-arrived sends within the same day.
+ */
+async function notifyAccountConnected(
+  userId: string,
+  dbName: string,
+  credentialType: string,
+  marketplace: string,
+): Promise<void> {
+  // Only act when BOTH credential types are present
   const rows = await userSettingRepository.listCredentials(dbName);
   if (!credentialsFullyConnected(rows)) return;
 
   const user = await userRepository.findById(userId);
   if (!user?.email) return;
 
-  sendAccountConnectedNotification(user.name ?? 'Unknown', user.email).catch((err: unknown) => {
+  // Notify team — fires every time both are connected, including re-connects
+  sendAccountConnectedNotification(user.name ?? 'Unknown', user.email, credentialType, marketplace).catch((err: unknown) => {
     console.error(`[user-setting] Account-connected notification failed for userId=${userId}:`, err);
   });
+
+  // Queue data-arrived email with 15-hour delay
+  const today = new Date().toISOString().slice(0, 10);
+  emailSequenceQueue
+    .add(
+      'data-arrived',
+      { type: 'data-arrived', userId, email: user.email, name: user.name ?? 'there' },
+      { jobId: `email-data-arrived-${userId}-${today}`, delay: 15 * 60 * 60 * 1000 },
+    )
+    .catch((err: unknown) => {
+      console.error(`[user-setting] Failed to queue data-arrived email for userId=${userId}:`, err);
+    });
 }
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {
@@ -162,8 +187,6 @@ export const userSettingService = {
     },
   ): Promise<void> {
     const { dbName } = await requireUserDb(userId);
-    const credentialsBefore = await userSettingRepository.listCredentials(dbName);
-    const hadBothBefore = credentialsFullyConnected(credentialsBefore);
 
     const rawCfg = await userSettingRepository.getAppConfig(dbName);
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
@@ -200,7 +223,12 @@ export const userSettingService = {
       ).catch(() => {});
     }
 
-    await notifyIfAccountsJustConnected(userId, dbName, hadBothBefore);
+    const primaryMkt = getMarketplaceById(input.marketplace_id);
+    await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', primaryMkt?.name ?? input.marketplace_id);
+    for (const otherId of (input.other_marketplace_ids ?? [])) {
+      const otherMkt = getMarketplaceById(otherId);
+      await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', otherMkt?.name ?? otherId);
+    }
   },
 
   async updateSpCredential(
@@ -282,9 +310,6 @@ export const userSettingService = {
     const user = await userRepository.findById(userId);
     if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
     if (!user.amazon_advertising_response) throw new Error('No advertising profiles found. Please connect advertising first.');
-
-    const credentialsBefore = await userSettingRepository.listCredentials(user.db_name);
-    const hadBothBefore = credentialsFullyConnected(credentialsBefore);
 
     const rawCfg = await userSettingRepository.getAppConfig(user.db_name);
     const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
@@ -420,7 +445,11 @@ export const userSettingService = {
     // have to log out and back in before the first sync fires.
     schedulerService.registerForUser(userId, user.db_name).catch(() => {});
 
-    await notifyIfAccountsJustConnected(userId, user.db_name, hadBothBefore);
+    // Notify team for each marketplace that was just connected
+    for (const marketplaceId of marketplaceIdsInBatch) {
+      const mkt = getMarketplaceById(marketplaceId);
+      await notifyAccountConnected(userId, user.db_name, 'Advertising API', mkt?.name ?? marketplaceId);
+    }
   },
 
   async deleteCredential(userId: string, credentialId: number): Promise<void> {
