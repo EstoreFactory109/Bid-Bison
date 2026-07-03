@@ -23,8 +23,10 @@ const Setting = () => {
 
   const [appConfig, setAppConfig] = useState({});
 
-  const resolveTab = (pathname: string) =>
+  const resolveTab = (pathname: string, search: string = "") =>
     pathname.includes("callbacksp") || pathname.includes("callbackads")
+      ? "2"
+      : search.includes("tab=accounts")
       ? "2"
       : pathname.includes("subscription-plan") || pathname.includes("subscription/checkout-success")
       ? "3"
@@ -32,11 +34,13 @@ const Setting = () => {
       ? "4"
       : "1";
 
-  const [selectedTabs, setSelectedTabs] = useState(resolveTab(location?.pathname ?? ""));
+  const [selectedTabs, setSelectedTabs] = useState(
+    resolveTab(location?.pathname ?? "", location?.search ?? "")
+  );
 
   useEffect(() => {
-    setSelectedTabs(resolveTab(location?.pathname ?? ""));
-  }, [location]);
+    setSelectedTabs(resolveTab(location?.pathname ?? "", location?.search ?? ""));
+  }, [location.pathname, location.search]);
 
   const getList = async (type: string) => {
     const isAds = type === "Advertising-API";
@@ -71,7 +75,7 @@ const Setting = () => {
 
   const menus = {
     1: "setting",
-    2: "setting",
+    2: "setting?tab=accounts",
     3: "subscription-plan",
     4: "support",
   };

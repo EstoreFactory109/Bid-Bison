@@ -5,6 +5,7 @@ import { MakeApiCall } from '../../../apis/make-api-call';
 import MarketplaceStep from '../onboarding/steps/MarketplaceStep';
 import SellerStep from '../onboarding/steps/SellerStep';
 import AdsStep from '../onboarding/steps/AdsStep';
+import { PageJsWrapper } from '../style';
 
 const STEPS = ['Choose Marketplace', 'Connect Seller', 'Connect Ads', 'Select Profile'];
 
@@ -36,6 +37,7 @@ export default function AddAmazonAccount() {
     () => localStorage.getItem('add_account_marketplace_name') || ''
   );
 
+  const [loadingInit, setLoadingInit] = useState(true);
   const [cred, setCred] = useState<any>(null);
   const [existingSpIds, setExistingSpIds] = useState<string[]>([]);
   const [profiles, setProfiles] = useState<any[]>([]);
@@ -45,18 +47,21 @@ export default function AddAmazonAccount() {
   const spConnected = !!localStorage.getItem('add_account_sp_connected');
   const adsConnected = !!localStorage.getItem('add_account_ads_connected');
 
-  // Load app config and existing SP marketplaces to exclude
+  // Load app config and existing SP marketplaces to exclude before showing the flow
   useEffect(() => {
-    (MakeApiCall('user-credentials?credential_type=SP-API', 'get', null, true) as Promise<any>).then((res) => {
-      if (res?.status) {
-        const data = res?.data as any;
-        setCred(data?.app_config ?? {});
-        const ids: string[] = (data?.list ?? [])
-          .map((r: any) => r.marketplace_id)
-          .filter(Boolean);
-        setExistingSpIds(ids);
-      }
-    });
+    (MakeApiCall('user-credentials?credential_type=SP-API', 'get', null, true) as Promise<any>)
+      .then((res) => {
+        if (res?.status) {
+          const data = res?.data as any;
+          setCred(data?.app_config ?? {});
+          const ids: string[] = (data?.list ?? [])
+            .map((r: any) => r.marketplace_id)
+            .filter(Boolean);
+          setExistingSpIds(ids);
+        }
+        setLoadingInit(false);
+      })
+      .catch(() => setLoadingInit(false));
   }, []);
 
   // Load profiles when at step 3 (handles page refresh mid-flow)
@@ -105,27 +110,55 @@ export default function AddAmazonAccount() {
   const handleSaveProfile = async () => {
     if (!selectedProfileId) { message.error('Please select a profile'); return; }
     setSaving(true);
-    const res: any = await MakeApiCall(
-      'user-credential/save-ad-profile',
-      'post',
-      { ad_profile_ids: [selectedProfileId] },
-      true
-    );
-    if (res?.status) {
-      message.success('Amazon account connected successfully!');
-      clearKeys();
-      sessionStorage.setItem('onboarding_credentials_ok', '1');
-      navigate('/setting');
-    } else {
-      message.error(res?.message || 'Failed to save profile');
+    try {
+      const res: any = await MakeApiCall(
+        'user-credential/save-ad-profile',
+        'post',
+        { ad_profile_ids: [selectedProfileId] },
+        true
+      );
+      if (res?.status) {
+        message.success('Amazon account connected successfully!');
+        clearKeys();
+        sessionStorage.setItem('onboarding_credentials_ok', '1');
+        navigate('/setting?tab=accounts');
+      } else {
+        message.error(res?.message || 'Failed to save profile');
+      }
+    } catch {
+      message.error('Failed to save profile. Please try again.');
+    } finally {
       setSaving(false);
     }
   };
 
   const handleCancel = () => {
     clearKeys();
-    navigate('/setting');
+    navigate('/setting?tab=accounts');
   };
+
+  if (loadingInit) {
+    return (
+      <PageJsWrapper style={{ height: 'calc(100vh - 200px)' }}>
+        <div style={{ height: '100%' }}>
+          <svg>
+            <text
+              x="50%"
+              y="50%"
+              dy=".35em"
+              textAnchor="middle"
+              style={{
+                fontSize: window.innerWidth >= 992 ? '100px' : '70px',
+                fontWeight: '800',
+              }}
+            >
+              Bid Bison
+            </text>
+          </svg>
+        </div>
+      </PageJsWrapper>
+    );
+  }
 
   return (
     <div style={{ maxWidth: 740, margin: '0 auto', padding: '32px 16px' }}>

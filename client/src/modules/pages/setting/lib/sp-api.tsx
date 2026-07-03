@@ -73,7 +73,7 @@ const SpApi = (props) => {
         NextApiCall();
       }
     }
-  }, [location || contextValue?.data?.selected_sub_user]);
+  }, [location.pathname, location.search, contextValue?.data?.selected_sub_user]);
 
   const NextApiCall = () => {
     if (location?.search) {

@@ -86,8 +86,9 @@ export default function OnboardingUser() {
       }
       try {
         const res = await MakeApiCall('onboarding/status', 'get', null, true) as any;
-        if (res?.status) {
-          const { spConnected } = res?.data ?? {};
+        const backendOk = res?.status === true && res?.data?.status === true;
+        if (backendOk) {
+          const spConnected = res?.data?.data?.spConnected;
           if (spConnected) {
             setStep(4);
           } else {
@@ -131,7 +132,8 @@ export default function OnboardingUser() {
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const res = (await MakeApiCall('onboarding/status', 'get', null, true)) as any;
-        if (res?.status && res?.data?.spConnected && res?.data?.adsConnected) return true;
+        const ok = res?.status === true && res?.data?.status === true;
+        if (ok && res?.data?.data?.spConnected && res?.data?.data?.adsConnected) return true;
       } catch {
         /* transient — retry below */
       }
