@@ -30,7 +30,7 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
     url.searchParams.append('response_type', 'code');
     url.searchParams.append('scope', 'advertising::campaign_management');
     url.searchParams.append('state', encodedState);
-    localStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'ads');
+    sessionStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'ads');
     setRedirecting(true);
     window.location.href = url.toString();
   };

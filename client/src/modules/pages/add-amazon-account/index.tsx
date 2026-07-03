@@ -21,6 +21,7 @@ const ADD_ACCOUNT_KEYS = [
 
 function clearKeys() {
   ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
+  sessionStorage.removeItem('add_account_oauth_in_progress');
 }
 
 export default function AddAmazonAccount() {

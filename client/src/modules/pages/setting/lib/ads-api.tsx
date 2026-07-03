@@ -60,16 +60,16 @@ const AdsApi = (props) => {
         // response.data is the full backend body: { success, message, data: profiles[] }
         const profiles = (response?.data as { data?: unknown[] })?.data ?? [];
         // If this OAuth was triggered by the add-account flow, redirect back there
-        if (localStorage.getItem('add_account_oauth_in_progress') === 'ads') {
-          localStorage.removeItem('add_account_oauth_in_progress');
+        if (sessionStorage.getItem('add_account_oauth_in_progress') === 'ads') {
+          sessionStorage.removeItem('add_account_oauth_in_progress');
           localStorage.setItem('add_account_ads_connected', '1');
           localStorage.setItem('add_account_profiles', JSON.stringify(profiles));
           navigate('/add-amazon-account', { replace: true });
           return;
         }
         // If this OAuth was triggered by the onboarding flow, redirect back there
-        if (localStorage.getItem('onboarding_oauth_in_progress') === 'ads') {
-          localStorage.removeItem('onboarding_oauth_in_progress');
+        if (sessionStorage.getItem('onboarding_oauth_in_progress') === 'ads') {
+          sessionStorage.removeItem('onboarding_oauth_in_progress');
           localStorage.setItem('onboarding_ads_connected', '1');
           localStorage.setItem('onboarding_profiles', JSON.stringify(profiles));
           navigate('/onboarding-user', { replace: true });
@@ -80,6 +80,16 @@ const AdsApi = (props) => {
         DisplayNotification("success", "Success", (response?.data as { message?: string })?.message);
       } else {
         DisplayNotification("error", "Error", response?.message);
+        // Navigate away so the user is never stuck on the loading screen.
+        // Go back to wherever the OAuth was initiated from.
+        localStorage.removeItem("adCode");
+        const dest =
+          sessionStorage.getItem('add_account_oauth_in_progress') === 'ads' ? '/add-amazon-account' :
+          sessionStorage.getItem('onboarding_oauth_in_progress') === 'ads' ? '/onboarding-user' :
+          '/setting?tab=accounts';
+        sessionStorage.removeItem('add_account_oauth_in_progress');
+        sessionStorage.removeItem('onboarding_oauth_in_progress');
+        navigate(dest, { replace: true });
       }
     } catch (err) {
       DisplayNotification(
@@ -87,6 +97,15 @@ const AdsApi = (props) => {
         "Error",
         "Failed to connect the advertising account. Please try again."
       );
+      // Same navigate-away on network/unexpected error
+      localStorage.removeItem("adCode");
+      const dest =
+        sessionStorage.getItem('add_account_oauth_in_progress') === 'ads' ? '/add-amazon-account' :
+        sessionStorage.getItem('onboarding_oauth_in_progress') === 'ads' ? '/onboarding-user' :
+        '/setting?tab=accounts';
+      sessionStorage.removeItem('add_account_oauth_in_progress');
+      sessionStorage.removeItem('onboarding_oauth_in_progress');
+      navigate(dest, { replace: true });
     } finally {
       // Always dismiss the blocking spinner, whatever happened above — otherwise
       // the page shows an endless "Loading..." after the OAuth redirect.

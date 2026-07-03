@@ -46,13 +46,13 @@ const clearOnboardingKeys = () => {
     'onboarding_current_step',
     'onboarding_marketplace',
     'onboarding_marketplace_name',
-    'onboarding_oauth_in_progress',
     'onboarding_sp_connected',
     'onboarding_ads_connected',
     'onboarding_profiles',
   ].forEach((k) => localStorage.removeItem(k));
   // Clear the guard cache so PageIndex re-validates on next navigation
   sessionStorage.removeItem('onboarding_credentials_ok');
+  sessionStorage.removeItem('onboarding_oauth_in_progress');
 };
 
 export default function OnboardingUser() {

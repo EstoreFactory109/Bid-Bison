@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Wrapper } from "./style";
+import { PageJsWrapper } from "../style";
 import { Tabs } from "antd";
 import Profile from "./lib/profile";
 import SpApi from "./lib/sp-api";
@@ -80,6 +81,21 @@ const Setting = () => {
     4: "support",
   };
 
+  // Show the Bid Bison loading screen when processing an OAuth callback for the
+  // add-account or onboarding flow, so the user never sees the Settings page (with
+  // existing connected accounts) while the token exchange is in progress.
+  // Only applies to those two flows — the normal Settings OAuth flow keeps its
+  // existing behavior (shows tabs + antd loading message).
+  const addAccountFlow = sessionStorage.getItem('add_account_oauth_in_progress');
+  const onboardingFlow = sessionStorage.getItem('onboarding_oauth_in_progress');
+  const isOAuthLoadingScreen =
+    (location.pathname.includes('callbackads') &&
+      (location.search.includes('code=') || !!localStorage.getItem('adCode')) &&
+      (addAccountFlow === 'ads' || onboardingFlow === 'ads')) ||
+    (location.pathname.includes('callbacksp') &&
+      location.search.includes('spapi_oauth_code=') &&
+      (addAccountFlow === 'sp' || onboardingFlow === 'sp'));
+
   return (
     <Wrapper id="kt_content_container" className="container-fluid">
       {/*
@@ -103,6 +119,32 @@ const Setting = () => {
           cred={appConfig}
         />
       </div>
+
+      {isOAuthLoadingScreen ? (
+        <PageJsWrapper style={{ height: 'calc(100vh - 200px)' }}>
+          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+            <svg style={{ flex: '0 0 auto' }}>
+              <text
+                x="50%"
+                y="50%"
+                dy=".35em"
+                textAnchor="middle"
+                style={{
+                  fontSize: window.innerWidth >= 992 ? '100px' : '70px',
+                  fontWeight: '800',
+                }}
+              >
+                Bid Bison
+              </text>
+            </svg>
+            <span style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
+              {addAccountFlow === 'ads' || onboardingFlow === 'ads'
+                ? 'Connecting your advertising account…'
+                : 'Connecting your seller account…'}
+            </span>
+          </div>
+        </PageJsWrapper>
+      ) : (
       <Tabs
         onChange={(e) => {
           setSelectedTabs(e);
@@ -144,6 +186,7 @@ const Setting = () => {
           },
         ]}
       />
+      )}
     </Wrapper>
   );
 };

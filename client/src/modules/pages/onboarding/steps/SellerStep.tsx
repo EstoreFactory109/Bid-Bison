@@ -46,7 +46,7 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
     const name = (userData?.name ?? '').replace(/\s/g, '');
     const base = SELLER_CENTRAL_URLS[marketplaceId] ?? 'https://sellercentral.amazon.com';
     const redirectUri = encodeURIComponent(returnUrl);
-    localStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'sp');
+    sessionStorage.setItem(`${storagePrefix}_oauth_in_progress`, 'sp');
     setRedirecting(true);
     window.location.href =
       `${base}/apps/authorize/consent?application_id=${appId}&state=${email}!!${name}!!${marketplaceId}&version=beta&redirect_uri=${redirectUri}`;

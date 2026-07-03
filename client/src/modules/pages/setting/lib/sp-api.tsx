@@ -31,15 +31,15 @@ const SpApi = (props) => {
         message.destroy();
         message.success(response?.message || "-");
         // If this OAuth was triggered by the add-account flow, redirect back there
-        if (localStorage.getItem('add_account_oauth_in_progress') === 'sp') {
-          localStorage.removeItem('add_account_oauth_in_progress');
+        if (sessionStorage.getItem('add_account_oauth_in_progress') === 'sp') {
+          sessionStorage.removeItem('add_account_oauth_in_progress');
           localStorage.setItem('add_account_sp_connected', '1');
           navigate('/add-amazon-account', { replace: true });
           return;
         }
         // If this OAuth was triggered by the onboarding flow, redirect back there
-        if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
-          localStorage.removeItem('onboarding_oauth_in_progress');
+        if (sessionStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
+          sessionStorage.removeItem('onboarding_oauth_in_progress');
           localStorage.setItem('onboarding_sp_connected', '1');
           navigate('/onboarding-user', { replace: true });
           return;
@@ -51,11 +51,26 @@ const SpApi = (props) => {
       } else {
         message.warning(response?.message);
         setConnecting(false);
+        // Navigate away so the user is never stuck on the loading screen.
+        const dest =
+          sessionStorage.getItem('add_account_oauth_in_progress') === 'sp' ? '/add-amazon-account' :
+          sessionStorage.getItem('onboarding_oauth_in_progress') === 'sp' ? '/onboarding-user' :
+          '/setting?tab=accounts';
+        sessionStorage.removeItem('add_account_oauth_in_progress');
+        sessionStorage.removeItem('onboarding_oauth_in_progress');
+        navigate(dest, { replace: true });
       }
     } catch {
       message.destroy();
       DisplayNotification("error", "Error", "Failed to connect the seller account. Please try again.");
       setConnecting(false);
+      const dest =
+        sessionStorage.getItem('add_account_oauth_in_progress') === 'sp' ? '/add-amazon-account' :
+        sessionStorage.getItem('onboarding_oauth_in_progress') === 'sp' ? '/onboarding-user' :
+        '/setting?tab=accounts';
+      sessionStorage.removeItem('add_account_oauth_in_progress');
+      sessionStorage.removeItem('onboarding_oauth_in_progress');
+      navigate(dest, { replace: true });
     }
   };
 
