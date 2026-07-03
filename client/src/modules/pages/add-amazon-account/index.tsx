@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, message } from 'antd';
+import { Button, Input, message } from 'antd';
 import { MakeApiCall } from '../../../apis/make-api-call';
 import MarketplaceStep from '../onboarding/steps/MarketplaceStep';
 import SellerStep from '../onboarding/steps/SellerStep';
@@ -43,9 +43,12 @@ export default function AddAmazonAccount() {
   const [profiles, setProfiles] = useState<any[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
 
-  const spConnected = !!localStorage.getItem('add_account_sp_connected');
-  const adsConnected = !!localStorage.getItem('add_account_ads_connected');
+  // Re-read from localStorage after async init so the values are fresh
+  // even if localStorage was written just before the OAuth navigate().
+  const [spConnected, setSpConnected] = useState(() => !!localStorage.getItem('add_account_sp_connected'));
+  const [adsConnected, setAdsConnected] = useState(() => !!localStorage.getItem('add_account_ads_connected'));
 
   // Load app config and existing SP marketplaces to exclude before showing the flow
   useEffect(() => {
@@ -59,9 +62,36 @@ export default function AddAmazonAccount() {
             .filter(Boolean);
           setExistingSpIds(ids);
         }
+        // Re-read connection flags and auto-advance step to match OAuth state.
+        // This mirrors onboarding's init guard: if the user pressed back mid-flow
+        // and returned, the step is always at least as far as what was connected.
+        const sp = !!localStorage.getItem('add_account_sp_connected');
+        const ads = !!localStorage.getItem('add_account_ads_connected');
+        setSpConnected(sp);
+        setAdsConnected(ads);
+        setStep((prev) => {
+          let next = prev;
+          if (ads && next < 2) next = 2;
+          else if (sp && next < 1) next = 1;
+          if (next !== prev) localStorage.setItem('add_account_current_step', String(next));
+          return next;
+        });
         setLoadingInit(false);
       })
-      .catch(() => setLoadingInit(false));
+      .catch(() => {
+        const sp = !!localStorage.getItem('add_account_sp_connected');
+        const ads = !!localStorage.getItem('add_account_ads_connected');
+        setSpConnected(sp);
+        setAdsConnected(ads);
+        setStep((prev) => {
+          let next = prev;
+          if (ads && next < 2) next = 2;
+          else if (sp && next < 1) next = 1;
+          if (next !== prev) localStorage.setItem('add_account_current_step', String(next));
+          return next;
+        });
+        setLoadingInit(false);
+      });
   }, []);
 
   // Load profiles when at step 3 (handles page refresh mid-flow)
@@ -76,6 +106,21 @@ export default function AddAmazonAccount() {
       if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
     }
   }, [step]);
+
+  const visibleProfiles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter((p: any) => {
+      const fields = [
+        p.accountInfo?.name,
+        String(p.profileId ?? ''),
+        p.countryCode,
+        p.accountInfo?.type,
+        p.accountInfo?.marketplaceStringId,
+      ];
+      return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
+    });
+  }, [profiles, search]);
 
   const handleSelectMarketplace = (id: string, name: string) => {
     setMarketplaceId(id);
@@ -237,17 +282,16 @@ export default function AddAmazonAccount() {
               <p className="text-muted fs-6 mb-6">
                 Connect your Amazon Seller Central account for <strong>{marketplaceName}</strong>.
               </p>
-              {cred !== null && (
+              {(cred !== null || spConnected) && (
                 <SellerStep
-                  cred={cred}
+                  cred={cred ?? {}}
                   marketplaceId={marketplaceId}
                   marketplaceName={marketplaceName}
                   connected={spConnected}
                   storagePrefix="add_account"
                 />
               )}
-              <div className="d-flex justify-content-between mt-8">
-                <Button onClick={handleCancel}>Cancel</Button>
+              <div className="d-flex justify-content-end mt-8">
                 {spConnected && (
                   <Button
                     onClick={handleNext}
@@ -267,17 +311,16 @@ export default function AddAmazonAccount() {
               <p className="text-muted fs-6 mb-6">
                 Connect your Amazon Advertising account for <strong>{marketplaceName}</strong>.
               </p>
-              {cred !== null && (
+              {(cred !== null || adsConnected) && (
                 <AdsStep
-                  cred={cred}
+                  cred={cred ?? {}}
                   marketplaceId={marketplaceId}
                   marketplaceName={marketplaceName}
                   connected={adsConnected}
                   storagePrefix="add_account"
                 />
               )}
-              <div className="d-flex justify-content-between mt-8">
-                <Button onClick={handleCancel}>Cancel</Button>
+              <div className="d-flex justify-content-end mt-8">
                 {adsConnected && (
                   <Button
                     onClick={handleNext}
@@ -305,47 +348,65 @@ export default function AddAmazonAccount() {
                   Please go back and re-authorize your Advertising account.
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  {profiles.map((p: any) => {
-                    const isSelected = selectedProfileId === p.profileId;
-                    return (
-                      <div
-                        key={p.profileId}
-                        onClick={() => setSelectedProfileId(p.profileId)}
-                        style={{
-                          display: 'flex', alignItems: 'center', padding: '14px 16px',
-                          borderRadius: 8, cursor: 'pointer',
-                          border: `2px solid ${isSelected ? '#FF9900' : '#E4E6EF'}`,
-                          background: isSelected ? 'rgba(255,153,0,0.06)' : '#fff',
-                          transition: 'all 0.15s',
-                        }}
-                      >
-                        <div style={{
-                          width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
-                          border: `2px solid ${isSelected ? '#FF9900' : '#ccc'}`,
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          marginRight: 14,
-                        }}>
-                          {isSelected && (
-                            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#FF9900' }} />
-                          )}
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 600, color: '#1a1a2e', fontSize: 14 }}>
-                            {p.accountInfo?.name || p.profileId}
-                          </div>
-                          <div style={{ color: '#9aa1b9', fontSize: 12, marginTop: 2 }}>
-                            {p.countryCode} · Profile ID: {p.profileId}
-                          </div>
-                        </div>
+                <>
+                  <Input
+                    allowClear
+                    size="large"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search by profile name, ID, country, or type…"
+                    prefix={<i className="ki-outline ki-magnifier" style={{ fontSize: 16, opacity: 0.6 }} />}
+                    style={{ marginBottom: 12 }}
+                  />
+                  <div style={{ maxHeight: 320, overflowY: 'auto', paddingRight: 4 }}>
+                    {visibleProfiles.length === 0 ? (
+                      <div className="text-center py-6 text-muted fs-6">
+                        No profiles match "{search}".
                       </div>
-                    );
-                  })}
-                </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {visibleProfiles.map((p: any) => {
+                          const isSelected = selectedProfileId === p.profileId;
+                          return (
+                            <div
+                              key={p.profileId}
+                              onClick={() => setSelectedProfileId(p.profileId)}
+                              style={{
+                                display: 'flex', alignItems: 'center', padding: '14px 16px',
+                                borderRadius: 8, cursor: 'pointer',
+                                border: `2px solid ${isSelected ? '#FF9900' : 'var(--bs-border-color)'}`,
+                                background: isSelected ? 'rgba(255,153,0,0.06)' : 'var(--bs-body-bg)',
+                                transition: 'all 0.15s',
+                              }}
+                            >
+                              <div style={{
+                                width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
+                                border: `2px solid ${isSelected ? '#FF9900' : 'var(--bs-border-color)'}`,
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                marginRight: 14,
+                              }}>
+                                {isSelected && (
+                                  <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#FF9900' }} />
+                                )}
+                              </div>
+                              <div>
+                                <div style={{ fontWeight: 600, color: 'var(--bs-body-color)', fontSize: 14 }}>
+                                  {p.accountInfo?.name || p.profileId}
+                                </div>
+                                <div style={{ color: 'var(--bs-secondary-color)', fontSize: 12, marginTop: 2 }}>
+                                  {p.countryCode} · Profile ID: {p.profileId}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
-              <div className="d-flex justify-content-between mt-8">
-                <Button onClick={handleCancel}>Cancel</Button>
+              <div className="d-flex justify-content-end mt-8">
                 <Button
                   disabled={!selectedProfileId || saving}
                   loading={saving}

@@ -34,14 +34,14 @@ const SpApi = (props) => {
         if (localStorage.getItem('add_account_oauth_in_progress') === 'sp') {
           localStorage.removeItem('add_account_oauth_in_progress');
           localStorage.setItem('add_account_sp_connected', '1');
-          navigate('/add-amazon-account');
+          navigate('/add-amazon-account', { replace: true });
           return;
         }
         // If this OAuth was triggered by the onboarding flow, redirect back there
         if (localStorage.getItem('onboarding_oauth_in_progress') === 'sp') {
           localStorage.removeItem('onboarding_oauth_in_progress');
           localStorage.setItem('onboarding_sp_connected', '1');
-          navigate('/onboarding-user');
+          navigate('/onboarding-user', { replace: true });
           return;
         }
         // Keep the button hidden until the page reloads below.

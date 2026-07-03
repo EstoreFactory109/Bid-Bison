@@ -64,7 +64,7 @@ const AdsApi = (props) => {
           localStorage.removeItem('add_account_oauth_in_progress');
           localStorage.setItem('add_account_ads_connected', '1');
           localStorage.setItem('add_account_profiles', JSON.stringify(profiles));
-          navigate('/add-amazon-account');
+          navigate('/add-amazon-account', { replace: true });
           return;
         }
         // If this OAuth was triggered by the onboarding flow, redirect back there
@@ -72,7 +72,7 @@ const AdsApi = (props) => {
           localStorage.removeItem('onboarding_oauth_in_progress');
           localStorage.setItem('onboarding_ads_connected', '1');
           localStorage.setItem('onboarding_profiles', JSON.stringify(profiles));
-          navigate('/onboarding-user');
+          navigate('/onboarding-user', { replace: true });
           return;
         }
         setAdList(profiles);
