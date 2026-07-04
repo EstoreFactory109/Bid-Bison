@@ -43,6 +43,17 @@ async function notifyAccountConnected(
     console.error(`[user-setting] Account-connected notification failed for userId=${userId}:`, err);
   });
 
+  // Queue welcome email to user 15 minutes after connecting
+  emailSequenceQueue
+    .add(
+      'signup-check',
+      { type: 'signup-check', userId, email: user.email, name: user.name ?? 'there' },
+      { jobId: `email-welcome-connected-${userId}`, delay: 15 * 60 * 1000 },
+    )
+    .catch((err: unknown) => {
+      console.error(`[user-setting] Failed to queue welcome email for userId=${userId}:`, err);
+    });
+
   // Queue data-arrived email with 15-hour delay
   const today = new Date().toISOString().slice(0, 10);
   emailSequenceQueue

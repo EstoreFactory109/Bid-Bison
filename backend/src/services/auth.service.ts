@@ -150,25 +150,25 @@ export const authService = {
       }
     }
 
-    // Fire both emails non-fatally — don't block signup if email delivery fails
-    sendWelcomeEmail(finalUser.email, finalUser.name ?? 'there').catch((err: unknown) => {
-      logger.warn(`completeSignup: welcome email failed for userId=${finalUser.id}: ${String(err)}`);
-    });
+    // Admin notification only — welcome email to user is sent 15 min after they connect their account
+    // sendWelcomeEmail(finalUser.email, finalUser.name ?? 'there').catch((err: unknown) => {
+    //   logger.warn(`completeSignup: welcome email failed for userId=${finalUser.id}: ${String(err)}`);
+    // });
     sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email).catch((err: unknown) => {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
 
     // Queue a 15-minute check: if they've connected by then, send welcome-connected;
     // otherwise send welcome-not-connected and schedule 3 daily follow-ups.
-    emailSequenceQueue
-      .add(
-        'signup-check',
-        { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
-        { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
-      )
-      .catch((err: unknown) => {
-        logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
-      });
+    // emailSequenceQueue
+    //   .add(
+    //     'signup-check',
+    //     { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
+    //     { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
+    //   )
+    //   .catch((err: unknown) => {
+    //     logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
+    //   });
 
     return {
       auth_token: generateToken(finalUser),
