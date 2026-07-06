@@ -2956,6 +2956,43 @@ export const advertisingRepository = {
     }));
   },
 
+  async upsertKeywordLocal(
+    dbName: string,
+    kw: {
+      keyword_id: string;
+      keyword: string;
+      match_type: string;
+      keyword_bid: number;
+      ad_group_id: string;
+      ad_group_name: string;
+      campaign_id: string;
+      campaign_name: string;
+      campaign_type: string;
+      ad_keyword_status: string;
+      marketplace_id: string;
+    },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `INSERT INTO all_targeting_list
+         (keyword_id, keyword, match_type, keyword_bid, ad_group_id, ad_group_name,
+          campaign_id, campaign_name, campaign_type, ad_keyword_status,
+          marketplace_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         keyword=VALUES(keyword), match_type=VALUES(match_type),
+         keyword_bid=VALUES(keyword_bid), ad_group_name=VALUES(ad_group_name),
+         campaign_name=VALUES(campaign_name), campaign_type=VALUES(campaign_type),
+         ad_keyword_status=VALUES(ad_keyword_status), updated_at=VALUES(updated_at)`,
+      [
+        kw.keyword_id, kw.keyword, kw.match_type, kw.keyword_bid,
+        kw.ad_group_id, kw.ad_group_name, kw.campaign_id, kw.campaign_name,
+        kw.campaign_type, kw.ad_keyword_status, kw.marketplace_id, now, now,
+      ],
+    );
+  },
+
   async upsertCampaignLocal(
     dbName: string,
     c: {

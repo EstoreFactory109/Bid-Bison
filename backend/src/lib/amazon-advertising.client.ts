@@ -414,6 +414,19 @@ export class AmazonAdvertisingClient {
     return this.post<AdApiUpdateResponse[]>('/v2/sp/negativeKeywords', body);
   }
 
+  async createProductAds(
+    ads: Array<{ campaign_id: string; ad_group_id: string; asin?: string; sku?: string; state?: string }>,
+  ): Promise<AdApiUpdateResponse[]> {
+    const body = ads.map(a => ({
+      campaignId: a.campaign_id,
+      adGroupId:  a.ad_group_id,
+      ...(a.asin && { asin: a.asin }),
+      ...(a.sku  && { sku:  a.sku  }),
+      state: a.state ?? 'ENABLED',
+    }));
+    return this.post<AdApiUpdateResponse[]>('/v2/sp/productAds', body);
+  }
+
   async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     const keywords = updates.map(u => ({ keywordId: u.keywordId, bid: u.bid }));
     const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');

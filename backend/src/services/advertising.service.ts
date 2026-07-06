@@ -1256,6 +1256,10 @@ export const advertisingService = {
 
     const campaignName = String(cd['campaign_name'] ?? cd['name'] ?? body.campaign_name ?? '');
     const adType       = String(cd['campaign_ad_type'] ?? cd['ad_type'] ?? body.ad_type ?? 'SPONSORED_PRODUCTS').toUpperCase();
+    const adTypeDb     = adType === 'SP' ? 'SPONSORED_PRODUCTS'
+                       : adType === 'SB' ? 'SPONSORED_BRANDS'
+                       : adType === 'SD' ? 'SPONSORED_DISPLAY'
+                       : adType;
     const budget       = Number(cd['daily_budget'] ?? cd['budget'] ?? body.budget ?? 0);
     const state        = String(cd['state'] ?? body.state ?? 'ENABLED');
     const startDate    = String(cd['start_date'] ?? body.start_date ?? '');
@@ -1324,10 +1328,6 @@ export const advertisingService = {
 
         // Write the new campaign into the local DB immediately so it shows up
         // in the campaign list without waiting for the nightly sync job.
-        const adTypeDb = adType === 'SP' ? 'SPONSORED_PRODUCTS'
-                       : adType === 'SB' ? 'SPONSORED_BRANDS'
-                       : adType === 'SD' ? 'SPONSORED_DISPLAY'
-                       : adType;
         await advertisingRepository.upsertCampaignLocal(dbName, {
           campaign_id:       campaignId,
           campaign_name:     campaignName,
@@ -1362,6 +1362,7 @@ export const advertisingService = {
         };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
+        let adGroupId: string | undefined;
         try {
           let agRaw: unknown;
           if (adType === 'SPONSORED_BRANDS') {
@@ -1375,7 +1376,7 @@ export const advertisingService = {
           const agR = agRaw as Record<string, unknown>;
           const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
             ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
-          const adGroupId = agSuccess[0]?.['adGroupId'] as string | undefined;
+          adGroupId = agSuccess[0]?.['adGroupId'] as string | undefined;
           agEvent.status    = 'applied';
           agEvent.new_value = { adGroupId, ...agPayload };
         } catch (err) {
@@ -1383,6 +1384,116 @@ export const advertisingService = {
           agEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
         }
         history.actions.push(agEvent);
+
+        // ── Sub-entities (only if ad group was created successfully) ──────────
+        if (adGroupId) {
+          const agName = String(agPayload['name'] ?? '');
+
+          // Keywords
+          const kwList = (ag['keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          if (kwList.length) {
+            const kwItems = kwList
+              .map(k => ({
+                campaign_id:  campaignId!,
+                ad_group_id:  adGroupId!,
+                keyword_text: String(k['keyword'] ?? k['keyword_text'] ?? ''),
+                match_type:   String(k['match_type'] ?? 'EXACT').toUpperCase() as 'EXACT' | 'PHRASE' | 'BROAD',
+                bid:          Number(k['bid'] ?? k['suggested_bid'] ?? 0.02),
+                state:        'ENABLED' as const,
+              }))
+              .filter(k => k.keyword_text);
+            if (kwItems.length) {
+              try {
+                const kwResp = await client.createKeywords(kwItems) as Record<string, unknown>[];
+                for (let i = 0; i < kwItems.length; i++) {
+                  const r = kwResp[i] ?? {};
+                  const kwId = String(r['keywordId'] ?? '');
+                  if (kwId && String(r['code'] ?? '') === 'SUCCESS') {
+                    await advertisingRepository.upsertKeywordLocal(dbName, {
+                      keyword_id:        kwId,
+                      keyword:           kwItems[i].keyword_text,
+                      match_type:        kwItems[i].match_type,
+                      keyword_bid:       kwItems[i].bid ?? 0.02,
+                      ad_group_id:       adGroupId!,
+                      ad_group_name:     agName,
+                      campaign_id:       campaignId!,
+                      campaign_name:     campaignName,
+                      campaign_type:     adTypeDb,
+                      ad_keyword_status: 'ENABLED',
+                      marketplace_id:    marketplaceId,
+                    }).catch(() => null);
+                  }
+                }
+              } catch (err) {
+                logger.warn(`[createCampaign] keyword creation failed: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+          }
+
+          // Product targets (manual campaigns — items with expression_type + expression_value)
+          const ptList = (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
+          const manualTargets = ptList.filter(t => t['expression_type'] && t['expression_value']);
+          if (manualTargets.length) {
+            const categoryTargets = manualTargets
+              .filter(t => String(t['expression_type']).toUpperCase() === 'ASIN_CATEGORY_SAME_AS')
+              .map(t => ({
+                campaign_id: campaignId!,
+                ad_group_id: adGroupId!,
+                category_id: String(t['expression_value']),
+                bid:         Number(t['bid'] ?? 0.02),
+                state:       'ENABLED' as const,
+              }));
+            const asinTargets = manualTargets
+              .filter(t => String(t['expression_type']).toUpperCase() !== 'ASIN_CATEGORY_SAME_AS')
+              .map(t => ({
+                campaign_id:     campaignId!,
+                ad_group_id:     adGroupId!,
+                expression_type: String(t['expression_type']),
+                value:           String(t['expression_value']),
+                bid:             Number(t['bid'] ?? 0.02),
+                state:           'ENABLED' as const,
+              }));
+            if (categoryTargets.length) {
+              await client.createCategoryTargets(categoryTargets).catch(e =>
+                logger.warn(`[createCampaign] category targets failed: ${e.message}`));
+            }
+            if (asinTargets.length) {
+              await client.createProductTargets(asinTargets).catch(e =>
+                logger.warn(`[createCampaign] product targets failed: ${e.message}`));
+            }
+          }
+
+          // Product ads
+          const productAds = (ag['product_ads'] as Record<string, unknown>[]) ?? [];
+          const adItems = productAds
+            .filter(p => p['asin'] || p['sku'])
+            .map(p => ({
+              campaign_id: campaignId!,
+              ad_group_id: adGroupId!,
+              asin:        String(p['asin'] ?? ''),
+              sku:         String(p['sku']  ?? ''),
+              state:       String(p['state'] ?? 'ENABLED'),
+            }));
+          if (adItems.length) {
+            await client.createProductAds(adItems).catch(e =>
+              logger.warn(`[createCampaign] product ads failed: ${e.message}`));
+          }
+
+          // Negative keywords
+          const negKwList = (ag['negative_keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          const negItems = negKwList
+            .map(k => ({
+              campaign_id:  campaignId!,
+              ad_group_id:  adGroupId!,
+              keyword_text: String(k['keyword_text'] ?? k['keyword'] ?? ''),
+              match_type:   String(k['match_type'] ?? 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE',
+            }))
+            .filter(k => k.keyword_text);
+          if (negItems.length) {
+            await client.createNegativeKeywords(negItems).catch(e =>
+              logger.warn(`[createCampaign] negative keywords failed: ${e.message}`));
+          }
+        }
       }
     }
 
