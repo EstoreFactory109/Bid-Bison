@@ -1321,6 +1321,26 @@ export const advertisingService = {
         if (!campaignId) throw new Error('Amazon did not return a campaignId — campaign may be missing required fields');
         campEvent.status    = 'applied';
         campEvent.new_value = { campaignId, ...campPayload };
+
+        // Write the new campaign into the local DB immediately so it shows up
+        // in the campaign list without waiting for the nightly sync job.
+        const adTypeDb = adType === 'SP' ? 'SPONSORED_PRODUCTS'
+                       : adType === 'SB' ? 'SPONSORED_BRANDS'
+                       : adType === 'SD' ? 'SPONSORED_DISPLAY'
+                       : adType;
+        await advertisingRepository.upsertCampaignLocal(dbName, {
+          campaign_id:       campaignId,
+          campaign_name:     campaignName,
+          state,
+          budget_amount:     budget,
+          budget_type:       'DAILY',
+          portfolio_id:      portfolioId ?? null,
+          start_date:        startDate || null,
+          end_date:          endDate ?? null,
+          targeting_settings: targetingType,
+          marketplace_id:    marketplaceId,
+          ad_type:           adTypeDb,
+        }).catch((e) => logger.warn(`[createCampaign] local DB upsert failed (sync will reconcile): ${e.message}`));
       } catch (err) {
         campEvent.status = 'failed';
         campEvent.error  = err instanceof Error ? err.message : 'Amazon API error';

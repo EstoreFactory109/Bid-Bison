@@ -2956,6 +2956,46 @@ export const advertisingRepository = {
     }));
   },
 
+  async upsertCampaignLocal(
+    dbName: string,
+    c: {
+      campaign_id: string;
+      campaign_name: string;
+      state: string;
+      budget_amount: number;
+      budget_type?: string;
+      portfolio_id?: string | null;
+      start_date?: string | null;
+      end_date?: string | null;
+      targeting_settings?: string | null;
+      marketplace_id: string;
+      profile_id?: string | null;
+      ad_type: string;
+    },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `INSERT INTO all_campaign_list
+         (campaign_id, campaign_name, state, budget_amount, budget_type, portfolio_id,
+          start_date, end_date, targeting_settings, marketplace_id, profile_id, ad_type,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         campaign_name=VALUES(campaign_name), state=VALUES(state),
+         budget_amount=VALUES(budget_amount), budget_type=VALUES(budget_type),
+         portfolio_id=VALUES(portfolio_id), start_date=VALUES(start_date),
+         end_date=VALUES(end_date), targeting_settings=VALUES(targeting_settings),
+         profile_id=VALUES(profile_id), updated_at=VALUES(updated_at)`,
+      [
+        c.campaign_id, c.campaign_name, c.state, c.budget_amount,
+        c.budget_type ?? 'DAILY', c.portfolio_id ?? null,
+        c.start_date ?? null, c.end_date ?? null, c.targeting_settings ?? null,
+        c.marketplace_id, c.profile_id ?? null, c.ad_type, now, now,
+      ],
+    );
+  },
+
   async bulkUpdateCampaignStates(
     dbName: string,
     updates: Array<{ campaign_id: string; state: string }>,
