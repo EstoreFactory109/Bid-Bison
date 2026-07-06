@@ -2231,22 +2231,50 @@ export const advertisingRepository = {
 
   async listPortfolioCampaigns(
     dbName: string,
-    q: { marketplace_id: string; profile_id?: string; portfolio_id?: string },
+    q: { marketplace_id: string; profile_id?: string; portfolio_id?: string; start_date?: string; end_date?: string },
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = ['marketplace_id = ?'];
+    const conds: string[] = ['c.marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
-    if (q.profile_id)   { conds.push('profile_id = ?');    params.push(q.profile_id); }
-    if (q.portfolio_id) { conds.push('portfolio_id = ?'); params.push(q.portfolio_id); }
-    else                { conds.push('portfolio_id IS NOT NULL'); }
+    if (q.profile_id)   { conds.push('c.profile_id = ?');    params.push(q.profile_id); }
+    if (q.portfolio_id) { conds.push('c.portfolio_id = ?'); params.push(q.portfolio_id); }
+    else                { conds.push('c.portfolio_id IS NOT NULL'); }
+
+    // Performance subquery params (start_date / end_date)
+    const sd = q.start_date || '1970-01-01';
+    const ed = q.end_date   || '9999-12-31';
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, campaign_id, campaign_name, ad_type, state, bid_strategy,
-              budget_type, budget_amount, portfolio_id, targeting_settings,
-              start_date, end_date, marketplace_id, profile_id
-       FROM all_campaign_list WHERE ${conds.join(' AND ')} ORDER BY campaign_name`,
-      params,
+      `SELECT c.id, c.campaign_id, c.campaign_name, c.ad_type, c.state, c.bid_strategy,
+              c.budget_type, c.budget_amount, c.portfolio_id, c.targeting_settings,
+              c.start_date, c.end_date, c.marketplace_id, c.profile_id,
+              IFNULL(p.clicks, 0)      AS clicks,
+              IFNULL(p.impressions, 0) AS impressions,
+              ROUND(IFNULL(p.cost, 0), 2)      AS cost,
+              ROUND(IFNULL(p.sales14d, 0), 2)  AS sales14d,
+              ROUND(IFNULL(p.acos, 0), 2)      AS acos,
+              ROUND(IFNULL(p.cpc, 0), 4)       AS CPC,
+              ROUND(IFNULL(p.ctr, 0), 2)       AS CTR,
+              ROUND(IFNULL(p.roas, 0), 2)      AS RoAS
+       FROM all_campaign_list c
+       LEFT JOIN (
+         SELECT campaign_id,
+                SUM(clicks)      AS clicks,
+                SUM(impressions) AS impressions,
+                SUM(cost)        AS cost,
+                SUM(sales14d)    AS sales14d,
+                ROUND((SUM(cost) / NULLIF(SUM(sales14d), 0)) * 100, 2) AS acos,
+                ROUND(SUM(cost)  / NULLIF(SUM(clicks), 0),     4)      AS cpc,
+                ROUND((SUM(clicks) / NULLIF(SUM(impressions), 0)) * 100, 2) AS ctr,
+                ROUND(SUM(sales14d) / NULLIF(SUM(cost), 0),    2)      AS roas
+         FROM sp_targeting_report
+         WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?
+         GROUP BY campaign_id
+       ) p ON p.campaign_id = c.campaign_id
+       WHERE ${conds.join(' AND ')}
+       ORDER BY c.campaign_name`,
+      [q.marketplace_id, sd, ed, ...params],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
   },

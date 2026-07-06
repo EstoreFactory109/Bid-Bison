@@ -964,6 +964,8 @@ export interface ProductTargetingQuery extends PaginationQuery, DateRangeQuery {
 export interface PortfolioCampaignsQuery {
   marketplace_id: string;
   portfolio_id?: string;
+  start_date?: string;
+  end_date?: string;
 }
 
 // Bid suggestions
