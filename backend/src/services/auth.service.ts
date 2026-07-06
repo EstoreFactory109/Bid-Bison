@@ -71,7 +71,7 @@ export const authService = {
     const otpCode = parseOtpToInt(otp);
     if (otpCode === null) throw new Error('Failed to generate OTP');
 
-    await userRepository.upsertPendingSignup({
+    const pendingUser = await userRepository.upsertPendingSignup({
       name:         input.name,
       email:        input.email,
       password:     hashedPassword,
@@ -81,6 +81,18 @@ export const authService = {
     });
 
     await sendOtpEmail(input.email, otp);
+
+    // Remind unverified users 24 h later if they haven't verified yet
+    emailSequenceQueue
+      .add(
+        'otp-reminder',
+        { type: 'otp-reminder', userId: String(pendingUser.id), email: input.email, name: input.name },
+        { jobId: `email-otp-reminder-${pendingUser.id}`, delay: 15 * 60 * 1000 },
+      )
+      .catch((err: unknown) => {
+        logger.warn(`signup: failed to queue otp-reminder for userId=${pendingUser.id}: ${String(err)}`);
+      });
+
     return { message: 'OTP sent successfully' };
   },
 
@@ -158,17 +170,16 @@ export const authService = {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
 
-    // Queue a 15-minute check: if they've connected by then, send welcome-connected;
-    // otherwise send welcome-not-connected and schedule 3 daily follow-ups.
-    // emailSequenceQueue
-    //   .add(
-    //     'signup-check',
-    //     { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
-    //     { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
-    //   )
-    //   .catch((err: unknown) => {
-    //     logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
-    //   });
+    // 15-min check: if connected → send welcome-connected; otherwise → welcome-not-connected + 3 daily follow-ups
+    emailSequenceQueue
+      .add(
+        'signup-check',
+        { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
+        { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
+      )
+      .catch((err: unknown) => {
+        logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
+      });
 
     return {
       auth_token: generateToken(finalUser),

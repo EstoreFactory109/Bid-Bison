@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
-const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison/demo';
+const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
 const smtpPort = Number(process.env['SMTP_PORT'] ?? '587');
 const smtpUser = process.env['SMTP_USER_NAME'];
 const smtpPass = process.env['SMTP_PASSWORD'];
@@ -739,6 +739,47 @@ export async function sendAlertEmail(
     console.log(`[mail] alert sent to ${email} type="${alertType}" — ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] alert failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── OTP reminder (sent to unverified users 24 h after signup) ───────────────
+
+export async function sendOtpReminderEmail(email: string, name: string): Promise<void> {
+  const firstName  = name.split(' ')[0] ?? name;
+  const signupUrl  = appUrl.replace('/dashboard', '/auth/sign-in');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Almost there, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">You started signing up for Bid Bison but your email hasn&#8217;t been verified yet. Your account is ready — just complete verification to unlock your dashboard.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+      <tr><td style="padding:20px 24px;">
+        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:10px;">To complete your signup:</div>
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">1.</strong> Go to the Bid Bison login page
+          </td></tr>
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">2.</strong> Enter your email to receive a fresh verification code
+          </td></tr>
+          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">3.</strong> Enter the code and you&#8217;re in
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+    ${ctaButton('Verify My Email &#8594;', signupUrl)}
+    ${demoBlock()}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `${firstName}, your Bid Bison account is waiting — verify your email to get started`,
+      html:    sequenceBase('Complete Your Bid Bison Signup', body),
+    });
+    console.log(`[mail] otp-reminder sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] otp-reminder failed for ${email}:`, err);
     throw err;
   }
 }

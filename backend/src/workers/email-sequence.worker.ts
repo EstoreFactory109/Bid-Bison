@@ -14,6 +14,7 @@ import {
   sendDataArrivedEmail,
   sendWeeklyPerformanceEmail,
   sendAlertEmail,
+  sendOtpReminderEmail,
 } from '../services/mail.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -76,8 +77,6 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         await sendWelcomeConnectedEmail(userEmail, userName);
       } else {
         await sendWelcomeNotConnectedEmail(userEmail, userName);
-        // Schedule 3 daily follow-ups. jobId deduplication means re-running
-        // completeSignup (e.g. after an OTP retry) won't duplicate these.
         for (let i = 1; i <= 3; i++) {
           await emailSequenceQueue
             .add(
@@ -98,7 +97,6 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
 
-      // Skip if the user connected their accounts between the signup-check and now
       const isConnected = user?.db_name
         ? await hasAllCredentials(user.db_name)
         : false;
@@ -131,6 +129,18 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
 
     case 'alert': {
       await sendAlertEmail(email, name, alertType ?? 'Alert', alertMessage ?? '');
+      break;
+    }
+
+    case 'otp-reminder': {
+      const user = await userRepository.findById(userId);
+      if (user?.email_verify === 1) {
+        logger.info(`email-worker: skipping otp-reminder for userId=${userId} (already verified)`);
+        return;
+      }
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+      await sendOtpReminderEmail(userEmail, userName);
       break;
     }
 
