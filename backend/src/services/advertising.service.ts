@@ -2034,11 +2034,22 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const { limit, offset, page } = buildPagination(q.page, (q as any)['per-page'] ?? q.pageSize ?? 20);
+    // metric_filter arrives as a JSON string; tolerate a missing/invalid value.
+    let metricFilter: Array<{ attribute?: string; operator?: string; value?: string | number }> = [];
+    if (q.metric_filter && q.metric_filter !== '[]') {
+      try {
+        const parsed = JSON.parse(q.metric_filter);
+        if (Array.isArray(parsed)) metricFilter = parsed;
+      } catch { /* ignore malformed metric_filter */ }
+    }
     const { rows, total } = await advertisingRepository.listProductAds(
       dbName,
       {
         marketplace_id: q.marketplace_id, profile_id: q.profile_id, campaign_id: q.campaign_id,
-        asin: q.asin, start_date, end_date,
+        asin: q.asin, search: q.search, ad_group_name: q.ad_group_name, campaign_name: q.campaign_name,
+        campaign_status: q.campaign_status, campaign_type: q.campaign_type, is_advertised: q.is_advertised,
+        metric_filter: metricFilter,
+        start_date, end_date,
         order_column: (q as any).order_key ?? q.order_column, order_value: q.order_value,
       },
       limit, offset,
