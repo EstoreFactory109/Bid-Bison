@@ -1159,10 +1159,6 @@ const DaypartingConfiguration = (props) => {
         const minStart   = todaySel ? curHour : 0;
 
         const fmtHr = (h: number) => `${String(h).padStart(2, "0")}:00`;
-        const parseHr = (v?: string) => {
-          const n = parseInt((v ?? "").replace(/\D/g, ""), 10);
-          return isNaN(n) ? 0 : n;
-        };
 
         return (
           <div
@@ -1233,41 +1229,43 @@ const DaypartingConfiguration = (props) => {
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
                   {/* Start */}
-                  <InputNumber
-                    size="large"
-                    min={minStart}
-                    max={singleHour ? 23 : 22}
-                    step={1}
-                    value={startHour}
-                    keyboard
-                    style={{ width: 110, fontSize: 16 }}
-                    formatter={(v) => fmtHr(Number(v ?? 0))}
-                    parser={parseHr as any}
-                    onChange={(v) => {
-                      const h = Math.max(minStart, Math.min(singleHour ? 23 : 22, v ?? minStart));
-                      setStartHour(h);
-                      if (!singleHour && endHour <= h) setEndHour(Math.min(h + 1, 23));
-                    }}
-                  />
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <InputNumber
+                      size="large"
+                      min={minStart}
+                      max={singleHour ? 23 : 22}
+                      step={1}
+                      value={startHour}
+                      keyboard
+                      style={{ width: 72, fontSize: 16 }}
+                      onChange={(v) => {
+                        const h = Math.max(minStart, Math.min(singleHour ? 23 : 22, v ?? minStart));
+                        setStartHour(h);
+                        if (!singleHour && endHour <= h) setEndHour(Math.min(h + 1, 23));
+                      }}
+                    />
+                    <span style={{ fontSize: 15, fontWeight: 600, color: "var(--color-text-muted)" }}>:00</span>
+                  </div>
                   {/* End — hidden when singleHour */}
                   {!singleHour && (
                     <>
                       <span style={{ color: "var(--color-text-muted)", fontWeight: 700, fontSize: 18 }}>→</span>
-                      <InputNumber
-                        size="large"
-                        min={startHour + 1}
-                        max={23}
-                        step={1}
-                        value={endHour}
-                        keyboard
-                        style={{ width: 110, fontSize: 16 }}
-                        formatter={(v) => fmtHr(Number(v ?? 0))}
-                        parser={parseHr as any}
-                        onChange={(v) => {
-                          const h = Math.max(startHour + 1, Math.min(23, v ?? startHour + 1));
-                          setEndHour(h);
-                        }}
-                      />
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <InputNumber
+                          size="large"
+                          min={startHour + 1}
+                          max={23}
+                          step={1}
+                          value={endHour}
+                          keyboard
+                          style={{ width: 72, fontSize: 16 }}
+                          onChange={(v) => {
+                            const h = Math.max(startHour + 1, Math.min(23, v ?? startHour + 1));
+                            setEndHour(h);
+                          }}
+                        />
+                        <span style={{ fontSize: 15, fontWeight: 600, color: "var(--color-text-muted)" }}>:00</span>
+                      </div>
                     </>
                   )}
                 </div>
