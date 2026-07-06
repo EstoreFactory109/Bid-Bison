@@ -1,8 +1,92 @@
 import { Input, InputNumber, Select, Skeleton, Spin } from "antd";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import { DisplayNotification, NumberWithCommas } from "../../../../config";
+
+function HourStepper({
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onChange: (v: number) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (ref.current && document.activeElement !== ref.current) {
+      ref.current.value = String(value).padStart(2, "0");
+    }
+  }, [value]);
+
+  const step = (delta: number) => {
+    const next = Math.max(min, Math.min(max, value + delta));
+    onChange(next);
+    if (ref.current) ref.current.value = String(next).padStart(2, "0");
+  };
+
+  const handleBlur = () => {
+    if (!ref.current) return;
+    const n = parseInt(ref.current.value, 10);
+    const v = isNaN(n) ? value : Math.max(min, Math.min(max, n));
+    onChange(v);
+    ref.current.value = String(v).padStart(2, "0");
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(/\D/g, "").slice(0, 2);
+    e.target.value = raw;
+    const n = parseInt(raw, 10);
+    if (!isNaN(n) && n >= min && n <= max) onChange(n);
+  };
+
+  const btn = (disabled: boolean): React.CSSProperties => ({
+    width: 28, border: "none", background: "transparent", fontSize: 18,
+    flexShrink: 0, cursor: disabled ? "not-allowed" : "pointer",
+    color: "var(--color-text-primary)", opacity: disabled ? 0.35 : 1,
+    display: "flex", alignItems: "center", justifyContent: "center",
+  });
+
+  return (
+    <div style={{
+      display: "inline-flex", alignItems: "stretch",
+      border: "1px solid var(--color-border)", borderRadius: 6,
+      height: 40, overflow: "hidden", background: "var(--color-surface)",
+    }}>
+      <button type="button"
+        onMouseDown={(e) => { e.preventDefault(); step(-1); }}
+        style={{ ...btn(value <= min), borderRight: "1px solid var(--color-border)" }}
+      >−</button>
+      <input
+        ref={ref}
+        type="text"
+        inputMode="numeric"
+        defaultValue={String(value).padStart(2, "0")}
+        onChange={handleChange}
+        onBlur={handleBlur}
+        onFocus={(e) => e.target.select()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "ArrowUp") { e.preventDefault(); step(1); }
+          if (e.key === "ArrowDown") { e.preventDefault(); step(-1); }
+        }}
+        style={{
+          width: 50, textAlign: "center", border: "none", outline: "none",
+          background: "transparent", color: "var(--color-text-primary)",
+          fontSize: 16, fontWeight: 600, padding: 0,
+        }}
+      />
+      <button type="button"
+        onMouseDown={(e) => { e.preventDefault(); step(1); }}
+        style={{ ...btn(value >= max), borderLeft: "1px solid var(--color-border)" }}
+      >+</button>
+    </div>
+  );
+}
 
 const DaypartingConfiguration = (props) => {
   const {
@@ -97,11 +181,15 @@ const DaypartingConfiguration = (props) => {
   });
 
   // ── Rule builder state ──────────────────────────────────────────────────────
-  const [selectedDays, setSelectedDays] = useState<string[]>([]);
-  const [startHour, setStartHour]       = useState<number>(0);
-  const [endHour, setEndHour]           = useState<number>(1);
-  const [singleHour, setSingleHour]     = useState<boolean>(false);
-  const [bidValue, setBidValue]         = useState<number>(1.0);
+  const [selectedDays, setSelectedDays]   = useState<string[]>([]);
+  const [startHour, setStartHour]         = useState<number>(0);
+  const [startMinute, setStartMinute]     = useState<number>(0);
+  const [endHour, setEndHour]             = useState<number>(1);
+  const [endMinute, setEndMinute]         = useState<number>(0);
+  const [singleHour, setSingleHour]       = useState<boolean>(false);
+  const [bidValue, setBidValue]           = useState<number>(1.0);
+  // cellFills: "hourIndex_day" → [startFrac, endFrac] (0-1) for partial-hour coloring
+  const [cellFills, setCellFills]         = useState<Map<string, [number, number]>>(new Map());
   useEffect(() => {
     if (flag === "update" || flag === "view" || flag === "clone") {
       setLoading(true);
@@ -346,6 +434,20 @@ const DaypartingConfiguration = (props) => {
         return newRow;
       })
     );
+    // Track partial-hour fills for the boundary rows
+    setCellFills((prev) => {
+      const next = new Map(prev);
+      for (const day of selectedDays) {
+        for (let h = lo; h <= hi; h++) {
+          // start fraction: how far into the hour the range begins
+          const sf = h === lo ? startMinute / 60 : 0;
+          // end fraction: how far into the hour the range ends
+          const ef = h === hi && !singleHour ? endMinute / 60 : 1;
+          next.set(`${h}_${day}`, [sf, ef]);
+        }
+      }
+      return next;
+    });
   };
 
   const resetAll = () => {
@@ -356,6 +458,7 @@ const DaypartingConfiguration = (props) => {
         return row;
       })
     );
+    setCellFills(new Map());
   };
 
   const DAY_LABELS: Record<string, string> = {
@@ -373,52 +476,64 @@ const DaypartingConfiguration = (props) => {
       ),
       dataIndex: "time",
       key: "time",
-      width: 90,
+      width: 66,
       render: (time: string) => (
-        <span className="fw-semibold fs-7" style={{ color: "var(--color-text-muted)" }}>
+        <span className="fw-semibold" style={{ fontSize: 13, color: "var(--color-text-muted)" }}>
           {time}
         </span>
       ),
     },
     ...days.map((day) => ({
       title: (
-        <span className="fw-bold fs-7" style={{ color: "var(--color-text-secondary)" }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--color-text-secondary)" }}>
           {DAY_LABELS[day]}
         </span>
       ),
       align: "center" as const,
       dataIndex: day,
       key: day,
-      render: (value: number) => (
-        <div
-          style={{
-            padding: "4px 6px",
-            border: "1px solid rgba(128,128,128,0.2)",
-            borderRadius: 5,
+      width: 62,
+      render: (value: number, record: any) => {
+        const v = Number(value);
+        const hasColor = v !== 1;
+        const [sf, ef] = cellFills.get(`${record.key}_${day}`) ?? [0, 1];
+        const fillColor =
+          v === 0   ? "rgba(255,193,7,0.55)"  :
+          v > 1     ? "rgba(40,199,111,0.55)" :
+          v < 1     ? "rgba(229,72,77,0.45)"  : "transparent";
+        const textColor =
+          v === 0   ? "#B45309"  :
+          v > 1     ? "#15803D"  :
+          v < 1     ? "#BE123C"  : "var(--color-text-muted)";
+        return (
+          <div style={{
+            position: "relative",
+            padding: "4px 4px",
+            border: "1px solid rgba(128,128,128,0.15)",
+            borderRadius: 4,
             textAlign: "center" as const,
-            fontSize: 12,
-            fontWeight: value !== 1 ? 700 : 400,
-            background:
-              Number(value) === 0
-                ? "rgba(255,193,7,0.18)"
-                : Number(value) > 1
-                ? "rgba(40,199,111,0.18)"
-                : Number(value) < 1
-                ? "rgba(229,72,77,0.13)"
-                : "transparent",
-            color:
-              Number(value) === 0
-                ? "#B45309"
-                : Number(value) > 1
-                ? "#15803D"
-                : Number(value) < 1
-                ? "#BE123C"
-                : "var(--color-text-muted)",
-          }}
-        >
-          {Number(value).toFixed(value % 1 === 0 ? 0 : 1)}x
-        </div>
-      ),
+            fontSize: 13,
+            fontWeight: hasColor ? 700 : 400,
+            overflow: "hidden",
+            color: textColor,
+            lineHeight: "22px",
+          }}>
+            {hasColor && (
+              <div style={{
+                position: "absolute",
+                top: 0, bottom: 0,
+                left: `${sf * 100}%`,
+                width: `${(ef - sf) * 100}%`,
+                background: fillColor,
+                pointerEvents: "none",
+              }} />
+            )}
+            <span style={{ position: "relative", zIndex: 1 }}>
+              {v.toFixed(v % 1 === 0 ? 0 : 1)}x
+            </span>
+          </div>
+        );
+      },
     })),
   ];
 
@@ -1158,7 +1273,8 @@ const DaypartingConfiguration = (props) => {
         const todaySel   = selectedDays.includes(todayKey);
         const minStart   = todaySel ? curHour : 0;
 
-        const fmtHr = (h: number) => `${String(h).padStart(2, "0")}:00`;
+        const fmtHr = (h: number, m = 0) => `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+        const fmtCurHr = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
         return (
           <div
@@ -1230,41 +1346,31 @@ const DaypartingConfiguration = (props) => {
                 <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
                   {/* Start */}
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <InputNumber
-                      size="large"
-                      min={minStart}
-                      max={singleHour ? 23 : 22}
-                      step={1}
+                    <HourStepper
                       value={startHour}
-                      keyboard
-                      style={{ width: 72, fontSize: 16 }}
-                      onChange={(v) => {
-                        const h = Math.max(minStart, Math.min(singleHour ? 23 : 22, v ?? minStart));
+                      min={0}
+                      max={singleHour ? 23 : 22}
+                      onChange={(h) => {
                         setStartHour(h);
                         if (!singleHour && endHour <= h) setEndHour(Math.min(h + 1, 23));
                       }}
                     />
-                    <span style={{ fontSize: 15, fontWeight: 600, color: "var(--color-text-muted)" }}>:00</span>
+                    <span style={{ fontSize: 15, fontWeight: 700, color: "var(--color-text-muted)", margin: "0 2px" }}>:</span>
+                    <HourStepper value={startMinute} min={0} max={59} onChange={setStartMinute} />
                   </div>
                   {/* End — hidden when singleHour */}
                   {!singleHour && (
                     <>
                       <span style={{ color: "var(--color-text-muted)", fontWeight: 700, fontSize: 18 }}>→</span>
                       <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <InputNumber
-                          size="large"
+                        <HourStepper
+                          value={endHour}
                           min={startHour + 1}
                           max={23}
-                          step={1}
-                          value={endHour}
-                          keyboard
-                          style={{ width: 72, fontSize: 16 }}
-                          onChange={(v) => {
-                            const h = Math.max(startHour + 1, Math.min(23, v ?? startHour + 1));
-                            setEndHour(h);
-                          }}
+                          onChange={(h) => setEndHour(h)}
                         />
-                        <span style={{ fontSize: 15, fontWeight: 600, color: "var(--color-text-muted)" }}>:00</span>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: "var(--color-text-muted)", margin: "0 2px" }}>:</span>
+                        <HourStepper value={endMinute} min={0} max={59} onChange={setEndMinute} />
                       </div>
                     </>
                   )}
@@ -1341,11 +1447,11 @@ const DaypartingConfiguration = (props) => {
               <span style={{ fontWeight: 700 }}>⚠ Schedule note: </span>
               All times are in <strong>24-hour format</strong> (00:00 – 23:00) and this schedule <strong>repeats every week</strong>.
               {singleHour
-                ? ` Only the ${fmtHr(startHour)} slot will be updated.`
-                : ` Slots from ${fmtHr(startHour)} to ${fmtHr(endHour)} (inclusive) will be updated.`}
+                ? ` Only the ${fmtHr(startHour, startMinute)} slot will be updated.`
+                : ` Slots from ${fmtHr(startHour, startMinute)} to ${fmtHr(endHour, endMinute)} (inclusive) will be updated.`}
               {todaySel && (
                 <span>
-                  {" "}Today is <strong>{todayKey}</strong> — hours before <strong>{fmtHr(curHour)}</strong> are not selectable for today.
+                  {" "}Today is <strong>{todayKey}</strong> — hours before <strong>{fmtCurHr(curHour)}</strong> are not selectable for today.
                 </span>
               )}
             </div>
@@ -1354,6 +1460,11 @@ const DaypartingConfiguration = (props) => {
       })()}
 
       <div className="table-responsive mt-10">
+        <style>{`
+          .dp-compact .ant-table-cell { padding: 5px 6px !important; }
+          .dp-compact .ant-table-thead .ant-table-cell { padding: 6px 6px !important; }
+          .dp-compact .ant-table-tbody .ant-table-row { height: 38px; }
+        `}</style>
         {loading ? (
           [...Array(5)]?.map((d, i) => {
             return (
@@ -1380,12 +1491,14 @@ const DaypartingConfiguration = (props) => {
             );
           })
         ) : (
-          <EsfTable
-            // footer={() => 'Control your spend with bid multipliers for each day of the week or each hour of the day.'}
-            pagination={false}
-            dataSource={dataSource}
-            columns={columns}
-          />
+          <div className="dp-compact">
+            <EsfTable
+              pagination={false}
+              dataSource={dataSource}
+              columns={columns}
+              size="small"
+            />
+          </div>
         )}
       </div>
       <div className="row">

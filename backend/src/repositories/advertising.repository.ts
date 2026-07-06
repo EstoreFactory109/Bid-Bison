@@ -9,6 +9,51 @@ const CAMPAIGN_ORDER_COLS = new Set([
   'budget_type', 'start_date', 'end_date', 'created_at', 'updated_at',
 ]);
 
+// Convert the 168-cell (7 days × 24 hours) matrix into the window-based schedule
+// format that the dayparting-execution worker reads from adv_day_parting.
+function buildAdvDaypartingSchedule(
+  config: Array<{ day_name: string; time_value: string; cell_value: number }>,
+  timezone = 'UTC',
+): string {
+  const DAY_NUM: Record<string, number> = {
+    sunday: 0, monday: 1, tuesday: 2, wednesday: 3,
+    thursday: 4, friday: 5, saturday: 6,
+  };
+
+  // Build dayNum → hour → multiplier lookup
+  const matrix = new Map<number, Map<number, number>>();
+  for (const cfg of config) {
+    const dn = DAY_NUM[cfg.day_name.toLowerCase()];
+    if (dn === undefined) continue;
+    const hour = parseInt((cfg.time_value ?? '00:00').split(':')[0], 10);
+    if (isNaN(hour)) continue;
+    if (!matrix.has(dn)) matrix.set(dn, new Map());
+    matrix.get(dn)!.set(hour, cfg.cell_value);
+  }
+
+  const windows: Array<{
+    day_of_week: number; start_hour: number; end_hour: number;
+    bid_multiplier: number; is_active: boolean;
+  }> = [];
+
+  for (const [dayNum, hourMap] of matrix.entries()) {
+    let runStart = -1;
+    let runMult  = 1;
+    for (let h = 0; h <= 24; h++) {
+      const mult = h < 24 ? (hourMap.get(h) ?? 1) : 1; // sentinel at 24 flushes last run
+      if (runStart === -1) {
+        if (mult !== 1) { runStart = h; runMult = mult; }
+      } else if (mult !== runMult) {
+        windows.push({ day_of_week: dayNum, start_hour: runStart, end_hour: h, bid_multiplier: runMult, is_active: true });
+        runStart = mult !== 1 ? h : -1;
+        runMult  = mult !== 1 ? mult : 1;
+      }
+    }
+  }
+
+  return JSON.stringify({ timezone, windows });
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -2010,6 +2055,21 @@ export const advertisingRepository = {
       ).catch(() => null);
     }
 
+    // Bridge: write to adv_day_parting so the execution worker picks it up
+    const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
+    for (const c of data.campaign_list) {
+      const mid = c.marketplace_id ?? data.marketplace_id;
+      await pool.query(
+        `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
+        [c.campaign_id, mid],
+      ).catch(() => null);
+      await pool.query(
+        `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+         VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
+        [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
+      ).catch(() => null);
+    }
+
     return dayPartingId;
   },
 
@@ -2061,6 +2121,23 @@ export const advertisingRepository = {
           [id, cfg.day_name, cfg.time_value, cfg.cell_value, data.marketplace_id ?? null, now, now],
         ).catch(() => null);
       }
+
+      // Bridge: keep adv_day_parting in sync if campaigns are also being updated
+      if (data.campaign_list !== undefined) {
+        const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
+        for (const c of data.campaign_list) {
+          const mid = c.marketplace_id ?? data.marketplace_id ?? null;
+          await pool.query(
+            `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
+            [c.campaign_id, mid],
+          ).catch(() => null);
+          await pool.query(
+            `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+             VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
+            [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
+          ).catch(() => null);
+        }
+      }
     }
   },
 
@@ -2075,6 +2152,16 @@ export const advertisingRepository = {
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
     const pool = getTenantPool(dbName);
+    // Remove adv_day_parting rows for all campaigns in this schedule
+    const [camps] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`, [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    for (const c of (camps as RowDataPacket[])) {
+      await pool.query(
+        `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
+        [c['campaign_id'], c['marketplace_id']],
+      ).catch(() => null);
+    }
     await pool.query(`DELETE FROM day_parting_configuration WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_data WHERE id = ?`, [id]).catch(() => null);
