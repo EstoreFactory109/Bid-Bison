@@ -95,6 +95,12 @@ const DaypartingConfiguration = (props) => {
     keyword_type_loading: false,
     keyword_loading: false,
   });
+
+  // ── Rule builder state ──────────────────────────────────────────────────────
+  const [selectedDays, setSelectedDays] = useState<string[]>([]);
+  const [startHour, setStartHour]       = useState<number>(0);
+  const [endHour, setEndHour]           = useState<number>(23);
+  const [bidValue, setBidValue]         = useState<number>(1.0);
   useEffect(() => {
     if (flag === "update" || flag === "view" || flag === "clone") {
       setLoading(true);
@@ -212,8 +218,6 @@ const DaypartingConfiguration = (props) => {
       setDataSource(response?.data?.configuration_data);
       setProfileName(newProfileName);
       setSelectedCampaign(response?.data?.campaign_list);
-      setHeaderInputs(response?.data?.days_data);
-      setRowInputs(response?.data?.timing_data);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -328,214 +332,91 @@ const DaypartingConfiguration = (props) => {
   //   setDataSource(newDataSource);
   // };
 
-  const [headerInputs, setHeaderInputs] = useState(() => {
-    const initialHeaderInputs = {};
-    days.forEach((day) => {
-      initialHeaderInputs[day] = 1;
-    });
-    return initialHeaderInputs;
-  });
-
-  const [rowInputs, setRowInputs] = useState(() => {
-    const initialRowInputs = {};
-    hours.forEach((hour) => {
-      initialRowInputs[hour] = 1;
-    });
-    return initialRowInputs;
-  });
-
-  // const handleHeaderInputChange = (value, day) => {
-  //   setHeaderInputs((prevState) => ({
-  //     ...prevState,
-  //     [day]: value,
-  //   }));
-
-  //   const newDataSource = dataSource.map((row) => {
-  //     row[day] = value;
-  //     return row;
-  //   });
-
-  //   setDataSource(newDataSource);
-  // };
-
-  console.log(headerInputs, rowInputs, "-------");
-  const handleHeaderInputChange = (value, day) => {
-    setHeaderInputs((prevState) => ({
-      ...prevState,
-      [day]: value,
-    }));
-
-    const newDataSource = dataSource.map((row, hourIndex) => {
-      const timeMultiplier = rowInputs[hours[hourIndex]];
-      const multipliedValue = value * timeMultiplier;
-      return {
-        ...row,
-        [day]: multipliedValue,
-      };
-    });
-
-    setDataSource(newDataSource);
-  };
-
-  const handleTimeInputChange = (value, time, index) => {
-    setRowInputs((prevState) => ({
-      ...prevState,
-      [time]: value,
-    }));
-
-    const newDataSource = dataSource.map((row, rowIndex) => {
-      if (rowIndex === index) {
-        days.forEach((day) => {
-          const dayMultiplier = headerInputs[day];
-          row[day] = value * dayMultiplier;
-        });
-      }
-      return row;
-    });
-
-    setDataSource(newDataSource);
+  // Apply selected days × time range × bid value onto the grid
+  const handleApplyRule = () => {
+    if (selectedDays.length === 0) return;
+    const lo = Math.min(startHour, endHour);
+    const hi = Math.max(startHour, endHour);
+    setDataSource((prev) =>
+      prev.map((row, hourIndex) => {
+        if (hourIndex < lo || hourIndex > hi) return row;
+        const newRow = { ...row };
+        selectedDays.forEach((day) => { newRow[day] = bidValue; });
+        return newRow;
+      })
+    );
   };
 
   const resetAll = () => {
-    const resetDataSource = hours.map((hour, index) => {
-      const row = { key: index, time: hour };
+    setDataSource(
+      hours.map((hour, index) => {
+        const row: any = { key: index, time: hour };
+        days.forEach((day) => { row[day] = 1; });
+        return row;
+      })
+    );
+  };
 
-      days.forEach((day) => {
-        row[day] = initialBidMultipliers[day][index];
-      });
-
-      return row;
-    });
-    setDataSource(resetDataSource);
-
-    const initialHeaderInputs = {};
-    days.forEach((day) => {
-      initialHeaderInputs[day] = 1;
-    });
-    setHeaderInputs(initialHeaderInputs);
-
-    const initialRowInputs = {};
-    hours.forEach((hour) => {
-      initialRowInputs[hour] = 1;
-    });
-    setRowInputs(initialRowInputs);
+  const DAY_LABELS: Record<string, string> = {
+    Mon: "Mon", Tue: "Tue", Wed: "Wed", Thu: "Thu", Fri: "Fri", Sat: "Sat", Sun: "Su",
   };
 
   const columns = [
     {
       title: (
-        <>
-          {flag !== "view" && (
-            <button
-              className="btn btn-primary btn-md"
-              onClick={() => {
-                resetAll();
-              }}
-            >
-              Reset All
-            </button>
-          )}
-        </>
+        flag !== "view" ? (
+          <button className="btn btn-sm btn-light-danger" onClick={resetAll}>
+            Reset All
+          </button>
+        ) : <span />
       ),
       dataIndex: "time",
       key: "time",
-      render: (time, _, index) => {
-        return (
-          <div className="d-flex align-items-center">
-            <InputNumber
-              disabled={flag === "view"}
-              step={0.1}
-              min={0}
-              max={5}
-              value={rowInputs[time]}
-              formatter={(value) => `${value}`}
-              suffix={"x"}
-              onBlur={(e) => {
-                console.log(index, "-index");
-                if (!e.target.value) {
-                  setRowInputs((prevState) => ({
-                    ...prevState,
-                    [time]: 0,
-                  }));
-                  days?.map((d) => {
-                    handleInputChange(0, d, index);
-                  });
-                }
-              }}
-              // onChange={(newValue) => {
-              //   setRowInputs((prevState) => ({
-              //     ...prevState,
-              //     [time]: newValue,
-              //   }));
-              //   days?.map((d) => {
-              //     handleInputChange(newValue, d, index);
-              //   });
-              // }}
-              onChange={(newValue) =>
-                handleTimeInputChange(newValue, time, index)
-              }
-              // const getIndex = hours[i?.key]
-            />
-            <label className="ms-2 fw-bold fs-5">{time}</label>
-          </div>
-        );
-      },
+      width: 90,
+      render: (time: string) => (
+        <span className="fw-semibold fs-7" style={{ color: "var(--color-text-muted)" }}>
+          {time}
+        </span>
+      ),
     },
     ...days.map((day) => ({
       title: (
-        <div className="d-flex align-items-center justify-content-center flex-column">
-          <InputNumber
-            disabled={flag === "view"}
-            value={headerInputs[day]}
-            step={0.1}
-            min={0}
-            max={5}
-            formatter={(value) => `${value}`}
-            suffix={"x"}
-            onChange={(newValue) => handleHeaderInputChange(newValue, day)}
-          />
-          <label className="mt-3">{day}</label>
-        </div>
+        <span className="fw-bold fs-7" style={{ color: "var(--color-text-secondary)" }}>
+          {DAY_LABELS[day]}
+        </span>
       ),
-      align: "center",
+      align: "center" as const,
       dataIndex: day,
       key: day,
-      render: (value, _, hourIndex) => (
-        <>
-          <div
-            className="d-flex justify-content-between"
-            style={{
-              padding: "4px 8px",
-              border: "1px solid rgba(128,128,128,0.3)",
-              borderRadius: "5px",
-              background:
-                NumberWithCommas(value) == 0
-                  ? "rgba(255,193,7,0.18)"
-                  : NumberWithCommas(value) > 1
-                  ? "rgba(40,199,111,0.18)"
-                  : "transparent",
-            }}
-          >
-            <label>{NumberWithCommas(value)}</label>
-            <label>x</label>
-          </div>
-          {/* <InputNumber
-            // disabled={flag === "view"}
-            value={parseFloat(value)?.toFixed(2)}
-            // step={0.1}
-            // min={0.1}
-            // max={5}
-            formatter={(value) => `${value}`}
-            suffix={"x"}
-            disabled
-            onChange={(newValue) => handleInputChange(newValue, day, hourIndex)}
-            onBlur={(e) => {
-              if (!e.target.value) {
-                handleInputChange(0, day, hourIndex);
-              }
-            }}
-          /> */}
-        </>
+      render: (value: number) => (
+        <div
+          style={{
+            padding: "4px 6px",
+            border: "1px solid rgba(128,128,128,0.2)",
+            borderRadius: 5,
+            textAlign: "center" as const,
+            fontSize: 12,
+            fontWeight: value !== 1 ? 700 : 400,
+            background:
+              Number(value) === 0
+                ? "rgba(255,193,7,0.18)"
+                : Number(value) > 1
+                ? "rgba(40,199,111,0.18)"
+                : Number(value) < 1
+                ? "rgba(229,72,77,0.13)"
+                : "transparent",
+            color:
+              Number(value) === 0
+                ? "#B45309"
+                : Number(value) > 1
+                ? "#15803D"
+                : Number(value) < 1
+                ? "#BE123C"
+                : "var(--color-text-muted)",
+          }}
+        >
+          {Number(value).toFixed(value % 1 === 0 ? 0 : 1)}x
+        </div>
       ),
     })),
   ];
@@ -648,8 +529,8 @@ const DaypartingConfiguration = (props) => {
       marketplace_id: selected_marketplace,
       campaign_list: getCampaignList,
       dayparting_configuration: jsonData,
-      days_data: headerInputs,
-      timing_data: rowInputs,
+      days_data: Object.fromEntries(days.map((d) => [d, 1])),
+      timing_data: Object.fromEntries(hours.map((h) => [h, 1])),
     };
     console?.log(finalJson, "-myJson");
 
@@ -1268,6 +1149,123 @@ const DaypartingConfiguration = (props) => {
           </div>
         </div>
       </div>
+      {/* ── Rule Builder ─────────────────────────────────────────────── */}
+      {flag !== "view" && (
+        <div
+          className="mt-6"
+          style={{
+            background: "var(--color-surface)",
+            border: "1px solid var(--color-border)",
+            borderRadius: 10,
+            padding: "20px 24px",
+          }}
+        >
+          <div className="fw-bold fs-6 mb-4" style={{ color: "var(--color-text-primary)" }}>
+            Configure Schedule
+          </div>
+
+          {/* Days */}
+          <div className="d-flex align-items-center flex-wrap gap-2 mb-4">
+            <span
+              className="fs-7 fw-semibold"
+              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
+            >
+              Select Days
+            </span>
+            {[
+              { key: "Mon", label: "Mon" },
+              { key: "Tue", label: "Tue" },
+              { key: "Wed", label: "Wed" },
+              { key: "Thu", label: "Thu" },
+              { key: "Fri", label: "Fri" },
+              { key: "Sat", label: "Sat" },
+              { key: "Sun", label: "Su"  },
+            ].map(({ key, label }) => {
+              const active = selectedDays.includes(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() =>
+                    setSelectedDays((prev) =>
+                      active ? prev.filter((d) => d !== key) : [...prev, key]
+                    )
+                  }
+                  style={{
+                    padding: "5px 14px",
+                    borderRadius: 6,
+                    border: active
+                      ? "2px solid var(--color-primary)"
+                      : "1px solid var(--color-border)",
+                    background: active ? "var(--color-primary)" : "transparent",
+                    color: active ? "#fff" : "var(--color-text-secondary)",
+                    fontWeight: 600,
+                    fontSize: 13,
+                    cursor: "pointer",
+                    transition: "all 0.15s",
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Time Range */}
+          <div className="d-flex align-items-center gap-3 mb-4 flex-wrap">
+            <span
+              className="fs-7 fw-semibold"
+              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
+            >
+              Time Range
+            </span>
+            <Select
+              size="large"
+              style={{ width: 110 }}
+              value={startHour}
+              onChange={(v) => setStartHour(v)}
+              options={hours.map((h, i) => ({ label: h, value: i }))}
+            />
+            <span className="fw-bold fs-6" style={{ color: "var(--color-text-muted)" }}>→</span>
+            <Select
+              size="large"
+              style={{ width: 110 }}
+              value={endHour}
+              onChange={(v) => setEndHour(v)}
+              options={hours.map((h, i) => ({ label: h, value: i }))}
+            />
+          </div>
+
+          {/* Bid Multiplier */}
+          <div className="d-flex align-items-center gap-3 flex-wrap">
+            <span
+              className="fs-7 fw-semibold"
+              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
+            >
+              Bid Multiplier
+            </span>
+            <InputNumber
+              size="large"
+              step={0.1}
+              min={0}
+              max={10}
+              value={bidValue}
+              onChange={(v) => setBidValue(v ?? 1)}
+              suffix="x"
+              style={{ width: 110 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleApplyRule}
+              disabled={selectedDays.length === 0}
+            >
+              Apply Rule
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="table-responsive mt-10">
         {loading ? (
           [...Array(5)]?.map((d, i) => {
