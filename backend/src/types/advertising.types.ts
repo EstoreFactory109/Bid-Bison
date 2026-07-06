@@ -982,6 +982,12 @@ export interface ProductAnalyticsQuery extends PaginationQuery, DateRangeQuery {
   asin?: string;
   sku?: string;
   state?: string;
+  search?: string;
+  ad_group_name?: string;
+  campaign_name?: string;
+  campaign_status?: string;
+  campaign_type?: string;
+  is_advertised?: string;
   order_column?: string;
   order_value?: string;
   metric_filter?: string;

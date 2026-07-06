@@ -1795,7 +1795,7 @@ export const advertisingRepository = {
 
   async listProductAds(
     dbName: string,
-    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; asin?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    q: { marketplace_id: string; profile_id?: string; campaign_id?: string; asin?: string; search?: string; ad_group_name?: string; campaign_name?: string; campaign_status?: string; campaign_type?: string; is_advertised?: string; metric_filter?: Array<{ attribute?: string; operator?: string; value?: string | number }>; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1804,9 +1804,22 @@ export const advertisingRepository = {
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
-    if (q.profile_id)  { conds.push('profile_id = ?');         params.push(q.profile_id); }
-    if (q.campaign_id) { conds.push('campaign_id = ?');        params.push(q.campaign_id); }
-    if (q.asin)        { conds.push('advertised_asin LIKE ?'); params.push(`%${q.asin}%`); }
+    if (q.profile_id)     { conds.push('profile_id = ?');         params.push(q.profile_id); }
+    if (q.campaign_id)    { conds.push('campaign_id = ?');        params.push(q.campaign_id); }
+    if (q.asin)           { conds.push('advertised_asin LIKE ?'); params.push(`%${q.asin}%`); }
+    if (q.ad_group_name)  { conds.push('ad_group_name LIKE ?');   params.push(`%${q.ad_group_name}%`); }
+    if (q.campaign_name)  { conds.push('campaign_name LIKE ?');   params.push(`%${q.campaign_name}%`); }
+    if (q.campaign_status){ conds.push('campaign_status = ?');    params.push(q.campaign_status); }
+    if (q.search) {
+      // Product Name / ASIN / SKU — item_name lives on the joined product table `p`.
+      conds.push('(advertised_asin LIKE ? OR advertised_sku LIKE ? OR p.item_name LIKE ?)');
+      const like = `%${q.search}%`;
+      params.push(like, like, like);
+    }
+    // This report holds Sponsored Products only; any other campaign type has no rows here.
+    if (q.campaign_type && q.campaign_type !== 'SPONSORED_PRODUCTS') { conds.push('1 = 0'); }
+    // "Non Advertised" products never appear in the advertised-product report.
+    if (q.is_advertised && q.is_advertised !== 'Advertised') { conds.push('campaign_name IS NULL'); }
     if (q.start_date && q.end_date) {
       conds.push('report_date BETWEEN ? AND ?');
       params.push(q.start_date, q.end_date);
@@ -1816,13 +1829,69 @@ export const advertisingRepository = {
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
+    // Metric filter → HAVING on the aggregated columns. Attribute must be a known key and
+    // operator/value are whitelisted/coerced so nothing user-supplied reaches SQL verbatim.
+    const METRIC_EXPR: Record<string, string> = {
+      clicks:       'SUM(clicks)',
+      impressions:  'SUM(impressions)',
+      spend:        'SUM(cost)',
+      sales:        'SUM(sales14d)',
+      sales14d:     'SUM(sales14d)',
+      unit_ordered: 'SUM(purchases14d)',
+      ACoS:         '(SUM(cost)/NULLIF(SUM(sales14d),0))*100',
+      total_acos:   '(SUM(cost)/NULLIF(SUM(sales14d),0))*100',
+      RoAS:         'SUM(sales14d)/NULLIF(SUM(cost),0)',
+      RoAS_per:     '(SUM(sales14d)/NULLIF(SUM(cost),0))*100',
+      CPC:          'SUM(cost)/NULLIF(SUM(clicks),0)',
+      CPM:          '(SUM(cost)/NULLIF(SUM(impressions),0))*1000',
+      CTR:          '(SUM(clicks)/NULLIF(SUM(impressions),0))*100',
+      SPC:          'SUM(sales14d)/NULLIF(SUM(clicks),0)',
+      SPM:          '(SUM(sales14d)/NULLIF(SUM(impressions),0))*1000',
+      CVR:          '(SUM(purchases14d)/NULLIF(SUM(clicks),0))*100',
+    };
+    const ALLOWED_OPS = new Set(['>=', '<=', '>', '<', '=', '==']);
+    const havingParts: string[] = [];
+    for (const m of q.metric_filter ?? []) {
+      const expr = m.attribute ? METRIC_EXPR[m.attribute] : undefined;
+      const op = m.operator === '==' ? '=' : m.operator;
+      const val = Number(m.value);
+      if (expr && m.operator && ALLOWED_OPS.has(m.operator) && Number.isFinite(val)) {
+        havingParts.push(`ROUND(IFNULL(${expr},0),2) ${op} ${val}`);
+      }
+    }
+    const having = havingParts.length ? `HAVING ${havingParts.join(' AND ')}` : '';
+
+    // Latest product metadata per ASIN — shared by the count and data queries so a
+    // search on `p.item_name` resolves consistently against both. The leading `?` binds
+    // the join subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
+    const productJoin = `
+       LEFT JOIN (
+         SELECT p2.asin1, p2.item_name, p2.image_url, p2.price
+         FROM product_report_data p2
+         INNER JOIN (
+           SELECT asin1, MAX(id) AS max_id
+           FROM product_report_data
+           WHERE marketplace_id = ?
+           GROUP BY asin1
+         ) latest ON p2.id = latest.max_id
+       ) p ON p.asin1 = advertised_asin`;
+
+    // A HAVING clause filters grouped rows, so the total must count groups that survive it
+    // (wrap the grouped query); without it a plain COUNT(DISTINCT ad_id) is enough.
+    const countSql = having
+      ? `SELECT COUNT(*) AS total FROM (
+           SELECT ad_id FROM sp_advertised_product_report ${productJoin} ${where}
+           GROUP BY ad_id ${having}
+         ) t`
+      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${productJoin} ${where}`;
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${where}`, params,
+      countSql, [q.marketplace_id, ...params],
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT ad_id, advertised_asin AS asin, advertised_sku AS sku, campaign_status,
+              'SPONSORED_PRODUCTS' AS campaign_type,
               campaign_id, campaign_name, ad_group_id, ad_group_name, marketplace,
               p.item_name, p.image_url, p.price,
               IFNULL(SUM(impressions),0) AS impressions,
@@ -1839,18 +1908,9 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
               ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM
        FROM sp_advertised_product_report
-       LEFT JOIN (
-         SELECT p2.asin1, p2.item_name, p2.image_url, p2.price
-         FROM product_report_data p2
-         INNER JOIN (
-           SELECT asin1, MAX(id) AS max_id
-           FROM product_report_data
-           WHERE marketplace_id = ?
-           GROUP BY asin1
-         ) latest ON p2.id = latest.max_id
-       ) p ON p.asin1 = advertised_asin
+       ${productJoin}
        ${where}
-       GROUP BY ad_id ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+       GROUP BY ad_id ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [q.marketplace_id, ...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
