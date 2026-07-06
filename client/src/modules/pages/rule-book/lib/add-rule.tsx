@@ -494,11 +494,14 @@ function AddRuleBookModal(props) {
   const GetAllTargetList = async (campaignIds) => {
     const cId = campaignIds?.map((d) => d?.campaign_id);
     const response = await MakeApiCall<any[]>(
-      `day-parting/get-keyword-list?type=ad_group&campaign_ids=${JSON.stringify(
-        cId
-      )}&campaign_type=SPONSORED_PRODUCTS&keyword_type=["TARGETING_EXPRESSION","TARGETING_EXPRESSION_PREDEFINED"]`,
-      `GET`,
-      null,
+      `day-parting/get-keyword-list`,
+      `POST`,
+      {
+        type: 'ad_group',
+        campaign_ids: cId,
+        campaign_type: 'SPONSORED_PRODUCTS',
+        keyword_type: ['TARGETING_EXPRESSION', 'TARGETING_EXPRESSION_PREDEFINED'],
+      },
       true
     );
     if (response?.status) {

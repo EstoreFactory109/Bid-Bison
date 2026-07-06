@@ -14,6 +14,11 @@ router.get('/day-parting/get-keyword-list', authMiddleware, (req, res) =>
   advertisingController.getDaypartingKeywordListLegacy(req, res),
 );
 
+// POST /api/v1/day-parting/get-keyword-list — same handler; POST avoids URL-length CORS failures
+router.post('/day-parting/get-keyword-list', authMiddleware, (req, res) =>
+  advertisingController.getDaypartingKeywordListLegacy(req, res),
+);
+
 // GET /api/v1/day-parting/action-logs
 router.get('/day-parting/action-logs', authMiddleware, (req, res) =>
   advertisingController.getDaypartingActionLogsList(req, res),

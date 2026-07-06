@@ -1217,7 +1217,22 @@ export const advertisingController = {
 
   async getDaypartingKeywordListLegacy(req: Request, res: Response): Promise<void> {
     try {
-      const q = req.query as unknown as DaypartingKeywordQuery;
+      // Support both GET (query string) and POST (body) — POST avoids URL-length limits with hundreds of campaign IDs
+      const raw = { ...req.query, ...(req.body ?? {}) } as Record<string, unknown>;
+      const toStr = (v: unknown): string | undefined =>
+        v === undefined || v === null ? undefined
+        : Array.isArray(v) ? JSON.stringify(v)
+        : String(v);
+      const q: DaypartingKeywordQuery = {
+        marketplace_id: toStr(raw['marketplace_id']),
+        campaign_type:  toStr(raw['campaign_type']),
+        campaign_ids:   toStr(raw['campaign_ids']),
+        ad_group_ids:   toStr(raw['ad_group_ids']),
+        keyword_type:   toStr(raw['keyword_type']),
+        type:           toStr(raw['type']),
+        keyword:        toStr(raw['keyword']),
+        search:         toStr(raw['search']),
+      };
       const data = await advertisingService.getDaypartingKeywordListLegacy(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {

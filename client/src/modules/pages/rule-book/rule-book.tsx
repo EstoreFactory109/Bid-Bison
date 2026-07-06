@@ -668,19 +668,19 @@ const RuleBook = () => {
   const GetAllKeywordList = async (campaignIds) => {
     const cId = campaignIds?.map((d) => d?.campaign_id);
     const response = await MakeApiCall(
-      `day-parting/get-keyword-list?type=ad_group&campaign_ids=${JSON.stringify(
-        cId
-      )}&campaign_type=SPONSORED_PRODUCTS&keyword_type=["BROAD","PHRASE","EXACT"]`,
-      `GET`,
-      null,
+      `day-parting/get-keyword-list`,
+      `POST`,
+      {
+        type: 'ad_group',
+        campaign_ids: cId,
+        campaign_type: 'SPONSORED_PRODUCTS',
+        keyword_type: ['BROAD', 'PHRASE', 'EXACT'],
+      },
       true
     );
     if (response?.status) {
-      // const data = response?.data?.map((d) => ({
-      //   ...d,
-      //   campaign_type: "SPONSORED_PRODUCTS",
-      // }));
-      setKeywordList(response?.data as any);
+      const raw = response?.data as any;
+      setKeywordList(Array.isArray(raw) ? raw : (raw?.data ?? raw?.records ?? []));
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
