@@ -103,13 +103,13 @@ const CampaignList = (props) => {
       set_all_filters({
         ...all_filters,
         marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        portfolioId: selectedPortfolioData?.portfolioId,
+        portfolio_id: selectedPortfolioData?.portfolioId,
       });
       GetCampaignList({
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        portfolioId: selectedPortfolioData?.portfolioId,
+        portfolio_id: selectedPortfolioData?.portfolioId,
         metric_filter: [],
       });
     } else {
@@ -127,7 +127,7 @@ const CampaignList = (props) => {
     );
     if (response?.status) {
       setLoading(false);
-      set_list(response?.data?.records);
+      set_list(response?.data?.data);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
