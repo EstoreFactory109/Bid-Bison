@@ -144,7 +144,9 @@ const PageIndex = () => {
       } else if (
         location?.pathname === "/subscription-plan" ||
         location?.pathname === "/subscription/checkout-success" ||
-        location?.pathname === "/setting"
+        location?.pathname === "/setting" ||
+        location?.pathname === "/support" ||
+        location?.pathname === "/book-a-call"
       ) {
         setShowPlanAlert(false);
       } else if (currentPath !== "/manage-user" && currentPath !== "/subscription-plan") {

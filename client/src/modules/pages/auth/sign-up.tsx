@@ -38,6 +38,8 @@ function SignUp() {
     email: "",
     contact_no: "",
   });
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   useEffect(() => {
     const raw = localStorage.getItem("verify_user");
@@ -132,6 +134,26 @@ function SignUp() {
 
   const onChange = (text) => {
     setOtpValue(text);
+  };
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
+
+  const handleResendOtp = async () => {
+    const emailVal = userInfo.email || verifyUserData?.email || "";
+    if (!emailVal) return;
+    setResendLoading(true);
+    const res = await MakeApiCall("send-otp", "post", { email: emailVal });
+    setResendLoading(false);
+    if ((res as any)?.status) {
+      DisplayNotification("success", "Code Sent", "A new verification code has been sent to your email.");
+      setResendCooldown(60);
+    } else {
+      DisplayNotification("error", "Error", (res as any)?.message ?? "Failed to resend code.");
+    }
   };
 
   const sharedProps = {
@@ -331,6 +353,31 @@ function SignUp() {
                       {" "}
                       <div className="mt-10 d-grid">
                         <Input.OTP variant="filled" autoFocus {...sharedProps} />
+                      </div>
+                      <div className="text-center mt-4">
+                        {resendCooldown > 0 ? (
+                          <span style={{ fontSize: 13, color: 'var(--color-text-muted, #9AA4B2)' }}>
+                            Resend code in {resendCooldown}s
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleResendOtp}
+                            disabled={resendLoading}
+                            style={{
+                              background: 'none',
+                              border:     'none',
+                              padding:    0,
+                              cursor:     resendLoading ? 'not-allowed' : 'pointer',
+                              fontSize:   13,
+                              color:      'var(--color-primary, #E5484D)',
+                              fontWeight: 600,
+                              opacity:    resendLoading ? 0.6 : 1,
+                            }}
+                          >
+                            {resendLoading ? 'Sending…' : "Didn't receive a code? Resend"}
+                          </button>
+                        )}
                       </div>
                       <div className="d-grid mt-10">
                         <button

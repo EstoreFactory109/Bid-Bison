@@ -8,6 +8,7 @@ import AdsApi from "./lib/ads-api";
 import AmazonAccounts from "./lib/amazon-accounts";
 import SubscriptionPlan from "./lib/subscription-plan";
 import Support from "./lib/support";
+import BookACall from "./lib/book-a-call";
 import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
@@ -33,6 +34,8 @@ const Setting = () => {
       ? "3"
       : pathname.includes("support")
       ? "4"
+      : pathname.includes("book-a-call")
+      ? "5"
       : "1";
 
   const [selectedTabs, setSelectedTabs] = useState(
@@ -79,6 +82,7 @@ const Setting = () => {
     2: "setting?tab=accounts",
     3: "subscription-plan",
     4: "support",
+    5: "book-a-call",
   };
 
   // Show the Bid Bison loading screen when processing an OAuth callback for the
@@ -183,6 +187,11 @@ const Setting = () => {
             label: "Support",
             key: "4",
             children: <Support />,
+          },
+          {
+            label: "Book a Call",
+            key: "5",
+            children: <BookACall />,
           },
         ]}
       />

@@ -126,6 +126,11 @@ export default [
     exact: true,
   },
   {
+    path: "/book-a-call",
+    component: <Setting />,
+    exact: true,
+  },
+  {
     path: "/subscription/checkout-success",
     component: <SubscriptionSuccess />,
     exact: true,
