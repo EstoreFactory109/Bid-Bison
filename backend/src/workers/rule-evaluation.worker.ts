@@ -31,14 +31,66 @@ import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-/** Returns YYYY-MM-DD for `daysAgo` days before yesterday. */
-function lookbackRange(days = 30): { start: string; end: string } {
+/** Returns YYYY-MM-DD for a rolling window ending (yesterday - delayDays). */
+function lookbackRange(days = 30, delayDays = 0): { start: string; end: string } {
   const end   = new Date();
-  end.setDate(end.getDate() - 1);            // yesterday — data is complete
+  end.setDate(end.getDate() - 1 - delayDays); // yesterday minus any delay offset
   const start = new Date(end);
   start.setDate(start.getDate() - (days - 1));
   const fmt = (d: Date) => d.toISOString().slice(0, 10);
   return { start: fmt(start), end: fmt(end) };
+}
+
+/**
+ * Resolve a sub-rule's stored `time_periods` JSON into a concrete {start, end} date range.
+ * Falls back to `fallback` when time_periods is absent, empty, or invalid — this keeps
+ * AI-strategy sub-rules (which store [] for time_periods) and any legacy rules working
+ * exactly as before.
+ */
+function resolveSubRuleRange(
+  rawTimePeriods: unknown,
+  fallback: { start: string; end: string },
+): { start: string; end: string } {
+  const tp = safeJson<unknown>(rawTimePeriods, null);
+  // AI strategies store [], unset rules store null — both fall back unchanged
+  if (!tp || Array.isArray(tp) || typeof tp !== 'object') return fallback;
+
+  const t    = tp as Record<string, unknown>;
+  const type = String(t['type'] ?? '');
+  const fmt  = (d: Date) => d.toISOString().slice(0, 10);
+
+  if (type === 'lookback_period') {
+    const days      = Math.max(1, Number(t['days']       ?? 30));
+    const delayDays = Math.max(0, Number(t['delay_days'] ?? 0));
+    return lookbackRange(days, delayDays);
+  }
+
+  if (type === 'date_range') {
+    // Dates may arrive as full ISO strings ("2026-07-06T…") or plain "YYYY-MM-DD"
+    const s = String(t['start_date'] ?? '').slice(0, 10);
+    const e = String(t['end_date']   ?? '').slice(0, 10);
+    if (s && e && s <= e) return { start: s, end: e };
+    return fallback;
+  }
+
+  if (type === 'month_to_date') {
+    const now       = new Date();
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    return { start: fmt(firstOfMonth), end: fmt(yesterday) };
+  }
+
+  if (type === 'week_to_date') {
+    const now        = new Date();
+    const yesterday  = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const monday = new Date(now);
+    monday.setDate(now.getDate() - ((now.getDay() + 6) % 7)); // ISO Monday
+    return { start: fmt(monday), end: fmt(yesterday) };
+  }
+
+  return fallback;
 }
 
 function safeJson<T>(v: unknown, fb: T): T {
@@ -841,7 +893,7 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,
-              campaign_list, filtered_by,
+              campaign_list, filtered_by, time_periods,
               budget_rule_type, increase_by_percentage, increased_budget_amount
        FROM rule_management
        WHERE ${subWhere}`,
@@ -864,13 +916,19 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
         ? (sub as Record<string, unknown>)
         : normalizeFormSubRule(sub as Record<string, unknown>);
 
+      // Resolve the date window for this sub-rule from its stored time_periods.
+      // AI-strategy sub-rules store [] → falls back to stratRange (unchanged).
+      // Custom rules with no time_periods set → also falls back to stratRange.
+      // Only custom rules with an explicit time_periods object get the user's setting.
+      const subRange = resolveSubRuleRange(sub['time_periods'], stratRange);
+
       if (actionClass === 'bid') {
         totalBidRules++;
         if (adType === 'SPONSORED_PRODUCTS') {
           // Isolate execution: one bad sub-rule must never abort the whole job and
           // starve the remaining rules in this run.
           try {
-            await executeBidRule(pool, data, masterId, normSub, start, end);
+            await executeBidRule(pool, data, masterId, normSub, subRange.start, subRange.end);
           } catch (err) {
             logger.error(
               `rule-eval: SP bid sub-rule ${sub['id']} master=${masterId} failed: ` +
@@ -882,9 +940,9 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
           // whole job and starve the remaining SP/budget rules in this run.
           try {
             if (adType === 'SPONSORED_BRANDS') {
-              await executeSbBidRule(pool, data, masterId, normSub, stratRange.start, stratRange.end);
+              await executeSbBidRule(pool, data, masterId, normSub, subRange.start, subRange.end);
             } else {
-              await executeSdBidRule(pool, data, masterId, normSub, stratRange.start, stratRange.end);
+              await executeSdBidRule(pool, data, masterId, normSub, subRange.start, subRange.end);
             }
           } catch (err) {
             logger.error(
@@ -900,7 +958,7 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
       } else if (actionClass === 'budget') {
         totalBudgetRules++;
         try {
-          await executeBudgetRule(pool, data, masterId, normSub, start, end);
+          await executeBudgetRule(pool, data, masterId, normSub, subRange.start, subRange.end);
         } catch (err) {
           logger.error(
             `rule-eval: budget sub-rule ${sub['id']} master=${masterId} failed: ` +
