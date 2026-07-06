@@ -99,7 +99,8 @@ const DaypartingConfiguration = (props) => {
   // ── Rule builder state ──────────────────────────────────────────────────────
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [startHour, setStartHour]       = useState<number>(0);
-  const [endHour, setEndHour]           = useState<number>(23);
+  const [endHour, setEndHour]           = useState<number>(1);
+  const [singleHour, setSingleHour]     = useState<boolean>(false);
   const [bidValue, setBidValue]         = useState<number>(1.0);
   useEffect(() => {
     if (flag === "update" || flag === "view" || flag === "clone") {
@@ -335,8 +336,8 @@ const DaypartingConfiguration = (props) => {
   // Apply selected days × time range × bid value onto the grid
   const handleApplyRule = () => {
     if (selectedDays.length === 0) return;
-    const lo = Math.min(startHour, endHour);
-    const hi = Math.max(startHour, endHour);
+    const lo = startHour;
+    const hi = singleHour ? startHour : Math.max(startHour, endHour);
     setDataSource((prev) =>
       prev.map((row, hourIndex) => {
         if (hourIndex < lo || hourIndex > hi) return row;
@@ -1150,121 +1151,209 @@ const DaypartingConfiguration = (props) => {
         </div>
       </div>
       {/* ── Rule Builder ─────────────────────────────────────────────── */}
-      {flag !== "view" && (
-        <div
-          className="mt-6"
-          style={{
-            background: "var(--color-surface)",
-            border: "1px solid var(--color-border)",
-            borderRadius: 10,
-            padding: "20px 24px",
-          }}
-        >
-          <div className="fw-bold fs-6 mb-4" style={{ color: "var(--color-text-primary)" }}>
-            Configure Schedule
-          </div>
+      {flag !== "view" && (() => {
+        const now        = new Date();
+        const todayKey   = (["Sun","Mon","Tue","Wed","Thu","Fri","Sat"] as const)[now.getDay()];
+        const curHour    = now.getHours();
+        const todaySel   = selectedDays.includes(todayKey);
+        const minStart   = todaySel ? curHour : 0;
 
-          {/* Days */}
-          <div className="d-flex align-items-center flex-wrap gap-2 mb-4">
-            <span
-              className="fs-7 fw-semibold"
-              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
-            >
-              Select Days
-            </span>
-            {[
-              { key: "Mon", label: "Mon" },
-              { key: "Tue", label: "Tue" },
-              { key: "Wed", label: "Wed" },
-              { key: "Thu", label: "Thu" },
-              { key: "Fri", label: "Fri" },
-              { key: "Sat", label: "Sat" },
-              { key: "Sun", label: "Su"  },
-            ].map(({ key, label }) => {
-              const active = selectedDays.includes(key);
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() =>
-                    setSelectedDays((prev) =>
-                      active ? prev.filter((d) => d !== key) : [...prev, key]
-                    )
-                  }
-                  style={{
-                    padding: "5px 14px",
-                    borderRadius: 6,
-                    border: active
-                      ? "2px solid var(--color-primary)"
-                      : "1px solid var(--color-border)",
-                    background: active ? "var(--color-primary)" : "transparent",
-                    color: active ? "#fff" : "var(--color-text-secondary)",
-                    fontWeight: 600,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    transition: "all 0.15s",
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+        const fmtHr = (h: number) => `${String(h).padStart(2, "0")}:00`;
+        const parseHr = (v?: string) => {
+          const n = parseInt((v ?? "").replace(/\D/g, ""), 10);
+          return isNaN(n) ? 0 : n;
+        };
 
-          {/* Time Range */}
-          <div className="d-flex align-items-center gap-3 mb-4 flex-wrap">
-            <span
-              className="fs-7 fw-semibold"
-              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
-            >
-              Time Range
-            </span>
-            <Select
-              size="large"
-              style={{ width: 110 }}
-              value={startHour}
-              onChange={(v) => setStartHour(v)}
-              options={hours.map((h, i) => ({ label: h, value: i }))}
-            />
-            <span className="fw-bold fs-6" style={{ color: "var(--color-text-muted)" }}>→</span>
-            <Select
-              size="large"
-              style={{ width: 110 }}
-              value={endHour}
-              onChange={(v) => setEndHour(v)}
-              options={hours.map((h, i) => ({ label: h, value: i }))}
-            />
-          </div>
+        return (
+          <div
+            className="mt-6"
+            style={{
+              background: "var(--color-surface)",
+              border: "1px solid var(--color-border)",
+              borderRadius: 10,
+              padding: "20px 24px",
+            }}
+          >
+            <div className="fw-bold fs-6 mb-4" style={{ color: "var(--color-text-primary)" }}>
+              Configure Schedule
+            </div>
 
-          {/* Bid Multiplier */}
-          <div className="d-flex align-items-center gap-3 flex-wrap">
-            <span
-              className="fs-7 fw-semibold"
-              style={{ minWidth: 110, color: "var(--color-text-muted)" }}
+            {/* ── Three sections side-by-side, wrap on small screens ── */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 0, alignItems: "flex-start" }}>
+
+              {/* 1 — Days */}
+              <div style={{ flex: "0 0 auto", paddingRight: 24, borderRight: "1px solid var(--color-border)", marginRight: 24, marginBottom: 16 }}>
+                <div className="fs-7 fw-semibold mb-2" style={{ color: "var(--color-text-muted)" }}>
+                  Select Days
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {([
+                    { key: "Mon", label: "Mon" },
+                    { key: "Tue", label: "Tue" },
+                    { key: "Wed", label: "Wed" },
+                    { key: "Thu", label: "Thu" },
+                    { key: "Fri", label: "Fri" },
+                    { key: "Sat", label: "Sat" },
+                    { key: "Sun", label: "Su"  },
+                  ] as { key: string; label: string }[]).map(({ key, label }) => {
+                    const active = selectedDays.includes(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() =>
+                          setSelectedDays((prev) =>
+                            active ? prev.filter((d) => d !== key) : [...prev, key]
+                          )
+                        }
+                        style={{
+                          padding: "5px 12px",
+                          borderRadius: 6,
+                          border: active ? "2px solid var(--color-primary)" : "1px solid var(--color-border)",
+                          background: active ? "var(--color-primary)" : "transparent",
+                          color: active ? "#fff" : "var(--color-text-secondary)",
+                          fontWeight: 600,
+                          fontSize: 13,
+                          cursor: "pointer",
+                          transition: "all 0.15s",
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2 — Time */}
+              <div style={{ flex: "0 0 auto", paddingRight: 24, borderRight: "1px solid var(--color-border)", marginRight: 24, marginBottom: 16 }}>
+                <div className="fs-7 fw-semibold mb-2" style={{ color: "var(--color-text-muted)" }}>
+                  Time Range <span style={{ fontWeight: 400, fontSize: 11 }}>(24 h)</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+                  {/* Start */}
+                  <InputNumber
+                    size="large"
+                    min={minStart}
+                    max={singleHour ? 23 : 22}
+                    step={1}
+                    value={startHour}
+                    keyboard
+                    style={{ width: 110, fontSize: 16 }}
+                    formatter={(v) => fmtHr(Number(v ?? 0))}
+                    parser={parseHr as any}
+                    onChange={(v) => {
+                      const h = Math.max(minStart, Math.min(singleHour ? 23 : 22, v ?? minStart));
+                      setStartHour(h);
+                      if (!singleHour && endHour <= h) setEndHour(Math.min(h + 1, 23));
+                    }}
+                  />
+                  {/* End — hidden when singleHour */}
+                  {!singleHour && (
+                    <>
+                      <span style={{ color: "var(--color-text-muted)", fontWeight: 700, fontSize: 18 }}>→</span>
+                      <InputNumber
+                        size="large"
+                        min={startHour + 1}
+                        max={23}
+                        step={1}
+                        value={endHour}
+                        keyboard
+                        style={{ width: 110, fontSize: 16 }}
+                        formatter={(v) => fmtHr(Number(v ?? 0))}
+                        parser={parseHr as any}
+                        onChange={(v) => {
+                          const h = Math.max(startHour + 1, Math.min(23, v ?? startHour + 1));
+                          setEndHour(h);
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+                {/* Only this hour toggle */}
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div
+                    onClick={() => {
+                      const next = !singleHour;
+                      setSingleHour(next);
+                      if (!next && endHour <= startHour) setEndHour(Math.min(startHour + 1, 23));
+                    }}
+                    style={{
+                      width: 36, height: 20, borderRadius: 10, cursor: "pointer",
+                      background: singleHour ? "var(--color-primary)" : "var(--color-border)",
+                      position: "relative", transition: "background 0.2s", flexShrink: 0,
+                    }}
+                  >
+                    <div style={{
+                      position: "absolute", top: 2,
+                      left: singleHour ? 18 : 2,
+                      width: 16, height: 16, borderRadius: "50%",
+                      background: "#fff", transition: "left 0.2s",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+                    }} />
+                  </div>
+                  <span className="fs-7" style={{ color: "var(--color-text-secondary)", userSelect: "none" }}>
+                    Only this hour
+                  </span>
+                </div>
+              </div>
+
+              {/* 3 — Bid + Apply */}
+              <div style={{ flex: "0 0 auto", marginBottom: 16 }}>
+                <div className="fs-7 fw-semibold mb-2" style={{ color: "var(--color-text-muted)" }}>
+                  Bid Multiplier
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <InputNumber
+                    size="large"
+                    step={0.1}
+                    min={0}
+                    max={10}
+                    value={bidValue}
+                    onChange={(v) => setBidValue(v ?? 1)}
+                    suffix="x"
+                    style={{ width: 100 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleApplyRule}
+                    disabled={selectedDays.length === 0}
+                  >
+                    Apply Rule
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* ── Warning ───────────────────────────────────────────── */}
+            <div
+              style={{
+                marginTop: 14,
+                padding: "8px 14px",
+                background: "rgba(234,179,8,0.08)",
+                border: "1px solid rgba(234,179,8,0.3)",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "#92400E",
+                lineHeight: 1.6,
+              }}
             >
-              Bid Multiplier
-            </span>
-            <InputNumber
-              size="large"
-              step={0.1}
-              min={0}
-              max={10}
-              value={bidValue}
-              onChange={(v) => setBidValue(v ?? 1)}
-              suffix="x"
-              style={{ width: 110 }}
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleApplyRule}
-              disabled={selectedDays.length === 0}
-            >
-              Apply Rule
-            </button>
+              <span style={{ fontWeight: 700 }}>⚠ Schedule note: </span>
+              All times are in <strong>24-hour format</strong> (00:00 – 23:00) and this schedule <strong>repeats every week</strong>.
+              {singleHour
+                ? ` Only the ${fmtHr(startHour)} slot will be updated.`
+                : ` Slots from ${fmtHr(startHour)} to ${fmtHr(endHour)} (inclusive) will be updated.`}
+              {todaySel && (
+                <span>
+                  {" "}Today is <strong>{todayKey}</strong> — hours before <strong>{fmtHr(curHour)}</strong> are not selectable for today.
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="table-responsive mt-10">
         {loading ? (
