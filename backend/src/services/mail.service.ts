@@ -640,9 +640,16 @@ function fmtCurrency(n: number): string {
 function fmtNumber(n: number): string {
   return n.toLocaleString('en-US');
 }
-function fmtRoas(spend: number, sales: number): string {
-  if (!spend) return '—';
-  return (sales / spend).toFixed(2) + 'x';
+
+function metricCard(label: string, value: string, valueColor = '#0F1923'): string {
+  return `<td style="padding:4px;width:33.33%;">
+    <table width="100%" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:14px 10px;background-color:#F8FAFB;border:1px solid #E2E8F0;border-radius:8px;text-align:center;">
+        <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">${label}</div>
+        <div style="font-size:20px;font-weight:700;color:${valueColor};">${value}</div>
+      </td></tr>
+    </table>
+  </td>`;
 }
 
 export async function sendWeeklyPerformanceEmail(
@@ -650,52 +657,72 @@ export async function sendWeeklyPerformanceEmail(
   name: string,
   metrics: WeeklyMetrics,
 ): Promise<void> {
-  const firstName = name.split(' ')[0] ?? name;
-  const now   = new Date();
-  const start = new Date(now); start.setDate(now.getDate() - 7);
-  const range = `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  const firstName  = name.split(' ')[0] ?? name;
+  const now        = new Date();
+  const start      = new Date(now); start.setDate(now.getDate() - 7);
+  const range      = `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  const bookCallUrl = appUrl.replace('/dashboard', '/book-a-call');
 
-  const metricsRows = metrics
-    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
-        <tr>
-          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
-            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Spend</div>
-            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtCurrency(metrics.spend)}</div>
-          </td>
-          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
-            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Sales</div>
-            <div style="font-size:20px;font-weight:700;color:#12B76A;">${fmtCurrency(metrics.sales)}</div>
-          </td>
-          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;border-right:1px solid #E2E8F0;text-align:center;width:25%;">
-            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ROAS</div>
-            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtRoas(metrics.spend, metrics.sales)}</div>
-          </td>
-          <td style="padding:16px 20px;border-bottom:1px solid #E2E8F0;text-align:center;width:25%;">
-            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Clicks</div>
-            <div style="font-size:20px;font-weight:700;color:#0F1923;">${fmtNumber(metrics.clicks)}</div>
-          </td>
-        </tr>
-      </table>`
-    : `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;background-color:#F8FAFB;">
-        <tr><td style="padding:20px 24px;text-align:center;">
-          <p style="margin:0;font-size:14px;color:#64748B;line-height:1.6;">No campaign data available for this week yet.<br>Your metrics will appear here once your reports have synced.</p>
-        </td></tr>
-      </table>`;
+  let metricsSection: string;
+  if (metrics) {
+    const acos = metrics.spend > 0 && metrics.sales > 0
+      ? ((metrics.spend / metrics.sales) * 100).toFixed(2) + '%'
+      : '—';
+    const roas = metrics.spend > 0
+      ? (metrics.sales / metrics.spend).toFixed(2) + 'x'
+      : '—';
+    const cpc  = metrics.clicks > 0
+      ? fmtCurrency(metrics.spend / metrics.clicks)
+      : '—';
+
+    metricsSection = `
+    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;border-radius:10px;padding:16px;margin-bottom:28px;">
+      <tr><td>
+        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Advertising Performance</div>
+        <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+          <tr>
+            ${metricCard('Attributed Sales', fmtCurrency(metrics.sales), '#12B76A')}
+            ${metricCard('Ad Spend', fmtCurrency(metrics.spend))}
+            ${metricCard('ACOS', acos)}
+          </tr>
+        </table>
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            ${metricCard('ROAS (14 Day)', roas)}
+            ${metricCard('CPC', cpc)}
+            ${metricCard('Clicks', fmtNumber(metrics.clicks))}
+          </tr>
+        </table>
+      </td></tr>
+    </table>`;
+  } else {
+    metricsSection = `
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;background-color:#F8FAFB;">
+      <tr><td style="padding:20px 24px;text-align:center;">
+        <p style="margin:0;font-size:14px;color:#64748B;line-height:1.6;">No campaign data available for this week yet.<br>Your metrics will appear here once your reports have synced.</p>
+      </td></tr>
+    </table>`;
+  }
 
   const body = `
-    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Report</h1>
-    <p style="margin:0 0 24px;font-size:14px;color:#94A3B8;">${range}</p>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, here&#8217;s a snapshot of your Amazon advertising performance over the past 7 days.</p>
-    ${metricsRows}
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Report</h1>
+    <p style="margin:0 0 20px;font-size:13px;color:#94A3B8;">${range}</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, here&#8217;s a snapshot of your Amazon advertising performance over the past 7 days.</p>
+    ${metricsSection}
     ${ctaButton('View Full Dashboard &#8594;', appUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
-      Want to improve these numbers? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a strategy call</a>
-    </p>`;
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:24px;">
+      <tr><td style="padding:18px 24px;">
+        <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Want to improve these numbers?</div>
+        <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Book a free 30-minute support call with our team to optimize your campaigns, reduce wasted spend, and boost your ROAS.</p>
+        <a href="${bookCallUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a 30-Min Support Call &#8594;</a>
+      </td></tr>
+    </table>`;
+
   try {
     const info = await transporter.sendMail({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `Your weekly Amazon performance report — ${range}`,
+      subject: `Your weekly Amazon advertising report — ${range}`,
       html:    sequenceBase('Weekly Performance Report', body),
     });
     console.log(`[mail] weekly-performance sent to ${email} — ${info.messageId}`);
