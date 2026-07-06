@@ -180,13 +180,33 @@ export const rulePresetService = {
       `activate=${Boolean(input.activate)} userId=${userId}`,
     );
 
+    // When activated immediately, enqueue a live evaluation right now instead of
+    // waiting for the daily 7 AM cron.
+    if (input.activate) {
+      const jobId = `preset_activate_${userId}_${masterId}_${Date.now()}`;
+      await ruleEvaluationQueue.add(
+        'user-trigger',
+        {
+          userId: String(userId),
+          dbName,
+          marketplaceId: input.marketplace_id,
+          masterRuleId: masterId,
+          mode: 'live' as const,
+        },
+        { jobId },
+      ).catch((err) =>
+        logger.warn(`rule-preset: failed to enqueue live run for master=${masterId}: ${err.message}`),
+      );
+      logger.info(`rule-preset: enqueued live evaluation master=${masterId} userId=${userId}`);
+    }
+
     return {
       id: masterId,
       preset_key: preset.key,
       status: input.activate ? 'ACTIVE' : 'INACTIVE',
       tiers_created: preset.tiers.length,
       message: input.activate
-        ? 'AI Strategy activated.'
+        ? 'AI Strategy activated and queued for immediate execution.'
         : 'AI Strategy created. Run a preview, then activate it.',
     };
   },
