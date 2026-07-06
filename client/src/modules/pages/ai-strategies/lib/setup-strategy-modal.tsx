@@ -1,15 +1,8 @@
-import { InputNumber, Modal, Select, Switch } from "antd";
+import { Checkbox, Input, InputNumber, Modal, Switch } from "antd";
 import React, { useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
 
-/**
- * Setup modal for an AI Strategy.
- * The user picks ONE campaign, enters their Target ACoS (required), and optionally a
- * Break-even ACoS (only for presets that need it) + advanced floor/ceiling. On submit it
- * POSTs to /rule-presets/apply. Created INACTIVE by default so the user can preview first,
- * unless "Activate immediately" is on.
- */
 const SetupStrategyModal = (props) => {
   const {
     show,
@@ -22,7 +15,8 @@ const SetupStrategyModal = (props) => {
     currencySign = "$",
   } = props;
 
-  const [campaignId, setCampaignId] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [search, setSearch] = useState("");
   const [targetAcos, setTargetAcos] = useState(null);
   const [breakEven, setBreakEven] = useState(null);
   const [bidFloor, setBidFloor] = useState(null);
@@ -32,7 +26,8 @@ const SetupStrategyModal = (props) => {
 
   useEffect(() => {
     if (show && preset) {
-      setCampaignId(null);
+      setSelectedIds([]);
+      setSearch("");
       setTargetAcos(null);
       setBreakEven(null);
       setBidFloor(preset?.default_bid_floor ?? 0.2);
@@ -41,71 +36,94 @@ const SetupStrategyModal = (props) => {
     }
   }, [show, preset]);
 
-  const campaignOptions = (campaignList || []).map((c) => ({
-    label: c?.campaign_name || c?.campaign_id,
-    value: c?.campaign_id,
-  }));
+  const filteredCampaigns = (campaignList || []).filter((c) => {
+    const name = (c?.campaign_name || c?.campaign_id || "").toLowerCase();
+    return name.includes(search.toLowerCase());
+  });
 
-  const selectedCampaign = (campaignList || []).find(
-    (c) => c?.campaign_id === campaignId
-  );
+  const allFilteredIds = filteredCampaigns.map((c) => c?.campaign_id);
+  const allChecked =
+    allFilteredIds.length > 0 &&
+    allFilteredIds.every((id) => selectedIds.includes(id));
+  const indeterminate =
+    !allChecked && allFilteredIds.some((id) => selectedIds.includes(id));
+
+  const toggleAll = () => {
+    if (allChecked) {
+      setSelectedIds((prev) => prev.filter((id) => !allFilteredIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...allFilteredIds])]);
+    }
+  };
+
+  const toggleOne = (campaignId) => {
+    setSelectedIds((prev) =>
+      prev.includes(campaignId)
+        ? prev.filter((id) => id !== campaignId)
+        : [...prev, campaignId]
+    );
+  };
 
   const submit = async () => {
-    if (!campaignId) {
-      DisplayNotification("error", "Error", "Please select a campaign.");
+    if (selectedIds.length === 0) {
+      DisplayNotification("error", "Error", "Please select at least one campaign.");
       return;
     }
     if (targetAcos === null || targetAcos === undefined || Number(targetAcos) <= 0) {
-      DisplayNotification(
-        "error",
-        "Error",
-        "Target ACoS is required to start the automation."
-      );
+      DisplayNotification("error", "Error", "Target ACoS is required to start the automation.");
       return;
     }
     if (preset?.needs_break_even && (breakEven === null || Number(breakEven) <= 0)) {
-      DisplayNotification(
-        "error",
-        "Error",
-        "This strategy requires a valid Break-even ACoS."
-      );
+      DisplayNotification("error", "Error", "This strategy requires a valid Break-even ACoS.");
       return;
     }
     if (Number(bidCeiling) <= Number(bidFloor)) {
-      DisplayNotification(
-        "error",
-        "Error",
-        "Bid ceiling must be greater than bid floor."
-      );
+      DisplayNotification("error", "Error", "Bid ceiling must be greater than bid floor.");
       return;
     }
 
     setSubmitting(true);
-    const body = {
-      preset_key: preset?.key,
-      marketplace_id: marketplaceId,
-      marketplace_name: marketplaceName,
-      campaign_id: campaignId,
-      campaign_name: selectedCampaign?.campaign_name || campaignId,
-      target_acos: Number(targetAcos),
-      break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
-      bid_floor: Number(bidFloor),
-      bid_ceiling: Number(bidCeiling),
-      activate,
-    };
+    let successCount = 0;
+    let lastNewId = null;
 
-    const response = await MakeApiCall("rule-presets/apply", "post", body, true);
+    for (const cid of selectedIds) {
+      const campaign = (campaignList || []).find((c) => c?.campaign_id === cid);
+      const body = {
+        preset_key: preset?.key,
+        marketplace_id: marketplaceId,
+        marketplace_name: marketplaceName,
+        campaign_id: cid,
+        campaign_name: campaign?.campaign_name || cid,
+        target_acos: Number(targetAcos),
+        break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
+        bid_floor: Number(bidFloor),
+        bid_ceiling: Number(bidCeiling),
+        activate,
+      };
+      const response = await MakeApiCall("rule-presets/apply", "post", body, true);
+      if (response?.status) {
+        successCount++;
+        lastNewId = response?.data?.data?.id;
+      }
+    }
+
     setSubmitting(false);
 
-    if (response?.status) {
-      DisplayNotification("success", "Success", response?.message);
-      const newId = response?.data?.data?.id;
-      onSuccess && onSuccess(newId, activate);
+    if (successCount > 0) {
+      DisplayNotification(
+        "success",
+        "Success",
+        `Strategy applied to ${successCount} campaign${successCount > 1 ? "s" : ""}.`
+      );
+      onSuccess && onSuccess(lastNewId, activate);
       onHide && onHide();
     } else {
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", "Failed to apply strategy.");
     }
   };
+
+  const okLabel = activate ? "Create & Activate" : "Create Strategy";
+  const okText = selectedIds.length > 1 ? `${okLabel} (${selectedIds.length})` : okLabel;
 
   return (
     <Modal
@@ -113,7 +131,7 @@ const SetupStrategyModal = (props) => {
       open={show}
       onCancel={onHide}
       onOk={submit}
-      okText={activate ? "Create & Activate" : "Create Strategy"}
+      okText={okText}
       confirmLoading={submitting}
       width={640}
       destroyOnClose
@@ -123,24 +141,62 @@ const SetupStrategyModal = (props) => {
       )}
 
       <div className="mb-4">
-        <label className="fs-7 fw-bold mb-1 d-block required">Campaign</label>
-        <Select
-          className="w-100"
+        <label className="fs-7 fw-bold mb-2 d-block required">Campaigns</label>
+        <Input
           size="large"
-          showSearch
-          optionFilterProp="label"
-          placeholder="Select a campaign for this strategy"
-          options={campaignOptions}
-          value={campaignId}
-          onChange={(v) => setCampaignId(v)}
+          placeholder="Search campaigns…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          allowClear
+          className="mb-2"
         />
+        <div className="border rounded" style={{ overflow: "hidden" }}>
+          {/* Select-all header */}
+          <div
+            className="d-flex align-items-center gap-2 px-3 py-2 border-bottom"
+            style={{ cursor: "pointer" }}
+            onClick={toggleAll}
+          >
+            <Checkbox
+              indeterminate={indeterminate}
+              checked={allChecked}
+              onClick={(e) => e.stopPropagation()}
+              onChange={toggleAll}
+            />
+            <span className="fs-7 fw-bold text-muted">
+              {selectedIds.length > 0
+                ? `${selectedIds.length} of ${(campaignList || []).length} selected`
+                : "Select all"}
+            </span>
+          </div>
+          {/* Campaign rows */}
+          <div style={{ maxHeight: 220, overflowY: "auto" }}>
+            {filteredCampaigns.length === 0 ? (
+              <div className="text-center text-muted py-4 fs-7">No campaigns found</div>
+            ) : (
+              filteredCampaigns.map((c) => (
+                <div
+                  key={c?.campaign_id}
+                  className="d-flex align-items-center gap-2 px-3 py-2"
+                  style={{ cursor: "pointer", borderBottom: "1px solid var(--bs-border-color, #f0f0f0)" }}
+                  onClick={() => toggleOne(c?.campaign_id)}
+                >
+                  <Checkbox
+                    checked={selectedIds.includes(c?.campaign_id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleOne(c?.campaign_id)}
+                  />
+                  <span className="fs-7">{c?.campaign_name || c?.campaign_id}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="row">
         <div className="col-md-6 mb-4">
-          <label className="fs-7 fw-bold mb-1 d-block required">
-            Target ACoS (%)
-          </label>
+          <label className="fs-7 fw-bold mb-1 d-block required">Target ACoS (%)</label>
           <InputNumber
             className="w-100"
             size="large"
@@ -158,9 +214,7 @@ const SetupStrategyModal = (props) => {
 
         {preset?.needs_break_even && (
           <div className="col-md-6 mb-4">
-            <label className="fs-7 fw-bold mb-1 d-block required">
-              Break-even ACoS (%)
-            </label>
+            <label className="fs-7 fw-bold mb-1 d-block required">Break-even ACoS (%)</label>
             <InputNumber
               className="w-100"
               size="large"
@@ -177,9 +231,7 @@ const SetupStrategyModal = (props) => {
 
       <div className="row">
         <div className="col-md-6 mb-4">
-          <label className="fs-7 fw-bold mb-1 d-block">
-            Bid floor ({currencySign})
-          </label>
+          <label className="fs-7 fw-bold mb-1 d-block">Bid floor ({currencySign})</label>
           <InputNumber
             className="w-100"
             size="large"
@@ -190,9 +242,7 @@ const SetupStrategyModal = (props) => {
           />
         </div>
         <div className="col-md-6 mb-4">
-          <label className="fs-7 fw-bold mb-1 d-block">
-            Bid ceiling ({currencySign})
-          </label>
+          <label className="fs-7 fw-bold mb-1 d-block">Bid ceiling ({currencySign})</label>
           <InputNumber
             className="w-100"
             size="large"
