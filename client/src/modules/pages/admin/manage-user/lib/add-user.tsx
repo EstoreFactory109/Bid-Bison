@@ -31,6 +31,7 @@ export default function ({ show, onHide, data }) {
     country_code: null,
     // address: "",
     user_type: 3,
+    stripe_status: "active",
   });
   useEffect(() => {
     if (data?.id) {
@@ -44,6 +45,7 @@ export default function ({ show, onHide, data }) {
         country_code: data?.country_code,
         // address: data?.address,
         user_type: data?.user_type,
+        stripe_status: data?.stripe_status === "inactive" ? "inactive" : "active",
       });
     }
     GetAllUserList();
@@ -102,6 +104,7 @@ export default function ({ show, onHide, data }) {
           country_code: userData.country_code,
           user_type: String(userData.user_type),
           seller_id: newSeller,
+          stripe_status: userData.stripe_status,
         },
         true,
         false
@@ -389,6 +392,24 @@ export default function ({ show, onHide, data }) {
                     </Radio.Group>
                   </div>
                 </div>
+                {!!userId && (
+                  <div className="row mt-4">
+                    <div className="col-md-12 fv-row">
+                      <label className="fs-6 fw-bold mb-2 required me-4">
+                        Account Status
+                      </label>
+                      <Radio.Group
+                        onChange={(e) => {
+                          setUserDataValue("stripe_status", e.target.value);
+                        }}
+                        value={userData?.stripe_status}
+                      >
+                        <Radio value="active">Active</Radio>
+                        <Radio value="inactive">Inactive</Radio>
+                      </Radio.Group>
+                    </div>
+                  </div>
+                )}
                 {loading ? (
                   <div className="row mt-5 px-0 mx-0">
                     <div

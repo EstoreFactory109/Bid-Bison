@@ -155,17 +155,23 @@ export const userManagementService = {
     seller_name?: string;
     company_name?: string;
     seller_id?: string;
+    stripe_status?: string;
   }) {
     const user = await userManagementRepository.findById(id);
     if (!user) throw new Error('User not found');
 
+    if (input.stripe_status !== undefined && input.stripe_status !== 'active' && input.stripe_status !== 'inactive') {
+      throw new Error("Invalid status. Must be 'active' or 'inactive'.");
+    }
+
     await userManagementRepository.update(id, {
-      name:         input.name,
-      contact_no:   input.contact_no,
-      country_code: input.country_code,
-      user_type:    input.user_type,
-      seller_name:  input.seller_name,
-      company_name: input.company_name,
+      name:          input.name,
+      contact_no:    input.contact_no,
+      country_code:  input.country_code,
+      user_type:     input.user_type,
+      seller_name:   input.seller_name,
+      company_name:  input.company_name,
+      stripe_status: input.stripe_status,
     });
 
     const sellerIds = buildSellerIds(input.seller_id);

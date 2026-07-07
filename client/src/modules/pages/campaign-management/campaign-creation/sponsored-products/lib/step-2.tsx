@@ -273,21 +273,22 @@ const SPStep2 = (props) => {
                     <div className="text-end">
                       <button
                         className="btn btn-light-primary btn-sm ms-2"
-                        disabled={
-                          product_list?.length == selected_product_list?.length
-                        }
+                        disabled={product_list?.every((d) =>
+                          selected_product_list?.some((s) => s?.asin1 === d?.asin1)
+                        )}
                         onClick={() => {
-                          // product_list?.map((d) => {
-                          //   set_selected_product_list([
-                          //     ...selected_product_list,
-                          //     { ...d },
-                          //   ]);
-                          // });
-                          set_selected_product_list(
-                            product_list?.map((d) => {
-                              return { ...d, state: "ENABLED" };
-                            })
+                          const alreadySelected = new Set(
+                            selected_product_list?.map((s) => s?.asin1)
                           );
+                          const toAdd = product_list
+                            ?.filter((d) => !alreadySelected.has(d?.asin1))
+                            .map((d) => ({ ...d, state: "ENABLED" }));
+                          if (toAdd?.length) {
+                            set_selected_product_list([
+                              ...(selected_product_list || []),
+                              ...toAdd,
+                            ]);
+                          }
                         }}
                       >
                         Add all
@@ -345,7 +346,20 @@ const SPStep2 = (props) => {
                                 />
                               )} */}
                                   <div className="symbol symbol-45px overflow-hidden me-3 shadow-sm">
-                                    <img src={d?.image_url} className alt />
+                                    {d?.image_url ? (
+                                      <img
+                                        src={d.image_url}
+                                        alt=""
+                                        style={{ objectFit: "cover", width: "100%", height: "100%" }}
+                                        onError={(e) => {
+                                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                                        }}
+                                      />
+                                    ) : (
+                                      <div style={{ width: "45px", height: "45px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5", borderRadius: "6px" }}>
+                                        <i className="ki-outline ki-picture fs-3 text-gray-400" />
+                                      </div>
+                                    )}
                                   </div>
                                   <div className="d-flex flex-column me-2 fs-7">
                                     <div className="d-flex">
@@ -610,7 +624,20 @@ const SPStep2 = (props) => {
                       <div className="rounded bg-light p-3 mb-4">
                         <div className="d-flex align-items-center">
                           <div className="symbol symbol-45px overflow-hidden me-3 shadow-sm">
-                            <img src={d?.image_url} className alt />
+                            {d?.image_url ? (
+                              <img
+                                src={d.image_url}
+                                alt=""
+                                style={{ objectFit: "cover", width: "100%", height: "100%" }}
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = "none";
+                                }}
+                              />
+                            ) : (
+                              <div style={{ width: "45px", height: "45px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5", borderRadius: "6px" }}>
+                                <i className="ki-outline ki-picture fs-3 text-gray-400" />
+                              </div>
+                            )}
                           </div>
                           <div className="d-flex flex-column">
                             <div className="d-flex">

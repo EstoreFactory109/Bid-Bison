@@ -102,6 +102,7 @@ export const userController = {
         seller_name?: string;
         company_name?: string;
         seller_id?: string;
+        stripe_status?: string;
       };
 
       const user = await userManagementService.updateUser(id, body);
@@ -110,6 +111,8 @@ export const userController = {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
       if (message === 'User not found') {
         notFound(res, message);
+      } else if (message.startsWith('Invalid status')) {
+        badRequest(res, message);
       } else {
         serverError(res, message);
       }
