@@ -97,7 +97,8 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       if (NOTIFY_EMAILS[0]) {
-        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, isConnected).catch(
+        const note = isConnected ? 'next-step email sent — Amazon connected' : 'next-step email sent — Amazon not yet connected';
+        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, note).catch(
           (err: Error) => logger.warn(`email-worker: admin next-step notification failed: ${err.message}`),
         );
       }
@@ -153,6 +154,11 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
       await sendOtpReminderEmail(userEmail, userName);
+      if (NOTIFY_EMAILS[0]) {
+        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent — email not yet verified').catch(
+          (err: Error) => logger.warn(`email-worker: admin otp-reminder notification failed: ${err.message}`),
+        );
+      }
       break;
     }
 

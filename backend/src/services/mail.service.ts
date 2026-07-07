@@ -840,15 +840,14 @@ export async function sendNextStepAdminNotification(
   adminEmail: string,
   userName: string,
   userEmail: string,
-  isConnected: boolean,
+  note: string,
 ): Promise<void> {
-  const status = isConnected ? 'connected Amazon accounts' : 'not yet connected Amazon accounts';
   try {
     await transporter.sendMail({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      adminEmail,
-      subject: `Next-step email sent to ${userName}`,
-      text:    `${userName} (${userEmail}) was sent the 15-min next-step email. Status: ${status}.`,
+      subject: `User email sent — ${userName}`,
+      text:    `${userName} (${userEmail}): ${note}`,
     });
   } catch (err) {
     console.error(`[mail] sendNextStepAdminNotification failed for ${adminEmail}:`, err);
