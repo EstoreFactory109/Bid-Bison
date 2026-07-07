@@ -27,6 +27,7 @@ import {
 } from '../utils/execution-audit.util.js';
 import { normalizeSchedule, serializeSchedule, isCurrentlyActive, getCurrentMultiplier } from '../utils/dayparting.util.js';
 import { normalizeSuggestedBid } from '../utils/bid-adjustment.util.js';
+import { logger } from '../utils/logger.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
   AdGroupListQuery, AmazonPortfolio,
@@ -1404,7 +1405,7 @@ export const advertisingService = {
               .filter(k => k.keyword_text);
             if (kwItems.length) {
               try {
-                const kwResp = await client.createKeywords(kwItems) as Record<string, unknown>[];
+                const kwResp = await client.createKeywords(kwItems) as unknown as Record<string, unknown>[];
                 for (let i = 0; i < kwItems.length; i++) {
                   const r = kwResp[i] ?? {};
                   const kwId = String(r['keywordId'] ?? '');
