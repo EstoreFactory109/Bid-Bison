@@ -15,9 +15,15 @@ import {
   sendWeeklyPerformanceEmail,
   sendAlertEmail,
   sendOtpReminderEmail,
+  sendNextStepAdminNotification,
 } from '../services/mail.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
+  .split(',')
+  .map((e) => e.trim())
+  .filter(Boolean);
 
 async function hasAllCredentials(dbName: string): Promise<boolean> {
   try {
@@ -88,6 +94,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
               logger.warn(`email-worker: failed to queue followup-${i} for userId=${userId}: ${err.message}`),
             );
         }
+      }
+
+      if (NOTIFY_EMAILS[0]) {
+        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, isConnected).catch(
+          (err: Error) => logger.warn(`email-worker: admin next-step notification failed: ${err.message}`),
+        );
       }
       break;
     }
