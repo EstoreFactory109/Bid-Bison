@@ -47,6 +47,7 @@ const SPStep2 = (props) => {
 
   const [localChecked, setLocalChecked] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [addingAll, setAddingAll] = useState(false);
   const [enter_list_val, set_enter_list_val] = useState("");
   const [isUploading, setIsUploading] = useState(false);
   const [isOpenErrorModal, setIsOpenErrorModal] = useState(false);
@@ -292,25 +293,41 @@ const SPStep2 = (props) => {
                     <div className="text-end">
                       <button
                         className="btn btn-light-primary btn-sm ms-2"
-                        disabled={product_list?.every((d) =>
-                          selected_product_list?.some((s) => s?.asin1 === d?.asin1)
-                        )}
-                        onClick={() => {
-                          const alreadySelected = new Set(
-                            selected_product_list?.map((s) => s?.asin1)
-                          );
-                          const toAdd = product_list
-                            ?.filter((d) => !alreadySelected.has(d?.asin1))
-                            .map((d) => ({ ...d, state: "ENABLED" }));
-                          if (toAdd?.length) {
-                            set_selected_product_list([
-                              ...(selected_product_list || []),
-                              ...toAdd,
-                            ]);
+                        disabled={addingAll || !product_list?.length}
+                        onClick={async () => {
+                          setAddingAll(true);
+                          try {
+                            const response = await MakeApiCall(
+                              `report/product-list${ConvertParams({ no_pagination: "1", search: all_filters?.search || "" })}`,
+                              "get",
+                              null,
+                              true
+                            );
+                            if (response?.status) {
+                              const all = ((response?.data as any)?.records ?? []).map(
+                                (d) => ({ ...d, state: "ENABLED" })
+                              );
+                              const alreadySelected = new Set(
+                                selected_product_list?.map((s) => s?.asin1)
+                              );
+                              const toAdd = all.filter(
+                                (d) => !alreadySelected.has(d?.asin1)
+                              );
+                              if (toAdd.length) {
+                                set_selected_product_list([
+                                  ...(selected_product_list || []),
+                                  ...toAdd,
+                                ]);
+                              }
+                            } else {
+                              DisplayNotification("error", "Error", response?.message);
+                            }
+                          } finally {
+                            setAddingAll(false);
                           }
                         }}
                       >
-                        Add all
+                        {addingAll ? "Adding..." : "Add all"}
                       </button>
                     </div>
                     <div
