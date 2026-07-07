@@ -12,6 +12,19 @@ import { MakeApiCall } from "../../../../../../apis/make-api-call";
 import ErrorModal from "./error-modal";
 
 const { Dragger } = Upload;
+
+const ProductThumb = ({ url }: { url?: string | null }) => {
+  const [failed, setFailed] = useState(false);
+  if (!url || failed) {
+    return (
+      <div style={{ width: "45px", height: "45px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5", borderRadius: "6px" }}>
+        <i className="ki-outline ki-picture fs-3 text-gray-400" />
+      </div>
+    );
+  }
+  return <img src={url} alt="" onError={() => setFailed(true)} />;
+};
+
 const SPStep2 = (props) => {
   const {
     selected_adgroup_list,
@@ -352,20 +365,7 @@ const SPStep2 = (props) => {
                                 />
                               )} */}
                                   <div className="symbol symbol-45px overflow-hidden me-3 shadow-sm">
-                                    {d?.image_url ? (
-                                      <img
-                                        src={d.image_url}
-                                        alt=""
-                                        style={{ objectFit: "cover", width: "100%", height: "100%" }}
-                                        onError={(e) => {
-                                          (e.currentTarget as HTMLImageElement).style.display = "none";
-                                        }}
-                                      />
-                                    ) : (
-                                      <div style={{ width: "45px", height: "45px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5", borderRadius: "6px" }}>
-                                        <i className="ki-outline ki-picture fs-3 text-gray-400" />
-                                      </div>
-                                    )}
+                                    <ProductThumb url={d?.image_url} />
                                   </div>
                                   <div className="d-flex flex-column me-2 fs-7">
                                     <div className="d-flex">
@@ -630,20 +630,7 @@ const SPStep2 = (props) => {
                       <div className="rounded bg-light p-3 mb-4">
                         <div className="d-flex align-items-center">
                           <div className="symbol symbol-45px overflow-hidden me-3 shadow-sm">
-                            {d?.image_url ? (
-                              <img
-                                src={d.image_url}
-                                alt=""
-                                style={{ objectFit: "cover", width: "100%", height: "100%" }}
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLImageElement).style.display = "none";
-                                }}
-                              />
-                            ) : (
-                              <div style={{ width: "45px", height: "45px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5", borderRadius: "6px" }}>
-                                <i className="ki-outline ki-picture fs-3 text-gray-400" />
-                              </div>
-                            )}
+                            <ProductThumb url={d?.image_url} />
                           </div>
                           <div className="d-flex flex-column">
                             <div className="d-flex">
