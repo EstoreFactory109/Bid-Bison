@@ -619,9 +619,8 @@ export default function ({ show, onHide, data }) {
             disabled={
               sending ||
               !userData?.name ||
-              !userData?.contact_no ||
               !userData?.email ||
-              !userData?.country_code
+              (!userId && (!userData?.contact_no || !userData?.country_code))
               // !userData?.address
             }
           >
