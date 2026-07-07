@@ -49,10 +49,13 @@ const SPStep2 = (props) => {
       setLoading(false);
       set_enter_list_val("");
       setInValidAsin(response?.data?.asin_not_found);
-      const newData = response?.data?.product_list?.map((d) => {
-        return { ...d, state: "ENABLED" };
-      });
-      set_selected_product_list(newData || []);
+      const newData = (response?.data?.product_list || []).map((d) => ({
+        ...d,
+        state: "ENABLED",
+      }));
+      const alreadySelected = new Set(selected_product_list?.map((s) => s?.asin1));
+      const toAdd = newData.filter((d) => !alreadySelected.has(d?.asin1));
+      set_selected_product_list([...(selected_product_list || []), ...toAdd]);
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -86,10 +89,13 @@ const SPStep2 = (props) => {
           "Success",
           "Asin list uploaded successfully"
         );
-        const newData = response?.data?.product_list?.map((d) => {
-          return { ...d, state: "ENABLED" };
-        });
-        set_selected_product_list(newData || []);
+        const newData = (response?.data?.product_list || []).map((d) => ({
+          ...d,
+          state: "ENABLED",
+        }));
+        const alreadySelected = new Set(selected_product_list?.map((s) => s?.asin1));
+        const toAdd = newData.filter((d) => !alreadySelected.has(d?.asin1));
+        set_selected_product_list([...(selected_product_list || []), ...toAdd]);
       } else {
         DisplayNotification("error", "Error", response?.message);
       }
