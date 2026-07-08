@@ -417,14 +417,15 @@ export class AmazonAdvertisingClient {
   async createProductAds(
     ads: Array<{ campaign_id: string; ad_group_id: string; asin?: string; sku?: string; state?: string }>,
   ): Promise<AdApiUpdateResponse[]> {
-    const body = ads.map(a => ({
+    const productAds = ads.map(a => ({
       campaignId: a.campaign_id,
       adGroupId:  a.ad_group_id,
       ...(a.asin && { asin: a.asin }),
       ...(a.sku  && { sku:  a.sku  }),
       state: a.state ?? 'ENABLED',
     }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/productAds', body);
+    const raw = await this.post<unknown>('/sp/productAds', { productAds }, 'application/vnd.spProductAd.v3+json');
+    return this.normalizeUpdateResponse(raw);
   }
 
   async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {

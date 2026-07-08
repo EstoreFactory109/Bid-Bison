@@ -174,7 +174,12 @@ const SponsoredProducts = (props) => {
     );
     if (response?.status) {
       set_loading(false);
-      DisplayNotification("success", "Success", response?.message || "Campaign created successfully");
+      const result = (response?.data as any);
+      if (result?.status === "partial" || (result?.failed_count ?? 0) > 0) {
+        DisplayNotification("warning", "Partial Success", response?.message || "Campaign created but some items failed to add to Amazon.");
+      } else {
+        DisplayNotification("success", "Success", response?.message || "Campaign created successfully");
+      }
       setMode("campaign-list");
     } else {
       set_loading(false);
@@ -287,7 +292,7 @@ const SponsoredProducts = (props) => {
       ad_groups_data: [
         {
           name: selected_adgroup_list?.[0],
-          default_bid: "0",
+          default_bid: ad_group_default_bid || 0.02,
           state: "ENABLED",
           product_ads: productList,
           product_targeting:

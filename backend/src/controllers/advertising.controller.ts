@@ -556,7 +556,14 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.createCampaign(req.user!.id, body);
-      res.status(201).json({ success: true, message: 'Campaign created.', data });
+      const result = data as unknown as Record<string, unknown>;
+      let message = 'Campaign created successfully.';
+      if (result['status'] === 'partial') {
+        const actions = (result['actions'] as Array<{ status: string; error?: string }> | undefined) ?? [];
+        const firstError = actions.find(a => a.status === 'failed')?.error ?? 'unknown error';
+        message = `Campaign created, but some items failed to submit to Amazon: ${firstError}`;
+      }
+      res.status(201).json({ success: true, message, data });
     } catch (err) {
       console.error('[createCampaign error]', err);
       const msg = err instanceof Error ? err.message : String(err) || 'Something went wrong';

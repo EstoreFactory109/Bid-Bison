@@ -1359,7 +1359,7 @@ export const advertisingService = {
           campaignId,
           name:       String(ag['name'] ?? 'Ad Group 1'),
           state:      String(ag['state'] ?? 'ENABLED'),
-          defaultBid: Number(ag['default_bid'] ?? 0.02),
+          defaultBid: Number(ag['default_bid']) || 0.02,
         };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
@@ -1378,6 +1378,7 @@ export const advertisingService = {
           const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
             ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
           adGroupId = agSuccess[0]?.['adGroupId'] as string | undefined;
+          if (!adGroupId) throw new Error('Amazon did not return an adGroupId — ad group may be missing required fields');
           agEvent.status    = 'applied';
           agEvent.new_value = { adGroupId, ...agPayload };
         } catch (err) {
@@ -1476,8 +1477,24 @@ export const advertisingService = {
               state:       String(p['state'] ?? 'ENABLED'),
             }));
           if (adItems.length) {
-            await client.createProductAds(adItems).catch(e =>
-              logger.warn(`[createCampaign] product ads failed: ${e.message}`));
+            const paEvent = createAuditEvent(
+              'product_ad',
+              `${campaignId}/${adGroupId}`,
+              'CREATE',
+              null,
+              { count: adItems.length },
+              mode,
+            );
+            try {
+              await client.createProductAds(adItems);
+              paEvent.status    = 'applied';
+              paEvent.new_value = { count: adItems.length };
+            } catch (err) {
+              paEvent.status = 'failed';
+              paEvent.error  = err instanceof Error ? err.message : 'Amazon product ads API error';
+              logger.warn(`[createCampaign] product ads failed: ${paEvent.error}`);
+            }
+            history.actions.push(paEvent);
           }
 
           // Negative keywords
