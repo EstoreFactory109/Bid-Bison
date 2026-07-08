@@ -258,7 +258,14 @@ export const advertisingService = {
 
     // Sort
     if (orderKey) {
-      data.sort((a, b) => (Number(a[orderKey] ?? 0) - Number(b[orderKey] ?? 0)) * orderDir);
+      data.sort((a, b) => {
+        const av = a[orderKey] ?? 0;
+        const bv = b[orderKey] ?? 0;
+        if (typeof av === 'string' || typeof bv === 'string') {
+          return String(av).localeCompare(String(bv)) * orderDir;
+        }
+        return (Number(av) - Number(bv)) * orderDir;
+      });
     }
 
     // Totals

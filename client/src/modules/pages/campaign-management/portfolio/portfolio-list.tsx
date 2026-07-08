@@ -379,8 +379,8 @@ const PortfolioList = (props) => {
 
     {
       title: "Cost",
-      dataIndex: "cost",
-      key: "cost",
+      dataIndex: "spend",
+      key: "spend",
       width: 120,
       sortOn: true,
       render: (text) => (
@@ -393,8 +393,8 @@ const PortfolioList = (props) => {
 
     {
       title: "ACoS",
-      dataIndex: "ACos",
-      key: "ACos",
+      dataIndex: "ACoS",
+      key: "ACoS",
       sortOn: true,
       width: 100,
       render: (text) => <span className="">{NumberWithCommas(text)}%</span>,
