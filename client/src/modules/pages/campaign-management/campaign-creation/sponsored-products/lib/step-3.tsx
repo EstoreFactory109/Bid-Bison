@@ -67,13 +67,14 @@ const SPStep3 = (props) => {
     );
     if (response?.status) {
       set_bid_loading(false);
-      const newData = response?.data?.bids_by_targeting_group?.map((d) => {
+      const bidData = (response?.data as any)?.data;
+      const newData = bidData?.bids_by_targeting_group?.map((d) => {
         return { ...d, static_bid: d?.suggested_bid };
       });
       set_ad_group_product_targeting(newData || []);
-      set_ad_group_default_bid(response?.data?.default_bid?.suggested_bid);
-      set_common_default_bid(response?.data?.default_bid?.suggested_bid);
-      set_default_bid_data(response?.data?.default_bid || 0);
+      set_ad_group_default_bid(bidData?.default_bid?.suggested_bid);
+      set_common_default_bid(bidData?.default_bid?.suggested_bid);
+      set_default_bid_data(bidData?.default_bid || 0);
     } else {
       set_bid_loading(false);
       DisplayNotification("error", "Error", response?.message);
