@@ -1,4 +1,4 @@
-import { Input, message, Popover, Skeleton, Switch, Upload } from "antd";
+import { Checkbox, Input, message, Popover, Skeleton, Switch, Upload } from "antd";
 import React, { useState } from "react";
 import Pagination from "../../../../../../component/esf-table/lib/pagination";
 import {
@@ -270,30 +270,61 @@ const SPStep2 = (props) => {
                         />
                       </div>
 
-                      {/* <p className="mb-0 mt-3 fs-7 text-primary">
-                        Search for products you want to exclude.
-                      </p> */}
-                      {/* <Checkbox
-                        onChange={(e) => {
-                          product_list?.map((d) => {
-                            const checkboxId = d?.id;
-                            setLocalChecked((prev) => {
-                              if (e?.target?.checked) {
-                                return [...prev, { ...d }];
-                              } else {
-                                return prev.filter(
-                                  (prod) => prod?.id !== checkboxId
-                                );
-                              }
-                            });
-                          });
-                        }}
-                      /> */}
                     </div>
-                    <div className="text-end">
-                      <button
-                        className="btn btn-light-primary btn-sm ms-2"
-                        disabled={addingAll || !product_list?.length}
+                    <div className="d-flex align-items-center justify-content-between mt-2">
+                      <Checkbox
+                        checked={
+                          product_list?.filter(
+                            (d) => !selected_product_list?.find((s) => s?.asin1 === d?.asin1)
+                          )?.length > 0 &&
+                          product_list
+                            ?.filter((d) => !selected_product_list?.find((s) => s?.asin1 === d?.asin1))
+                            ?.every((d) => localChecked.some((c) => c?.id === d?.id))
+                        }
+                        onChange={(e) => {
+                          const notYetAdded = product_list?.filter(
+                            (d) => !selected_product_list?.find((s) => s?.asin1 === d?.asin1)
+                          ) ?? [];
+                          if (e.target.checked) {
+                            const ids = new Set(notYetAdded.map((d) => d?.id));
+                            setLocalChecked((prev) => [
+                              ...prev.filter((c) => !ids.has(c?.id)),
+                              ...notYetAdded.map((d) => ({ ...d, state: "ENABLED" })),
+                            ]);
+                          } else {
+                            const ids = new Set(notYetAdded.map((d) => d?.id));
+                            setLocalChecked((prev) => prev.filter((c) => !ids.has(c?.id)));
+                          }
+                        }}
+                      >
+                        <span className="fs-8 text-gray-600">Select page</span>
+                      </Checkbox>
+                      <div>
+                        {localChecked.length > 0 && (
+                          <button
+                            className="btn btn-primary btn-sm me-2"
+                            onClick={() => {
+                              const alreadySelected = new Set(
+                                selected_product_list?.map((s) => s?.asin1)
+                              );
+                              const toAdd = localChecked.filter(
+                                (d) => !alreadySelected.has(d?.asin1)
+                              );
+                              if (toAdd.length) {
+                                set_selected_product_list([
+                                  ...(selected_product_list || []),
+                                  ...toAdd,
+                                ]);
+                              }
+                              setLocalChecked([]);
+                            }}
+                          >
+                            Add selected ({localChecked.length})
+                          </button>
+                        )}
+                        <button
+                          className="btn btn-light-primary btn-sm"
+                          disabled={addingAll || !product_list?.length}
                         onClick={async () => {
                           setAddingAll(true);
                           try {
@@ -329,6 +360,7 @@ const SPStep2 = (props) => {
                       >
                         {addingAll ? "Adding..." : "Add all"}
                       </button>
+                      </div>
                     </div>
                     <div
                       className="mt-5"
@@ -356,31 +388,22 @@ const SPStep2 = (props) => {
                             return (
                               <div className="rounded bg-light p-2 mb-3">
                                 <div className="d-flex align-items-center">
-                                  {/* {isProductAdded?.length == 0 && (
-                                <Checkbox
-                                  checked={
-                                    localChecked.filter((a) => a?.id == d?.id)
-                                      ?.length == 1
-                                      ? true
-                                      : false
-                                  }
-                                  onChange={(e) => {
-                                    const checkboxId = d?.id;
-                                    setLocalChecked((prev) => {
-                                      if (e?.target?.checked) {
-                                        return [
-                                          ...prev,
-                                          { ...d, state: "ENABLED" },
-                                        ];
-                                      } else {
-                                        return prev.filter(
-                                          (prod) => prod?.id !== checkboxId
-                                        );
-                                      }
-                                    });
-                                  }}
-                                />
-                              )} */}
+                                  {isProductAdded?.length == 0 && (
+                                    <Checkbox
+                                      className="me-2"
+                                      checked={localChecked.some((a) => a?.id === d?.id)}
+                                      onChange={(e) => {
+                                        const checkboxId = d?.id;
+                                        setLocalChecked((prev) => {
+                                          if (e?.target?.checked) {
+                                            return [...prev, { ...d, state: "ENABLED" }];
+                                          } else {
+                                            return prev.filter((prod) => prod?.id !== checkboxId);
+                                          }
+                                        });
+                                      }}
+                                    />
+                                  )}
                                   <div className="symbol symbol-45px overflow-hidden me-3 shadow-sm">
                                     <ProductThumb url={d?.image_url} />
                                   </div>
