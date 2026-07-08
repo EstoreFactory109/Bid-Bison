@@ -2132,12 +2132,24 @@ export const advertisingService = {
   // ── Wave 8: Bid Suggestions ────────────────────────────────────────────────
 
   async getBidSuggestions(userId: string, q: BidSuggestionsQuery) {
-    const emptyResponse = {
-      bids_by_targeting_group: [] as ReturnType<typeof normalizeSuggestedBid>[],
-      default_bid: { suggested_bid: 0.75, range_start: 0.02, range_end: 100 },
+    const DEFAULT_BID = 0.75;
+    const AUTO_TARGETING_TYPES = ['CLOSE_MATCH', 'LOOSE_MATCH', 'SUBSTITUTES', 'COMPLEMENTS'];
+
+    const defaultTargetingGroups = AUTO_TARGETING_TYPES.map(type => ({
+      targeting_expression_type: type,
+      suggested_bid: DEFAULT_BID,
+      min_bid: 0.02,
+      max_bid: 100,
+      range_start: 0.02,
+      range_end: 100,
+    }));
+
+    const defaultResponse = {
+      bids_by_targeting_group: defaultTargetingGroups,
+      default_bid: { suggested_bid: DEFAULT_BID, range_start: 0.02, range_end: 100 },
     };
 
-    if (!q.ad_group_id) return emptyResponse;
+    if (!q.ad_group_id) return defaultResponse;
 
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
@@ -2157,11 +2169,19 @@ export const advertisingService = {
 
     const raw = await client.getBidSuggestions(q.ad_group_id, targets);
     const suggestions = (Array.isArray(raw) ? raw : ((raw as Record<string, unknown>)['bidRecommendations'] ?? [])) as Record<string, unknown>[];
-    const normalized = suggestions.map(s => normalizeSuggestedBid(s));
+    const normalized = suggestions.map(s => {
+      const base = normalizeSuggestedBid(s);
+      return {
+        ...base,
+        targeting_expression_type: (s['targetingExpressionType'] ?? s['targeting_expression_type'] ?? '') as string,
+        min_bid: base.range_start,
+        max_bid: base.range_end,
+      };
+    });
 
     return {
-      bids_by_targeting_group: normalized,
-      default_bid: normalized[0] ?? emptyResponse.default_bid,
+      bids_by_targeting_group: normalized.length ? normalized : defaultTargetingGroups,
+      default_bid: normalized[0] ?? defaultResponse.default_bid,
     };
   },
 
