@@ -2499,7 +2499,21 @@ export const advertisingRepository = {
               seller_sku,
               MAX(brand_name) AS brand_name, MAX(price) AS price, MAX(quantity) AS quantity,
               COALESCE(NULLIF(MAX(stock_quantity), 0), MAX(quantity), 0) AS stock_quantity,
-              asin1, MAX(image_url) AS image_url,
+              asin1,
+              -- Resolve the image for this ASIN independent of seller_sku: the catalog
+              -- image sync can land an image on a separate row (e.g. a minimal row with
+              -- a NULL seller_sku), which falls into a different GROUP BY bucket. Fall
+              -- back to the best non-empty image_url for the same ASIN + marketplace so a
+              -- stored image still shows on the product row. Uses idx (marketplace_id, asin1).
+              COALESCE(
+                NULLIF(MAX(image_url), ''),
+                (SELECT p_img.image_url
+                 FROM product_report_data p_img
+                 WHERE p_img.asin1 = product_report_data.asin1
+                   AND p_img.marketplace_id = product_report_data.marketplace_id
+                   AND p_img.image_url IS NOT NULL AND p_img.image_url <> ''
+                 ORDER BY p_img.id DESC LIMIT 1)
+              ) AS image_url,
               marketplace_id, MAX(marketplace) AS marketplace, MAX(product_id) AS product_id,
               MAX(fulfillment_channel) AS fulfillment_channel,
               MAX(is_non_advertised) AS is_non_advertised,
@@ -2517,9 +2531,14 @@ export const advertisingRepository = {
   async findProductsByAsins(dbName: string, asins: string[]): Promise<RowDataPacket[]> {
     if (!asins.length) return [];
     const pool = getTenantPool(dbName);
+    // product_report_data holds duplicate rows per ASIN (no unique key), some with a
+    // blank image_url. Collapse to one row per ASIN and keep the best non-empty image
+    // so products added via Enter List / Upload show their image and aren't duplicated.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, item_name, seller_sku, asin1, image_url, price
-       FROM product_report_data WHERE asin1 IN (?)`,
+      `SELECT MAX(id) AS id, MAX(item_name) AS item_name, MAX(seller_sku) AS seller_sku,
+              asin1, NULLIF(MAX(image_url), '') AS image_url, MAX(price) AS price
+       FROM product_report_data WHERE asin1 IN (?)
+       GROUP BY asin1`,
       [asins],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
