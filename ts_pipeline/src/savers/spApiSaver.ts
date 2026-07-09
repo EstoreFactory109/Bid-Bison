@@ -356,19 +356,28 @@ export async function syncProductImagesAfterReport(
   creds: SpCredentials,
   marketplaceId: string,
 ): Promise<void> {
-  // Include ASINs from sp_advertised_product_report that either have no row in
-  // product_report_data at all (p.asin1 IS NULL) or have a row but no image yet.
+  // Cover advertised ASINs AND every catalog product (product_report_data) that still
+  // lacks an image. Campaign creation lists not-yet-advertised products, whose images
+  // would otherwise never be fetched (the merchant-listings report carries no image
+  // URLs). Capped per run so a large catalog can't stall the cron; the remainder is
+  // picked up on the next cycle since already-imaged ASINs are excluded.
+  const IMAGE_SYNC_CAP = 2000;
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT DISTINCT sp.advertised_asin AS asin
-     FROM sp_advertised_product_report sp
+    `SELECT a.asin
+     FROM (
+       SELECT DISTINCT advertised_asin AS asin FROM sp_advertised_product_report WHERE marketplace_id = ?
+       UNION
+       SELECT DISTINCT asin1 AS asin FROM product_report_data WHERE marketplace_id = ?
+     ) a
      LEFT JOIN product_report_data p
-       ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
-     WHERE sp.marketplace_id = ?
-       AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
-    [marketplaceId, marketplaceId],
+       ON p.asin1 = a.asin AND p.marketplace_id = ?
+      AND p.image_url IS NOT NULL AND p.image_url <> ''
+     WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
+     LIMIT ${IMAGE_SYNC_CAP}`,
+    [marketplaceId, marketplaceId, marketplaceId],
   ).catch(() => [[] as mysql.RowDataPacket[], null]);
 
-  const asins = (rows as mysql.RowDataPacket[]).map(r => String(r['asin1'] ?? r['asin'])).filter(Boolean);
+  const asins = (rows as mysql.RowDataPacket[]).map(r => String(r['asin'])).filter(Boolean);
   if (!asins.length) return;
 
   const now = Math.floor(Date.now() / 1000);

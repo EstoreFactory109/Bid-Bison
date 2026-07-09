@@ -3081,16 +3081,27 @@ export const advertisingRepository = {
   async getAsinsForImageSync(
     dbName: string,
     marketplaceId: string,
+    limit = 1000,
   ): Promise<string[]> {
     const pool = getTenantPool(dbName);
+    // Cover advertised ASINs AND every catalog product (product_report_data) that still
+    // lacks an image. Campaign creation lists not-yet-advertised products, whose images
+    // would otherwise never be fetched (the merchant-listings report has no image URLs).
+    // Capped so the manual sync request can't run unbounded; the rest is caught next run.
+    const cap = Math.max(1, Math.min(Number(limit) || 1000, 5000));
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT sp.advertised_asin AS asin
-       FROM sp_advertised_product_report sp
+      `SELECT a.asin
+       FROM (
+         SELECT DISTINCT advertised_asin AS asin FROM sp_advertised_product_report WHERE marketplace_id = ?
+         UNION
+         SELECT DISTINCT asin1 AS asin FROM product_report_data WHERE marketplace_id = ?
+       ) a
        LEFT JOIN product_report_data p
-         ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
-       WHERE sp.marketplace_id = ?
-         AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
-      [marketplaceId, marketplaceId],
+         ON p.asin1 = a.asin AND p.marketplace_id = ?
+        AND p.image_url IS NOT NULL AND p.image_url <> ''
+       WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
+       LIMIT ?`,
+      [marketplaceId, marketplaceId, marketplaceId, cap],
     ).catch(() => [[] as RowDataPacket[], null]);
     return (rows as RowDataPacket[]).map(r => r['asin'] as string).filter(Boolean);
   },
