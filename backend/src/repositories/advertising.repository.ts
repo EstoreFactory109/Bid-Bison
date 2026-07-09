@@ -1906,19 +1906,22 @@ export const advertisingRepository = {
     }
     const having = havingParts.length ? `HAVING ${havingParts.join(' AND ')}` : '';
 
-    // Latest product metadata per ASIN — shared by the count and data queries so a
-    // search on `p.item_name` resolves consistently against both. The leading `?` binds
-    // the join subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
+    // Product metadata per ASIN — shared by the count and data queries so a search on
+    // `p.item_name` resolves consistently against both. The leading `?` binds the join
+    // subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
+    // Aggregate per ASIN (matching the /product-list query) rather than taking the
+    // newest (MAX(id)) row: each merchant-listings ingestion inserts a fresh, image-less
+    // row, so the newest row's image_url is often blank — MAX(NULLIF(image_url,'')) keeps
+    // the best non-empty image that exists on ANY row for the ASIN.
     const productJoin = `
        LEFT JOIN (
-         SELECT p2.asin1, p2.item_name, p2.image_url, p2.price
-         FROM product_report_data p2
-         INNER JOIN (
-           SELECT asin1, MAX(id) AS max_id
-           FROM product_report_data
-           WHERE marketplace_id = ?
-           GROUP BY asin1
-         ) latest ON p2.id = latest.max_id
+         SELECT asin1,
+                MAX(item_name) AS item_name,
+                MAX(NULLIF(image_url, '')) AS image_url,
+                MAX(price) AS price
+         FROM product_report_data
+         WHERE marketplace_id = ?
+         GROUP BY asin1
        ) p ON p.asin1 = advertised_asin`;
 
     // The count only needs the product join when the search filter references
