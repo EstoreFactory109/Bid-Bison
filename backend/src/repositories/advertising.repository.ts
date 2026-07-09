@@ -3084,10 +3084,11 @@ export const advertisingRepository = {
     limit = 1000,
   ): Promise<string[]> {
     const pool = getTenantPool(dbName);
-    // Cover advertised ASINs AND every catalog product (product_report_data) that still
-    // lacks an image. Campaign creation lists not-yet-advertised products, whose images
-    // would otherwise never be fetched (the merchant-listings report has no image URLs).
-    // Capped so the manual sync request can't run unbounded; the rest is caught next run.
+    // Cover advertised ASINs AND every catalog product (product_report_data) that isn't
+    // yet "complete" — lacking a row with BOTH a non-empty image_url AND item_name.
+    // Campaign creation lists not-yet-advertised products, whose images/titles would
+    // otherwise never be fetched (the merchant-listings report has no image URLs, and
+    // image-only rows have no title). Capped so the manual sync can't run unbounded.
     const cap = Math.max(1, Math.min(Number(limit) || 1000, 5000));
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT a.asin
@@ -3099,6 +3100,7 @@ export const advertisingRepository = {
        LEFT JOIN product_report_data p
          ON p.asin1 = a.asin AND p.marketplace_id = ?
         AND p.image_url IS NOT NULL AND p.image_url <> ''
+        AND p.item_name IS NOT NULL AND p.item_name <> ''
        WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
        LIMIT ?`,
       [marketplaceId, marketplaceId, marketplaceId, cap],
@@ -3106,24 +3108,33 @@ export const advertisingRepository = {
     return (rows as RowDataPacket[]).map(r => r['asin'] as string).filter(Boolean);
   },
 
-  async upsertProductImageUrl(
+  // Fill image/title/brand for one ASIN, without clobbering values already present
+  // (e.g. the merchant-listings title). Inserts a minimal row if none exists yet.
+  async upsertProductCatalogData(
     dbName: string,
     asin: string,
     marketplaceId: string,
-    imageUrl: string,
+    data: { imageUrl?: string; itemName?: string; brandName?: string },
   ): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Math.floor(Date.now() / 1000);
+    const imageUrl = data.imageUrl ?? null;
+    const itemName = data.itemName ?? null;
+    const brandName = data.brandName ?? null;
     const [result] = await pool.query<import('mysql2/promise').ResultSetHeader>(
-      `UPDATE product_report_data SET image_url = ?, updated_at = ?
-       WHERE asin1 = ? AND marketplace_id = ?`,
-      [imageUrl, now, asin, marketplaceId],
+      `UPDATE product_report_data
+          SET image_url  = COALESCE(NULLIF(image_url, ''),  ?),
+              item_name  = COALESCE(NULLIF(item_name, ''),  ?),
+              brand_name = COALESCE(NULLIF(brand_name, ''), ?),
+              updated_at = ?
+        WHERE asin1 = ? AND marketplace_id = ?`,
+      [imageUrl, itemName, brandName, now, asin, marketplaceId],
     ).catch(() => [{ affectedRows: 0 } as import('mysql2/promise').ResultSetHeader]);
     if ((result as import('mysql2/promise').ResultSetHeader).affectedRows === 0) {
       await pool.query(
-        `INSERT INTO product_report_data (asin1, marketplace_id, image_url, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [asin, marketplaceId, imageUrl, now, now],
+        `INSERT INTO product_report_data (asin1, marketplace_id, image_url, item_name, brand_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [asin, marketplaceId, imageUrl, itemName, brandName, now, now],
       ).catch(() => {});
     }
   },
