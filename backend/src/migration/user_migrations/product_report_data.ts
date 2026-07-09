@@ -85,5 +85,8 @@ export const productReportData = mysqlTable(
     index('idx-product_report_data-seller_sku').on(table.seller_sku),
     index('idx-product_report_data-asin1').on(table.asin1),
     index('idx-product_report_data-marketplace_id').on(table.marketplace_id),
+    // Speeds up the "latest product row per ASIN" subquery in listProductAds, which
+    // filters by marketplace_id then groups by asin1 to find MAX(id) per ASIN.
+    index('idx-product_report_data-marketplace_asin1').on(table.marketplace_id, table.asin1),
   ],
 );

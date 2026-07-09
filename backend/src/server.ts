@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService } from './services/user-db-migration.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -42,6 +42,11 @@ const server = app.listen(PORT, () => {
   // Non-blocking and idempotent — never prevents the server from serving traffic.
   credentialConstraintService.enforceForAllTenants().catch((err: Error) => {
     logger.error(`Credential-constraint backfill failed: ${err.message}`);
+  });
+  // Backfill new advertising/product indexes on existing tenants so the
+  // product-ads listing query is fast. Non-blocking and idempotent.
+  schemaIndexBackfillService.ensureForAllTenants().catch((err: Error) => {
+    logger.error(`Schema-index backfill failed: ${err.message}`);
   });
 });
 

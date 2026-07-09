@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { users, subscriptionPlans, agencySellerMapping } from '../db/schema.js';
+import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
+import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -316,6 +318,46 @@ export const credentialConstraintService = {
       }
     }
     logger.info(`credentialConstraint: uniqueness enforced for ${applied}/${tenants.length} tenants`);
+  },
+};
+
+/**
+ * Ensures newly-added indexes on the advertising/product tables exist on every
+ * already-provisioned tenant DB. `applyTable` is idempotent (SHOW INDEX →
+ * CREATE INDEX only for missing, name-keyed indexes), so this only creates the
+ * new indexes and touches just these two tables — not a full re-migration.
+ *
+ * Runs once at startup (non-blocking, non-fatal) so existing tenants pick up the
+ * indexes without waiting for a re-provision. Safe to run on every boot.
+ */
+export const schemaIndexBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const targetTables: DrizzleTable[] = [
+      spAdvertisedProductReport as unknown as DrizzleTable,
+      productReportData         as unknown as DrizzleTable,
+    ];
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        for (const table of targetTables) {
+          await applyTable(connection, table);
+        }
+        applied += 1;
+      } catch (err) {
+        logger.warn(`schemaIndexBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
+        connection.release();
+      }
+    }
+    logger.info(`schemaIndexBackfill: indexes ensured for ${applied}/${tenants.length} tenants`);
   },
 };
 

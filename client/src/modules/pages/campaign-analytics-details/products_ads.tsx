@@ -162,7 +162,6 @@ const ProductAdsList = (props) => {
       // DisplayNotification("error", "Error", response?.message);
     }
   };
-  console.log(list);
 
   const onPageNo = (e) => {
     set_all_filters({ ...all_filters, page: e });

@@ -1921,16 +1921,25 @@ export const advertisingRepository = {
          ) latest ON p2.id = latest.max_id
        ) p ON p.asin1 = advertised_asin`;
 
+    // The count only needs the product join when the search filter references
+    // `p.item_name`; for every other filter the LEFT JOIN (one row per ASIN) can't
+    // change COUNT(DISTINCT ad_id), so we drop it to avoid materializing the whole
+    // product catalog twice. The join contributes a leading `?` (its subquery's
+    // marketplace_id) — so bind that extra param only when the join is present.
+    const countUsesJoin = Boolean(q.search);
+    const countJoin = countUsesJoin ? productJoin : '';
+    const countParams = countUsesJoin ? [q.marketplace_id, ...params] : [...params];
+
     // A HAVING clause filters grouped rows, so the total must count groups that survive it
     // (wrap the grouped query); without it a plain COUNT(DISTINCT ad_id) is enough.
     const countSql = having
       ? `SELECT COUNT(*) AS total FROM (
-           SELECT ad_id FROM sp_advertised_product_report ${productJoin} ${where}
+           SELECT ad_id FROM sp_advertised_product_report ${countJoin} ${where}
            GROUP BY ad_id ${having}
          ) t`
-      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${productJoin} ${where}`;
+      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${countJoin} ${where}`;
     const [countRows] = await pool.query<RowDataPacket[]>(
-      countSql, [q.marketplace_id, ...params],
+      countSql, countParams,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 

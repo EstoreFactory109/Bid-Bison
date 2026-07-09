@@ -78,5 +78,11 @@ export const spAdvertisedProductReport = mysqlTable(
     index('idx-sp_advertised_product_report-report_date').on(table.report_date),
     index('idx-sp_advertised_product_report-campaign_name').on(table.campaign_name),
     index('idx-sp_advertised_product_report-campaign_id').on(table.campaign_id),
+    // Indexes for the product-analytics ads listing (advertisingRepository.listProductAds):
+    // marketplace_id filters every request, report_date bounds the window, ad_id is the
+    // GROUP BY / COUNT(DISTINCT) key, and advertised_asin is the product-metadata join key.
+    index('idx-sp_advertised_product_report-marketplace_report_date').on(table.marketplace_id, table.report_date),
+    index('idx-sp_advertised_product_report-marketplace_ad_id').on(table.marketplace_id, table.ad_id),
+    index('idx-sp_advertised_product_report-advertised_asin').on(table.advertised_asin),
   ],
 );
