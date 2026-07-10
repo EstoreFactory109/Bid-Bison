@@ -53,11 +53,26 @@ function SignUp() {
       });
       setUserID(data?.id ?? "");
     }
+    // Serve from cache immediately so the dropdown is populated without waiting
+    const cached = localStorage.getItem("countries_cache");
+    if (cached) {
+      try {
+        const list = JSON.parse(cached);
+        if (Array.isArray(list) && list.length > 0) {
+          setAllCountry(list);
+          setCountriesLoading(false);
+        }
+      } catch {}
+    }
+    // Always refresh in background and update the cache
     MakeApiCall("countries", "get", null, false).then((res: any) => {
       setCountriesLoading(false);
       if (res?.status) {
         const list = (res.data as any)?.countries;
-        if (Array.isArray(list)) setAllCountry(list);
+        if (Array.isArray(list) && list.length > 0) {
+          setAllCountry(list);
+          localStorage.setItem("countries_cache", JSON.stringify(list));
+        }
       }
     });
   }, []);
@@ -159,6 +174,18 @@ function SignUp() {
   const sharedProps = {
     onChange,
   };
+
+  const isOtpStep = Object.entries(verifyUserData).length > 0;
+  const isSubmitDisabled = loading || (
+    isOtpStep
+      ? !optValue.trim()
+      : !userInfo.name.trim() ||
+        !countryCode ||
+        !userInfo.contact_no.trim() ||
+        !userInfo.email.trim() ||
+        !EMAIL_RE.test(userInfo.email) ||
+        !password
+  );
 
   if (hasAuthToken() || redirect) {
     return (
@@ -383,6 +410,8 @@ function SignUp() {
                         <button
                           type="submit"
                           className="btn h-50px auth-submit-btn"
+                          disabled={isSubmitDisabled}
+                          style={{ opacity: isSubmitDisabled ? 0.6 : 1 }}
                         >
                           {loading ? (
                             <span
@@ -406,6 +435,8 @@ function SignUp() {
                         <button
                           type="submit"
                           className="btn h-50px auth-submit-btn"
+                          disabled={isSubmitDisabled}
+                          style={{ opacity: isSubmitDisabled ? 0.6 : 1 }}
                         >
                           {loading ? (
                             <span
