@@ -12,6 +12,7 @@ import {
   sendWelcomeNotConnectedEmail,
   sendFollowUpEmail,
   sendDataArrivedEmail,
+  sendReconnectRequiredEmail,
   sendWeeklyPerformanceEmail,
   sendAlertEmail,
   sendOtpReminderEmail,
@@ -128,6 +129,14 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
       await sendDataArrivedEmail(userEmail, userName);
+      break;
+    }
+
+    case 'first-analysis-failed': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+      await sendReconnectRequiredEmail(userEmail, userName);
       break;
     }
 

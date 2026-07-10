@@ -5,7 +5,7 @@ import { logger } from '../utils/logger.js';
 export const EMAIL_SEQUENCE_QUEUE = 'email-sequence';
 
 export type EmailJobData = {
-  type: 'signup-check' | 'followup' | 'data-arrived' | 'weekly-performance' | 'alert' | 'otp-reminder';
+  type: 'signup-check' | 'followup' | 'data-arrived' | 'first-analysis-failed' | 'weekly-performance' | 'alert' | 'otp-reminder';
   userId: string;
   email: string;
   name: string;

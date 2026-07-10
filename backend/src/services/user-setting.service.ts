@@ -21,9 +21,13 @@ function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean 
 
 /**
  * Fires when both SP-API and Advertising-API are present after a credential save —
- * including re-connects (no hadBothBefore guard). Sends the team notification and
- * queues the user-facing "data arrived" email with a 15-hour delay.
- * A daily jobId prevents duplicate data-arrived sends within the same day.
+ * including re-connects (no hadBothBefore guard). Sends the team notification and the
+ * 15-min "welcome — connected" email.
+ *
+ * The user-facing "your first analysis is ready" (data-arrived) email is NO LONGER
+ * queued here on a blind 15-hour timer — it is now sent by the first-analysis-email
+ * poller once the account's first fetch actually completes (see
+ * first-analysis-email.service.ts).
  */
 async function notifyAccountConnected(
   userId: string,
@@ -54,17 +58,9 @@ async function notifyAccountConnected(
       console.error(`[user-setting] Failed to queue welcome email for userId=${userId}:`, err);
     });
 
-  // Queue data-arrived email with 15-hour delay
-  const today = new Date().toISOString().slice(0, 10);
-  emailSequenceQueue
-    .add(
-      'data-arrived',
-      { type: 'data-arrived', userId, email: user.email, name: user.name ?? 'there' },
-      { jobId: `email-data-arrived-${userId}-${today}`, delay: 15 * 60 * 60 * 1000 },
-    )
-    .catch((err: unknown) => {
-      console.error(`[user-setting] Failed to queue data-arrived email for userId=${userId}:`, err);
-    });
+  // NOTE: the "data-arrived" / first-analysis email is intentionally NOT queued here.
+  // It is now sent by the first-analysis-email poller when the first fetch actually
+  // completes, instead of on a fixed 15-hour delay.
 }
 
 function resolveAppConfig(cfg: Record<string, string | undefined>) {

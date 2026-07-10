@@ -9,6 +9,7 @@ import {
   daypartingExecutionQueue,
   keywordHarvestingQueue,
   seederQueue,
+  firstAnalysisEmailQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
@@ -330,6 +331,37 @@ async function scheduleEventSeeding(): Promise<void> {
     );
 }
 
+/**
+ * Register the recurring "first analysis ready" email check. Every 15 minutes it
+ * sweeps users who haven't been emailed yet and, once their first fetch has settled,
+ * sends the ready (or reconnect) email exactly once. Stale repeat entries are purged
+ * first so a changed cadence never double-fires after a restart.
+ */
+async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
+  const stale = await firstAnalysisEmailQueue.getJobSchedulers().catch(() => []);
+  await Promise.all(
+    stale
+      .filter((j) => j.id != null)
+      .map((j) => firstAnalysisEmailQueue.removeJobScheduler(j.id!).catch(() => {})),
+  );
+  if (stale.length) {
+    logger.info(`scheduler: removed ${stale.length} stale first-analysis-email repeat jobs`);
+  }
+
+  await firstAnalysisEmailQueue
+    .add(
+      'first-analysis-check',
+      {},
+      {
+        jobId:  'first-analysis-email-check',
+        repeat: { pattern: '*/15 * * * *' }, // every 15 minutes
+      },
+    )
+    .catch((err: Error) =>
+      logger.warn(`scheduler: failed to register first-analysis-email job: ${err.message}`),
+    );
+}
+
 export const schedulerService = {
   async start(): Promise<void> {
     logger.info('scheduler: initialising recurring jobs...');
@@ -352,6 +384,7 @@ export const schedulerService = {
       scheduleDayparting(users),
       scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
+      scheduleFirstAnalysisEmailCheck(),
       scheduleWeeklyEmails(users),
     ]);
 
