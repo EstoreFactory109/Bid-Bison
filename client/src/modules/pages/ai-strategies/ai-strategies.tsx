@@ -329,8 +329,31 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
         </div>
 
+        {/* Active strategies */}
+        <div className="col-xxl-12">
+          <div className="card">
+            <div className="card-header border-0">
+              <div className="card-title fw-bold fs-4">Your strategies</div>
+            </div>
+            <div className="card-body py-2">
+              <Table
+                rowKey={(r) => r?.id}
+                loading={strategiesLoading}
+                columns={strategyColumns}
+                dataSource={strategies}
+                pagination={{ pageSize: 10 }}
+                locale={{
+                  emptyText:
+                    "No AI Strategies yet. Pick a goal above to set one up.",
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Strategy cards — grouped by ad type */}
         <div className="col-xxl-12">
+          <div className="fs-3 fw-bold text-gray-900 mb-4">AI Strategy Presets</div>
           {presetsLoading ? (
             <div className="text-center py-10">
               <div className="spinner-border text-primary" role="status" />
@@ -378,28 +401,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               </div>
             ))
           )}
-        </div>
-
-        {/* Active strategies */}
-        <div className="col-xxl-12">
-          <div className="card">
-            <div className="card-header border-0">
-              <div className="card-title fw-bold fs-4">Your strategies</div>
-            </div>
-            <div className="card-body py-2">
-              <Table
-                rowKey={(r) => r?.id}
-                loading={strategiesLoading}
-                columns={strategyColumns}
-                dataSource={strategies}
-                pagination={{ pageSize: 10 }}
-                locale={{
-                  emptyText:
-                    "No AI Strategies yet. Pick a goal above to set one up.",
-                }}
-              />
-            </div>
-          </div>
         </div>
       </div>
 

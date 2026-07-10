@@ -12,7 +12,7 @@ import { DisplayNotification } from "../../../../../config";
 export interface RowRuleOption {
   value: string;
   label: string;
-  kind: "preset" | "rule";
+  kind: "preset" | "rule" | "strategy";
   adType?: string;
   needsBreakEven?: boolean;
   raw?: any;
@@ -135,12 +135,19 @@ export const CampaignRowAutomationCell = ({
           size="small"
           style={{ width: 150, flexShrink: 0 }}
           placeholder="Select…"
+          popupMatchSelectWidth={false}
           loading={optionsLoading}
           value={selected?.value ?? null}
           onChange={(val) =>
             setSelected(filteredOptions.find((o) => o.value === val) ?? null)
           }
           options={[
+            {
+              label: "Your Strategies",
+              options: filteredOptions
+                .filter((o) => o.kind === "strategy")
+                .map((o) => ({ value: o.value, label: o.label })),
+            },
             {
               label: "AI Strategies",
               options: filteredOptions

@@ -1,4 +1,4 @@
-import { Input, Modal as AntModal, Select, Switch, message } from "antd";
+import { Input, Modal as AntModal, Popconfirm, Select, Switch, message } from "antd";
 import dayjs from "dayjs";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -151,7 +151,7 @@ const RuleBook = () => {
     if (response?.status) {
       const d = response?.data as any;
       setLoading(false);
-      setRuleList(d?.records);
+      setRuleList((d?.records || []).filter((r: any) => r?.rule_mode !== "AI_STRATEGY"));
       setTotalPage(d?.pagination?.totalCount);
     } else {
       setLoading(false);
@@ -283,6 +283,21 @@ const RuleBook = () => {
       cancelText: "Cancel",
       onOk: () => RunRuleNowAction(ruleId, "live"),
     });
+  };
+
+  const DeleteRule = async (id) => {
+    const response = await MakeApiCall(
+      `rule-management/master-rule/${id}`,
+      `delete`,
+      null,
+      true
+    );
+    if (response?.status) {
+      DisplayNotification("success", "Deleted", "Rule deleted successfully.");
+      GetRuleManagementList(all_filters);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
   };
 
   const GetRuleDetailsData = async (id, type) => {
@@ -608,6 +623,18 @@ const RuleBook = () => {
           >
             <i className="ki-outline ki-eye fs-2 text-primary" />
           </span>
+          <Popconfirm
+            title="Delete Rule"
+            description="Are you sure you want to delete this rule? This cannot be undone."
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            cancelText="Cancel"
+            onConfirm={() => DeleteRule(text?.id)}
+          >
+            <span className="btn btn-icon bg-light btn-active-color-danger btn-sm">
+              <i className="ki-outline ki-trash fs-2 text-danger" />
+            </span>
+          </Popconfirm>
         </>
       ),
     },
@@ -788,6 +815,10 @@ const RuleBook = () => {
               </div>
 
               <div className="card-body py-2 main-box">
+                <div className="alert alert-warning py-2 px-4 mb-3 fs-7" style={{ borderRadius: 6 }}>
+                  <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+                  This list shows only your <strong>manually created rules</strong>. AI Strategy rules (applied from presets) are managed under the <strong>AI Strategies</strong> tab.
+                </div>
                 <div className="table-responsive">
                   {loading ? (
                     <NoDataTable columns={columns} type="loading" />

@@ -335,6 +335,7 @@ export default function ({
                         size="large"
                         style={{ flex: 1, minWidth: 0 }}
                         placeholder="Select a strategy or rule…"
+                        popupMatchSelectWidth={false}
                         loading={automationOptionsLoading}
                         value={autoSelected?.value ?? null}
                         getPopupContainer={(t) => (t.closest(".modal-body") as HTMLElement) ?? document.body}
@@ -342,6 +343,12 @@ export default function ({
                           setAutoSelected(filteredAutoOptions.find((o) => o.value === val) ?? null)
                         }
                         options={[
+                          {
+                            label: "Your Strategies",
+                            options: filteredAutoOptions
+                              .filter((o) => o.kind === "strategy")
+                              .map((o) => ({ value: o.value, label: o.label })),
+                          },
                           {
                             label: "AI Strategies",
                             options: filteredAutoOptions

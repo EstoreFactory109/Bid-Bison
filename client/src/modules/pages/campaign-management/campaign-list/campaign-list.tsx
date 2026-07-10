@@ -355,6 +355,19 @@ const CampaignList = (props) => {
             kind: "rule",
           });
         });
+      rules
+        .filter((r: any) => r.rule_mode === "AI_STRATEGY" && r.rule_status === "ACTIVE")
+        .forEach((r: any) => {
+          opts.push({
+            value: `strategy::${r.id}`,
+            label: `[AI] ${r.name}`,
+            group: "Your Strategies",
+            adType: null,
+            needsBreakEven: false,
+            raw: r,
+            kind: "strategy",
+          });
+        });
     }
     setRuleOptions(opts);
     setRuleOptionsLoading(false);
@@ -1493,6 +1506,7 @@ const CampaignList = (props) => {
                     disabled={!aiToggle}
                     loading={ruleOptionsLoading}
                     placeholder="Select strategy / rule"
+                    popupMatchSelectWidth={false}
                     style={{ minWidth: 260, flex: "1 1 260px", maxWidth: 460, opacity: aiToggle ? 1 : 0.45 }}
                     value={selectedRule?.value ?? null}
                     onChange={(val) => {
@@ -1500,6 +1514,12 @@ const CampaignList = (props) => {
                       setSelectedRule(opt ?? null);
                     }}
                     options={[
+                      {
+                        label: "Your Strategies",
+                        options: filteredRuleOptions
+                          .filter((o) => o.kind === "strategy")
+                          .map((o) => ({ value: o.value, label: o.label })),
+                      },
                       {
                         label: "AI Strategies",
                         options: filteredRuleOptions
