@@ -1906,31 +1906,43 @@ export const advertisingRepository = {
     }
     const having = havingParts.length ? `HAVING ${havingParts.join(' AND ')}` : '';
 
-    // Latest product metadata per ASIN — shared by the count and data queries so a
-    // search on `p.item_name` resolves consistently against both. The leading `?` binds
-    // the join subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
+    // Product metadata per ASIN — shared by the count and data queries so a search on
+    // `p.item_name` resolves consistently against both. The leading `?` binds the join
+    // subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
+    // Aggregate per ASIN (matching the /product-list query) rather than taking the
+    // newest (MAX(id)) row: each merchant-listings ingestion inserts a fresh, image-less
+    // row, so the newest row's image_url is often blank — MAX(NULLIF(image_url,'')) keeps
+    // the best non-empty image that exists on ANY row for the ASIN.
     const productJoin = `
        LEFT JOIN (
-         SELECT p2.asin1, p2.item_name, p2.image_url, p2.price
-         FROM product_report_data p2
-         INNER JOIN (
-           SELECT asin1, MAX(id) AS max_id
-           FROM product_report_data
-           WHERE marketplace_id = ?
-           GROUP BY asin1
-         ) latest ON p2.id = latest.max_id
+         SELECT asin1,
+                MAX(item_name) AS item_name,
+                MAX(NULLIF(image_url, '')) AS image_url,
+                MAX(price) AS price
+         FROM product_report_data
+         WHERE marketplace_id = ?
+         GROUP BY asin1
        ) p ON p.asin1 = advertised_asin`;
+
+    // The count only needs the product join when the search filter references
+    // `p.item_name`; for every other filter the LEFT JOIN (one row per ASIN) can't
+    // change COUNT(DISTINCT ad_id), so we drop it to avoid materializing the whole
+    // product catalog twice. The join contributes a leading `?` (its subquery's
+    // marketplace_id) — so bind that extra param only when the join is present.
+    const countUsesJoin = Boolean(q.search);
+    const countJoin = countUsesJoin ? productJoin : '';
+    const countParams = countUsesJoin ? [q.marketplace_id, ...params] : [...params];
 
     // A HAVING clause filters grouped rows, so the total must count groups that survive it
     // (wrap the grouped query); without it a plain COUNT(DISTINCT ad_id) is enough.
     const countSql = having
       ? `SELECT COUNT(*) AS total FROM (
-           SELECT ad_id FROM sp_advertised_product_report ${productJoin} ${where}
+           SELECT ad_id FROM sp_advertised_product_report ${countJoin} ${where}
            GROUP BY ad_id ${having}
          ) t`
-      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${productJoin} ${where}`;
+      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${countJoin} ${where}`;
     const [countRows] = await pool.query<RowDataPacket[]>(
-      countSql, [q.marketplace_id, ...params],
+      countSql, countParams,
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
@@ -2490,7 +2502,21 @@ export const advertisingRepository = {
               seller_sku,
               MAX(brand_name) AS brand_name, MAX(price) AS price, MAX(quantity) AS quantity,
               COALESCE(NULLIF(MAX(stock_quantity), 0), MAX(quantity), 0) AS stock_quantity,
-              asin1, MAX(image_url) AS image_url,
+              asin1,
+              -- Resolve the image for this ASIN independent of seller_sku: the catalog
+              -- image sync can land an image on a separate row (e.g. a minimal row with
+              -- a NULL seller_sku), which falls into a different GROUP BY bucket. Fall
+              -- back to the best non-empty image_url for the same ASIN + marketplace so a
+              -- stored image still shows on the product row. Uses idx (marketplace_id, asin1).
+              COALESCE(
+                NULLIF(MAX(image_url), ''),
+                (SELECT p_img.image_url
+                 FROM product_report_data p_img
+                 WHERE p_img.asin1 = product_report_data.asin1
+                   AND p_img.marketplace_id = product_report_data.marketplace_id
+                   AND p_img.image_url IS NOT NULL AND p_img.image_url <> ''
+                 ORDER BY p_img.id DESC LIMIT 1)
+              ) AS image_url,
               marketplace_id, MAX(marketplace) AS marketplace, MAX(product_id) AS product_id,
               MAX(fulfillment_channel) AS fulfillment_channel,
               MAX(is_non_advertised) AS is_non_advertised,
@@ -2508,9 +2534,14 @@ export const advertisingRepository = {
   async findProductsByAsins(dbName: string, asins: string[]): Promise<RowDataPacket[]> {
     if (!asins.length) return [];
     const pool = getTenantPool(dbName);
+    // product_report_data holds duplicate rows per ASIN (no unique key), some with a
+    // blank image_url. Collapse to one row per ASIN and keep the best non-empty image
+    // so products added via Enter List / Upload show their image and aren't duplicated.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, item_name, seller_sku, asin1, image_url, price
-       FROM product_report_data WHERE asin1 IN (?)`,
+      `SELECT MAX(id) AS id, MAX(item_name) AS item_name, MAX(seller_sku) AS seller_sku,
+              asin1, NULLIF(MAX(image_url), '') AS image_url, MAX(price) AS price
+       FROM product_report_data WHERE asin1 IN (?)
+       GROUP BY asin1`,
       [asins],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
@@ -3053,38 +3084,60 @@ export const advertisingRepository = {
   async getAsinsForImageSync(
     dbName: string,
     marketplaceId: string,
+    limit = 1000,
   ): Promise<string[]> {
     const pool = getTenantPool(dbName);
+    // Cover advertised ASINs AND every catalog product (product_report_data) that isn't
+    // yet "complete" — lacking a row with BOTH a non-empty image_url AND item_name.
+    // Campaign creation lists not-yet-advertised products, whose images/titles would
+    // otherwise never be fetched (the merchant-listings report has no image URLs, and
+    // image-only rows have no title). Capped so the manual sync can't run unbounded.
+    const cap = Math.max(1, Math.min(Number(limit) || 1000, 5000));
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT sp.advertised_asin AS asin
-       FROM sp_advertised_product_report sp
+      `SELECT a.asin
+       FROM (
+         SELECT DISTINCT advertised_asin AS asin FROM sp_advertised_product_report WHERE marketplace_id = ?
+         UNION
+         SELECT DISTINCT asin1 AS asin FROM product_report_data WHERE marketplace_id = ?
+       ) a
        LEFT JOIN product_report_data p
-         ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
-       WHERE sp.marketplace_id = ?
-         AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
-      [marketplaceId, marketplaceId],
+         ON p.asin1 = a.asin AND p.marketplace_id = ?
+        AND p.image_url IS NOT NULL AND p.image_url <> ''
+        AND p.item_name IS NOT NULL AND p.item_name <> ''
+       WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
+       LIMIT ?`,
+      [marketplaceId, marketplaceId, marketplaceId, cap],
     ).catch(() => [[] as RowDataPacket[], null]);
     return (rows as RowDataPacket[]).map(r => r['asin'] as string).filter(Boolean);
   },
 
-  async upsertProductImageUrl(
+  // Fill image/title/brand for one ASIN, without clobbering values already present
+  // (e.g. the merchant-listings title). Inserts a minimal row if none exists yet.
+  async upsertProductCatalogData(
     dbName: string,
     asin: string,
     marketplaceId: string,
-    imageUrl: string,
+    data: { imageUrl?: string; itemName?: string; brandName?: string },
   ): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Math.floor(Date.now() / 1000);
+    const imageUrl = data.imageUrl ?? null;
+    const itemName = data.itemName ?? null;
+    const brandName = data.brandName ?? null;
     const [result] = await pool.query<import('mysql2/promise').ResultSetHeader>(
-      `UPDATE product_report_data SET image_url = ?, updated_at = ?
-       WHERE asin1 = ? AND marketplace_id = ?`,
-      [imageUrl, now, asin, marketplaceId],
+      `UPDATE product_report_data
+          SET image_url  = COALESCE(NULLIF(image_url, ''),  ?),
+              item_name  = COALESCE(NULLIF(item_name, ''),  ?),
+              brand_name = COALESCE(NULLIF(brand_name, ''), ?),
+              updated_at = ?
+        WHERE asin1 = ? AND marketplace_id = ?`,
+      [imageUrl, itemName, brandName, now, asin, marketplaceId],
     ).catch(() => [{ affectedRows: 0 } as import('mysql2/promise').ResultSetHeader]);
     if ((result as import('mysql2/promise').ResultSetHeader).affectedRows === 0) {
       await pool.query(
-        `INSERT INTO product_report_data (asin1, marketplace_id, image_url, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [asin, marketplaceId, imageUrl, now, now],
+        `INSERT INTO product_report_data (asin1, marketplace_id, image_url, item_name, brand_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [asin, marketplaceId, imageUrl, itemName, brandName, now, now],
       ).catch(() => {});
     }
   },

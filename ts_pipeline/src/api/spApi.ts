@@ -235,28 +235,50 @@ interface CatalogItemsResponse {
       marketplaceId: string;
       images: Array<{ variant: string; link: string }>;
     }>;
+    summaries?: Array<{
+      marketplaceId: string;
+      itemName?: string;
+      brand?: string;
+      brandName?: string;
+    }>;
   }>;
 }
 
-/** Returns a map of ASIN → MAIN image URL for the given marketplace. */
-export async function fetchCatalogImages(
+export interface CatalogItemData {
+  imageUrl?: string;
+  itemName?: string;
+  brandName?: string;
+}
+
+/**
+ * Returns a map of ASIN → { image, title, brand } for the given marketplace, pulled
+ * from the Catalog Items API in one call (images + summaries). Only fields Amazon
+ * returns are set; callers fill DB columns without clobbering existing values.
+ */
+export async function fetchCatalogItems(
   creds: SpCredentials,
   marketplaceId: string,
   asins: string[],
-): Promise<Record<string, string>> {
+): Promise<Record<string, CatalogItemData>> {
   if (!asins.length) return {};
-  const qs = `identifiers=${encodeURIComponent(asins.join(','))}&identifiersType=ASIN&includedData=images&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
+  const qs = `identifiers=${encodeURIComponent(asins.join(','))}&identifiersType=ASIN&includedData=images,summaries&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
   const data = await spRequest<CatalogItemsResponse>(
     'GET',
     `/catalog/2022-04-01/items?${qs}`,
     marketplaceId,
     creds,
   );
-  const result: Record<string, string> = {};
+  const result: Record<string, CatalogItemData> = {};
   for (const item of data.items ?? []) {
+    if (!item.asin) continue;
     const mktImages = item.images?.find(x => x.marketplaceId === marketplaceId) ?? item.images?.[0];
     const link = mktImages?.images?.find(x => x.variant === 'MAIN')?.link ?? mktImages?.images?.[0]?.link;
-    if (item.asin && link) result[item.asin] = link;
+    const summary = item.summaries?.find(x => x.marketplaceId === marketplaceId) ?? item.summaries?.[0];
+    const entry: CatalogItemData = {};
+    if (link)                        entry.imageUrl  = link;
+    if (summary?.itemName)           entry.itemName  = summary.itemName;
+    if (summary?.brand ?? summary?.brandName) entry.brandName = summary.brand ?? summary.brandName;
+    if (entry.imageUrl || entry.itemName || entry.brandName) result[item.asin] = entry;
   }
   return result;
 }

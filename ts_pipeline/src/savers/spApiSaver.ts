@@ -1,6 +1,6 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
-import { fetchCatalogImages } from '../api/spApi';
+import { fetchCatalogItems } from '../api/spApi';
 import type { SpCredentials } from '../types';
 
 type SqlValue = string | number | boolean | null | Date | Buffer;
@@ -347,28 +347,39 @@ export async function syncFbaStockAfterReport(
 // ─── Catalog Image Sync ───────────────────────────────────────────────────────
 
 /**
- * After saving get_merchant_listings_all_data, fill in image_url for any rows
- * in product_report_data that still have a NULL or empty image_url by querying
- * the Amazon Catalog Items API.
+ * After saving get_merchant_listings_all_data, enrich product_report_data rows that
+ * are still missing an image or a title by querying the Amazon Catalog Items API
+ * (images + summaries), filling image_url, item_name and brand_name.
  */
 export async function syncProductImagesAfterReport(
   conn: mysql.Connection,
   creds: SpCredentials,
   marketplaceId: string,
 ): Promise<void> {
-  // Include ASINs from sp_advertised_product_report that either have no row in
-  // product_report_data at all (p.asin1 IS NULL) or have a row but no image yet.
+  // Cover advertised ASINs AND every catalog product (product_report_data) that isn't
+  // yet "complete" — i.e. lacks a row with BOTH a non-empty image_url AND item_name.
+  // Campaign creation lists not-yet-advertised products, whose images/titles would
+  // otherwise never be fetched (the merchant-listings report carries no image URLs, and
+  // image-only rows have no title). Capped per run so a large catalog can't stall the
+  // cron; the remainder is picked up next cycle since complete ASINs are excluded.
+  const IMAGE_SYNC_CAP = 2000;
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT DISTINCT sp.advertised_asin AS asin
-     FROM sp_advertised_product_report sp
+    `SELECT a.asin
+     FROM (
+       SELECT DISTINCT advertised_asin AS asin FROM sp_advertised_product_report WHERE marketplace_id = ?
+       UNION
+       SELECT DISTINCT asin1 AS asin FROM product_report_data WHERE marketplace_id = ?
+     ) a
      LEFT JOIN product_report_data p
-       ON p.asin1 = sp.advertised_asin AND p.marketplace_id = ?
-     WHERE sp.marketplace_id = ?
-       AND (p.asin1 IS NULL OR p.image_url IS NULL OR p.image_url = '')`,
-    [marketplaceId, marketplaceId],
+       ON p.asin1 = a.asin AND p.marketplace_id = ?
+      AND p.image_url IS NOT NULL AND p.image_url <> ''
+      AND p.item_name IS NOT NULL AND p.item_name <> ''
+     WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
+     LIMIT ${IMAGE_SYNC_CAP}`,
+    [marketplaceId, marketplaceId, marketplaceId],
   ).catch(() => [[] as mysql.RowDataPacket[], null]);
 
-  const asins = (rows as mysql.RowDataPacket[]).map(r => String(r['asin1'] ?? r['asin'])).filter(Boolean);
+  const asins = (rows as mysql.RowDataPacket[]).map(r => String(r['asin'])).filter(Boolean);
   if (!asins.length) return;
 
   const now = Math.floor(Date.now() / 1000);
@@ -378,30 +389,35 @@ export async function syncProductImagesAfterReport(
   for (let i = 0; i < asins.length; i += BATCH) {
     const batch = asins.slice(i, i + BATCH);
     try {
-      const images = await fetchCatalogImages(creds, marketplaceId, batch);
-      for (const [asin, imageUrl] of Object.entries(images)) {
-        // Try to update existing row(s) first
+      const items = await fetchCatalogItems(creds, marketplaceId, batch);
+      for (const [asin, data] of Object.entries(items)) {
+        // Fill blanks only — never clobber a good image/title/brand already present
+        // (e.g. the merchant-listings title). image_url is set when Amazon returns one.
         const [result] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE product_report_data SET image_url = ?
-           WHERE asin1 = ? AND marketplace_id = ?`,
-          [imageUrl, asin, marketplaceId],
+          `UPDATE product_report_data
+              SET image_url  = COALESCE(NULLIF(image_url, ''),  ?),
+                  item_name  = COALESCE(NULLIF(item_name, ''),  ?),
+                  brand_name = COALESCE(NULLIF(brand_name, ''), ?),
+                  updated_at = ?
+            WHERE asin1 = ? AND marketplace_id = ?`,
+          [data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, now, asin, marketplaceId],
         );
-        // If no row existed, insert a minimal one so the product pages can show the image
+        // If no row existed, insert a minimal one carrying image + title + brand.
         if ((result as mysql.ResultSetHeader).affectedRows === 0) {
           await conn.execute(
-            `INSERT IGNORE INTO product_report_data (asin1, marketplace_id, image_url, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?)`,
-            [asin, marketplaceId, imageUrl, now, now],
+            `INSERT IGNORE INTO product_report_data (asin1, marketplace_id, image_url, item_name, brand_name, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [asin, marketplaceId, data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, now, now],
           ).catch(() => {});
         }
         updated++;
       }
     } catch (err) {
-      logger.warn('Catalog image batch failed', { marketplaceId, batch: batch.length, err });
+      logger.warn('Catalog item batch failed', { marketplaceId, batch: batch.length, err });
     }
   }
 
   if (updated > 0) {
-    logger.info('Product images synced via Catalog API', { action: 'catalog_image_sync', marketplaceId, updated, total: asins.length });
+    logger.info('Product catalog data synced via Catalog API', { action: 'catalog_image_sync', marketplaceId, updated, total: asins.length });
   }
 }

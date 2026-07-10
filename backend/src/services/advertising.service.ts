@@ -2696,7 +2696,7 @@ export const advertisingService = {
     for (let i = 0; i < asins.length; i += BATCH) {
       const batch = asins.slice(i, i + BATCH);
       try {
-        const url = `https://${spHost}/catalog/2022-04-01/items?identifiers=${encodeURIComponent(batch.join(','))}&identifiersType=ASIN&includedData=images&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
+        const url = `https://${spHost}/catalog/2022-04-01/items?identifiers=${encodeURIComponent(batch.join(','))}&identifiersType=ASIN&includedData=images,summaries&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
         const resp = await fetch(url, {
           headers: {
             'x-amz-access-token': accessToken,
@@ -2712,6 +2712,12 @@ export const advertisingService = {
               marketplaceId: string;
               images: Array<{ variant: string; link: string }>;
             }>;
+            summaries?: Array<{
+              marketplaceId: string;
+              itemName?: string;
+              brand?: string;
+              brandName?: string;
+            }>;
           }>;
         };
 
@@ -2720,9 +2726,17 @@ export const advertisingService = {
             ?? item.images?.[0];
           const link = mktImages?.images?.find(x => x.variant === 'MAIN')?.link
             ?? mktImages?.images?.[0]?.link;
-          if (link) {
-            await advertisingRepository.upsertProductImageUrl(dbName, item.asin, marketplaceId, link);
-            updated++;
+          const summary = item.summaries?.find(x => x.marketplaceId === marketplaceId)
+            ?? item.summaries?.[0];
+          const itemName  = summary?.itemName;
+          const brandName = summary?.brand ?? summary?.brandName;
+          if (link || itemName || brandName) {
+            await advertisingRepository.upsertProductCatalogData(dbName, item.asin, marketplaceId, {
+              imageUrl:  link,
+              itemName,
+              brandName,
+            });
+            if (link) updated++;
           }
         }
       } catch { /* skip failed batch */ }
