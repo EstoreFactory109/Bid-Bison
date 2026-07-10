@@ -4,7 +4,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { CampaignSyncJobData } from '../types/advertising.types.js';
 
 interface AmazonCampaign {
@@ -210,14 +210,46 @@ async function ensureCampaignIdentityIndex(
 
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
-  const nowSec = Math.floor(Date.now() / 1000);
 
-  await pool.query(
+  // Marker row for this sync cycle. Capture its id so we can close it out to a
+  // terminal status once the run finishes. An unresolved IN_PROGRESS marker is
+  // flipped to PENDING by the Python reset_stuck_events watchdog and then inflates
+  // users.pending_reports forever (nothing else consumes GET_ALL_CAMPAIGN_LIST rows).
+  const markerRes = await pool.query<ResultSetHeader>(
     `INSERT INTO system_event_processes
        (event_name, event_type, event_status, priority, marketplace_id, created_at, updated_at)
-     VALUES ('Campaign List Sync', 'GET_ALL_CAMPAIGN_LIST', 'IN_PROGRESS', 'MEDIUM', ?, NOW(), NOW())`,
+     VALUES ('Campaign List Sync', 'GET_ALL_CAMPAIGN_LIST', 'IN_PROGRESS', 0, ?, NOW(), NOW())`,
     [data.marketplaceId],
-  ).catch(() => null);
+  ).then(([res]) => res).catch(() => null);
+  const markerId: number | null = markerRes?.insertId ?? null;
+
+  const closeMarker = (status: 'DONE' | 'FAILED'): Promise<void> => {
+    if (!markerId) return Promise.resolve();
+    return pool
+      .query(`UPDATE system_event_processes SET event_status = ?, updated_at = NOW() WHERE id = ?`, [status, markerId])
+      .then(() => undefined)
+      .catch((err: Error) =>
+        logger.warn(`campaign-sync: failed to close marker ${status} id=${markerId} userId=${data.userId}: ${err.message}`),
+      );
+  };
+
+  // finally (not catch) so the marker is also closed on the early `no profiles` return.
+  let threw = false;
+  try {
+    await runCampaignSync(data, pool);
+  } catch (err) {
+    threw = true;
+    throw err;
+  } finally {
+    await closeMarker(threw ? 'FAILED' : 'DONE');
+  }
+}
+
+async function runCampaignSync(
+  data: CampaignSyncJobData,
+  pool: ReturnType<typeof getTenantPool>,
+): Promise<void> {
+  const nowSec = Math.floor(Date.now() / 1000);
 
   // Fetch all Advertising-API profiles for this marketplace.
   // COALESCE handles legacy rows where profile_id column is NULL but the value
