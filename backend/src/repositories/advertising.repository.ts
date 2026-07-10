@@ -1043,7 +1043,7 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = ['deleted_at IS NULL'];
+    const conds: string[] = ["deleted_at IS NULL", "(rule_mode IS NULL OR rule_mode != 'AI_STRATEGY')"];
     const params: unknown[] = [];
 
     if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
