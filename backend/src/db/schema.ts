@@ -31,6 +31,10 @@ export const users = mysqlTable('users', {
   status: int('status').default(0),
   pending_reports: int('pending_reports').default(0),
   user_status: int('user_status').default(0),
+  // Unix seconds when the "first analysis ready" email was sent (null = not yet).
+  // Written once by the first-analysis-email poller (claim-then-send). Existing users
+  // are back-filled to a non-null value at rollout so only new onboardings qualify.
+  first_analysis_email_sent_at: bigint('first_analysis_email_sent_at', { mode: 'number' }),
   default_marketplace: varchar('default_marketplace', { length: 25 }),
   campaign_filter: text('campaign_filter'),
   amazon_advertising_client_id: varchar('amazon_advertising_client_id', { length: 255 }),

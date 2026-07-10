@@ -630,6 +630,46 @@ export async function sendDataArrivedEmail(email: string, name: string): Promise
   }
 }
 
+// ─── First analysis failed: fetch completed but core data didn't come through ──
+// Sent when a new user's first fetch settles but the core dashboard reports failed
+// (typically a bad / revoked Amazon connection). Prompts them to reconnect.
+
+export async function sendReconnectRequiredEmail(email: string, name: string): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">${firstName}, we couldn't pull your Amazon data</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">We tried to sync your first analysis, but Amazon rejected the connection — this usually means the authorization expired or was revoked. Reconnect your account and we'll pull your data right away.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+      <tr><td style="padding:20px 24px;">
+        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Reconnect to continue:</div>
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">1. Amazon Seller Central</strong> — for sales, orders, and inventory data
+          </td></tr>
+          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
+            <strong style="color:#0F1923;">2. Amazon Advertising API</strong> — for campaign metrics and bid automation
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+    ${ctaButton('Reconnect Amazon Accounts &#8594;', connectUrl)}
+    ${demoBlock()}`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `${firstName}, action needed — reconnect your Amazon account`,
+      html:    sequenceBase('Reconnect Your Amazon Account', body),
+    });
+    console.log(`[mail] reconnect-required sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] reconnect-required failed for ${email}:`, err);
+    throw err;
+  }
+}
+
 // ─── Weekly performance email ─────────────────────────────────────────────────
 
 type WeeklyMetrics = { spend: number; sales: number; impressions: number; clicks: number } | null;
