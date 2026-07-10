@@ -4,6 +4,7 @@ import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, resetStuckEvents, hasInProgressEvent,
   getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData,
+  bumpRetryKeepPending,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
@@ -15,6 +16,11 @@ import { sleep, withWorkers } from '../utils/retry';
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
 const WORKER_COUNT     = Number(process.env.REQUESTER_WORKERS)                 || 10;
+// A transient failure (5xx / timeout / 425) must not retry forever. Once an event has
+// been attempted this many times it is marked FAILED instead of left PENDING, so it
+// stops looping and stops inflating users.pending_reports. Aligned with the
+// retry_count < 3 gate in getPhase1/2Events.
+const MAX_TRANSIENT_ATTEMPTS = Number(process.env.MAX_TRANSIENT_ATTEMPTS) || 3;
 
 async function processUserRequester(
   userId: number,
@@ -172,8 +178,16 @@ async function processUserRequester(
               bodyStr.includes('not enabled for this profile')
             );
 
+          // A 4xx (except 429 handled above, and the unsupported-ad-type 400/401 handled
+          // as NO_DATA below) means Amazon rejected the *request* — a malformed report
+          // config, unknown reportTypeId, revoked token, etc. These never self-heal, so
+          // they must be marked FAILED, not retried forever. Previously only a handful of
+          // 400-body substrings were treated as permanent; a bare 400 (e.g. an SP snapshot
+          // report sent a date range) fell through to the transient branch and looped
+          // indefinitely, spamming user_system_event_log and pinning pending_reports.
+          const isClientError = typeof status === 'number' && status >= 400 && status < 500 && status !== 429 && status !== 425;
           const isPermanent =
-            status === 401 || status === 403 ||
+            isClientError ||
             msg.includes('not authorized')        || msg.includes('invalid_client') ||
             msg.includes('invalid_grant')         || msg.includes('token has been revoked') ||
             msg.includes('Profile not found')     || msg.includes('reportTypeId is unknown') ||
@@ -181,6 +195,8 @@ async function processUserRequester(
             bodyStr.includes('invalid groupby')         ||
             bodyStr.includes('configuration invalid')   ||
             bodyStr.includes('includes invalid values'); // invalid column or groupby value
+
+          const detail = `${status ?? ''}: ${JSON.stringify(body ?? msg).substring(0, 300)}`;
 
           if (isUnsupportedAdType) {
             // Expected — account doesn't use this ad type; not a pipeline failure
@@ -196,17 +212,29 @@ async function processUserRequester(
               userId, eventId: event.id, status, error: msg,
               amazonResponse: JSON.stringify(body).substring(0, 500),
             });
-            await setEventFailed(conn, event.id, `${status}: ${JSON.stringify(body ?? msg).substring(0, 300)}`);
+            await setEventFailed(conn, event.id, detail);
           } else {
-            // Transient (5xx, timeout) — leave PENDING, don't burn a retry
-            logger.warn('Transient error — leaving PENDING', {
-              userId, eventId: event.id, status, error: msg,
-              amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
-            });
+            // Genuinely transient (5xx, timeout, 425 too-early) — retry, but BOUNDED so a
+            // persistent failure can't loop forever. Bump attempt count; give up (FAILED)
+            // once it reaches MAX_TRANSIENT_ATTEMPTS.
+            const attempts = (event.retry_count ?? 0) + 1;
+            if (attempts >= MAX_TRANSIENT_ATTEMPTS) {
+              logger.error('Transient error — giving up after cap, marking FAILED', {
+                userId, eventId: event.id, status, attempts, error: msg,
+                amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
+              });
+              await setEventFailed(conn, event.id, `transient, gave up after ${attempts}: ${detail}`);
+            } else {
+              logger.warn('Transient error — bumping retry, leaving PENDING', {
+                userId, eventId: event.id, status, attempts, error: msg,
+                amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
+              });
+              await bumpRetryKeepPending(conn, event.id, `transient ${detail}`.substring(0, 300));
+            }
           }
 
           try {
-            await logError(conn, event.id, event.event_name, msg);
+            await logError(conn, event.id, event.event_name, `${msg} | ${bodyStr.substring(0, 300)}`);
           } catch { /* ignore log failures */ }
         }
       }
