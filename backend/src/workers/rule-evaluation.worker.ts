@@ -22,6 +22,7 @@ import { Worker }                       from 'bullmq';
 import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
+import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget } from '../utils/rule-engine.util.js';
@@ -135,6 +136,9 @@ async function writeLog(
     marketplace_id: string; status: string;
   },
 ): Promise<void> {
+  // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
+  // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
+  await ensureAppliedRuleLogStatusType(pool);
   await pool.query(
     `INSERT INTO adv_applied_rule_logs
        (date, rule_type, rule_id, master_rule_id, advertising_type,

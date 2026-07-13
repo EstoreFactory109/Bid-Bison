@@ -10,6 +10,7 @@ import {
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
 import PreviewModal from "./lib/preview-modal";
+import ActionLogModal from "../rule-book/lib/action-log-modal";
 
 /**
  * AI Strategies page.
@@ -42,6 +43,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewMasterId, setPreviewMasterId] = useState(null);
+
+  const [actionLogOpen, setActionLogOpen] = useState(false);
+  const [selectedActionLog, setSelectedActionLog] = useState(null);
 
   useEffect(() => {
     const userDataRaw = localStorage.getItem("user_data");
@@ -231,6 +235,23 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           return "-";
         }
       },
+    },
+    {
+      title: "Logs",
+      width: 80,
+      render: (_t, r) => (
+        <Tooltip title="View automation log">
+          <span
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              setSelectedActionLog(r);
+              setActionLogOpen(true);
+            }}
+          >
+            <i className="fas fa-history text-primary fs-3" />
+          </span>
+        </Tooltip>
+      ),
     },
     {
       title: "Actions",
@@ -424,6 +445,18 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           masterRuleId={previewMasterId}
           marketplaceId={selectedMarketplace}
           currencySign={currencySign}
+        />
+      )}
+
+      {actionLogOpen && (
+        <ActionLogModal
+          show={actionLogOpen}
+          selectedActionLog={selectedActionLog}
+          onHide={() => {
+            setActionLogOpen(false);
+            setSelectedActionLog(null);
+          }}
+          selectedMarketplace={selectedMarketplace}
         />
       )}
     </>

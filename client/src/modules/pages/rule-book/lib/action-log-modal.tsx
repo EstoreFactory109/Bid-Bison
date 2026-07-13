@@ -91,19 +91,27 @@ export default function (props) {
       dataIndex: "status",
       key: "status",
       width: 100,
-      render: (text) => (
-        <span
-          className={`badge ${
-            text === "success"
-              ? "badge-light-success"
-              : text === "dry_run"
-              ? "badge-light-warning"
-              : "badge-light"
-          }`}
-        >
-          {text === "success" ? "Applied" : text === "dry_run" ? "Test" : text}
-        </span>
-      ),
+      render: (text) => {
+        // Legacy rows stored status as int 0 (the value was lost); render those
+        // — and any unrecognised value — as a neutral dash rather than a raw "0".
+        const label =
+          text === "success"
+            ? "Applied"
+            : text === "dry_run"
+            ? "Test"
+            : text === "failed"
+            ? "Failed"
+            : "—";
+        const cls =
+          text === "success"
+            ? "badge-light-success"
+            : text === "dry_run"
+            ? "badge-light-warning"
+            : text === "failed"
+            ? "badge-light-danger"
+            : "badge-light";
+        return <span className={`badge ${cls}`}>{label}</span>;
+      },
     },
     {
       title: "Change",
