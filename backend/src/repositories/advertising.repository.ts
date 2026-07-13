@@ -1028,7 +1028,8 @@ export const advertisingRepository = {
          SELECT campaign_id, ad_type, MAX(id) AS max_id
          FROM all_campaign_list ${where}
          GROUP BY campaign_id, ad_type
-       ) dedup ON t.id = dedup.max_id`,
+       ) dedup ON t.id = dedup.max_id
+       ORDER BY t.id DESC`,
       params,
     );
     return rows;

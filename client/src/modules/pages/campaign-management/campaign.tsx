@@ -7,6 +7,9 @@ import PortfolioList from "./portfolio/portfolio-list";
 export default function (props) {
   const { setSelctedCampaignData } = props;
   const [mode, setMode] = useState("campaign-list");
+  // Slot in the tab row that CampaignList portals its action buttons
+  // (Filters, Export, Column Config, Sync) into, so they sit beside the tabs.
+  const [actionsSlot, setActionsSlot] = useState(null);
   // const handleModeChange = (e) => {
   //   setMode(e.target.value);
   // };
@@ -20,9 +23,10 @@ export default function (props) {
     <div className="container-fluid" id="kt_content_container">
       <div className="row mb-8 px-0 mx-0">
         <div
-          className="col-12 px-0 mx-0"
+          className="col-12 px-0 mx-0 d-flex align-items-end justify-content-between flex-wrap"
           style={{ borderBottom: "1px solid #E5484D" }}
         >
+          <div className="d-flex align-items-center">
           <button
             className="btn btn-sm mx-2 px-7 fs-6"
             style={{
@@ -69,6 +73,13 @@ export default function (props) {
           >
             Campaign Creation
           </button>
+          </div>
+          {/* Action buttons (Filters, Export, Column Config, Sync) render here
+              via portal from CampaignList when in campaign-list mode. */}
+          <div
+            ref={setActionsSlot}
+            className="d-flex align-items-center flex-wrap pb-2 pe-2"
+          />
           {/* <button
             className="btn btn-sm mx-2 px-7 fs-6"
             style={{
@@ -120,6 +131,7 @@ export default function (props) {
             selected_currency_sign={selected_currency_sign}
             set_selected_currency_sign={set_selected_currency_sign}
             setSelctedCampaignData={setSelctedCampaignData}
+            actionsSlot={actionsSlot}
             {...props}
           />
         )}
