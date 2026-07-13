@@ -166,6 +166,90 @@ async function writeLog(
   ).catch(e => logger.warn(`rule-eval: log insert failed: ${e.message}`));
 }
 
+// ─── apply-then-log helper ──────────────────────────────────────────────────
+//
+// Applies bid changes to Amazon and writes ONE log row per entity reflecting the
+// ACTUAL result: 'success' when Amazon accepted it, 'failed' (with the reason in
+// remark) when it did not. Previously each path logged 'success' before the API
+// call and only console-logged errors, so failed applies looked successful.
+//
+// Routing: entities are split into keyword vs target updates so auto-targeting /
+// product-targeting clauses (match_type TARGETING_EXPRESSION*) go through the
+// targets API instead of the keywords API (which rejects them). Callers pass the
+// appropriate appliers for the ad type (SP: both, SB: keyword, SD: target).
+
+type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
+type PendingApply = { entityId: string; isTarget: boolean; bid: number; log: LogBase };
+type BidResp = Array<{ code?: string; campaignId?: string; description?: string }>;
+type Appliers = {
+  keyword?: (u: Array<{ keywordId: string; bid: number }>) => Promise<BidResp>;
+  target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
+};
+
+// Auto-targeting ("close-match" etc.) and manual product/category targets report a
+// match_type of TARGETING_EXPRESSION*; everything else is a real keyword.
+function isTargetingClause(matchType: unknown): boolean {
+  return /TARGETING_EXPRESSION/i.test(String(matchType ?? ''));
+}
+
+function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason?: string }> {
+  const m = new Map<string, { ok: boolean; reason?: string }>();
+  for (const r of resp ?? []) {
+    const id = String(r?.campaignId ?? '');
+    if (!id) continue;
+    const ok = String(r?.code ?? '').toUpperCase() === 'SUCCESS';
+    m.set(id, ok ? { ok: true } : { ok: false, reason: r?.description || r?.code || 'Amazon API error' });
+  }
+  return m;
+}
+
+async function applyAndLog(
+  pool: Pool,
+  mode: string,
+  pending: PendingApply[],
+  appliers: Appliers,
+): Promise<number> {
+  if (!pending.length) return 0;
+
+  // Preview: never call Amazon, just record the intended change.
+  if (mode !== 'live') {
+    for (const p of pending) await writeLog(pool, { ...p.log, status: 'dry_run' });
+    return 0;
+  }
+
+  const result = new Map<string, { ok: boolean; reason?: string }>();
+  const run = async (
+    list: PendingApply[],
+    fn: ((u: never) => Promise<BidResp>) | undefined,
+    payload: (p: PendingApply) => unknown,
+  ): Promise<void> => {
+    if (!list.length) return;
+    if (!fn) {
+      for (const p of list) result.set(p.entityId, { ok: false, reason: 'No API route for this entity type' });
+      return;
+    }
+    try {
+      const resp = await fn(list.map(payload) as never);
+      const rm = buildResultMap(resp);
+      for (const p of list) result.set(p.entityId, rm.get(p.entityId) ?? { ok: false, reason: 'No response from Amazon for this entity' });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      for (const p of list) result.set(p.entityId, { ok: false, reason });
+    }
+  };
+
+  await run(pending.filter(p => !p.isTarget), appliers.keyword, p => ({ keywordId: p.entityId, bid: p.bid }));
+  await run(pending.filter(p => p.isTarget), appliers.target, p => ({ targetId: p.entityId, bid: p.bid }));
+
+  let applied = 0;
+  for (const p of pending) {
+    const r = result.get(p.entityId) ?? { ok: false, reason: 'Not attempted' };
+    if (r.ok) applied++;
+    await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
+  }
+  return applied;
+}
+
 // ─── bid rule ─────────────────────────────────────────────────────────────────
 
 async function executeBidRule(
@@ -245,7 +329,7 @@ async function executeBidRule(
 
   const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
   const td         = today();
-  const bidUpdates: { keywordId: string; bid: number }[] = [];
+  const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
 
   for (const kw of keywords) {
@@ -294,43 +378,38 @@ async function executeBidRule(
       : `${sub['bid_change_type']} $${sub['bid_value']}`;
     const displayText = `Bid ${label}: $${currentBid} → $${newBid}`;
 
-    if (data.mode === 'live') bidUpdates.push({ keywordId, bid: newBid });
-
-    await writeLog(pool, {
-      date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-      advertising_type: 'SPONSORED_PRODUCTS',
-      campaign_id:   String(kw['campaign_id'] ?? ''),
-      campaign_name: String(kw['campaign_name'] ?? ''),
-      ad_group_id:   String(kw['ad_group_id'] ?? ''),
-      ad_group_name: String(kw['ad_group_name'] ?? ''),
-      keyword_id:    keywordId,
-      keyword_text:  String(kw['keyword'] ?? ''),
-      match_type:    String(kw['match_type'] ?? ''),
-      old_bid: currentBid, new_bid: newBid,
-      display_change_text: displayText,
-      marketplace_id: data.marketplaceId,
-      status: data.mode === 'live' ? 'success' : 'dry_run',
+    pending.push({
+      entityId: keywordId,
+      isTarget: isTargetingClause(kw['match_type']),
+      bid: newBid,
+      log: {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+        advertising_type: 'SPONSORED_PRODUCTS',
+        campaign_id:   String(kw['campaign_id'] ?? ''),
+        campaign_name: String(kw['campaign_name'] ?? ''),
+        ad_group_id:   String(kw['ad_group_id'] ?? ''),
+        ad_group_name: String(kw['ad_group_name'] ?? ''),
+        keyword_id:    keywordId,
+        keyword_text:  String(kw['keyword'] ?? ''),
+        match_type:    String(kw['match_type'] ?? ''),
+        old_bid: currentBid, new_bid: newBid,
+        display_change_text: displayText,
+        marketplace_id: data.marketplaceId,
+      },
     });
   }
 
-  // ── apply all bid updates in a single batch call ──
-  if (data.mode === 'live' && bidUpdates.length) {
-    try {
-      const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-      await client.bulkUpdateKeywordBids(bidUpdates);
-      logger.info(
-        `rule-eval: bid rule ${ruleId} applied ${bidUpdates.length} updates userId=${data.userId}`,
-      );
-    } catch (err) {
-      logger.error(
-        `rule-eval: bid rule ${ruleId} Amazon batch failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
+  // Apply to Amazon (keywords → keywords API, targeting clauses → targets API) and
+  // log each entity's real result.
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const appliedCount = await applyAndLog(pool, data.mode, pending, {
+    keyword: (u) => client.bulkUpdateKeywordBids(u),
+    target:  (u) => client.bulkUpdateSpTargetBids(u),
+  });
 
   logger.info(
     `rule-eval: bid rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `updates=${bidUpdates.length} mode=${data.mode} userId=${data.userId}`,
+    `applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
   );
 }
 
@@ -426,14 +505,13 @@ async function executeBudgetRule(
           [newBudget, campaignId, data.marketplaceId],
         ).catch(() => null);
       } catch (err) {
-        logger.error(
-          `rule-eval: budget update failed campaign=${campaignId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const reason = err instanceof Error ? err.message : String(err);
+        logger.error(`rule-eval: budget update failed campaign=${campaignId}: ${reason}`);
         await writeLog(pool, {
           date: td, rule_type: 'budget', rule_id: ruleId, master_rule_id: masterId,
           campaign_id: campaignId, campaign_name: String(camp['campaign_name'] ?? ''),
           old_budget: currentBudget, new_budget: newBudget,
-          display_change_text: displayText, remark: 'Amazon API error',
+          display_change_text: displayText, remark: reason,
           marketplace_id: data.marketplaceId, status: 'failed',
         });
         continue;
@@ -527,7 +605,7 @@ async function executeSbBidRule(
 
   const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
   const td         = today();
-  const bidUpdates: { keywordId: string; bid: number }[] = [];
+  const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
 
   for (const kw of keywords) {
@@ -570,38 +648,35 @@ async function executeSbBidRule(
       : `${sub['bid_change_type']} $${sub['bid_value']}`;
     const displayText = `Bid ${label}: $${currentBid} → $${newBid}`;
 
-    if (data.mode === 'live') bidUpdates.push({ keywordId, bid: newBid });
-
-    await writeLog(pool, {
-      date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-      advertising_type: 'SPONSORED_BRANDS',
-      campaign_id:   String(kw['campaign_id'] ?? ''),
-      campaign_name: String(kw['campaign_name'] ?? ''),
-      ad_group_id:   String(kw['ad_group_id'] ?? ''),
-      ad_group_name: String(kw['ad_group_name'] ?? ''),
-      keyword_id:    keywordId,
-      keyword_text:  String(kw['keyword'] ?? ''),
-      match_type:    String(kw['match_type'] ?? ''),
-      old_bid: currentBid, new_bid: newBid,
-      display_change_text: displayText,
-      marketplace_id: data.marketplaceId,
-      status: data.mode === 'live' ? 'success' : 'dry_run',
+    pending.push({
+      entityId: keywordId,
+      isTarget: false, // SB path is keyword-based
+      bid: newBid,
+      log: {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+        advertising_type: 'SPONSORED_BRANDS',
+        campaign_id:   String(kw['campaign_id'] ?? ''),
+        campaign_name: String(kw['campaign_name'] ?? ''),
+        ad_group_id:   String(kw['ad_group_id'] ?? ''),
+        ad_group_name: String(kw['ad_group_name'] ?? ''),
+        keyword_id:    keywordId,
+        keyword_text:  String(kw['keyword'] ?? ''),
+        match_type:    String(kw['match_type'] ?? ''),
+        old_bid: currentBid, new_bid: newBid,
+        display_change_text: displayText,
+        marketplace_id: data.marketplaceId,
+      },
     });
   }
 
-  if (data.mode === 'live' && bidUpdates.length) {
-    try {
-      const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-      await client.bulkUpdateSbKeywordBids(bidUpdates);
-      logger.info(`rule-eval(SB): rule ${ruleId} applied ${bidUpdates.length} updates userId=${data.userId}`);
-    } catch (err) {
-      logger.error(`rule-eval(SB): rule ${ruleId} Amazon batch failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const appliedCount = await applyAndLog(pool, data.mode, pending, {
+    keyword: (u) => client.bulkUpdateSbKeywordBids(u),
+  });
 
   logger.info(
     `rule-eval(SB): rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `updates=${bidUpdates.length} mode=${data.mode} userId=${data.userId}`,
+    `applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
   );
 }
 
@@ -690,7 +765,7 @@ async function executeSdBidRule(
 
   const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
   const td         = today();
-  const bidUpdates: { targetId: string; bid: number }[] = [];
+  const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0;
 
   for (const tg of targets) {
@@ -737,36 +812,33 @@ async function executeSdBidRule(
       : `${sub['bid_change_type']} $${sub['bid_value']}`;
     const displayText = `Bid ${label}: $${baseBid} → $${newBid}`;
 
-    if (data.mode === 'live') bidUpdates.push({ targetId, bid: newBid });
-
-    await writeLog(pool, {
-      date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-      advertising_type: 'SPONSORED_DISPLAY',
-      campaign_id:   campaignId,
-      campaign_name: String(tg['campaign_name'] ?? ''),
-      ad_group_id:   String(tg['ad_group_id'] ?? ''),
-      ad_group_name: String(tg['ad_group_name'] ?? ''),
-      keyword_id:    targetId,                       // SD target id stored in keyword_id column
-      keyword_text:  String(tg['target_text'] ?? ''),
-      old_bid: baseBid, new_bid: newBid,
-      display_change_text: displayText,
-      marketplace_id: data.marketplaceId,
-      status: data.mode === 'live' ? 'success' : 'dry_run',
+    pending.push({
+      entityId: targetId,
+      isTarget: true, // SD path is target-based
+      bid: newBid,
+      log: {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+        advertising_type: 'SPONSORED_DISPLAY',
+        campaign_id:   campaignId,
+        campaign_name: String(tg['campaign_name'] ?? ''),
+        ad_group_id:   String(tg['ad_group_id'] ?? ''),
+        ad_group_name: String(tg['ad_group_name'] ?? ''),
+        keyword_id:    targetId,                       // SD target id stored in keyword_id column
+        keyword_text:  String(tg['target_text'] ?? ''),
+        old_bid: baseBid, new_bid: newBid,
+        display_change_text: displayText,
+        marketplace_id: data.marketplaceId,
+      },
     });
   }
 
-  if (data.mode === 'live' && bidUpdates.length) {
-    try {
-      const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-      await client.bulkUpdateSdTargetBids(bidUpdates);
-      logger.info(`rule-eval(SD): rule ${ruleId} applied ${bidUpdates.length} updates userId=${data.userId}`);
-    } catch (err) {
-      logger.error(`rule-eval(SD): rule ${ruleId} Amazon batch failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const appliedCount = await applyAndLog(pool, data.mode, pending, {
+    target: (u) => client.bulkUpdateSdTargetBids(u),
+  });
 
   logger.info(
-    `rule-eval(SD): rule=${ruleId} evaluated=${evaluated} matched=${matched} updates=${bidUpdates.length} ` +
+    `rule-eval(SD): rule=${ruleId} evaluated=${evaluated} matched=${matched} applied=${appliedCount}/${pending.length} ` +
     `skippedVcpm=${skippedVcpm} skippedNoBid=${skippedNoBid} mode=${data.mode} userId=${data.userId}`,
   );
 }
