@@ -1029,7 +1029,12 @@ export const advertisingRepository = {
          FROM all_campaign_list ${where}
          GROUP BY campaign_id, ad_type
        ) dedup ON t.id = dedup.max_id
-       ORDER BY t.id DESC`,
+       -- Newest campaigns first by their actual start (≈ creation) date, so
+       -- recently created campaigns land on page 1. t.id is only the row's
+       -- insert order in all_campaign_list (SB rows get inserted after SP, so
+       -- old archived SB campaigns can hold the highest ids) — a poor proxy for
+       -- recency. id DESC is the tiebreaker; NULL start_date sorts last.
+       ORDER BY t.start_date DESC, t.id DESC`,
       params,
     );
     return rows;
