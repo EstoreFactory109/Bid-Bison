@@ -1152,7 +1152,11 @@ export const advertisingService = {
 
   async getAppliedRuleLogs(userId: string, q: RuleLogsQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    // The log modal sends the page size as `per-page` (10 by default). Honor it so
+    // the server page size matches the UI's pagination; otherwise it fell back to
+    // 20 and the UI (labelled 10/page) showed ~2× the real number of pages, the
+    // extra ones empty.
+    const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize ?? 10);
     const { rows, total } = await advertisingRepository.getAppliedRuleLogs(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
