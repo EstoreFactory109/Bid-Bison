@@ -102,28 +102,58 @@ function safeJson<T>(v: unknown, fb: T): T {
 
 function today(): string { return new Date().toISOString().slice(0, 10); }
 
-// ─── dedup guard ──────────────────────────────────────────────────────────────
+// ─── dedup / retry guard ────────────────────────────────────────────────────
 
-/** Returns a Set of `keywordId|campaignId` strings already logged today for this sub-rule. */
-async function alreadyAppliedToday(
+// Stop retrying an entity after this many failed days (with no success in between).
+const GIVE_UP_AFTER_FAILED_DAYS = 3;
+
+/**
+ * Returns the set of `keywordId|campaignId` entities to SKIP this run for a sub-rule.
+ * An entity is skipped when either:
+ *   (a) it was already attempted today (success OR failed) — at most one attempt per
+ *       day, so repeated firings of the scheduled job never re-apply or re-log; or
+ *   (b) it has failed on >= GIVE_UP_AFTER_FAILED_DAYS distinct days since its last
+ *       success — a persistently failing entity is retried daily for a few days, then
+ *       given up (otherwise it would be re-attempted and re-logged forever).
+ *
+ * Compares the `date` column (stored 'YYYY-MM-DD', same as today()) — NOT
+ * DATE(created_at): created_at is epoch MILLISECONDS, which DATE() cannot parse, so the
+ * old guard matched nothing and every run re-applied/re-logged the same entities.
+ */
+async function entitiesToSkip(
   pool: Pool,
   ruleId: number,
   marketplaceId: string,
 ): Promise<Set<string>> {
   const td = today();
-  // Compare the `date` column (stored as 'YYYY-MM-DD', same as today()) — NOT
-  // DATE(created_at). created_at is epoch MILLISECONDS (UNIX_TIMESTAMP()*1000), and
-  // DATE() cannot derive a date from raw millis, so `DATE(created_at) = td` was never
-  // true — the guard always returned empty and every run re-logged (and re-applied)
-  // the same entities. status='success' scopes dedup to live applications so an
-  // on-demand dry-run preview does not suppress the scheduled live run.
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT COALESCE(keyword_id, campaign_id) AS entity_id
+    `SELECT COALESCE(keyword_id, campaign_id) AS entity_id,
+            DATE_FORMAT(date, '%Y-%m-%d') AS d, status
      FROM adv_applied_rule_logs
-     WHERE rule_id = ? AND marketplace_id = ? AND date = ? AND status = 'success'`,
+     WHERE rule_id = ? AND marketplace_id = ? AND date >= DATE_SUB(?, INTERVAL 30 DAY)`,
     [ruleId, marketplaceId, td],
   ).catch(() => [[] as RowDataPacket[], null]);
-  return new Set((rows as RowDataPacket[]).map(r => String(r['entity_id'] ?? '')));
+
+  type Agg = { attemptedToday: boolean; lastSuccess: string; failedDays: Set<string> };
+  const byEntity = new Map<string, Agg>();
+  for (const r of rows as RowDataPacket[]) {
+    const id = String(r['entity_id'] ?? '');
+    if (!id) continue;
+    const d = String(r['d'] ?? '');
+    const status = String(r['status'] ?? '');
+    let a = byEntity.get(id);
+    if (!a) { a = { attemptedToday: false, lastSuccess: '', failedDays: new Set() }; byEntity.set(id, a); }
+    if (d === td) a.attemptedToday = true;
+    if (status === 'success') { if (d > a.lastSuccess) a.lastSuccess = d; }
+    else if (status === 'failed') a.failedDays.add(d);
+  }
+
+  const skip = new Set<string>();
+  for (const [id, a] of byEntity) {
+    const failedSinceSuccess = [...a.failedDays].filter(d => d > a.lastSuccess).length;
+    if (a.attemptedToday || failedSinceSuccess >= GIVE_UP_AFTER_FAILED_DAYS) skip.add(id);
+  }
+  return skip;
 }
 
 // ─── log helper ───────────────────────────────────────────────────────────────
@@ -329,7 +359,7 @@ async function executeBidRule(
     return;
   }
 
-  const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
@@ -459,7 +489,7 @@ async function executeBudgetRule(
   const campaigns = campRows as RowDataPacket[];
   if (!campaigns.length) return;
 
-  const applied = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td      = today();
   let matched   = 0;
 
@@ -605,7 +635,7 @@ async function executeSbBidRule(
   const keywords = kwRows as RowDataPacket[];
   if (!keywords.length) return;
 
-  const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
@@ -765,7 +795,7 @@ async function executeSdBidRule(
   const targets = tgtRows as RowDataPacket[];
   if (!targets.length) return;
 
-  const applied    = await alreadyAppliedToday(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0;
