@@ -295,7 +295,9 @@ async function executeBidRule(
 
   const [kwRows] = await pool.query<RowDataPacket[]>(
     `SELECT
-       t.keyword_id, MAX(t.keyword) AS keyword, t.match_type,
+       -- The keyword/target phrase lives in t.targeting; t.keyword is always
+       -- empty in sp_targeting_report, which is why logs showed a blank target.
+       t.keyword_id, MAX(t.targeting) AS keyword, t.match_type,
        t.campaign_id, MAX(t.campaign_name) AS campaign_name,
        t.ad_group_id, MAX(t.ad_group_name) AS ad_group_name,
        MAX(t.keyword_bid) AS current_bid,
