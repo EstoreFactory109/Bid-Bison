@@ -124,7 +124,8 @@ export default function ({
         campaigns: [{ campaign_id: data.campaign_id, campaign_name: data.campaign_name }],
         target_acos: acos,
         break_even: breakEven ? Number(breakEven) : undefined,
-        activate: false,
+        activate: true,
+        run_now: false,
       },
       true
     );

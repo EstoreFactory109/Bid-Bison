@@ -21,7 +21,9 @@ const SetupStrategyModal = (props) => {
   const [breakEven, setBreakEven] = useState(null);
   const [bidFloor, setBidFloor] = useState(null);
   const [bidCeiling, setBidCeiling] = useState(null);
-  const [activate, setActivate] = useState(false);
+  // Strategies are always created active now; this switch only controls whether the
+  // first evaluation runs right away or waits for the next scheduled (daily) run.
+  const [runNow, setRunNow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -32,7 +34,7 @@ const SetupStrategyModal = (props) => {
       setBreakEven(null);
       setBidFloor(preset?.default_bid_floor ?? 0.2);
       setBidCeiling(preset?.default_bid_ceiling ?? 2.5);
-      setActivate(false);
+      setRunNow(false);
     }
   }, [show, preset]);
 
@@ -98,7 +100,8 @@ const SetupStrategyModal = (props) => {
         break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
         bid_floor: Number(bidFloor),
         bid_ceiling: Number(bidCeiling),
-        activate,
+        activate: true,
+        run_now: runNow,
       };
       const response = await MakeApiCall("rule-presets/apply", "post", body, true);
       if (response?.status) {
@@ -115,14 +118,16 @@ const SetupStrategyModal = (props) => {
         "Success",
         `Strategy applied to ${successCount} campaign${successCount > 1 ? "s" : ""}.`
       );
-      onSuccess && onSuccess(lastNewId, activate);
+      // Second arg = "ran immediately". When deferred (runNow=false) the parent offers
+      // a preview of what the now-active strategy will do at its next scheduled run.
+      onSuccess && onSuccess(lastNewId, runNow);
       onHide && onHide();
     } else {
       DisplayNotification("error", "Error", "Failed to apply strategy.");
     }
   };
 
-  const okLabel = activate ? "Create & Activate" : "Create Strategy";
+  const okLabel = runNow ? "Create & Run Now" : "Create & Activate";
   const okText = selectedIds.length > 1 ? `${okLabel} (${selectedIds.length})` : okLabel;
 
   return (
@@ -256,12 +261,13 @@ const SetupStrategyModal = (props) => {
 
       <div className="d-flex align-items-center justify-content-between border-top pt-4">
         <div>
-          <div className="fw-bold">Activate immediately</div>
+          <div className="fw-bold">Run immediately</div>
           <div className="text-muted fs-8">
-            Leave off to create it paused and preview the impact first (recommended).
+            The strategy is active either way. Leave off to start it at the next scheduled
+            run (recommended); turn on to evaluate right now.
           </div>
         </div>
-        <Switch checked={activate} onChange={(v) => setActivate(v)} />
+        <Switch checked={runNow} onChange={(v) => setRunNow(v)} />
       </div>
     </Modal>
   );
