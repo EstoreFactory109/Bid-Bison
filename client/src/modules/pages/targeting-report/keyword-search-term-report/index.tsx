@@ -27,6 +27,8 @@ import {
   NumberWithCommas,
   safeJsonParse,
 } from "../../../../config";
+import TableSkeleton from "../../../../component/table-skeleton";
+import { getCached, setCached } from "../../../../utils/api-cache";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 
 const KeywordSearchTermsReport = () => {
@@ -36,6 +38,7 @@ const KeywordSearchTermsReport = () => {
     return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
   };
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
@@ -166,6 +169,16 @@ const KeywordSearchTermsReport = () => {
 
   const GetKeywordSearchTerm = async (filters) => {
     setLoading(true);
+    const cacheKey = `keyword-search-term:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached?.records);
+      setTotalPage(cached?.pagination?.totalCount);
+      set_sum_of_all_data(cached?.sum_of_column_data);
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
       `targeting/keyword-search-term${ConvertParams(filters)}`,
       `get`,
@@ -173,12 +186,15 @@ const KeywordSearchTermsReport = () => {
       true
     );
     if (response?.status) {
-      setLoading(false);
+      setCached(cacheKey, response?.data);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.sum_of_column_data);
+      setLoading(false);
+      setInitialLoading(false);
     } else {
       setLoading(false);
+      setInitialLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -1265,6 +1281,9 @@ const KeywordSearchTermsReport = () => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
+                  {initialLoading ? (
+                    <TableSkeleton columns={columns} rowCount={10} />
+                  ) : (
                   <EsfTable
                     columns={columns?.map((d) => ({
                       ...d,
@@ -1367,6 +1386,7 @@ const KeywordSearchTermsReport = () => {
                       </Table.Summary>
                     )}
                   />
+                  )}
                 </div>
                 <Pagination
                   loading={loading}

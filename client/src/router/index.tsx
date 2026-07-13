@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 
 import manageUser from "./manage-user";
@@ -34,21 +34,20 @@ const PageRouter = () => {
   // const Routes_ = [...manageUser, ...dashboard];
 
   return (
-    <Routes>
-      {Routes_?.map((d, i) => {
-        return (
-          <Route
-            key={i}
-            path={d?.path}
-            element={d?.component}
-            exact={d?.exact}
-          />
-        );
-      })}
-
-      {/* <Route path="*" render={() => <div>Error Page</div>} /> */}
-      {/* <Route path="*" render={() => <Error />} /> */}
-    </Routes>
+    <Suspense fallback={<div className="d-flex justify-content-center align-items-center" style={{ height: "60vh" }}><div className="spinner-border text-primary" role="status" /></div>}>
+      <Routes>
+        {Routes_?.map((d, i) => {
+          return (
+            <Route
+              key={i}
+              path={d?.path}
+              element={d?.component}
+              exact={d?.exact}
+            />
+          );
+        })}
+      </Routes>
+    </Suspense>
   );
 };
 

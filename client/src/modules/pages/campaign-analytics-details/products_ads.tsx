@@ -19,10 +19,13 @@ import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
+import TableSkeleton from "../../../component/table-skeleton";
+import { getCached, setCached } from "../../../utils/api-cache";
 const ProductAdsList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
@@ -146,19 +149,32 @@ const ProductAdsList = (props) => {
 
   const GetProductsAds = async (data) => {
     setLoading(true);
+    const cacheKey = `advertising/product-analytics/ads${ConvertParams(data)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached?.records);
+      set_sum_of_products_ads(cached?.product_ads_sum_data);
+      setTotalPage(cached?.pagination?.totalCount);
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
-      `advertising/product-analytics/ads${ConvertParams(data)}`,
+      cacheKey,
       `get`,
       null,
       true
     );
     if (response?.status) {
-      setLoading(false);
+      setCached(cacheKey, response?.data);
       set_list((response?.data as any)?.records);
       set_sum_of_products_ads((response?.data as any)?.product_ads_sum_data);
       setTotalPage((response?.data as any)?.pagination?.totalCount);
+      setLoading(false);
+      setInitialLoading(false);
     } else {
       setLoading(false);
+      setInitialLoading(false);
       // DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -1016,8 +1032,8 @@ const ProductAdsList = (props) => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
-                  {loading ? (
-                    <NoDataTable columns={columns} type="loading" />
+                  {initialLoading ? (
+                    <TableSkeleton columns={columns} />
                   ) : list?.length > 0 ? (
                   <EsfTable
                     columns={columns?.map((d) => ({
@@ -1034,7 +1050,7 @@ const ProductAdsList = (props) => {
                     fixed="top"
                     dataSource={list}
                     rowKey="key"
-                    loading={false}
+                    loading={loading}
                     pagination={false}
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}

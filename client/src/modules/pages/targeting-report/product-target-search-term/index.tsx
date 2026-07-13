@@ -28,6 +28,8 @@ import {
   safeJsonParse,
 } from "../../../../config";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
+import TableSkeleton from "../../../../component/table-skeleton";
+import { getCached, setCached } from "../../../../utils/api-cache";
 
 const ProductTargetSearchterm = () => {
   const contextValue = useContext(GlobalContext);
@@ -36,6 +38,7 @@ const ProductTargetSearchterm = () => {
     return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
   };
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
@@ -164,6 +167,16 @@ const ProductTargetSearchterm = () => {
 
   const GetProductSearchTerm = async (filters) => {
     setLoading(true);
+    const cacheKey = `product-target-search-term:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached?.records);
+      setTotalPage(cached?.pagination?.totalCount);
+      set_sum_of_all_data(cached?.search_term_sum_data);
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
       `targeting/product-search-term${ConvertParams(filters)}`,
       `get`,
@@ -171,12 +184,15 @@ const ProductTargetSearchterm = () => {
       true
     );
     if (response?.status) {
+      setCached(cacheKey, response?.data);
       setLoading(false);
+      setInitialLoading(false);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.search_term_sum_data);
     } else {
       setLoading(false);
+      setInitialLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -1209,6 +1225,9 @@ const ProductTargetSearchterm = () => {
               {/*begin::Body*/}
               <div className="card-body py-2">
                 {/*begin::Table container*/}
+                {initialLoading ? (
+                  <TableSkeleton columns={columns} rowCount={10} />
+                ) : (
                 <div className="table-responsive">
                   <EsfTable
                     columns={columns?.map((d) => ({
@@ -1313,6 +1332,7 @@ const ProductTargetSearchterm = () => {
                     )}
                   />
                 </div>
+                )}
                 <Pagination
                   loading={loading}
                   pageSize={all_filters?.["per-page"]}

@@ -21,6 +21,8 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import { CampaignRowAutomationCell } from "./lib/campaign-row-automation";
 import NoDataTable from "../../../../component/no-data-table";
+import TableSkeleton from "../../../../component/table-skeleton";
+import { getCached, setCached } from "../../../../utils/api-cache";
 import Pagination from "../../../../component/pagination";
 import {
   ConvertParams,
@@ -106,6 +108,7 @@ const CampaignList = (props) => {
   const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
 
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [syncing, setSyncing] = useState(() => {
     const until = Number(localStorage.getItem(SYNC_COOLDOWN_KEY) ?? 0);
     return Date.now() < until;
@@ -278,6 +281,18 @@ const CampaignList = (props) => {
     }
   };
   const GetCampaignList = async (filters) => {
+    const cacheKey = `campaign-list:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      const payload = (cached as any)?.data ?? cached;
+      if (payload?.campaign_filter) setSelectedFilterCheckbox(payload.campaign_filter);
+      setList(payload?.records ?? []);
+      setTotalPage(payload?.pagination?.totalCount ?? 0);
+      set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     setList([]);
     setSelectedCampaign([]);
     const response = await MakeApiCall(
@@ -287,7 +302,9 @@ const CampaignList = (props) => {
       true
     );
     if (response?.status) {
+      setCached(cacheKey, response?.data);
       setLoading(false);
+      setInitialLoading(false);
       const payload = (response?.data as any)?.data ?? response?.data;
       if (payload?.campaign_filter) {
         setSelectedFilterCheckbox(payload.campaign_filter);
@@ -300,6 +317,7 @@ const CampaignList = (props) => {
       set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
     } else {
       setLoading(false);
+      setInitialLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -1720,22 +1738,16 @@ const CampaignList = (props) => {
             <div className="card-body py-2">
               {/*begin::Table container*/}
               <div className="table-responsive">
-                {loading ? (
-                  <Table
-                    columns={([
+                {initialLoading ? (
+                  <TableSkeleton
+                    columns={[
                       ...defaultColumns,
                       ...columns?.filter((d) =>
                         selectedFilterCheckbox?.includes(d?.dataIndex)
                       ),
                       ...actionColumns,
-                    ]?.map((d) => {
-                      return {
-                        ...d,
-                        width: d?.width || d?.title?.length * 13,
-                      };
-                    })) as any}
-                    pagination={false}
-                    loading={loading}
+                    ]}
+                    rowCount={10}
                   />
                 ) : list?.length > 0 ? (
                   <>

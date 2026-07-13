@@ -1,29 +1,33 @@
+import React from "react";
 import AddAmazonAccount from "../modules/pages/add-amazon-account";
 import AdvertisementReport from "../modules/pages/advertisement-report/advertisement-report";
 import AiStrategies from "../modules/pages/ai-strategies/ai-strategies";
 import CentralLog from "../modules/pages/application-logs/central-log";
 import SystemErrorLog from "../modules/pages/application-logs/system-error-log";
 import AdGroupList from "../modules/pages/campaign-analytics-details/ad_group";
-import ProductAdsList from "../modules/pages/campaign-analytics-details/products_ads";
-import Campaign from "../modules/pages/campaign-management";
 import Dashboard from "../modules/pages/dashboard/dashboard";
 import OnboardingUser from "../modules/pages/onboarding";
 import Dayparting from "../modules/pages/day-parting/day-parting";
 import KeywordTargeting from "../modules/pages/keyword-management/keyword-targeting/keyword-targeting";
-import ProductDetails from "../modules/pages/master-table/product-details";
 import RecommendationAndAlerts from "../modules/pages/master-table/recommendation-alerts";
-import PlacementReport from "../modules/pages/placement/placement";
 import Portfolio from "../modules/pages/portfolio";
 import ProductAnalytics from "../modules/pages/product-analytics";
 import RuleBook from "../modules/pages/rule-book/rule-book";
 import Setting from "../modules/pages/setting";
 import CancelPayment from "../modules/pages/setting/lib/cancel-payment";
 import SubscriptionSuccess from "../modules/pages/setting/lib/subscription-success";
-import Keyword from "../modules/pages/targeting-report/keyword-report";
-import KeywordSearchTermsReport from "../modules/pages/targeting-report/keyword-search-term-report";
 import ProductAudienceTargeting from "../modules/pages/targeting-report/product-audience-targeting";
-import ProductTargetSearchterm from "../modules/pages/targeting-report/product-target-search-term";
 import UserAccounts from "../modules/pages/user-accounts/user-account";
+
+// Lazy-loaded pages — code-split for faster initial bundle
+const ProductAdsList = React.lazy(() => import("../modules/pages/campaign-analytics-details/products_ads"));
+const Campaign = React.lazy(() => import("../modules/pages/campaign-management"));
+const ProductDetails = React.lazy(() => import("../modules/pages/master-table/product-details"));
+const PlacementReport = React.lazy(() => import("../modules/pages/placement/placement"));
+const Keyword = React.lazy(() => import("../modules/pages/targeting-report/keyword-report"));
+const KeywordSearchTermsReport = React.lazy(() => import("../modules/pages/targeting-report/keyword-search-term-report"));
+const ProductTargetSearchterm = React.lazy(() => import("../modules/pages/targeting-report/product-target-search-term"));
+
 export default [
   {
     path: "/onboarding-user",
@@ -140,11 +144,6 @@ export default [
     component: <CancelPayment />,
     exact: true,
   },
-  //   {
-  //     path: "/reset-password",
-  //     component: <Setting />,
-  //     exact: true,
-  //   },
   {
     path: "/profile",
     component: <Setting />,
@@ -180,11 +179,6 @@ export default [
     component: <KeywordTargeting />,
     exact: true,
   },
-  // {
-  //   path: "/keyword-management/keyword",
-  //   component: <Keywords />,
-  //   exact: true,
-  // },
   {
     path: "/advertisement-report",
     component: <AdvertisementReport />,

@@ -30,6 +30,8 @@ import dayjs from "dayjs";
 import RangePickerESF from "../../../../component/range-picker";
 import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
+import TableSkeleton from "../../../../component/table-skeleton";
+import { getCached, setCached } from "../../../../utils/api-cache";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
@@ -39,6 +41,7 @@ const Keyword = () => {
     return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
   };
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
@@ -169,6 +172,16 @@ const Keyword = () => {
 
   const GetKeywordList = async (filters) => {
     setLoading(true);
+    const cacheKey = `keyword-list:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached.records);
+      setTotalPage(cached.pagination?.totalCount);
+      set_sum_of_all_data(cached.keyword_sum_data ?? {});
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
       `targeting/keyword-list${ConvertParams(filters)}`,
       `get`,
@@ -176,12 +189,15 @@ const Keyword = () => {
       true
     );
     if (response?.status) {
+      setCached(cacheKey, response?.data);
       setLoading(false);
+      setInitialLoading(false);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.keyword_sum_data);
     } else {
       setLoading(false);
+      setInitialLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -1326,58 +1342,62 @@ const Keyword = () => {
               {/*begin::Body*/}
               <div className="card-body py-2">
                 {/*begin::Table container*/}
-                <div className="table-responsive">
-                  <EsfTable
-                    columns={columns?.map((d) => ({
-                      ...d,
-                      // width: d?.title?.length * 13,
-                    }))}
-                    sticky={{
-                      offsetHeader: "10px",
-                    }}
-                    scroll={{
-                      x: "max-content",
-                      y: "calc(100vh - 300px)",
-                    }}
-                    fixed="top"
-                    dataSource={list}
-                    rowKey="key"
-                    loading={loading}
-                    pagination={false}
-                    setSortFilters={setSortFilters}
-                    sortFilters={sortFilters}
-                    setSortOrderColumns={setSortOrderColumns}
-                    onSortChange={(
-                      sort,
-                      currentPage,
-                      pageSize,
-                      order_column
-                    ) => {
-                      set_all_filters({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                      });
-                      set_list([]);
-                      setLoading(true);
-                      GetKeywordList({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        order_column: order_column,
-                        order_value: sort?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      });
-                    }}
-                  />
-                </div>
+                {initialLoading ? (
+                  <TableSkeleton columns={columns} rowCount={10} />
+                ) : (
+                  <div className="table-responsive">
+                    <EsfTable
+                      columns={columns?.map((d) => ({
+                        ...d,
+                        // width: d?.title?.length * 13,
+                      }))}
+                      sticky={{
+                        offsetHeader: "10px",
+                      }}
+                      scroll={{
+                        x: "max-content",
+                        y: "calc(100vh - 300px)",
+                      }}
+                      fixed="top"
+                      dataSource={list}
+                      rowKey="key"
+                      loading={loading}
+                      pagination={false}
+                      setSortFilters={setSortFilters}
+                      sortFilters={sortFilters}
+                      setSortOrderColumns={setSortOrderColumns}
+                      onSortChange={(
+                        sort,
+                        currentPage,
+                        pageSize,
+                        order_column
+                      ) => {
+                        set_all_filters({
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                        });
+                        set_list([]);
+                        setLoading(true);
+                        GetKeywordList({
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                          start_date: dayjs(all_filters?.start_date?.$d).format(
+                            "YYYY-MM-DD"
+                          ),
+                          end_date: dayjs(all_filters?.end_date?.$d).format(
+                            "YYYY-MM-DD"
+                          ),
+                          order_column: order_column,
+                          order_value: sort?.startsWith("-")
+                            ? "SORT_ASC"
+                            : "SORT_DESC",
+                        });
+                      }}
+                    />
+                  </div>
+                )}
                 <Pagination
                   loading={loading}
                   pageSize={all_filters?.["per-page"]}

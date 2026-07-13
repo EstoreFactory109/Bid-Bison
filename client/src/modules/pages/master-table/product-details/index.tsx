@@ -20,10 +20,13 @@ import Pagination from "../../../../component/esf-table/lib/pagination";
 import { SearchOutlined } from "@ant-design/icons";
 import { render } from "@testing-library/react";
 import { GlobalContext } from "../../../../commonContext";
+import TableSkeleton from "../../../../component/table-skeleton";
+import { getCached, setCached } from "../../../../utils/api-cache";
 
 const ProductDetails = () => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [syncLoading, setSyncLoading] = useState(false);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -96,6 +99,15 @@ const ProductDetails = () => {
 
   const GetProductList = async (filters) => {
     setLoading(true);
+    const cacheKey = `product-list:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached?.records);
+      setTotalPage(cached?.pagination?.totalCount);
+      setInitialLoading(false);
+      setLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
       `report/product-list${ConvertParams(filters)}`,
       `get`,
@@ -103,10 +115,13 @@ const ProductDetails = () => {
       true
     );
     if (response?.status) {
-      setLoading(false);
+      setCached(cacheKey, response?.data);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
+      setInitialLoading(false);
+      setLoading(false);
     } else {
+      setInitialLoading(false);
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
@@ -557,8 +572,8 @@ const ProductDetails = () => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
-                  {loading ? (
-                    <NoDataTable columns={columns} type="loading" />
+                  {initialLoading ? (
+                    <TableSkeleton columns={columns} rowCount={10} />
                   ) : list?.length > 0 ? (
                     <EsfTable
                       columns={columns?.map((d) => ({

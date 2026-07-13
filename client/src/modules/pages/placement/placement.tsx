@@ -6,6 +6,8 @@ import { GlobalContext } from "../../../commonContext";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import RangePickerESF from "../../../component/range-picker";
+import TableSkeleton from "../../../component/table-skeleton";
+import { getCached, setCached } from "../../../utils/api-cache";
 import {
   ConvertParams,
   DateFormat,
@@ -27,6 +29,7 @@ const PlacementReport = () => {
     return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
   };
   const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
@@ -151,6 +154,16 @@ const PlacementReport = () => {
 
   const GetPlacementReportList = async (filters) => {
     setLoading(true);
+    const cacheKey = `placement:${JSON.stringify(filters)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached.records);
+      setTotalPage(cached.pagination?.totalCount);
+      set_sum_of_all_data(cached.sum_of_column_data);
+      setLoading(false);
+      setInitialLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
       `advertising/campaign-placements${ConvertParams(filters)}`,
       `get`,
@@ -158,12 +171,15 @@ const PlacementReport = () => {
       true
     );
     if (response?.status) {
+      setCached(cacheKey, response.data);
       setLoading(false);
+      setInitialLoading(false);
       set_list(response?.data?.records);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.sum_of_column_data);
     } else {
       setLoading(false);
+      setInitialLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -912,67 +928,71 @@ const PlacementReport = () => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
-                  <EsfTable
-                    columns={columns?.map((d) => ({
-                      ...d,
-                      // width: d?.title?.length * 13,
-                    }))}
-                    sticky={{
-                      offsetHeader: "10px",
-                    }}
-                    scroll={{
-                      x: "max-content",
-                      y: "calc(100vh - 300px)",
-                    }}
-                    fixed="top"
-                    dataSource={list}
-                    rowKey="key"
-                    loading={loading}
-                    pagination={false}
-                    setSortFilters={setSortFilters}
-                    sortFilters={sortFilters}
-                    setSortOrderColumns={setSortOrderColumns}
-                    onSortChange={(
-                      sort,
-                      currentPage,
-                      pageSize,
-                      order_column
-                    ) => {
-                      set_all_filters({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                      });
-                      set_list([]);
-                      setLoading(true);
-                      GetPlacementReportList({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        order_key: order_column,
-                        order_value: sort?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      });
-                    }}
-                    summary={() => (
-                      <Table.Summary fixed>
-                        <Table.Summary.Row>
-                          <Table.Summary.Cell index={0} colSpan={2} fixed="left">
-                            <label className="fw-bold fs-5">
-                              Total {totalPage} Placement
-                            </label>
-                          </Table.Summary.Cell>
-                        </Table.Summary.Row>
-                      </Table.Summary>
-                    )}
-                  />
+                  {initialLoading ? (
+                    <TableSkeleton columns={columns} />
+                  ) : (
+                    <EsfTable
+                      columns={columns?.map((d) => ({
+                        ...d,
+                        // width: d?.title?.length * 13,
+                      }))}
+                      sticky={{
+                        offsetHeader: "10px",
+                      }}
+                      scroll={{
+                        x: "max-content",
+                        y: "calc(100vh - 300px)",
+                      }}
+                      fixed="top"
+                      dataSource={list}
+                      rowKey="key"
+                      loading={loading}
+                      pagination={false}
+                      setSortFilters={setSortFilters}
+                      sortFilters={sortFilters}
+                      setSortOrderColumns={setSortOrderColumns}
+                      onSortChange={(
+                        sort,
+                        currentPage,
+                        pageSize,
+                        order_column
+                      ) => {
+                        set_all_filters({
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                        });
+                        set_list([]);
+                        setLoading(true);
+                        GetPlacementReportList({
+                          ...all_filters,
+                          page: 1,
+                          "per-page": DefaultPerPage,
+                          start_date: dayjs(all_filters?.start_date?.$d).format(
+                            "YYYY-MM-DD"
+                          ),
+                          end_date: dayjs(all_filters?.end_date?.$d).format(
+                            "YYYY-MM-DD"
+                          ),
+                          order_key: order_column,
+                          order_value: sort?.startsWith("-")
+                            ? "SORT_ASC"
+                            : "SORT_DESC",
+                        });
+                      }}
+                      summary={() => (
+                        <Table.Summary fixed>
+                          <Table.Summary.Row>
+                            <Table.Summary.Cell index={0} colSpan={2} fixed="left">
+                              <label className="fw-bold fs-5">
+                                Total {totalPage} Placement
+                              </label>
+                            </Table.Summary.Cell>
+                          </Table.Summary.Row>
+                        </Table.Summary>
+                      )}
+                    />
+                  )}
                 </div>
                 <Pagination
                   loading={loading || list?.length === 0}
