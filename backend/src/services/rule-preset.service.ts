@@ -40,6 +40,7 @@ export interface ApplyPresetInput {
   bid_ceiling?: number;
   strategy_name?: string;    // optional friendly name
   activate?: boolean;        // default false → created INACTIVE for preview-first flow
+  run_now?: boolean;         // when activated, run immediately (default true) vs. defer to daily cron
 }
 
 export interface BulkApplyPresetInput {
@@ -52,6 +53,7 @@ export interface BulkApplyPresetInput {
   bid_floor?: number;
   bid_ceiling?: number;
   activate?: boolean;
+  run_now?: boolean;         // when activated, run immediately (default true) vs. defer to daily cron
 }
 
 interface StrategyMeta {
@@ -181,8 +183,8 @@ export const rulePresetService = {
     );
 
     // When activated immediately, enqueue a live evaluation right now instead of
-    // waiting for the daily 7 AM cron.
-    if (input.activate) {
+    // waiting for the daily 7 AM cron. Callers can defer to the cron with run_now:false.
+    if (input.activate && input.run_now !== false) {
       const jobId = `preset_activate_${userId}_${masterId}_${Date.now()}`;
       await ruleEvaluationQueue.add(
         'user-trigger',
@@ -206,7 +208,9 @@ export const rulePresetService = {
       status: input.activate ? 'ACTIVE' : 'INACTIVE',
       tiers_created: preset.tiers.length,
       message: input.activate
-        ? 'AI Strategy activated and queued for immediate execution.'
+        ? (input.run_now !== false
+            ? 'AI Strategy activated and queued for immediate execution.'
+            : 'AI Strategy activated. It will run at the next scheduled evaluation.')
         : 'AI Strategy created. Run a preview, then activate it.',
     };
   },
@@ -310,6 +314,7 @@ export const rulePresetService = {
           bid_floor:       input.bid_floor,
           bid_ceiling:     input.bid_ceiling,
           activate:        input.activate,
+          run_now:         input.run_now,
         });
         applied.push({ campaign_id: camp.campaign_id, master_id: result.id });
       } catch (err) {

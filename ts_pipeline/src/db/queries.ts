@@ -193,6 +193,28 @@ export async function setEventFailed(
   );
 }
 
+/**
+ * Bump retry_count but keep the event PENDING — used for genuinely transient
+ * failures (5xx / timeout / 425). This lets the retry_count < 3 gate in
+ * getPhase1/2Events eventually stop selecting an event that keeps failing,
+ * instead of retrying it forever (the old transient branch left the row
+ * untouched, so a permanent 400 misclassified as transient looped indefinitely).
+ */
+export async function bumpRetryKeepPending(
+  conn: mysql.Connection,
+  eventId: number,
+  note?: string,
+): Promise<void> {
+  await conn.execute(
+    `UPDATE system_event_processes
+     SET retry_count = retry_count + 1,
+         note        = ?,
+         updated_at  = UNIX_TIMESTAMP()
+     WHERE id = ?`,
+    [note ?? null, eventId],
+  );
+}
+
 export async function getPendingCount(conn: mysql.Connection): Promise<number> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
     "SELECT COUNT(*) AS cnt FROM system_event_processes WHERE event_status IN ('PENDING', 'IN_PROGRESS')",

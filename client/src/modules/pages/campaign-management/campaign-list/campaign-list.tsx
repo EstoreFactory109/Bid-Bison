@@ -107,6 +107,10 @@ const CampaignList = (props) => {
   const SYNC_COOLDOWN_KEY = "campaign_sync_until";
   const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
 
+  // Persist the applied filters so they survive a page refresh.
+  const CAMPAIGN_FILTERS_KEY = "campaign_list_filters";
+  const CAMPAIGN_METRICS_KEY = "campaign_list_metric_filters";
+
   const [loading, setLoading] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
   const [syncing, setSyncing] = useState(() => {
@@ -166,13 +170,22 @@ const CampaignList = (props) => {
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
   const [sum_on_campaign, set_sum_on_campaign] = useState<Record<string, any>>({});
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([
-    {
-      attribute: null,
-      operator: null,
-      value: "",
-    },
-  ]);
+  const [metrics_filter_obj, set_metrics_filter_obj] = useState(() => {
+    try {
+      const saved = localStorage.getItem(CAMPAIGN_METRICS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch { /* ignore */ }
+    return [
+      {
+        attribute: null,
+        operator: null,
+        value: "",
+      },
+    ];
+  });
   const [pagination, setPagination] = useState({
     current: 1,
     pageSize: 20,
@@ -189,19 +202,57 @@ const CampaignList = (props) => {
     const sorted = [...list].sort(fn);
     return sortState.order === 'descend' ? sorted.reverse() : sorted;
   }, [list, sortState]);
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    search_key: "",
-    ad_type: null,
-    campaign_name: "",
-    state: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
-    no_pagination: true,
-    portfolio_id: null,
+  const [all_filters, set_all_filters] = useState(() => {
+    const defaults = {
+      page: 1,
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      search_key: "",
+      ad_type: null,
+      campaign_name: "",
+      state: null,
+      start_date: dayjs().add(-30, "d"),
+      end_date: dayjs(),
+      no_pagination: true,
+      portfolio_id: null,
+    };
+    try {
+      const saved = localStorage.getItem(CAMPAIGN_FILTERS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...defaults,
+          ...parsed,
+          // marketplace_id is derived from the active account, not persisted.
+          marketplace_id: null,
+          start_date: parsed.start_date ? dayjs(parsed.start_date) : defaults.start_date,
+          end_date: parsed.end_date ? dayjs(parsed.end_date) : defaults.end_date,
+        };
+      }
+    } catch { /* ignore */ }
+    return defaults;
   });
+
+  // Persist filters (dates serialized) and metric filters whenever they change,
+  // so applied filters are restored after a page refresh.
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        CAMPAIGN_FILTERS_KEY,
+        JSON.stringify({
+          ...all_filters,
+          start_date: all_filters?.start_date?.format?.("YYYY-MM-DD") ?? all_filters?.start_date,
+          end_date: all_filters?.end_date?.format?.("YYYY-MM-DD") ?? all_filters?.end_date,
+        })
+      );
+    } catch { /* ignore */ }
+  }, [all_filters]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAMPAIGN_METRICS_KEY, JSON.stringify(metrics_filter_obj));
+    } catch { /* ignore */ }
+  }, [metrics_filter_obj]);
 
   // ── Automation bar state ─────────────────────────────────────────
   const [aiToggle, setAiToggle] = useState(false);
@@ -268,12 +319,19 @@ const CampaignList = (props) => {
         ...all_filters,
         marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
       });
+      const restoredMetrics = metrics_filter_obj.filter(
+        (item) =>
+          item.attribute !== null &&
+          item.operator !== null &&
+          item.value !== ""
+      );
       GetCampaignList({
         ...all_filters,
         marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
         profile_id: selected_profile_id,
         start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
         end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
+        metric_filter: restoredMetrics.length ? JSON.stringify(restoredMetrics) : [],
       });
       GetPortfolioList(getPreferredMarketplaceId(marketplace?.marketplace_list));
     } else {
@@ -478,7 +536,8 @@ const CampaignList = (props) => {
       campaigns,
       target_acos: targetAcos,
       break_even: applyForm.breakEven ? Number(applyForm.breakEven) : undefined,
-      activate: false,
+      activate: true,
+      run_now: false,
     }, true);
     setApplying(false);
     setApplyModalOpen(false);

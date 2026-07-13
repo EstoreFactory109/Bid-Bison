@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, and, isNull, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -25,6 +25,53 @@ export const userRepository = {
     if (n === null) return undefined;
     const rows = await db.select().from(users).where(eq(users.id, n)).limit(1);
     return rows[0];
+  },
+
+  /**
+   * Users who have NOT yet received the first-analysis email (flag null), are
+   * onboarded (migration_status=1), and have a tenant DB + email. The
+   * first-analysis-email poller enumerates these and checks each tenant's
+   * fetch-completion state.
+   */
+  async findFirstAnalysisCandidates(): Promise<
+    Array<{ id: number; db_name: string; email: string; name: string }>
+  > {
+    const rows = await db
+      .select({ id: users.id, db_name: users.db_name, email: users.email, name: users.name })
+      .from(users)
+      .where(
+        and(
+          eq(users.migration_status, 1),
+          isNull(users.first_analysis_email_sent_at),
+          isNotNull(users.db_name),
+          ne(users.db_name, ''),
+        ),
+      );
+    return rows.filter(
+      (r): r is { id: number; db_name: string; email: string; name: string } =>
+        Boolean(r.db_name) && Boolean(r.email),
+    );
+  },
+
+  /**
+   * Atomically claim the first-analysis email for a user: sets
+   * first_analysis_email_sent_at only if still null. Returns true if THIS caller
+   * won the claim (so it should enqueue the email) — guarantees exactly-once even
+   * if two poller runs overlap.
+   */
+  async claimFirstAnalysisEmail(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ first_analysis_email_sent_at: now, updated_at: now })
+      .where(and(eq(users.id, n), isNull(users.first_analysis_email_sent_at)));
+    // drizzle mysql returns a ResultSetHeader-like object with affectedRows
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
   },
 
   /** Set numeric OTP and bump `updated_at` (used as OTP issue time for TTL). */

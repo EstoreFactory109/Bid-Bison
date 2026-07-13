@@ -94,7 +94,7 @@ function AddRuleBookModal(props) {
     schedule_day: null,
     schedule_day_name: null,
     schedule_week_days: null,
-    rule_status: "INACTIVE",
+    rule_status: "ACTIVE",
     // campaign_list: [],
   });
 
