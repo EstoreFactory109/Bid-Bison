@@ -264,6 +264,11 @@ function SignUp() {
 
                 <div className="row g-5 mb-5 align-items-center">
                   <div className="col-md-12 fv-row">
+                    {Object.entries(verifyUserData)?.length === 0 && (
+                      <label className="form-label fw-semibold mb-1">
+                        Full Name <span className="text-danger">*</span>
+                      </label>
+                    )}
                     <Input
                       disabled={Object.entries(verifyUserData)?.length > 0}
                       className="ant_common_input auth-input"
@@ -280,6 +285,11 @@ function SignUp() {
                     />
                   </div>
                   <div className="col-md-12 fv-row">
+                    {Object.entries(verifyUserData)?.length === 0 && (
+                      <label className="form-label fw-semibold mb-1">
+                        Phone Number <span className="text-danger">*</span>
+                      </label>
+                    )}
                     <div className="d-flex gap-2" style={{ height: '50px' }}>
                       <Select
                         showSearch
@@ -340,6 +350,11 @@ function SignUp() {
                     </div>
                   </div>
                   <div className="col-md-12 fv-row">
+                    {Object.entries(verifyUserData)?.length === 0 && (
+                      <label className="form-label fw-semibold mb-1">
+                        Email Address <span className="text-danger">*</span>
+                      </label>
+                    )}
                     <Input
                       type="text"
                       disabled={Object.entries(verifyUserData)?.length > 0}
@@ -360,6 +375,9 @@ function SignUp() {
                   </div>
                   {Object.entries(verifyUserData)?.length === 0 && (
                     <div className="col-md-12 fv-row">
+                      <label className="form-label fw-semibold mb-1">
+                        Password <span className="text-danger">*</span>
+                      </label>
                       <Input.Password
                         className="ant_common_input auth-input"
                         disabled={isShowOTP}
@@ -431,7 +449,12 @@ function SignUp() {
 
                   {Object.entries(verifyUserData)?.length === 0 && (
                     <>
-                      <div className="d-grid mt-10">
+                      <div className="col-12">
+                        <p className="text-muted fs-7 mb-0 mt-2">
+                          <span className="text-danger fw-bold">*</span> All fields are required
+                        </p>
+                      </div>
+                      <div className="d-grid mt-4">
                         <button
                           type="submit"
                           className="btn h-50px auth-submit-btn"
