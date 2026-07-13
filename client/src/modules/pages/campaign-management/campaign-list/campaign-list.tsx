@@ -17,6 +17,7 @@ import {
 import dayjs from "dayjs";
 import moment from "moment";
 import { useContext, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import { CampaignRowAutomationCell } from "./lib/campaign-row-automation";
@@ -83,6 +84,7 @@ const CampaignList = (props) => {
     set_selected_currency_sign,
     setIsVisible,
     setSelctedCampaignData,
+    actionsSlot,
   } = props;
   const { token } = useToken();
   const contentStyle = {
@@ -1536,7 +1538,7 @@ const CampaignList = (props) => {
                 </div>
 
                 {/* ── Automation bar ── */}
-                <div className="d-flex align-items-center gap-2" style={{ flexWrap: "wrap" }}>
+                <div className="d-flex align-items-center gap-2" style={{ flexWrap: "nowrap" }}>
                   {/* Pill toggle */}
                   <div
                     style={{
@@ -1584,8 +1586,8 @@ const CampaignList = (props) => {
                     disabled={!aiToggle}
                     loading={ruleOptionsLoading}
                     placeholder="Select strategy / rule"
-                    popupMatchSelectWidth={false}
-                    style={{ minWidth: 260, flex: "1 1 260px", maxWidth: 460, opacity: aiToggle ? 1 : 0.45 }}
+                    popupMatchSelectWidth={true}
+                    style={{ width: 360, flexShrink: 0, opacity: aiToggle ? 1 : 0.45 }}
                     value={selectedRule?.value ?? null}
                     onChange={(val) => {
                       const opt = filteredRuleOptions.find((o) => o.value === val);
@@ -1639,7 +1641,9 @@ const CampaignList = (props) => {
                   </Tooltip>
                 </div>
               </div>
-              <div className="card-toolbar">
+              {(() => {
+                const toolbarActions = (
+                  <>
                 <div className="position-relative me-2">
                   <Dropdown
                     disabled={list?.length === 0 || loading || columnConfigLoading}
@@ -1784,7 +1788,12 @@ const CampaignList = (props) => {
                     Export
                   </button>
                 </div>
-              </div>
+                  </>
+                );
+                return actionsSlot
+                  ? createPortal(toolbarActions, actionsSlot)
+                  : <div className="card-toolbar">{toolbarActions}</div>;
+              })()}
             </div>
             {/*end::Header*/}
             <div className="px-6 pt-3">
