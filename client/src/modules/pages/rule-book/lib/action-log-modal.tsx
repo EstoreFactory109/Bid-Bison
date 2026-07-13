@@ -194,6 +194,7 @@ export default function (props) {
         }}
         size="xl"
         centered
+        scrollable
         backdrop="static"
       >
         <Modal.Header closeButton>
@@ -210,12 +211,9 @@ export default function (props) {
                     columns={columns?.map((d) => ({
                       ...d,
                     }))}
-                    sticky={{
-                      offsetHeader: "10px",
-                    }}
                     scroll={{
                       x: "max-content",
-                      y: "calc(100vh - 270px)",
+                      y: 420,
                     }}
                     fixed={true}
                     dataSource={logList}
