@@ -381,6 +381,13 @@ export class AmazonAdvertisingClient {
     return this.post<AdApiUpdateResponse[]>('/sd/adGroups', [payload]);
   }
 
+  async createTVCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.post<AdApiUpdateResponse[]>('/tv/campaigns', [payload]);
+  }
+
+  async createTVAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
+    return this.post<AdApiUpdateResponse[]>('/tv/adGroups', [payload]);
+  }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
     return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spadgroup.v3+json');

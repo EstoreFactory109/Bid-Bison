@@ -59,68 +59,34 @@ const SDAdgroup = (props) => {
                                             disabled={all_data?.ad_group?.length > 0}
                                             onPressEnter={(e) => {
                                                 if (e.target.value) {
-                                                    const isExistAdgoup = all_data?.ad_group?.filter(
-                                                        (f) => f === e.target.value
-                                                    );
-                                                    console.log(isExistAdgoup, "-isExistAdgoup");
                                                     if (all_data?.ad_group?.length > 0) {
-                                                        DisplayNotification(
-                                                            "info",
-                                                            "Info",
-                                                            "Ad group already exist"
-                                                        );
+                                                        DisplayNotification("info", "Info", "Ad group already exist");
                                                     } else {
                                                         const newData = [
                                                             ...all_data?.ad_group,
-                                                            e.target.value,
+                                                            { name: e.target.value, state: 'ENABLED', default_bid: 0.02 },
                                                         ];
-                                                        set_all_data({
-                                                            ...all_data,
-                                                            ad_group: newData,
-                                                        });
-                                                        setTimeout(() => {
-                                                            set_adgroup_input("");
-                                                        }, 600);
+                                                        set_all_data({ ...all_data, ad_group: newData });
+                                                        setTimeout(() => set_adgroup_input(""), 600);
                                                     }
                                                 } else {
-                                                    DisplayNotification(
-                                                        "error",
-                                                        "Error",
-                                                        "Please add ad group"
-                                                    );
+                                                    DisplayNotification("error", "Error", "Please add ad group");
                                                 }
                                             }}
                                             onBlur={(e) => {
                                                 if (e.target.value) {
-                                                    const isExistAdgoup = all_data?.ad_group?.filter(
-                                                        (f) => f === e.target.value
-                                                    );
-
                                                     if (all_data?.ad_group?.length > 0) {
-                                                        DisplayNotification(
-                                                            "info",
-                                                            "Info",
-                                                            "Ad group already exist"
-                                                        );
+                                                        DisplayNotification("info", "Info", "Ad group already exist");
                                                     } else {
                                                         const newData = [
                                                             ...all_data?.ad_group,
-                                                            e.target.value,
+                                                            { name: e.target.value, state: 'ENABLED', default_bid: 0.02 },
                                                         ];
-                                                        set_all_data({
-                                                            ...all_data,
-                                                            ad_group: newData,
-                                                        });
-                                                        setTimeout(() => {
-                                                            set_adgroup_input("");
-                                                        }, 600);
+                                                        set_all_data({ ...all_data, ad_group: newData });
+                                                        setTimeout(() => set_adgroup_input(""), 600);
                                                     }
                                                 } else {
-                                                    DisplayNotification(
-                                                        "error",
-                                                        "Error",
-                                                        "Please add ad group"
-                                                    );
+                                                    DisplayNotification("error", "Error", "Please add ad group");
                                                 }
                                             }}
                                             onChange={(e) => {
@@ -157,7 +123,7 @@ const SDAdgroup = (props) => {
                                                                     background: "#f0f5ff",
                                                                 }}
                                                             >
-                                                                <span className="me-2"> {d}</span>
+                                                                <span className="me-2"> {d?.name}</span>
                                                                 <i
                                                                     className="ki-outline ki-cross-square text-danger fs-4 cursor-pointer"
                                                                     style={{ marginTop: "1px" }}

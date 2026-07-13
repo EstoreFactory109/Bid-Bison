@@ -1314,6 +1314,8 @@ export const advertisingService = {
           rawResult = await client.createSBCampaign(campPayload);
         } else if (adType === 'SPONSORED_DISPLAY') {
           rawResult = await client.createSDCampaign(campPayload);
+        } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+          rawResult = await client.createTVCampaign(campPayload);
         } else {
           rawResult = await client.createCampaign(campPayload);
         }
@@ -1377,6 +1379,8 @@ export const advertisingService = {
             agRaw = await client.createSBAdGroup(agPayload);
           } else if (adType === 'SPONSORED_DISPLAY') {
             agRaw = await client.createSDAdGroup(agPayload);
+          } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+            agRaw = await client.createTVAdGroup(agPayload);
           } else {
             agRaw = await client.createSPAdGroup(agPayload);
           }
