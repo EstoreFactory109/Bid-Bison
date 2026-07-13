@@ -111,10 +111,16 @@ async function alreadyAppliedToday(
   marketplaceId: string,
 ): Promise<Set<string>> {
   const td = today();
+  // Compare the `date` column (stored as 'YYYY-MM-DD', same as today()) — NOT
+  // DATE(created_at). created_at is epoch MILLISECONDS (UNIX_TIMESTAMP()*1000), and
+  // DATE() cannot derive a date from raw millis, so `DATE(created_at) = td` was never
+  // true — the guard always returned empty and every run re-logged (and re-applied)
+  // the same entities. status='success' scopes dedup to live applications so an
+  // on-demand dry-run preview does not suppress the scheduled live run.
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT COALESCE(keyword_id, campaign_id) AS entity_id
      FROM adv_applied_rule_logs
-     WHERE rule_id = ? AND marketplace_id = ? AND DATE(created_at) = ?`,
+     WHERE rule_id = ? AND marketplace_id = ? AND date = ? AND status = 'success'`,
     [ruleId, marketplaceId, td],
   ).catch(() => [[] as RowDataPacket[], null]);
   return new Set((rows as RowDataPacket[]).map(r => String(r['entity_id'] ?? '')));
