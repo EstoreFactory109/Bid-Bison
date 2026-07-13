@@ -80,6 +80,8 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean } | null>>({});
+  const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -157,6 +159,23 @@ const ManageUser = () => {
     }
   }, []);
 
+  const GetConnectionStatus = useCallback(async (users: any[]) => {
+    if (!users || users.length === 0) return;
+    const ids = users.map((u: any) => u.id).filter(Boolean).join(',');
+    if (!ids) return;
+    setConnectionStatusLoading(true);
+    const response = await MakeApiCall(
+      `admin/users/connection-status?user_ids=${ids}`,
+      "get",
+      null,
+      true
+    );
+    setConnectionStatusLoading(false);
+    if (response?.status) {
+      setConnectionStatus((response?.data as any)?.data ?? {});
+    }
+  }, []);
+
   const GetUserList = useCallback(async (filters: Filters) => {
     setLoading(true);
     const response = await MakeApiCall(
@@ -168,14 +187,16 @@ const ManageUser = () => {
     if (response?.status) {
       setLoading(false);
       setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
-      set_user_list((response?.data as any)?.records ?? []);
+      const records = (response?.data as any)?.records ?? [];
+      set_user_list(records);
       const s = (response?.data as any)?.stats;
       if (s) setMemberStats(s);
+      GetConnectionStatus(records);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
-  }, []);
+  }, [GetConnectionStatus]);
 
   /** Calls GetUserList at most once per 300ms to avoid request floods. */
   const throttledGetUserList = useCallback(
@@ -477,6 +498,29 @@ const ManageUser = () => {
     return "-";
   }, []);
 
+  const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
+    if (connectionStatusLoading) {
+      return (
+        <span
+          style={{
+            display: 'inline-block',
+            width: 90,
+            height: 16,
+            borderRadius: 4,
+            background: 'rgba(128,128,128,.15)',
+            animation: 'pulse 1.5s ease-in-out infinite',
+          }}
+        />
+      );
+    }
+    const status = connectionStatus[userId];
+    if (!status) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
+    const connected = type === 'sp' ? status.sp_connected : status.ads_connected;
+    return connected
+      ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Connected</span>
+      : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ Not connected</span>;
+  };
+
   // ── Render ----------------------------------------------------------------
 
   return (
@@ -619,6 +663,8 @@ const ManageUser = () => {
                             <th className="min-w-200px">Name</th>
                             <th className="min-w-125px">User Type</th>
                             <th className="min-w-125px">Contact No</th>
+                            <th className="min-w-140px">Seller Account</th>
+                            <th className="min-w-140px">Ads Account</th>
                             <th className="min-w-175px">Switch User</th>
                             <th
                               className="min-w-175px sortable-col"
@@ -799,6 +845,12 @@ const ManageUser = () => {
                                 {/* Contact No */}
                                 <td>{formatContactNo(d?.contact_no, d?.country_code)}</td>
 
+                                {/* Seller Account */}
+                                <td>{renderConnectionBadge(d?.id, 'sp')}</td>
+
+                                {/* Ads Account */}
+                                <td>{renderConnectionBadge(d?.id, 'ads')}</td>
+
                                 {/* Switch */}
                                 <td>
                                   <span
@@ -898,7 +950,7 @@ const ManageUser = () => {
                             ))
                           ) : (
                             <tr>
-                              <td colSpan={9}>
+                              <td colSpan={11}>
                                 <NoData type="new" />
                               </td>
                             </tr>

@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
+import type { RowDataPacket } from 'mysql2/promise';
 import { adminService } from '../services/admin.service.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 import type { AdminSyncTriggerRequest } from '../types/advertising.types.js';
 
@@ -199,6 +202,49 @@ export class AdminController {
     } catch (err) {
       logger.error('admin: setPaymentCollection failed', { error: String(err) }, req.correlationId);
       res.status(500).json({ error: 'Failed to update payment collection setting' });
+    }
+  }
+
+  // GET /api/v1/admin/users/connection-status?user_ids=1,2,3
+  async getUserConnectionStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const raw = String(req.query['user_ids'] ?? '');
+      const ids = raw.split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
+
+      if (ids.length === 0) {
+        res.json({ status: true, data: {} });
+        return;
+      }
+
+      const result: Record<string, { sp_connected: boolean; ads_connected: boolean }> = {};
+
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const user = await userRepository.findById(id);
+            if (!user?.db_name) {
+              result[id] = { sp_connected: false, ads_connected: false };
+              return;
+            }
+            const pool = getTenantPool(user.db_name);
+            const [rows] = await pool.query<RowDataPacket[]>(
+              `SELECT credential_type FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`
+            );
+            const types = new Set(rows.map((r) => String(r['credential_type'])));
+            result[id] = {
+              sp_connected: types.has('SP-API'),
+              ads_connected: types.has('Advertising-API'),
+            };
+          } catch {
+            result[id] = { sp_connected: false, ads_connected: false };
+          }
+        })
+      );
+
+      res.json({ status: true, data: result });
+    } catch (err) {
+      logger.error('admin: getUserConnectionStatus failed', { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: 'Failed to retrieve connection status' });
     }
   }
 }

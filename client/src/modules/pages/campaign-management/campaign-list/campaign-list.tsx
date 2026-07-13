@@ -190,7 +190,7 @@ const CampaignList = (props) => {
     current: 1,
     pageSize: 20,
   });
-  const [sortState, setSortState] = useState<{ field: string | null; order: 'ascend' | 'descend' | null }>({ field: null, order: null });
+  const [sortState, setSortState] = useState<{ field: string | null; order: 'ascend' | 'descend' | null }>({ field: 'start_date', order: 'descend' });
 
   // Derived — no separate state, no useEffect race condition
   const isAllCampaign = list.length > 0 && list.every((d: any) => selectedCampaign.includes(d.campaign_id));
@@ -880,6 +880,7 @@ const CampaignList = (props) => {
       key: "start_date",
       width: 120,
       localSort: true,
+      defaultSortOrder: "descend" as const,
       sorter: (a, b) => a?.start_date?.localeCompare(b?.start_date),
     },
     {

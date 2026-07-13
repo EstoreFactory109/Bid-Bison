@@ -32,4 +32,7 @@ router.get('/admin/workers',                                     ...auth, (req, 
 router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));
 router.post('/admin/settings/payment-collection',                ...auth, (req, res) => adminController.setPaymentCollection(req, res));
 
+// ── User connection status ───────────────────────────────────────────────────
+router.get('/admin/users/connection-status',                     ...auth, (req, res) => adminController.getUserConnectionStatus(req, res));
+
 export default router;
