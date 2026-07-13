@@ -425,7 +425,7 @@ export interface KpiEvaluationQuery extends DateRangeQuery {
 
 // ── Wave 6: Automation Runtime & Worker DTOs ───────────────────────────────
 
-export type AdType = 'SP' | 'SB' | 'SD';
+export type AdType = 'SP' | 'SB' | 'SD' | 'ST';
 export type CredentialType = 'SP-API' | 'Advertising-API';
 export type EventStatus = 'PENDING' | 'SCHEDULED' | 'IN_PROGRESS' | 'DONE' | 'FAILED' | 'UNAUTHORIZED' | 'NOT_PROCESS';
 export type EventPriority = 'LOW' | 'MEDIUM' | 'HIGH';

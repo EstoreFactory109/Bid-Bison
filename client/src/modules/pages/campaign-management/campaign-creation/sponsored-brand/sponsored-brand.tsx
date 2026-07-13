@@ -7,8 +7,7 @@ import SBCreateCampaign from "./lib/create_campaign";
 import SBManualTargeting from "./lib/manual_targeting";
 import SBSteps from "./lib/steps";
 import dayjs from "dayjs";
-import { DefaultPerPage, DisplayNotification } from "../../../../../config";
-import { dummyProductList } from "../../../../../config/select-dropdown-list";
+import { DefaultPerPage, DisplayNotification, ConvertParams } from "../../../../../config";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 
 const SponsoredBrand = (props) => {
@@ -94,6 +93,7 @@ const SponsoredBrand = (props) => {
         campaign_data: {
           ...all_data,
           campaign_ad_type: "SPONSORED_BRANDS",
+          targeting_type: "MANUAL",
           budget: Number(all_data?.daily_budget),
         },
         ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
@@ -110,17 +110,20 @@ const SponsoredBrand = (props) => {
   };
 
   const GetProductList = async (filters) => {
-    if (dummyProductList?.status) {
-      set_product_list(dummyProductList?.data?.records);
-      setTotalPage(dummyProductList?.data?.pagination?.totalCount);
+    const response = await MakeApiCall(
+      `advertising/new-campaign-creation/product-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
+      "get",
+      null,
+      true
+    );
+    if (response?.status) {
+      set_product_list((response?.data as any)?.records ?? []);
+      setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
     } else {
-      DisplayNotification("error", "Error", dummyProductList?.message);
+      DisplayNotification("error", "Error", response?.message);
     }
   };
 
-  // return <div>Sponsored Brands</div>;
-  // console.clear();
-  console.log(all_data, "all_data");
   return (
     <>
       <div

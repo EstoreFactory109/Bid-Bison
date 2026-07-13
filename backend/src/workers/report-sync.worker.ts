@@ -10,6 +10,7 @@ const REPORT_TABLE: Record<string, string> = {
   SP: 'sp_targeting_report',
   SB: 'sb_campaigns_report',
   SD: 'sd_campaigns_report',
+  ST: 'st_campaigns_report',
 };
 
 // Column maps: normalised field → source column name
@@ -42,9 +43,17 @@ const COLUMN_MAP: Record<string, Record<string, string>> = {
     sales:        'sales',
     orders:       'purchases',
   },
+  ST: {
+    campaign_id:  'campaign_id',
+    impressions:  'impressions',
+    clicks:       'clicks',
+    spend:        'cost',
+    sales:        'sales',
+    orders:       'purchases',
+  },
 };
 
-function normaliseRow(r: RowDataPacket, adType: 'SP' | 'SB' | 'SD', reportDate: string): NormalisedReportRow {
+function normaliseRow(r: RowDataPacket, adType: 'SP' | 'SB' | 'SD' | 'ST', reportDate: string): NormalisedReportRow {
   const m = COLUMN_MAP[adType]!;
   return {
     campaign_id:  String(r[m['campaign_id'] ?? 'campaign_id'] ?? ''),

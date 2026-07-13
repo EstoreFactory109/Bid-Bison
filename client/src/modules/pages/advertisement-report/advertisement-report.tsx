@@ -158,6 +158,8 @@ const AdvertisementReport = () => {
       sdAdGroup:                      "sd-ad-group-report-export",
       sdTargeting:                    "sd-targeting-report-export",
       sdAdvertisedProduct:            "sd-advertised-product-report-export",
+      stCampaigns:                    "st-campaigns-report-export",
+      stTargeting:                    "st-targeting-report-export",
       GET_MERCHANT_LISTINGS_ALL_DATA: "product-report-export",
     };
 

@@ -59,6 +59,9 @@ const AD_PRODUCT_MAP: Record<string, string> = {
   sponsoredBrandsVideo: 'SPONSORED_BRANDS_VIDEO',
   sponsoredDisplay:     'SPONSORED_DISPLAY',
   SPONSORED_DISPLAY:    'SPONSORED_DISPLAY',
+  sponsoredTelevision:  'SPONSORED_TV',
+  SPONSORED_TV:         'SPONSORED_TV',
+  SPONSORED_TELEVISION: 'SPONSORED_TV',
 };
 
 function getTableConfig(campaignType: string, recordType: string): TableConfig | null {
@@ -102,6 +105,12 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
     'SPONSORED_DISPLAY/asins':                 { table: 'sd_asins_report',               deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/sdTargeting':           { table: 'sd_targets_report',             deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/targets':               { table: 'sd_targets_report',             deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_DISPLAY/sdPurchasedProduct':    { table: 'sd_purchased_product_report',   deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    // Sponsored TV
+    'SPONSORED_TV/stCampaigns':                { table: 'st_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_TV/campaigns':                  { table: 'st_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_TV/stTargeting':                { table: 'st_targeting_report',           deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
+    'SPONSORED_TV/targets':                    { table: 'st_targeting_report',           deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
   };
 
   return configs[key] ?? null;

@@ -82,8 +82,12 @@ const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: strin
   { event_type: ADV_REPORT, event_name: 'SB Advertised ASINs' },
   { event_type: ADV_REPORT, event_name: 'SBV Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SD Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'SD Ad Group' },
   { event_type: ADV_REPORT, event_name: 'SD Targets' },
   { event_type: ADV_REPORT, event_name: 'SD Advertised ASINs' },
+  { event_type: ADV_REPORT, event_name: 'SD Purchased Product' },
+  { event_type: ADV_REPORT, event_name: 'ST Campaigns' },
+  { event_type: ADV_REPORT, event_name: 'ST Targets' },
 ];
 
 // ── ADV event_name → { campaign_type, record_type } lookup table ───────────────
@@ -160,12 +164,30 @@ const ADV_MAP: AdvEntry[] = [
     campaign_type: 'SPONSORED_DISPLAY', record_type: 'campaigns',
   },
   {
+    match: /\bsd\b.*ad.?group|sponsored_display.*ad.?group/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'sdAdGroup',
+  },
+  {
     match: /\bsd\b.*(targets?|targeting)|sponsored_display.*(targets?|targeting)/i,
     campaign_type: 'SPONSORED_DISPLAY', record_type: 'targets',
   },
   {
     match: /\bsd\b.*(asins?|advertised)|sponsored_display.*(asins?|advertised)/i,
     campaign_type: 'SPONSORED_DISPLAY', record_type: 'asins',
+  },
+  {
+    match: /\bsd\b.*purchased.?product|sponsored_display.*purchased.?product/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'sdPurchasedProduct',
+  },
+
+  // ── Sponsored TV ───────────────────────────────────────────────────────────
+  {
+    match: /\bst\b.*(campaigns?)|sponsored_tv.*(campaigns?)/i,
+    campaign_type: 'SPONSORED_TV', record_type: 'campaigns',
+  },
+  {
+    match: /\bst\b.*(targets?|targeting)|sponsored_tv.*(targets?|targeting)/i,
+    campaign_type: 'SPONSORED_TV', record_type: 'targets',
   },
 
   // ── All Campaign List (SP Exports API) ────────────────────────────────────

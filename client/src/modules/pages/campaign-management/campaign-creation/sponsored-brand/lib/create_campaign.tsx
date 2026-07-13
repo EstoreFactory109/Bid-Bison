@@ -61,7 +61,7 @@ const SBCreateCampaign = (props) => {
                           ]}
                           value={all_data?.state}
                           onChange={(e) => {
-                            set_all_data({ ...all_data, name: e });
+                            set_all_data({ ...all_data, state: e });
                           }}
                           size="large"
                           style={{ width: "100%" }}

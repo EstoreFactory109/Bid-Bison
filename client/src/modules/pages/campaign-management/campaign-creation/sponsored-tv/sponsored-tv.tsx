@@ -12,10 +12,6 @@ import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
-import {
-  dummyProductList,
-  dummyDropDownTargetList,
-} from "../../../../../config/select-dropdown-list";
 
 const SponsoredTV = (props) => {
   const { setMode, selected_marketplace } = props;
@@ -62,20 +58,32 @@ const SponsoredTV = (props) => {
   }, []);
 
   const GetProductList = async (filters) => {
-    if (dummyProductList?.status) {
-      set_product_list(dummyProductList?.data?.records);
-      setTotalPage(dummyProductList?.data?.pagination?.totalCount);
+    const response = await MakeApiCall(
+      `advertising/new-campaign-creation/product-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
+      "get",
+      null,
+      true
+    );
+    if (response?.status) {
+      set_product_list((response?.data as any)?.records ?? []);
+      setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
     } else {
-      DisplayNotification("error", "Error", dummyProductList?.message);
+      DisplayNotification("error", "Error", response?.message);
     }
   };
 
   const GetTargetingList = async (filters) => {
-    if (dummyDropDownTargetList?.status) {
-      set_targeting_list(dummyDropDownTargetList?.data?.records as any);
-      setTotalPage(dummyDropDownTargetList?.data?.pagination?.totalCount);
+    const response = await MakeApiCall(
+      `advertising/new-campaign-creation/targeting-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
+      "get",
+      null,
+      true
+    );
+    if (response?.status) {
+      set_targeting_list((response?.data as any)?.records ?? []);
+      setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
     } else {
-      DisplayNotification("error", "Error", dummyDropDownTargetList?.message);
+      DisplayNotification("error", "Error", response?.message);
     }
   };
 
@@ -102,7 +110,8 @@ const SponsoredTV = (props) => {
         marketplace_id: selected_marketplace,
         campaign_data: {
           ...all_data,
-          campaign_ad_type: "SPONSORED_DISPLAY",
+          campaign_ad_type: "SPONSORED_TV",
+          targeting_type: "MANUAL",
           budget: Number(all_data?.daily_budget),
         },
         ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
@@ -215,7 +224,6 @@ const SponsoredTV = (props) => {
                   type="button"
                   className="btn btn-primary fs-7 fw-bold"
                   onClick={() => {
-                    console.log("all data >>>>>", all_data);
                     const newStep =
                       selectedStep === "step1"
                         ? "step2"

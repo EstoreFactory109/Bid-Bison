@@ -2528,6 +2528,9 @@ export const advertisingService = {
       { event_type: 'Sponsored Display', event_name: 'sdAdGroup' },
       { event_type: 'Sponsored Display', event_name: 'sdTargeting' },
       { event_type: 'Sponsored Display', event_name: 'sdAdvertisedProduct' },
+      // Sponsored TV
+      { event_type: 'Sponsored TV', event_name: 'stCampaigns' },
+      { event_type: 'Sponsored TV', event_name: 'stTargeting' },
       // Inventory
       { event_type: 'Inventory Reports', event_name: 'GET_MERCHANT_LISTINGS_ALL_DATA' },
     ];

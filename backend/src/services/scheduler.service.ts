@@ -181,7 +181,7 @@ async function scheduleCampaignSync(
 async function scheduleReportSync(
   users: UserWithMarketplaces[],
 ): Promise<void> {
-  const adTypes = ['SP', 'SB', 'SD'] as const;
+  const adTypes = ['SP', 'SB', 'SD', 'ST'] as const;
 
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
@@ -394,7 +394,7 @@ export const schedulerService = {
   /** Re-register jobs for a single user (called after user onboarding). */
   async registerForUser(userId: string, dbName: string): Promise<void> {
     const marketplaces = await getActiveMarketplaces(userId, dbName);
-    const adTypes = ['SP', 'SB', 'SD'] as const;
+    const adTypes = ['SP', 'SB', 'SD', 'ST'] as const;
 
     for (const { marketplace_id } of marketplaces) {
       const base = { userId, dbName, marketplaceId: marketplace_id };

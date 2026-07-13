@@ -74,6 +74,10 @@ router.get('/sd-ad-group-report-export',           (req, res) => handleExport(re
 router.get('/sd-targeting-report-export',          (req, res) => handleExport(req, res, 'sd-targeting-report-export'));
 router.get('/sd-advertised-product-report-export', (req, res) => handleExport(req, res, 'sd-advertised-product-report-export'));
 
+// Sponsored TV
+router.get('/st-campaigns-report-export',          (req, res) => handleExport(req, res, 'st-campaigns-report-export'));
+router.get('/st-targeting-report-export',          (req, res) => handleExport(req, res, 'st-targeting-report-export'));
+
 // Inventory
 router.get('/product-report-export',               (req, res) => handleExport(req, res, 'product-report-export'));
 
