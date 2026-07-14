@@ -36,7 +36,7 @@ const getSidebarPayload = () => {
       ...recommendationAlerts,
       // ...keywordManagement,
       // ...targetingReport,
-      ...(isSwitchUser ? advertisementReport : []),
+      ...advertisementReport,
       ...setting,
       ...(isSwitchUser ? applicationLogs : []),
       ...userAccounts,

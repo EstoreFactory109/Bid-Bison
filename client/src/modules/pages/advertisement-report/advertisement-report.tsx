@@ -106,7 +106,8 @@ const AdvertisementReport = () => {
       true
     );
     if (response?.status) {
-      const groupedEvents = response?.data?.reduce((acc, event) => {
+      const rows: any[] = (response?.data as any)?.data ?? [];
+      const groupedEvents = rows.reduce((acc, event) => {
         const { event_type, event_name, marketplace_id } = event;
         if (!acc[event_type]) {
           acc[event_type] = {
@@ -117,7 +118,6 @@ const AdvertisementReport = () => {
         acc[event_type].event_names.push(event_name);
         return acc;
       }, {});
-      console.log(groupedEvents, "-groupedEvents");
       setReportCardListLoading(false);
       setReportCardList(groupedEvents);
     } else {
