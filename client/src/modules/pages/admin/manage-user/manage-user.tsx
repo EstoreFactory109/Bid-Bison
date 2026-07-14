@@ -305,11 +305,11 @@ const ManageUser = () => {
         contextValue?.updateCommonUserListVal({
           user_list: JSON.stringify(response?.data),
         });
-        navigate("/dashboard");
       } else {
         localStorage.removeItem("sub_user_list");
-        navigate("/dashboard");
       }
+      // Agencies have no dashboard of their own — land on their client list.
+      navigate("/user-accounts");
     } else {
       DisplayNotification("error", "Error", response?.message);
     }

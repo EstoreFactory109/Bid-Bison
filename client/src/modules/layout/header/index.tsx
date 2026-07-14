@@ -7,7 +7,7 @@ import { Button, Select, Tooltip } from "antd";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
-import { setAuthToken } from "../../../core/auth/tokenStorage";
+import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 
 interface AccountOption {
   value: string;
@@ -128,6 +128,27 @@ const Header = (props) => {
     localStorage.removeItem("sub_user_list");
     localStorage.removeItem("selected_sub_user");
     navigate("/manage-user");
+  };
+
+  // Return from an agency "log in as client" session back to the agency's own
+  // Manage Clients console (parallel to backToAdmin for admin impersonation).
+  const backToAgency = () => {
+    const parent = safeJsonParse(localStorage.getItem("agency_parent_data"));
+    if (!parent) return;
+    const agencyUserData = safeJsonParse(parent?.user_data);
+    setAuthToken(parent?.token);
+    setSubUserToken(null);
+    localStorage.setItem("user_data", parent?.user_data);
+    localStorage.setItem("user_type", String(agencyUserData?.user_type ?? 2));
+    localStorage.setItem("token_type", "main_token");
+    localStorage.removeItem("agency_parent_data");
+    localStorage.removeItem("selected_sub_user");
+    contextValue?.updateCommonGlobalVal({
+      user_data: parent?.user_data,
+      user_type: agencyUserData?.user_type ?? 2,
+      selected_sub_user: null,
+    });
+    navigate("/user-accounts");
   };
 
   const UpdateSelectedSubUser = async (id) => {
@@ -315,24 +336,19 @@ const Header = (props) => {
                 />
               </div>
             )}
-            {contextValue?.data?.user_type == 2 && (
+            {safeJsonParse(localStorage.getItem("agency_parent_data")) && (
               <div className="d-flex align-items-center ms-3 ms-lg-4">
-                <Select
-                  options={safeJsonParse(getUserList(), [])?.map((d) => {
-                    return { label: d?.name, value: d?.id };
-                  })}
-                  value={contextValue?.data?.selected_sub_user || null}
-                  onChange={(e) => {
-                    localStorage.setItem("user_type", "2");
-                    setUpdatingSelectedUser(true);
-                    UpdateSelectedSubUser(e);
-                  }}
-                  placeholder="Select"
-                  loading={updatingSelectedUser}
-                  disabled={updatingSelectedUser}
-                  style={{ width: "200px" }}
-                  size="large"
-                />
+                <Tooltip title="Back to clients" placement="left">
+                  <span
+                    onClick={() => {
+                      backToAgency();
+                    }}
+                    className="btn btn-sm btn-primary fw-bold d-flex align-items-center"
+                  >
+                    <i className="ki-outline ki-arrow-left fs-3 me-1" />
+                    Back to Clients
+                  </span>
+                </Tooltip>
               </div>
             )}
 

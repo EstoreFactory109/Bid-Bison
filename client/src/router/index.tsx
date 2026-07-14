@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router-dom";
 
 import manageUser from "./manage-user";
 import userRoute from "./user-route";
+import agencyRoute from "./agency-route";
 // export const Routes_ =
 //   localStorage.getItem("user_type") == 1 ||
 //     ? [...manageUser]
@@ -28,8 +29,13 @@ const PageRouter = () => {
   //         // ...dayParting
   //       ];
 
+  const userType = localStorage.getItem("user_type");
   const Routes_ =
-    localStorage.getItem("user_type") === "1" ? [...manageUser] : [...userRoute];
+    userType === "1"
+      ? [...manageUser]
+      : userType === "2"
+      ? [...agencyRoute]
+      : [...userRoute];
 
   // const Routes_ = [...manageUser, ...dashboard];
 

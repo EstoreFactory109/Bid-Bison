@@ -3,6 +3,7 @@ import { userManagementService } from '../services/user-management.service.js';
 import {
   badRequest,
   conflict,
+  forbidden,
   notFound,
   serverError,
 } from '../utils/response.util.js';
@@ -61,6 +62,7 @@ export const userController = {
         seller_name?: string;
         company_name?: string;
         seller_id?: string;
+        stripe_status?: string;
       };
 
       if (!body.name || !body.email || !body.password) {
@@ -77,6 +79,7 @@ export const userController = {
         seller_name:  body.seller_name,
         company_name: body.company_name,
         seller_id:    body.seller_id,
+        stripe_status: body.stripe_status,
       });
 
       res.status(200).json(user);
@@ -198,7 +201,9 @@ export const userController = {
   async switchUser(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params as { id: string };
-      const result  = await userManagementService.switchUser(id);
+      // Admin impersonation: stamp the caller (admin) id so the minted token
+      // keeps full access even into a suspended agency.
+      const result  = await userManagementService.switchUser(id, req.user?.id);
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on switch user';
@@ -233,16 +238,137 @@ export const userController = {
         return;
       }
 
-      const result = await userManagementService.switchSubUser(id, parent_user_id);
+      const result = await userManagementService.switchSubUser(id, parent_user_id, req.user?.id);
       res.status(200).json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on switch sub user';
-      if (
+      if (message === 'Forbidden') {
+        forbidden(res, 'You are not allowed to access this client.');
+      } else if (
         message === 'User not found' ||
         message === 'Sub-user not found' ||
         message === 'Parent user not found'
       ) {
         notFound(res, message);
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
+  // ── Agency portal: admin agency listing ─────────────────────────────────────
+
+  // GET /api/v1/user/agencies  (admin only)
+  async listAgencies(req: Request, res: Response): Promise<void> {
+    try {
+      const { page, search, sort_by, sort_order, plan_status } = req.query as Record<string, string | undefined>;
+      const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+      const data = await userManagementService.listAgencies({
+        page:         page    ? Number(page)    : undefined,
+        pageSize:     perPage ? Number(perPage) : undefined,
+        search,
+        sortBy:       sort_by,
+        sortOrder:    sort_order,
+        stripeStatus: plan_status,
+      });
+      res.status(200).json(data);
+    } catch {
+      serverError(res, 'Something went wrong on get agency list');
+    }
+  },
+
+  // ── Agency portal: self-service client management ───────────────────────────
+
+  // POST /api/v1/user/agency/client
+  async createAgencyClient(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const body = req.body as {
+        name?: string;
+        email?: string;
+        password?: string;
+        contact_no?: string;
+        country_code?: string;
+        seller_name?: string;
+        company_name?: string;
+      };
+      if (!body.name || !body.email || !body.password || !body.contact_no) {
+        badRequest(res, 'name, email, password, and contact_no are required');
+        return;
+      }
+      const client = await userManagementService.createAgencyClient({
+        agencyId,
+        name:         body.name,
+        email:        body.email,
+        password:     body.password,
+        contact_no:   body.contact_no,
+        country_code: body.country_code,
+        seller_name:  body.seller_name,
+        company_name: body.company_name,
+      });
+      res.status(200).json({ status: true, message: 'Client created successfully.', data: client });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on create client';
+      if (message === 'Email address already exists.') {
+        conflict(res, message);
+      } else if (message === 'Only agencies can manage clients' || message === 'Forbidden') {
+        forbidden(res, message);
+      } else if (message === 'Agency not found') {
+        notFound(res, message);
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
+  // POST /api/v1/user/agency/client/:id
+  async updateAgencyClient(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const { id } = req.params as { id: string };
+      const body = req.body as { name?: string; contact_no?: string; country_code?: string | null };
+      const client = await userManagementService.updateAgencyClient(agencyId, id, body);
+      res.status(200).json({ status: true, message: 'Client updated successfully.', data: client });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on update client';
+      if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
+        forbidden(res, 'You are not allowed to manage this client.');
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
+  // GET /api/v1/user/agency/login-as/:id
+  async agencyLoginAsClient(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const { id } = req.params as { id: string };
+      const result = await userManagementService.agencyLoginAsClient(agencyId, id);
+      res.status(200).json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on client login';
+      if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
+        forbidden(res, 'You are not allowed to access this client.');
+      } else if (message === 'Client not found' || message === 'Agency not found') {
+        notFound(res, message);
+      } else {
+        serverError(res, message);
+      }
+    }
+  },
+
+  // DELETE /api/v1/user/agency/client/:id
+  async deleteAgencyClient(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const { id } = req.params as { id: string };
+      await userManagementService.deleteAgencyClient(agencyId, id);
+      res.status(200).json({ status: true, message: 'Client deleted.' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong on delete client';
+      if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
+        forbidden(res, 'You are not allowed to manage this client.');
       } else {
         serverError(res, message);
       }

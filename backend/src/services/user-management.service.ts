@@ -5,8 +5,10 @@ import { userRepository } from '../repositories/user.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendOtpEmail } from './mail.service.js';
+import { agencyAccessService } from './agency-access.service.js';
+import { logger } from '../utils/logger.js';
 import type { User } from '../models/user.model.js';
-import { isAgencyUserType } from '../constants/user-types.js';
+import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -111,9 +113,16 @@ export const userManagementService = {
     seller_name?: string;
     company_name?: string;
     seller_id?: string;
+    stripe_status?: string;
   }) {
     const existing = await userManagementRepository.findByEmailNotDeleted(input.email);
     if (existing) throw new Error('Email address already exists.');
+
+    // Admin may set the initial Active/Inactive state at creation (agencies).
+    const stripeStatus =
+      input.stripe_status === 'inactive' ? 'inactive'
+      : input.stripe_status === 'active' ? 'active'
+      : undefined;
 
     const hashedPassword = await hashPassword(input.password);
     const user = await userManagementRepository.create({
@@ -124,6 +133,7 @@ export const userManagementService = {
       user_type:     input.user_type,
       seller_name:   input.seller_name ?? input.name,
       company_name:  input.company_name,
+      stripe_status: stripeStatus,
     });
 
     // Provision per-user DB, then wire BullMQ recurring jobs.
@@ -174,8 +184,12 @@ export const userManagementService = {
       stripe_status: input.stripe_status,
     });
 
-    const sellerIds = buildSellerIds(input.seller_id);
-    await userManagementRepository.replaceSellerMappings(id, sellerIds);
+    // Only rewrite seller mappings when the caller explicitly sent seller_id.
+    // (A status-only edit / agency toggle omits it and must NOT clear mappings.)
+    if (input.seller_id !== undefined) {
+      const sellerIds = buildSellerIds(input.seller_id);
+      await userManagementRepository.replaceSellerMappings(id, sellerIds);
+    }
 
     const updated = await userManagementRepository.findById(id);
     return sanitize(updated!);
@@ -194,12 +208,16 @@ export const userManagementService = {
     return { id: userId, default_marketplace: marketplaceId };
   },
 
-  async switchUser(targetUserId: string) {
+  async switchUser(targetUserId: string, impersonatedBy?: string | number) {
     const user = await userManagementRepository.findById(targetUserId);
     if (!user) throw new Error('User not found');
 
-    const token = generateUserToken({ id: user.id, email: user.email });
-    const userData = { ...sanitize(user), login_source: 'switch_user', campaign_filter: null, is_user_credential: 0 };
+    // Admin impersonation: stamp an `imp` claim so the API keeps full access
+    // even when the target agency/account is suspended.
+    const tokenOpts = impersonatedBy !== undefined ? { impersonatedBy } : undefined;
+    const token = generateUserToken({ id: user.id, email: user.email }, tokenOpts);
+    const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
+    const userData = { ...sanitize(user), login_source: 'switch_user', campaign_filter: null, is_user_credential: 0, agency_state: agencyState };
 
     // Agency (`ROLE_USER` / 2): include first linked seller as sub_user when present
     if (isAgencyUserType(user.user_type)) {
@@ -208,7 +226,7 @@ export const userManagementService = {
         const subUsers = await userManagementRepository.findSellersByIds(sellerIds);
         if (subUsers[0]) {
           const sub = subUsers[0];
-          const subToken = generateUserToken({ id: sub.id, email: sub.email });
+          const subToken = generateUserToken({ id: sub.id, email: sub.email }, tokenOpts);
           (userData as Record<string, unknown>)['sub_user'] = {
             id:           sub.id,
             name:         sub.name,
@@ -257,7 +275,18 @@ export const userManagementService = {
     }));
   },
 
-  async switchSubUser(subUserId: string, parentUserId: string) {
+  async switchSubUser(subUserId: string, parentUserId: string, callerId?: string | number) {
+    // Ownership: the caller must be the parent agency, and the sub-user must be
+    // one of its mapped clients. Prevents any authenticated user from minting a
+    // token for an arbitrary account.
+    if (callerId !== undefined && String(callerId) !== String(parentUserId)) {
+      throw new Error('Forbidden');
+    }
+    const mappedSellerIds = await userManagementRepository.getSellerIdsForAgency(parentUserId);
+    if (!mappedSellerIds.map(String).includes(String(subUserId))) {
+      throw new Error('Forbidden');
+    }
+
     const [subUser, parentUser] = await Promise.all([
       userManagementRepository.findById(subUserId),
       userManagementRepository.findById(parentUserId),
@@ -269,11 +298,13 @@ export const userManagementService = {
     const parentToken = generateUserToken({ id: parentUser.id, email: parentUser.email });
     const subToken    = generateUserToken({ id: subUser.id,    email: subUser.email });
 
+    const agencyState = await agencyAccessService.resolveAccessStateForUser(parentUser);
     const parentData  = {
       ...sanitize(parentUser),
       login_source:      'switch_user',
       is_user_credential: 0,
       campaign_filter:   null,
+      agency_state:      agencyState,
       sub_user: {
         id:                 subUser.id,
         name:               subUser.name,
@@ -297,6 +328,178 @@ export const userManagementService = {
 
   async getAllSellers() {
     return userManagementRepository.findAllSellers();
+  },
+
+  // ── Agency portal: admin-side agency listing ────────────────────────────────
+
+  /** List agency accounts (user_type = 2) with their client counts. Admin only. */
+  async listAgencies(opts: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    stripeStatus?: string;
+  }) {
+    const [{ data, total }, mappings] = await Promise.all([
+      userManagementRepository.findAll({
+        page:         opts.page,
+        pageSize:     opts.pageSize,
+        search:       opts.search,
+        sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+        sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
+        stripeStatus: opts.stripeStatus,
+        userType:     USER_TYPE.ROLE_USER,
+      }),
+      userManagementRepository.getAllMappings(),
+    ]);
+
+    const clientCount = new Map<number, number>();
+    for (const m of mappings) {
+      clientCount.set(m.agency_id, (clientCount.get(m.agency_id) ?? 0) + 1);
+    }
+
+    const size        = Math.min(Math.max(1, opts.pageSize ?? 20), 100);
+    const currentPage = Math.max(1, opts.page ?? 1);
+
+    const records = data.map(u => ({
+      ...sanitize(u),
+      client_count: clientCount.get(u.id) ?? 0,
+    }));
+
+    return {
+      records,
+      pagination: {
+        current_page: currentPage,
+        per_page:     size,
+        totalCount:   total,
+        total_pages:  Math.ceil(total / size),
+      },
+    };
+  },
+
+  // ── Agency portal: self-service client management ───────────────────────────
+
+  /** Ensure the given account is an active agency; returns the agency row. */
+  async assertActiveAgency(agencyId: string | number): Promise<User> {
+    const agency = await userManagementRepository.findById(agencyId);
+    if (!agency) throw new Error('Agency not found');
+    if (!isAgencyUserType(agency.user_type)) throw new Error('Only agencies can manage clients');
+    return agency;
+  },
+
+  /**
+   * Agency self-service: create a client (seller) account mapped to the agency,
+   * provisioned with an internal Pro plan by default.
+   */
+  async createAgencyClient(input: {
+    agencyId: string | number;
+    name: string;
+    email: string;
+    password: string;
+    contact_no?: string;
+    country_code?: string | null;
+    seller_name?: string;
+    company_name?: string;
+  }) {
+    const agency = await this.assertActiveAgency(input.agencyId);
+
+    const existing = await userManagementRepository.findByEmailNotDeleted(input.email);
+    if (existing) throw new Error('Email address already exists.');
+
+    const hashedPassword = await hashPassword(input.password);
+    const client = await userManagementRepository.create({
+      name:          input.name,
+      email:         input.email,
+      hashedPassword,
+      contact_no:    input.contact_no,
+      country_code:  input.country_code,
+      user_type:     String(USER_TYPE.ROLE_SELLER),
+      seller_name:   input.seller_name ?? input.name,
+      company_name:  input.company_name,
+    });
+
+    // Provision per-user DB + recurring jobs (mirrors createUser).
+    try {
+      await dbProvisionerService.provisionUserDb(client.id, client.name);
+      const provisioned = await userManagementRepository.findById(String(client.id));
+      if (provisioned?.db_name) {
+        schedulerService.registerForUser(String(client.id), provisioned.db_name).catch(() => {});
+      }
+    } catch {
+      // Non-fatal — DB will be provisioned on next login or by retry
+    }
+
+    // Link the client to the creating agency.
+    await userManagementRepository.addSellerMappings(agency.id, [client.id]);
+
+    // Pro by default (internal, no Stripe). Non-fatal.
+    try {
+      const { subscriptionService } = await import('./subscription.service.js');
+      await subscriptionService.provisionManagedProPlan(String(client.id));
+    } catch (err) {
+      logger.warn(`createAgencyClient: managed Pro provisioning failed for clientId=${client.id}: ${String(err)}`);
+    }
+
+    const fresh = await userManagementRepository.findById(String(client.id));
+    return sanitize(fresh ?? client);
+  },
+
+  /** Agency self-service: update a client's basic profile (ownership enforced). */
+  async updateAgencyClient(agencyId: string | number, clientId: string, input: {
+    name?: string;
+    contact_no?: string;
+    country_code?: string | null;
+  }) {
+    await this.assertOwnsClient(agencyId, clientId);
+    await userManagementRepository.update(clientId, {
+      name:         input.name,
+      contact_no:   input.contact_no,
+      country_code: input.country_code,
+    });
+    const updated = await userManagementRepository.findById(clientId);
+    return sanitize(updated!);
+  },
+
+  /** Agency self-service: soft-delete a client and remove its mapping (ownership enforced). */
+  async deleteAgencyClient(agencyId: string | number, clientId: string) {
+    await this.assertOwnsClient(agencyId, clientId);
+    await userManagementRepository.removeSellerMapping(agencyId, clientId);
+    await userManagementRepository.softDelete(clientId);
+  },
+
+  /** Throw unless `clientId` is a client mapped to `agencyId`. */
+  async assertOwnsClient(agencyId: string | number, clientId: string): Promise<void> {
+    await this.assertActiveAgency(agencyId);
+    const mappedSellerIds = await userManagementRepository.getSellerIdsForAgency(agencyId);
+    if (!mappedSellerIds.map(String).includes(String(clientId))) {
+      throw new Error('Forbidden');
+    }
+  },
+
+  /**
+   * Agency self-service: fully "log in as" one of its clients. Ownership-checked
+   * (the client must be mapped to the calling agency). Returns the client's own
+   * token + full user_data so the agency operates the client's account exactly
+   * like an admin "Switch Account" — no shared sub-user token.
+   */
+  async agencyLoginAsClient(agencyId: string | number, clientId: string) {
+    await this.assertOwnsClient(agencyId, clientId);
+    const client = await userManagementRepository.findById(clientId);
+    if (!client) throw new Error('Client not found');
+
+    const token = generateUserToken({ id: client.id, email: client.email });
+    const agencyState = await agencyAccessService.resolveAccessStateForUser(client);
+    return {
+      auth_token: token,
+      user_data: {
+        ...sanitize(client),
+        login_source: 'switch_user',
+        is_user_credential: 0,
+        campaign_filter: null,
+        agency_state: agencyState,
+      },
+    };
   },
 
   async sendClientInvitationMail(targetUserId: string) {

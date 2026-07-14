@@ -7,11 +7,16 @@ import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
 import {
   PhotoUrl,
-  ConvertParams,
   DefaultPerPage,
   DisplayNotification,
   getTableLoading,
+  safeJsonParse,
 } from "../../../config";
+import {
+  getAuthToken,
+  setAuthToken,
+  setSubUserToken,
+} from "../../../core/auth/tokenStorage";
 import AddUserAccount from "./lib/add-user-account";
 
 const UserAccounts = () => {
@@ -21,18 +26,15 @@ const UserAccounts = () => {
   const [isOpenUserModal, setIsOpenUserModal] = useState(false);
   const [user_list, set_user_list] = useState([]);
   const [user_data, set_user_data] = useState({});
-  const [isAdmin, setIsAdmin] = useState({});
+  const [loginBusyId, setLoginBusyId] = useState(null);
+  const agencyId = safeJsonParse(contextValue?.data?.user_data)?.id;
   const [all_filters, set_all_filters] = useState({
     page: 1,
     "per-page": DefaultPerPage,
     search: "",
     user_type: 4,
-    parent: JSON.parse(contextValue?.data?.user_data)?.id,
+    parent: agencyId,
   });
-  useEffect(() => {
-    const data = JSON.parse(localStorage.getItem("admin_data"));
-    setIsAdmin({ data });
-  }, []);
 
   useEffect(() => {
     GetUserList(all_filters);
@@ -47,38 +49,37 @@ const UserAccounts = () => {
       null,
       true
     );
+    localStorage.setItem("token_type", "");
     if (response?.status) {
       setLoading(false);
       set_user_list(response?.data);
-      localStorage.setItem("token_type", "");
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
-      localStorage.setItem("token_type", "");
     }
   };
 
   const DeleteUser = async (id) => {
     localStorage.setItem("token_type", "main_token");
-    const response = await MakeApiCall(`user/${id}`, `delete`, null, true);
+    const response = await MakeApiCall(
+      `user/agency/client/${id}`,
+      `delete`,
+      null,
+      true
+    );
+    localStorage.setItem("token_type", "");
     if (response?.status) {
       setLoading(true);
       GetUserList(all_filters);
       message.destroy();
       DisplayNotification("success", "Success", response?.message);
-      localStorage.setItem("token_type", "");
     } else {
       message.destroy();
-      localStorage.setItem("token_type", "");
       DisplayNotification("error", "Error", response?.message);
     }
   };
 
   const GetSubUserList = async () => {
-    //  const data = {
-    //    user_type: 2,
-    //    parent: 2,
-    //  };
     localStorage.setItem("token_type", "main_token");
     const response = await MakeApiCall(
       `user/get-all-sub-user`,
@@ -86,14 +87,69 @@ const UserAccounts = () => {
       null,
       true
     );
+    localStorage.setItem("token_type", "");
     if (response?.status) {
-      localStorage.setItem("token_type", "");
       localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
       contextValue?.updateCommonUserListVal({
         user_list: JSON.stringify(response?.data),
       });
     } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  // Fully "log in" to a client — like the admin's Switch Account. The API returns
+  // the client's own token + full profile; we stash the agency session so the
+  // header's "Back to agency" button can restore it, then switch the whole
+  // session to the client (user_type 3 → the normal product app).
+  const LoginToClient = async (id) => {
+    setLoginBusyId(id);
+    // Ensure the agency's OWN (main) token is used for this call and captured.
+    localStorage.setItem("token_type", "main_token");
+    const { token: agencyToken } = getAuthToken();
+    const agencyUserData = localStorage.getItem("user_data");
+
+    const response = await MakeApiCall(
+      `user/agency/login-as/${id}`,
+      `get`,
+      null,
+      true
+    );
+    setLoginBusyId(null);
+    if (response?.status) {
+      const clientData = (response?.data as any)?.user_data;
+      const clientToken = (response?.data as any)?.auth_token;
+
+      // Remember the agency session so we can come back.
+      localStorage.setItem(
+        "agency_parent_data",
+        JSON.stringify({ token: agencyToken, user_data: agencyUserData })
+      );
+
+      // Switch the session fully into the client.
+      setAuthToken(clientToken);
+      setSubUserToken(null);
       localStorage.setItem("token_type", "");
+      localStorage.setItem("user_data", JSON.stringify(clientData));
+      localStorage.setItem("user_type", String(clientData?.user_type ?? 3));
+      localStorage.setItem(
+        "primary_marketplace",
+        clientData?.default_marketplace || ""
+      );
+      localStorage.removeItem("selected_sub_user");
+      sessionStorage.setItem("onboarding_credentials_ok", "1");
+      contextValue?.updateCommonGlobalVal({
+        user_data: JSON.stringify(clientData),
+        user_type: clientData?.user_type ?? 3,
+        primary_marketplace: clientData?.default_marketplace || null,
+        selected_sub_user: null,
+      });
+      message.destroy();
+      DisplayNotification("success", "Success", "Logged into client account.");
+      navigate("/dashboard");
+    } else {
+      localStorage.setItem("token_type", "");
+      message.destroy();
       DisplayNotification("error", "Error", response?.message);
     }
   };
@@ -107,7 +163,7 @@ const UserAccounts = () => {
               <Input
                 style={{ width: "250px" }}
                 prefix={
-                  <i class="ki-outline ki-magnifier text-gray-800 fs-1"></i>
+                  <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                 }
                 placeholder="Search by name"
                 size="large"
@@ -129,34 +185,27 @@ const UserAccounts = () => {
               />
             </div>
           </div>
-          {isAdmin.data !== null && (
-            <>
-              <div className="col-md-6 text-md-end">
-                <div className="d-flex justify-content-end">
-                  <span
-                    className="btn  fs-7 btn-primary fw-bold"
-                    onClick={() => {
-                      setIsOpenUserModal(true);
-                    }}
-                  >
-                    Add New User
-                  </span>
-                </div>
-              </div>
-            </>
-          )}
+          <div className="col-md-6 text-md-end">
+            <div className="d-flex justify-content-end">
+              <span
+                className="btn fs-7 btn-primary fw-bold"
+                onClick={() => {
+                  set_user_data({});
+                  setIsOpenUserModal(true);
+                }}
+              >
+                Add New Client
+              </span>
+            </div>
+          </div>
         </div>
         <div className="row gy-5 g-xl-5">
           <div className="col-xxl-12">
             <div className="card card-xxl-stretch mb-5 mb-xl-8 ">
               <div className="card-header ">
                 <h3 className="card-title align-items-start flex-column">
-                  <span className="card-label fw-bold fs-3 mb-1">
-                    {/* Members Statistics */}
-                  </span>
-                  <span className="text-muted mt-1 fw-semibold fs-7">
-                    {/* Over 500 members */}
-                  </span>
+                  <span className="card-label fw-bold fs-3 mb-1"></span>
+                  <span className="text-muted mt-1 fw-semibold fs-7"></span>
                 </h3>
                 <div className="card-toolbar"></div>
               </div>
@@ -170,16 +219,12 @@ const UserAccounts = () => {
                           <th className="min-w-75px text-center">#</th>
                           <th className="min-w-200px">Name</th>
                           <th className="min-w-125px">User Type</th>
-                          {/* <th className="min-w-125px">Mobile No</th> */}
                           <th className="min-w-175px text-center">
                             Pending Reports
                           </th>
-                          {/* <th className="min-w-80px">Role</th> */}
                           <th className="min-w-175px">Created at</th>
                           <th className="min-w-175px">Updated at</th>
-                          {isAdmin.data !== null && (
-                            <th className="min-w-100px text-center">Action</th>
-                          )}
+                          <th className="min-w-200px text-center">Action</th>
                         </tr>
                       </thead>
 
@@ -189,7 +234,7 @@ const UserAccounts = () => {
                         ) : user_list?.length > 0 ? (
                           user_list?.map((d, i) => {
                             return (
-                              <tr className="bg-light">
+                              <tr className="bg-light" key={d?.id ?? i}>
                                 <td className="bdr-left-user">
                                   {(all_filters?.page - 1) *
                                     all_filters?.["per-page"] +
@@ -202,7 +247,7 @@ const UserAccounts = () => {
                                       {d?.photo ? (
                                         <img
                                           src={`${PhotoUrl}${d?.photo}`}
-                                          alt
+                                          alt=""
                                         />
                                       ) : (
                                         <div
@@ -233,14 +278,12 @@ const UserAccounts = () => {
                                       <span className="text-primary mb-1 fw-bolder gotham_black">
                                         {d?.name || "-"}
                                       </span>
-                                      {/* <span>{d?.email || "-"}</span> */}
                                     </div>
                                   </div>
                                 </td>
                                 <td>
                                   {d?.user_type == 3 ? "Seller" : "User" || "-"}
                                 </td>
-                                {/* <td>{d?.contact_no || "-"}</td> */}
                                 <td>
                                   <div className="d-flex align-items-center py-2 justify-content-center">
                                     <span className="fw-bold">
@@ -248,7 +291,6 @@ const UserAccounts = () => {
                                     </span>
                                   </div>
                                 </td>
-                                {/* <td>User</td> */}
                                 <td>
                                   {moment(
                                     new Date(d?.created_at * 1000)
@@ -259,35 +301,48 @@ const UserAccounts = () => {
                                     new Date(d?.updated_at * 1000)
                                   ).format("MMM DD, YYYY hh:mm A")}
                                 </td>
-                                {isAdmin.data !== null && (
-                                  <td>
-                                    <div className="d-flex flex-shrink-0 justify-content-center">
-                                      <span
-                                        className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
-                                        onClick={() => {
-                                          set_user_data(d);
-                                          setIsOpenUserModal(true);
-                                        }}
-                                      >
-                                        <i className="ki-outline ki-pencil fs-2 text-success" />
+                                <td>
+                                  <div className="d-flex flex-shrink-0 justify-content-center align-items-center">
+                                    <span
+                                      className="btn btn-sm btn-light-primary fw-bold me-2"
+                                      style={{
+                                        pointerEvents:
+                                          loginBusyId === d?.id ? "none" : "auto",
+                                        opacity: loginBusyId === d?.id ? 0.5 : 1,
+                                      }}
+                                      onClick={() => LoginToClient(d?.id)}
+                                    >
+                                      <i className="ki-duotone ki-entrance-right fs-3 me-1">
+                                        <span className="path1" />
+                                        <span className="path2" />
+                                      </i>
+                                      Login
+                                    </span>
+                                    <span
+                                      className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
+                                      onClick={() => {
+                                        set_user_data(d);
+                                        setIsOpenUserModal(true);
+                                      }}
+                                    >
+                                      <i className="ki-outline ki-pencil fs-2 text-success" />
+                                    </span>
+                                    <Popconfirm
+                                      title="Delete Client"
+                                      description="Are you sure to delete this client?"
+                                      onConfirm={() => {
+                                        DeleteUser(d?.id);
+                                      }}
+                                      onCancel={() => {}}
+                                      okText="Yes"
+                                      cancelText="No"
+                                    >
+                                      <span className="btn btn-icon bg-light btn-active-color-primary btn-sm">
+                                        <i className="ki-outline ki-trash fs-2 text-primary" />
                                       </span>
-                                      <Popconfirm
-                                        title="Delete User"
-                                        description="Are you sure to delete this user?"
-                                        onConfirm={() => {
-                                          DeleteUser(d?.id);
-                                        }}
-                                        onCancel={() => {}}
-                                        okText="Yes"
-                                        cancelText="No"
-                                      >
-                                        <span className="btn btn-icon bg-light btn-active-color-primary btn-sm">
-                                          <i className="ki-outline ki-trash fs-2 text-primary" />
-                                        </span>
-                                      </Popconfirm>
-                                    </div>
-                                  </td>
-                                )}
+                                    </Popconfirm>
+                                  </div>
+                                </td>
                               </tr>
                             );
                           })
@@ -316,7 +371,7 @@ const UserAccounts = () => {
             setIsOpenUserModal(false);
           }}
           data={user_data}
-          parent={JSON.parse(contextValue?.data?.user_data)?.id}
+          parent={agencyId}
           onSuccess={() => {
             GetUserList(all_filters);
             GetSubUserList();

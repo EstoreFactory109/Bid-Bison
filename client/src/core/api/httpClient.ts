@@ -36,6 +36,26 @@ axiosInstance.interceptors.response.use(
       clearSession();
       window.location.assign("/sign-in");
     }
+    // Agency suspended mid-session: mark the stored session inactive and notify
+    // the app shell so it swaps to the "contact support" lockout screen.
+    if (
+      error?.response?.status === 403 &&
+      error?.response?.data?.code === "AGENCY_INACTIVE"
+    ) {
+      try {
+        const raw = localStorage.getItem("user_data");
+        if (raw) {
+          const ud = JSON.parse(raw);
+          ud.agency_state = "inactive";
+          localStorage.setItem("user_data", JSON.stringify(ud));
+        }
+      } catch {
+        // ignore storage/parse errors
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("agency-inactive"));
+      }
+    }
     return Promise.reject(error);
   }
 );

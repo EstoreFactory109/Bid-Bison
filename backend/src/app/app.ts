@@ -25,6 +25,14 @@ import onboardingRoutes from '../routes/onboarding.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
+import { authMiddleware } from '../middleware/auth.middleware.js';
+import { agencyStatusMiddleware } from '../middleware/agency-status.middleware.js';
+
+// Product/data routes are hard-gated: a suspended agency (or a client of one)
+// is blocked with 403 AGENCY_INACTIVE. authMiddleware must run first so req.user
+// is populated before the agency-status check. The data routers also apply
+// authMiddleware per-route, which simply re-verifies (idempotent, harmless).
+const agencyGuard = [authMiddleware, agencyStatusMiddleware];
 
 const app = express();
 
@@ -118,34 +126,34 @@ app.use('/api/v1', systemLogRoutes);
 app.use('/api/v1', userSettingRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
-app.use('/api/v1', advertisingRoutes);
+app.use('/api/v1', agencyGuard, advertisingRoutes);
 
 // ── Rule management ───────────────────────────────────────────────────────
-app.use('/api/v1', ruleRoutes);
+app.use('/api/v1', agencyGuard, ruleRoutes);
 
 // ── AI Strategies (ready-made rule presets) — additive, reuses the rule engine ─
-app.use('/api/v1', rulePresetRoutes);
+app.use('/api/v1', agencyGuard, rulePresetRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
-app.use('/api/v1', recommendationRoutes);
+app.use('/api/v1', agencyGuard, recommendationRoutes);
 
 // ── Admin operations (Wave 9) ─────────────────────────────────────────────
 app.use('/api/v1', adminRoutes);
 
 // ── AI optimization (Wave 10) ─────────────────────────────────────────────
-app.use('/api/v1', aiRoutes);
+app.use('/api/v1', agencyGuard, aiRoutes);
 
 // ── Report endpoints (Wave 9) ─────────────────────────────────────────────
-app.use('/api/v1', reportRoutes);
+app.use('/api/v1', agencyGuard, reportRoutes);
 
 // ── Targeting endpoints (Wave 9) ──────────────────────────────────────────
-app.use('/api/v1', targetingRoutes);
+app.use('/api/v1', agencyGuard, targetingRoutes);
 
 // ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
-app.use('/api/v1', dayPartingRoutes);
+app.use('/api/v1', agencyGuard, dayPartingRoutes);
 
 // ── Report export endpoints — JWT auth + export rate limit (20 req / 5 min) ─
-app.use('/api/v1', exportLimiter, reportExportRoutes);
+app.use('/api/v1', exportLimiter, agencyGuard, reportExportRoutes);
 
 // ── Support contact ───────────────────────────────────────────────────────────
 app.use('/api/v1', supportRoutes);

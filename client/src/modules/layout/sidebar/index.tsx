@@ -49,6 +49,8 @@ const Sidebar = (props) => {
   const getMenuItems = () =>
     contextValue?.data?.user_type == 1
       ? payload.admin
+      : contextValue?.data?.user_type == 2
+      ? payload.agency
       : [...getUerTypeMenus(payload.users, contextValue?.data?.user_type)];
 
   const selectedMenu = () => {

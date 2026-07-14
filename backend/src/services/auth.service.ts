@@ -6,6 +6,7 @@ import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
+import { agencyAccessService } from './agency-access.service.js';
 import { logger } from '../utils/logger.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
@@ -262,9 +263,10 @@ export const authService = {
     const valid = await comparePassword(input.password, user.password);
     if (!valid) throw new Error('Invalid credentials');
 
+    const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
     return {
       auth_token: generateToken(user),
-      user_data:  { ...toPublic(user), login_source: 'direct_login' },
+      user_data:  { ...toPublic(user), login_source: 'direct_login', agency_state: agencyState },
     };
   },
 
@@ -272,9 +274,10 @@ export const authService = {
     const user = await userRepository.findById(userId);
     if (!user) throw new Error('User not found');
 
+    const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
     return {
       auth_token: generateToken(user),
-      user_data:  { ...toPublic(user), login_source: 'token_refresh' },
+      user_data:  { ...toPublic(user), login_source: 'token_refresh', agency_state: agencyState },
     };
   },
 };
