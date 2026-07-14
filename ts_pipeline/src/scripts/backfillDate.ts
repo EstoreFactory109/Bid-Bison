@@ -5,13 +5,25 @@
  * directly, polls until each is ready, downloads, and saves to the tenant DB.
  *
  * Usage:
- *   pnpm backfill <userId> <start_date> [end_date] [profile_id]
+ *   pnpm backfill <userId> <start_date> [end_date] [profile_id] [types]
+ *
+ * Arguments:
+ *   userId      — required
+ *   start_date  — required (YYYY-MM-DD)
+ *   end_date    — optional, defaults to start_date
+ *   profile_id  — optional, defaults to all profiles (use "" to skip)
+ *   types       — optional, comma-separated ad type prefixes to filter
+ *                 e.g. "ST", "SD", "SP", "SB", "ST,SD"
+ *                 matches report labels by prefix (case-insensitive)
+ *                 omit or use "ALL" to run all 19 report types
  *
  * Examples:
- *   pnpm backfill 187 2024-06-04                              # single date, all profiles
- *   pnpm backfill 187 2024-06-01 2024-06-07                   # 7-day range, all profiles
- *   pnpm backfill 187 2024-06-01 2024-06-07 3502988706418498  # range, one specific profile
- *   pnpm backfill 187 2024-06-04 2024-06-04 3502988706418498  # single date, one profile
+ *   pnpm backfill 187 2024-06-04                                        # all types, all profiles
+ *   pnpm backfill 187 2024-06-01 2024-06-07                             # all types, all profiles
+ *   pnpm backfill 187 2024-06-01 2024-06-07 3502988706418498            # all types, one profile
+ *   pnpm backfill 187 2024-06-01 2024-06-07 3502988706418498 ST         # ST only
+ *   pnpm backfill 187 2024-06-01 2024-06-07 3502988706418498 ST,SD      # ST + SD only
+ *   pnpm backfill 187 2024-06-01 2024-06-07 "" ST                       # ST only, all profiles
  *
  * If arguments are omitted the script prompts for them interactively.
  * Date range is capped at 90 days.
@@ -167,12 +179,13 @@ async function processMarketplace(
   mc:      MarketplaceCred,
   date:    string,
   stats:   Record<FinalResult, number>,
+  specs:   ReportSpec[],
 ): Promise<void> {
 
-  // Manual backfill: attempt all 19 report types regardless of all_campaign_list.
+  // Manual backfill: attempt the given report specs regardless of all_campaign_list.
   // If a type is unsupported on this profile, Amazon returns a descriptive 400
   // which we catch and label ⊘ below — no false skips.
-  const toSubmit: ReportSpec[] = [...REPORT_SPECS];
+  const toSubmit: ReportSpec[] = [...specs];
 
 
   // ── Phase 1: submit all reports ───────────────────────────────────────────
@@ -391,6 +404,7 @@ async function main() {
   let startDate   = process.argv[3] ?? '';
   let endDate     = process.argv[4] ?? '';   // optional — defaults to startDate
   let profileId   = process.argv[5] ?? '';   // optional — empty = all profiles
+  let typesArg    = process.argv[6] ?? '';   // optional — e.g. "ST" or "ST,SD"
 
   if (!rawUserId) rawUserId = await ask('User ID               : ');
   if (!startDate) startDate = await ask('Start date (YYYY-MM-DD): ');
@@ -401,6 +415,10 @@ async function main() {
   if (!profileId) {
     const ans = await ask('Profile ID (Enter = all profiles): ');
     profileId = ans;
+  }
+  if (!typesArg) {
+    const ans = await ask('Types filter (e.g. ST,SD — Enter = all): ');
+    typesArg = ans;
   }
 
   // ── Validate ──────────────────────────────────────────────────────────────
@@ -415,6 +433,21 @@ async function main() {
 
   const dates = buildDateRange(startDate, endDate);
 
+  // ── Build types filter ────────────────────────────────────────────────────
+  const typePrefixes = typesArg
+    .split(',')
+    .map(t => t.trim().toUpperCase())
+    .filter(t => t.length > 0 && t !== 'ALL');
+
+  const activeSpecs = typePrefixes.length > 0
+    ? REPORT_SPECS.filter(s => typePrefixes.some(p => s.label.toUpperCase().startsWith(p)))
+    : REPORT_SPECS;
+
+  if (activeSpecs.length === 0) {
+    console.error(`No report specs matched types filter: "${typesArg}"`);
+    process.exit(1);
+  }
+
   console.log(`\n  User      : ${userId}`);
   if (startDate === endDate) {
     console.log(`  Date      : ${startDate}`);
@@ -423,6 +456,12 @@ async function main() {
   }
   if (profileId) console.log(`  Profile   : ${profileId}`);
   else           console.log(`  Profile   : all`);
+  if (typePrefixes.length > 0) {
+    console.log(`  Types     : ${typePrefixes.join(', ')}  (${activeSpecs.length} of ${REPORT_SPECS.length} report types)`);
+    activeSpecs.forEach(s => console.log(`              • ${s.label}`));
+  } else {
+    console.log(`  Types     : all (${REPORT_SPECS.length} report types)`);
+  }
   console.log();
 
   // ── Resolve tenant DB name ────────────────────────────────────────────────
@@ -460,7 +499,7 @@ async function main() {
       }
       for (const mc of marketplaces) {
         console.log(`\n▶ ${mc.marketplace || mc.marketplaceId}  (profile: ${mc.creds.profile_id})`);
-        await processMarketplace(host, user, pass, dbName, mc, date, stats);
+        await processMarketplace(host, user, pass, dbName, mc, date, stats, activeSpecs);
       }
     }
   } finally {
