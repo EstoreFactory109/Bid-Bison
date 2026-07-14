@@ -33,31 +33,38 @@ import { saveAdvData } from '../savers/advSaver';
 import { sleep } from '../utils/retry';
 import { ADV_CREDENTIALS, type AdvCredentials } from '../types';
 
-// ─── All 15 ADV report types to attempt ──────────────────────────────────────
+// ─── All 19 ADV report types to attempt ──────────────────────────────────────
 
 interface ReportSpec {
   label:        string;
   campaignType: string;
   recordType:   string;
-  isSearchTerm?: true;
 }
 
 const REPORT_SPECS: ReportSpec[] = [
+  // Sponsored Products (7)
   { label: 'SP Campaigns',          campaignType: 'SPONSORED_PRODUCTS',   recordType: 'campaigns' },
   { label: 'SP Keywords',           campaignType: 'SPONSORED_PRODUCTS',   recordType: 'keywords' },
-  { label: 'SP Search Term',        campaignType: 'SPONSORED_PRODUCTS',   recordType: 'search_term',       isSearchTerm: true },
+  { label: 'SP Search Term',        campaignType: 'SPONSORED_PRODUCTS',   recordType: 'search_term' },
   { label: 'SP Targets',            campaignType: 'SPONSORED_PRODUCTS',   recordType: 'targets' },
   { label: 'SP Product Ads',        campaignType: 'SPONSORED_PRODUCTS',   recordType: 'product_ads' },
   { label: 'SP Advertised ASINs',   campaignType: 'SPONSORED_PRODUCTS',   recordType: 'asins' },
   { label: 'SP Placement',          campaignType: 'SPONSORED_PRODUCTS',   recordType: 'campaignPlacement' },
+  // Sponsored Brands (4) + SBV (1)
   { label: 'SB Campaigns',          campaignType: 'SPONSORED_BRANDS',     recordType: 'campaigns' },
   { label: 'SB Keywords',           campaignType: 'SPONSORED_BRANDS',     recordType: 'keywords' },
-  { label: 'SB Search Term',        campaignType: 'SPONSORED_BRANDS',     recordType: 'keywords',          isSearchTerm: true },
+  { label: 'SB Search Term',        campaignType: 'SPONSORED_BRANDS',     recordType: 'search_term' },
   { label: 'SB Advertised ASINs',   campaignType: 'SPONSORED_BRANDS',     recordType: 'asins' },
   { label: 'SBV Campaigns',         campaignType: 'sponsoredBrandsVideo', recordType: 'campaigns' },
+  // Sponsored Display (5)
   { label: 'SD Campaigns',          campaignType: 'SPONSORED_DISPLAY',    recordType: 'campaigns' },
+  { label: 'SD Ad Group',           campaignType: 'SPONSORED_DISPLAY',    recordType: 'sdAdGroup' },
   { label: 'SD Targets',            campaignType: 'SPONSORED_DISPLAY',    recordType: 'targets' },
   { label: 'SD Advertised ASINs',   campaignType: 'SPONSORED_DISPLAY',    recordType: 'asins' },
+  { label: 'SD Purchased Product',  campaignType: 'SPONSORED_DISPLAY',    recordType: 'sdPurchasedProduct' },
+  // Sponsored TV (2)
+  { label: 'ST Campaigns',          campaignType: 'SPONSORED_TV',         recordType: 'campaigns' },
+  { label: 'ST Targets',            campaignType: 'SPONSORED_TV',         recordType: 'targets' },
 ];
 
 const POLL_INTERVAL_MS = 30_000; // 30 s between poll rounds
@@ -162,7 +169,7 @@ async function processMarketplace(
   stats:   Record<FinalResult, number>,
 ): Promise<void> {
 
-  // Manual backfill: attempt all 15 report types regardless of all_campaign_list.
+  // Manual backfill: attempt all 19 report types regardless of all_campaign_list.
   // If a type is unsupported on this profile, Amazon returns a descriptive 400
   // which we catch and label ⊘ below — no false skips.
   const toSubmit: ReportSpec[] = [...REPORT_SPECS];
@@ -313,14 +320,13 @@ async function processMarketplace(
           continue;
         }
 
-        const recordType = entry.spec.isSearchTerm ? 'search_term' : entry.spec.recordType;
         // Fresh connection per save — polling (up to 10 min) kills long-lived connections
         const saveConn = await connectUserDb(dbHost, dbUser, dbPass, dbName);
         try {
           const saved = await saveAdvData(
             saveConn,
             entry.spec.campaignType,
-            recordType,
+            entry.spec.recordType,
             data,
             0,                // system_event_process_id = 0 for manual backfills
             mc.marketplace,
