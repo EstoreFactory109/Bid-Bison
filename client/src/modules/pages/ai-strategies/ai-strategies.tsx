@@ -9,13 +9,12 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
-import PreviewModal from "./lib/preview-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 
 /**
  * AI Strategies page.
  * Lets a user pick one of the ready-made bid presets ("AI Strategies"), apply it to a
- * campaign with a single Target ACoS input, preview the dry-run impact, then activate it.
+ * campaign with a single Target ACoS input, then activate it.
  * Reuses the existing rule engine via the /rule-presets/* backend endpoints.
  */
 const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
@@ -41,8 +40,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [setupOpen, setSetupOpen] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState(null);
 
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewMasterId, setPreviewMasterId] = useState(null);
 
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [selectedActionLog, setSelectedActionLog] = useState(null);
@@ -162,13 +159,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     setSetupOpen(true);
   };
 
-  const onSetupSuccess = (newId, activated) => {
+  const onSetupSuccess = () => {
     GetStrategies(selectedMarketplace);
-    if (newId && !activated) {
-      // Offer an immediate preview of what it would do
-      setPreviewMasterId(newId);
-      setPreviewOpen(true);
-    }
   };
 
   const setStatus = async (id, rule_status) => {
@@ -194,11 +186,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
-  };
-
-  const openPreview = (id) => {
-    setPreviewMasterId(id);
-    setPreviewOpen(true);
   };
 
   const strategyColumns = [
@@ -257,11 +244,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       title: "Actions",
       render: (_t, r) => (
         <div className="d-flex gap-2">
-          <Tooltip title="Preview dry-run impact">
-            <Button size="small" onClick={() => openPreview(r?.id)}>
-              Preview
-            </Button>
-          </Tooltip>
           {r?.rule_status === "ACTIVE" ? (
             <Button size="small" onClick={() => setStatus(r?.id, "INACTIVE")}>
               Pause
@@ -434,16 +416,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           marketplaceId={selectedMarketplace}
           marketplaceName={marketplaceName}
           campaignList={setupCampaignList}
-          currencySign={currencySign}
-        />
-      )}
-
-      {previewOpen && (
-        <PreviewModal
-          show={previewOpen}
-          onHide={() => setPreviewOpen(false)}
-          masterRuleId={previewMasterId}
-          marketplaceId={selectedMarketplace}
           currencySign={currencySign}
         />
       )}
