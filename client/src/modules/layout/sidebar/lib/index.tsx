@@ -5,6 +5,7 @@ import dashboard from "./dashboard";
 import dayParting from "./day-parting";
 import keywordManagement from "./keyword-management";
 import manageUser from "./manage-user";
+import manageAgencies from "./manage-agencies";
 import masterTable from "./master-table";
 import productAnalytics from "./product-analytics";
 import productDetails from "./product-details";
@@ -41,7 +42,10 @@ const getSidebarPayload = () => {
       ...userAccounts,
       // ...dayParting
     ],
-    admin: [...manageUser],
+    admin: [...manageUser, ...manageAgencies],
+    // Agencies get a standalone console — just the client list. The full product
+    // menu appears only after they "log in" to a specific client (user_type 3).
+    agency: [...userAccounts],
   };
 };
 

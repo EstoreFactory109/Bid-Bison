@@ -38,7 +38,12 @@ export const advAppliedRuleLogs = mysqlTable(
     marketplace_id: varchar('marketplace_id', { length: 50 }),
     marketplace_name: varchar('marketplace_name', { length: 50 }),
     profile_id: varchar('profile_id', { length: 30 }),
-    status: int('status').default(0),
+    // Stores the execution outcome as a string ('success' | 'dry_run' | 'failed').
+    // Was historically int(default 0), which silently coerced those strings to 0 and
+    // lost the Applied/Test/Failed distinction. Existing tenants are widened at
+    // runtime by ensureAppliedRuleLogStatusType (workers/*), which the migration
+    // runner cannot do (it only ADDs missing columns, never MODIFYs types).
+    status: varchar('status', { length: 20 }),
     created_at: bigint('created_at', { mode: 'number' }),
     updated_at: bigint('updated_at', { mode: 'number' }),
   },

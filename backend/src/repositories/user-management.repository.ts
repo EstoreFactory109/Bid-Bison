@@ -16,9 +16,11 @@ export interface CreateUserData {
   email: string;
   hashedPassword: string;
   contact_no?: string;
+  country_code?: string | null;
   user_type?: string;
   seller_name?: string;
   company_name?: string;
+  stripe_status?: string;
 }
 
 export interface UpdateUserData {
@@ -41,12 +43,17 @@ export const userManagementRepository = {
     sortOrder?: 'asc' | 'desc' | null;
     /** Filter by stripe_status value. Pass 'all' or omit to return all statuses. */
     stripeStatus?: string;
+    /** Restrict to a single user_type (e.g. agencies only). Omit for all non-admin types. */
+    userType?: number;
   }): Promise<{ data: User[]; total: number }> {
     const page   = clampPage(opts.page ?? 1);
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
     const offset = (page - 1) * size;
 
     const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
+    if (opts.userType !== undefined) {
+      conditions.push(eq(users.user_type, opts.userType));
+    }
     if (opts.search) {
       conditions.push(
         or(
@@ -106,9 +113,11 @@ export const userManagementRepository = {
       email:            data.email,
       password:         data.hashedPassword,
       contact_no:       data.contact_no   ?? null,
+      country_code:     data.country_code ?? null,
       user_type:        userType,
       seller_name:      data.seller_name  ?? data.name,
       company_name:     data.company_name ?? null,
+      stripe_status:    data.stripe_status ?? null,
       email_verify:     1,
       verification_code: null,
       migration_status:  0,
@@ -182,6 +191,27 @@ export const userManagementRepository = {
       .from(agencySellerMapping)
       .where(and(eq(agencySellerMapping.agency_id, aid), ne(agencySellerMapping.seller_id, 0)));
     return rows.map(r => r.seller_id).filter((sid): sid is number => sid !== null && sid !== undefined);
+  },
+
+  /** Reverse lookup: which agencies manage this seller/client (active mappings). */
+  async getAgencyIdsForSeller(sellerId: string | number): Promise<number[]> {
+    const sid = parseUserId(sellerId);
+    if (sid === null) return [];
+    const rows = await db
+      .select({ agency_id: agencySellerMapping.agency_id })
+      .from(agencySellerMapping)
+      .where(and(eq(agencySellerMapping.seller_id, sid), ne(agencySellerMapping.agency_id, 0)));
+    return rows.map(r => r.agency_id).filter((aid): aid is number => aid !== null && aid !== undefined);
+  },
+
+  /** Remove a single agency↔seller mapping (used when an agency deletes a client). */
+  async removeSellerMapping(agencyId: string | number, sellerId: string | number): Promise<void> {
+    const aid = parseUserId(agencyId);
+    const sid = parseUserId(sellerId);
+    if (aid === null || sid === null) return;
+    await db
+      .delete(agencySellerMapping)
+      .where(and(eq(agencySellerMapping.agency_id, aid), eq(agencySellerMapping.seller_id, sid)));
   },
 
   async getAllMappings(): Promise<{ agency_id: number; seller_id: number }[]> {

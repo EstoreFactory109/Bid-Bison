@@ -140,7 +140,11 @@ function Login() {
     return (
       <Navigate
         to={
-          localStorage.getItem("user_type") === "1" ? `/manage-user` : "/dashboard"
+          localStorage.getItem("user_type") === "1"
+            ? `/manage-user`
+            : localStorage.getItem("user_type") === "2"
+            ? `/user-accounts`
+            : "/dashboard"
         }
       />
     );

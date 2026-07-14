@@ -34,7 +34,7 @@ export interface LoginInput {
 
 export interface AuthResponse {
   auth_token: string;
-  user_data: UserPublic & { login_source: string };
+  user_data: UserPublic & { login_source: string; agency_state?: 'active' | 'inactive' | null };
 }
 
 export type SignupResponse = AuthResponse;

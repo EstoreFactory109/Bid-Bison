@@ -749,9 +749,56 @@ export const advertisingService = {
         state:              q.state,
         targeting_settings: q.targeting_settings,
       });
+
+      // Merge performance metrics for the selected date range. Without this the
+      // list returned raw metadata only, so every metric column (impressions,
+      // clicks, spend, sales, ACoS, RoAS, …) rendered as 0. Mirrors the paginated
+      // and export paths below.
+      const campaignIds = (metaRows as Record<string,unknown>[]).map(r => String(r['campaign_id']));
+      const { sp, sb, sd } = await advertisingRepository.getCampaignListMetrics(
+        dbName, campaignIds, start_date, end_date, q.marketplace_id, q.profile_id,
+      );
+
+      const metricsMap = new Map<string, Record<string,unknown>>();
+      const mergeMetrics = (rows: Record<string,unknown>[], type: string) => {
+        for (const r of rows) {
+          const id = String(r['campaign_id']);
+          if (!metricsMap.has(id)) metricsMap.set(id, { ...r, ad_type: type });
+        }
+      };
+      mergeMetrics(sp as Record<string,unknown>[], 'SPONSORED_PRODUCTS');
+      mergeMetrics(sb as Record<string,unknown>[], 'SPONSORED_BRANDS');
+      mergeMetrics(sd as Record<string,unknown>[], 'SPONSORED_DISPLAY');
+
+      let records = (metaRows as Record<string,unknown>[]).map(meta => {
+        const m = metricsMap.get(String(meta['campaign_id'])) ?? {};
+        return { ...meta, ...m };
+      });
+      records = applyMetricFiltersInMemory(records, metricFilters) as Record<string,unknown>[];
+
+      const totalImpressions = sumColumn(records, 'impressions');
+      const totalClicks      = sumColumn(records, 'clicks');
+      const totalSpend       = sumColumn(records, 'spend');
+      const totalSales       = sumColumn(records, 'sales');
+      const totalOrders      = sumColumn(records, 'unit_ordered');
+      const sum_of_column_data = {
+        impressions:  totalImpressions,
+        clicks:       totalClicks,
+        spend:        totalSpend,
+        sales:        totalSales,
+        unit_ordered: totalOrders,
+        ACoS:  calcAcos(totalSpend, totalSales),
+        RoAS:  calcRoas(totalSales, totalSpend),
+        CPC:   calcCpc(totalSpend, totalClicks),
+        CTR:   calcCtr(totalClicks, totalImpressions),
+        SPC:   calcSpc(totalSales, totalClicks),
+        CVR:   calcCvr(totalOrders, totalClicks),
+      };
+
       return {
-        records: metaRows,
-        pagination: buildPaginationMeta(1, metaRows.length || 1, metaRows.length),
+        records,
+        pagination: buildPaginationMeta(1, records.length || 1, records.length),
+        sum_of_column_data,
       };
     }
 
@@ -1105,7 +1152,11 @@ export const advertisingService = {
 
   async getAppliedRuleLogs(userId: string, q: RuleLogsQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
+    // The log modal sends the page size as `per-page` (10 by default). Honor it so
+    // the server page size matches the UI's pagination; otherwise it fell back to
+    // 20 and the UI (labelled 10/page) showed ~2× the real number of pages, the
+    // extra ones empty.
+    const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize ?? 10);
     const { rows, total } = await advertisingRepository.getAppliedRuleLogs(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },

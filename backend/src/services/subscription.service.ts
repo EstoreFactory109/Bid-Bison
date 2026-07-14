@@ -206,6 +206,88 @@ async function startLaunchTrialIfEnabled(
   return true;
 }
 
+// ── Managed Pro plan (agency-created clients — no Stripe) ──────────────────────
+
+/**
+ * Provision an internal Pro subscription for an agency-created client.
+ *
+ * Agency billing is handled externally, so clients never go through Stripe
+ * Checkout. This writes a self-managed Pro `user_subscriptions` row directly
+ * into the client's tenant DB (so `getPlanCapabilities` returns Pro) and marks
+ * the master `users.stripe_status` = 'active' (so the frontend gate passes).
+ *
+ * Idempotent and non-fatal: if no Pro plan is configured or the tenant DB is
+ * missing, the account is still marked active (capabilities degrade to basic)
+ * and the caller's flow is never blocked.
+ */
+async function provisionManagedProPlan(userId: string): Promise<void> {
+  // Always mark active so the client can use the app immediately.
+  await subscriptionRepository.updateUserStripeStatus(userId, 'active');
+
+  const userRow = await subscriptionRepository.getUserRow(userId);
+  const dbName = (userRow?.['db_name'] as string | null) ?? null;
+  if (!dbName) {
+    logger.warn(`managed-pro: no db_name for userId=${userId} — marked active only`);
+    return;
+  }
+
+  await ensureDbPlans();
+  const envPlans = getEnvPlans();
+  const plan = envPlans.find((p) => p.key === 'pro') ?? envPlans[0];
+  if (!plan) {
+    logger.warn('managed-pro: no env plan configured — marked active only');
+    return;
+  }
+  const dbPlan = await subscriptionRepository.getPlanByStripePrice(plan.priceId);
+  const planId = dbPlan?.id ?? 1;
+
+  // Don't double-provision an already-live subscription.
+  const existing = await subscriptionRepository.getSubscription(dbName, userId);
+  if (existing && (existing.status === 'active' || existing.status === 'trialing')) {
+    return;
+  }
+
+  const now = nowUnix();
+  const periodEnd = computeNextPeriod(now, 'year');
+  await subscriptionRepository.upsertSubscription(dbName, {
+    user_id: userId,
+    plan_id: planId,
+    // Synthetic (non-Stripe) identifiers — unique per user for the ON DUPLICATE KEY.
+    stripe_subscription_id: `managed_pro_${userId}`,
+    stripe_customer_id: `managed_${userId}`,
+    status: 'active',
+    current_period_start: now,
+    current_period_end: periodEnd,
+    trial_start: null,
+    trial_end: null,
+    cancel_at_period_end: false,
+    billing_interval: 'year',
+    amount: '0',
+    currency: 'usd',
+    metadata: JSON.stringify({ managed: true, source: 'agency' }),
+  });
+
+  // Seed usage rows for the Pro limits so metering works from day one.
+  const planName = normalizePlanName(dbPlan?.name ?? 'pro');
+  const limits = getPlanLimits(planName);
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  if (sub) {
+    for (const [feature, limit] of Object.entries(limits)) {
+      await subscriptionRepository.upsertUsage(dbName, {
+        user_id: userId,
+        subscription_id: sub.id,
+        feature: feature as never,
+        usage_count: 0,
+        limit: limit as number,
+        period_start: now,
+        period_end: periodEnd,
+      });
+    }
+  }
+
+  logger.info(`managed-pro: provisioned internal Pro plan for userId=${userId} plan=${plan.key}`);
+}
+
 // ── Billing portal ────────────────────────────────────────────────────────────
 
 async function createBillingPortalSession(
@@ -801,6 +883,7 @@ export const subscriptionService = {
   getPlans,
   createCheckoutSession,
   startLaunchTrialIfEnabled,
+  provisionManagedProPlan,
   createBillingPortalSession,
   getSubscriptionStatus,
   getSubscriptionDetails,

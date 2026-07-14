@@ -1,6 +1,9 @@
 export interface PaginationQuery {
   page?: number | string;
   pageSize?: number | string;
+  // Frontend (ConvertParams) serializes the page size as `per-page`; endpoints
+  // that paginate for the UI must read this, not just `pageSize`.
+  'per-page'?: number | string;
 }
 
 export interface DateRangeQuery {

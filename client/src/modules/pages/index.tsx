@@ -10,6 +10,20 @@ import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
 import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
+import AgencyInactive from "./agency-inactive";
+
+/**
+ * True when the current session is locked out because its (managing) agency is
+ * inactive. Admin sessions and admin "Switch Account" impersonation are exempt
+ * so support can always inspect a suspended account.
+ */
+function isAgencyBlocked(): boolean {
+  if (localStorage.getItem("isAdmin") === "1") return false;
+  const userData = safeJsonParse(localStorage.getItem("user_data"));
+  if (userData?.login_source === "switch_user") return false;
+  if (localStorage.getItem("user_type") === "1") return false;
+  return String(userData?.agency_state ?? "").toLowerCase() === "inactive";
+}
 
 // OAuth callback paths — skip credential check entirely so the OAuth token exchange can complete
 const ONBOARDING_BYPASS = new Set(['/callbacksp', '/callbackads', '/add-amazon-account']);
@@ -28,6 +42,7 @@ const PageIndex = () => {
   const location = useLocation();
   const [sidebarToggle, setSidebarToggle] = useState(false);
   const [showPlanAlert, setShowPlanAlert] = useState(false);
+  const [agencyBlocked, setAgencyBlocked] = useState(() => isAgencyBlocked());
   const contextValue = useContext(GlobalContext);
   const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
 
@@ -38,18 +53,31 @@ const PageIndex = () => {
     }
 
     const userData = safeJsonParse(localStorage.getItem("user_data"));
+    const userType = localStorage.getItem("user_type");
+    // Account-setup (Amazon connection) only applies to genuine seller logins.
+    // Admins, agencies, and any switch/impersonation session skip it.
+    const isSwitchSession =
+      userData?.login_source === "switch_user" ||
+      localStorage.getItem("isAdmin") === "1" ||
+      !!safeJsonParse(localStorage.getItem("agency_parent_data"));
     const migrationStatus = Number(userData?.migration_status);
-    if (migrationStatus === 0 || migrationStatus === 2) {
+    if (
+      userType !== "1" &&
+      userType !== "2" &&
+      !isSwitchSession &&
+      (migrationStatus === 0 || migrationStatus === 2)
+    ) {
       navigate("/account-setup", { replace: true });
       return;
     }
-
-    const userType = localStorage.getItem("user_type");
     // Treat /onboarding-user like / — connected users should land on dashboard, not onboarding
     const isOnOnboarding = location.pathname === '/onboarding-user';
+    // Agencies have no dashboard of their own — they land on their client list.
+    const homePath =
+      userType === "1" ? "/manage-user" : userType === "2" ? "/user-accounts" : "/dashboard";
     const intendedPath =
       location?.pathname === "/" || isOnOnboarding
-        ? userType === "1" ? "/manage-user" : "/dashboard"
+        ? homePath
         : `${location?.pathname}${location?.search}`;
 
     // Admins, agency users, admin switch sessions, and OAuth callback paths skip the credentials check
@@ -199,6 +227,15 @@ const PageIndex = () => {
       });
   }, [location.pathname, isTokenChecking]);
 
+  // Agency lockout: re-evaluate on every navigation, and react to a mid-session
+  // 403 AGENCY_INACTIVE surfaced by the axios interceptor (window event).
+  useEffect(() => {
+    setAgencyBlocked(isAgencyBlocked());
+    const onInactive = () => setAgencyBlocked(true);
+    window.addEventListener("agency-inactive", onInactive);
+    return () => window.removeEventListener("agency-inactive", onInactive);
+  }, [location.pathname, isTokenChecking]);
+
   useLayoutEffect(() => {
     function updateSize() {
       if (window.innerWidth >= 992) {
@@ -234,6 +271,8 @@ const PageIndex = () => {
             </svg>
           </div>
         </PageJsWrapper>
+      ) : agencyBlocked ? (
+        <AgencyInactive />
       ) : (
         <div className="page d-flex flex-row flex-column-fluid">
           <Sidebar
