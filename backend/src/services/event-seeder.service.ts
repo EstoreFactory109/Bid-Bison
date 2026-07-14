@@ -115,7 +115,7 @@ const ADV_MAP: AdvEntry[] = [
   },
   {
     match: /\bsp\b.*search.?term|sponsored_products.*search.?term/i,
-    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'keywords',
+    campaign_type: 'SPONSORED_PRODUCTS', record_type: 'spSearchTerm',
     is_search_term: true,
   },
   {
@@ -146,7 +146,7 @@ const ADV_MAP: AdvEntry[] = [
   },
   {
     match: /\bsb\b.*search.?term|sponsored_brands.*search.?term/i,
-    campaign_type: 'SPONSORED_BRANDS', record_type: 'keywords',
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'sbSearchTerm',
     is_search_term: true,
   },
   {

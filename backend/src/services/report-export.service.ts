@@ -20,7 +20,7 @@ const SLUG_TO_TABLE: Record<string, string> = {
   'sd-campaigns-report-export':           'sd_campaigns_report',
   'sd-ad-group-report-export':            'sd_ad_group_report',
   'sd-targeting-report-export':           'sd_targets_report',
-  'sd-advertised-product-report-export':  'sd_product_ads_report',
+  'sd-advertised-product-report-export':  'sd_asins_report',
   'st-campaigns-report-export':           'st_campaigns_report',
   'st-targeting-report-export':           'st_targeting_report',
   'product-report-export':                'product_report_data',

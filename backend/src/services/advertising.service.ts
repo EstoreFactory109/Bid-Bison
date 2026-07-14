@@ -1264,9 +1264,11 @@ export const advertisingService = {
 
     const campaignName = String(cd['campaign_name'] ?? cd['name'] ?? body.campaign_name ?? '');
     const adType       = String(cd['campaign_ad_type'] ?? cd['ad_type'] ?? body.ad_type ?? 'SPONSORED_PRODUCTS').toUpperCase();
-    const adTypeDb     = adType === 'SP' ? 'SPONSORED_PRODUCTS'
-                       : adType === 'SB' ? 'SPONSORED_BRANDS'
-                       : adType === 'SD' ? 'SPONSORED_DISPLAY'
+    const adTypeDb     = adType === 'SP'                   ? 'SPONSORED_PRODUCTS'
+                       : adType === 'SB'                   ? 'SPONSORED_BRANDS'
+                       : adType === 'SD'                   ? 'SPONSORED_DISPLAY'
+                       : adType === 'ST'                   ? 'SPONSORED_TV'
+                       : adType === 'SPONSORED_TELEVISION' ? 'SPONSORED_TV'
                        : adType;
     const budget       = Number(cd['daily_budget'] ?? cd['budget'] ?? body.budget ?? 0);
     const state        = String(cd['state'] ?? body.state ?? 'ENABLED');
