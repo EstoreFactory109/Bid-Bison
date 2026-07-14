@@ -662,6 +662,7 @@ const ManageUser = () => {
                             <th className="w-75px text-center index-col">#</th>
                             <th className="min-w-200px">Name</th>
                             <th className="min-w-125px">User Type</th>
+                            <th className="min-w-125px">AMZ Type</th>
                             <th className="min-w-125px">Contact No</th>
                             <th className="min-w-140px">Seller Account</th>
                             <th className="min-w-140px">Ads Account</th>
@@ -841,6 +842,19 @@ const ManageUser = () => {
 
                                 {/* User Type */}
                                 <td>{getUserTypeLabel(d?.user_type)}</td>
+
+                                {/* AMZ Type */}
+                                <td>
+                                  {(() => {
+                                    const t = connectionStatus[d?.id]?.amz_seller_type;
+                                    if (!t) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
+                                    return (
+                                      <span className={`badge badge-light-${t === 'vendor' ? 'warning' : 'primary'}`}>
+                                        {t.charAt(0).toUpperCase() + t.slice(1)}
+                                      </span>
+                                    );
+                                  })()}
+                                </td>
 
                                 {/* Contact No */}
                                 <td>{formatContactNo(d?.contact_no, d?.country_code)}</td>

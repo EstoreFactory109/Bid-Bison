@@ -216,27 +216,30 @@ export class AdminController {
         return;
       }
 
-      const result: Record<string, { sp_connected: boolean; ads_connected: boolean }> = {};
+      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null }> = {};
 
       await Promise.all(
         ids.map(async (id) => {
           try {
             const user = await userRepository.findById(id);
             if (!user?.db_name) {
-              result[id] = { sp_connected: false, ads_connected: false };
+              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null };
               return;
             }
             const pool = getTenantPool(user.db_name);
             const [rows] = await pool.query<RowDataPacket[]>(
-              `SELECT credential_type FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`
+              `SELECT credential_type, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_type')) AS seller_type
+               FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`
             );
             const types = new Set(rows.map((r) => String(r['credential_type'])));
+            const advRow = (rows as RowDataPacket[]).find((r) => String(r['credential_type']) === 'Advertising-API');
             result[id] = {
-              sp_connected: types.has('SP-API'),
-              ads_connected: types.has('Advertising-API'),
+              sp_connected:    types.has('SP-API'),
+              ads_connected:   types.has('Advertising-API'),
+              amz_seller_type: (advRow?.['seller_type'] as string) ?? null,
             };
           } catch {
-            result[id] = { sp_connected: false, ads_connected: false };
+            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null };
           }
         })
       );
