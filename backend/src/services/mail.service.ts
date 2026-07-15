@@ -134,7 +134,7 @@ function welcomeEmailHtml(name: string): string {
 </html>`;
 }
 
-function notifyEmailHtml(name: string, userEmail: string, joinedAt: string): string {
+function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedAt: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -188,7 +188,13 @@ function notifyEmailHtml(name: string, userEmail: string, joinedAt: string): str
                 </td>
               </tr>
               <tr>
-                <td style="padding:18px 24px;background-color:#F8FAFB;">
+                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Phone</div>
+                  <div style="font-size:16px;color:#0F1923;">${phone}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:18px 24px;background-color:#FFFFFF;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Joined</div>
                   <div style="font-size:16px;color:#0F1923;">${joinedAt}</div>
                 </td>
@@ -853,19 +859,20 @@ export async function sendOtpReminderEmail(email: string, name: string): Promise
 
 // ─── New-user notification (sent to NOTIFY_EMAILS list) ──────────────────────
 
-export async function sendNewUserNotification(name: string, email: string): Promise<void> {
+export async function sendNewUserNotification(name: string, email: string, phone?: string): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
   const joinedAt = new Date().toLocaleString('en-IN', {
     timeZone:  'Asia/Kolkata',
     dateStyle: 'long',
     timeStyle: 'short',
   }) + ' IST';
+  const phoneText = phone && phone.trim() ? phone.trim() : 'Not provided';
   try {
     const info = await transporter.sendMail({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
       subject: `New user joined Bid Bison — ${name} (${email})`,
-      html:    notifyEmailHtml(name, email, joinedAt),
+      html:    notifyEmailHtml(name, email, phoneText, joinedAt),
     });
     console.log(`[mail] New-user notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
   } catch (err) {
