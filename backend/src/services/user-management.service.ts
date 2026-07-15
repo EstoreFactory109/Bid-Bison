@@ -513,14 +513,15 @@ export const userManagementService = {
     await sendOtpEmail(user.email, invitationUrl);
   },
 
-  /** Self-service: update own name / contact_no (no seller-mapping side-effects). */
-  async updateSelfProfile(userId: string, input: { name?: string; contact_no?: string }) {
+  /** Self-service: update own name / contact_no / country_code (no seller-mapping side-effects). */
+  async updateSelfProfile(userId: string, input: { name?: string; contact_no?: string; country_code?: string }) {
     const user = await userManagementRepository.findById(userId);
     if (!user) throw new Error('User not found');
 
     await userManagementRepository.update(userId, {
-      name:       input.name       ?? user.name,
-      contact_no: input.contact_no ?? (user as Record<string, unknown>)['contact_no'] as string ?? '',
+      name:         input.name         ?? user.name,
+      contact_no:   input.contact_no   ?? (user as Record<string, unknown>)['contact_no'] as string ?? '',
+      ...(input.country_code !== undefined ? { country_code: input.country_code } : {}),
     });
 
     const updated = await userManagementRepository.findById(userId);
