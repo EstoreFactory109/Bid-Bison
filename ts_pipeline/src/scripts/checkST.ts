@@ -45,11 +45,13 @@ async function main() {
     });
     if (!reportId) continue;
 
-    // Poll up to 15 min
-    for (let i = 0; i < 30; i++) {
+    // Poll indefinitely until Amazon returns COMPLETED, FAILED, or CANCELLED
+    let i = 0;
+    while (true) {
       await sleep(30_000);
+      i++;
       const status = await getAdvReportStatus(creds, reportId);
-      console.log(`  poll ${i + 1}: ${status.status}`);
+      console.log(`  poll ${i} [${new Date().toISOString()}]: ${status.status}`);
       if (status.status === 'COMPLETED') {
         const url = status.location ?? status.url;
         const data = await downloadAdvReport(url!);
@@ -57,7 +59,10 @@ async function main() {
         if (data.length > 0) console.log('  Sample:', JSON.stringify(data[0], null, 2));
         break;
       }
-      if (status.status === 'FAILED') { console.log('  Amazon report failed'); break; }
+      if (status.status === 'FAILED' || (status.status as string) === 'CANCELLED') {
+        console.log(`  ❌ ${spec.label}: Amazon returned ${status.status}`);
+        break;
+      }
     }
   }
 }
