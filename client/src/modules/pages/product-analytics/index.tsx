@@ -351,22 +351,23 @@ const ProductAnalytics = (props) => {
     //   key: "brand_name",
     //   width: 180,
     // },
-    // {
-    //   title: "Fulfillment Channel",
-    //   dataIndex: "fulfillment_channel",
-    //   key: "fulfillment_channel",
-    //   width: 180,
-    //   render: (text) => {
-    //     return (
-    //       <Tag
-    //         className="fw-bold"
-    //         color={text === "DEFAULT" ? "#f50" : "#531dab"}
-    //       >
-    //         {text === "DEFAULT" ? "FBM" : "FBA"}
-    //       </Tag>
-    //     );
-    //   },
-    // },
+    {
+      title: "Fulfillment Channel",
+      dataIndex: "fulfillment_channel",
+      key: "fulfillment_channel",
+      width: 180,
+      render: (text) => {
+        if (!text) return null;
+        return (
+          <Tag
+            className="fw-bold"
+            color={text === "DEFAULT" ? "#f50" : "#531dab"}
+          >
+            {text === "DEFAULT" ? "FBM" : text === "AMAZON_NA" ? "FBA" : text}
+          </Tag>
+        );
+      },
+    },
     // {
     //   title: "Product Id",
     //   dataIndex: "product_id",
