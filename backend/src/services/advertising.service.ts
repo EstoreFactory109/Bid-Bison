@@ -1177,43 +1177,43 @@ export const advertisingService = {
 
   async getRecommendationAlerts(userId: string, q: RecommendationAlertQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(undefined, 20);
-    const { rows, total } = await advertisingRepository.listRecommendationAlerts(dbName, q, limit, offset);
-    const parsed = (rows as Record<string, unknown>[]).map(r => ({
-      ...r,
-      json_data: safeJsonParse(r['json_data'], null),
-    }));
-    return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
+    return advertisingRepository.getAlertCountsByType(dbName, q.marketplace_id ?? '');
   },
 
   async getRecommendationProductList(userId: string, q: RecommendationAlertQuery) {
     const { dbName } = await requireDb(userId);
-    const { rows } = await advertisingRepository.listRecommendationAlerts(
-      dbName, { ...q, is_read: undefined }, 100, 0,
+    const page   = Number(q.page ?? 1);
+    const perPage = Number((q as Record<string, unknown>)['per-page'] ?? 20);
+    const limit  = perPage;
+    const offset = (page - 1) * perPage;
+    const alertType = q.type ?? q.alert_type ?? '';
+    const { rows, total } = await advertisingRepository.listRecommendationAlerts(
+      dbName,
+      { marketplace_id: q.marketplace_id, alert_type: alertType },
+      limit,
+      offset,
     );
-    const byType = new Map<string, Record<string, unknown>[]>();
-    for (const row of rows as Record<string, unknown>[]) {
-      const type = String(row['alert_type'] ?? '');
-      if (!byType.has(type)) byType.set(type, []);
-      const parsed = safeJsonParse(row['json_data'], null);
-      if (parsed) byType.get(type)!.push(parsed as Record<string, unknown>);
-    }
-    return Object.fromEntries(byType);
+    const records = (rows as Record<string, unknown>[]).map(r => {
+      const parsed = safeJsonParse(r['json_data'], null);
+      return (parsed ?? r) as Record<string, unknown>;
+    });
+    return { records, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   async getUnreadAlertCounts(userId: string, marketplaceId: string) {
     const { dbName } = await requireDb(userId);
     const rows = await advertisingRepository.getUnreadAlertCounts(dbName, marketplaceId);
-    const counts: Record<string, number> = {};
-    for (const row of rows as Record<string, unknown>[]) {
-      counts[String(row['alert_type'] ?? '')] = Number(row['unread_count'] ?? 0);
-    }
-    return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+    return (rows as Record<string, unknown>[]).map(r => ({
+      alert_type: String(r['alert_type'] ?? ''),
+      total:      Number(r['unread_count'] ?? 0),
+      is_read:    '0',
+    }));
   },
 
-  async markAlertsRead(userId: string, q: { marketplace_id: string; alert_types?: string[] }) {
+  async markAlertsRead(userId: string, q: { marketplace_id: string; alert_type?: string; alert_types?: string[] }) {
     const { dbName } = await requireDb(userId);
-    await advertisingRepository.markAlertsAsRead(dbName, q.marketplace_id, q.alert_types);
+    const types = q.alert_types ?? (q.alert_type ? [q.alert_type] : undefined);
+    await advertisingRepository.markAlertsAsRead(dbName, q.marketplace_id, types);
     return { message: 'Alerts marked as read.' };
   },
 

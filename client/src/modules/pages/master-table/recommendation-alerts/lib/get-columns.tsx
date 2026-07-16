@@ -652,7 +652,111 @@ export const GetColumns = (type, all_filters) => {
         render: (price) => <label>${NumberWithCommas(price)}</label>,
       },
     ];
+  } else if (type === "non_advertised") {
+    return [
+      {
+        title: "#",
+        width: 20,
+        fixed: "left",
+        render: (text) => (
+          <span>
+            {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + text?.key}
+          </span>
+        ),
+      },
+      {
+        title: "Product",
+        dataIndex: "item_name",
+        key: "item_name",
+        render: (text, record) => (
+          <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
+            <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
+              <img src={record?.image_url} />
+            </div>
+            <div className="d-flex flex-column">
+              <Popover
+                getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                content={<div style={{ maxWidth: "400px" }}>{record?.item_name}</div>}
+                placement="bottom"
+              >
+                <span className="text-gray-800 mb-1 fw-bolder popoverActionIconSingleLine fs-6" style={{ width: "300px" }}>
+                  {record?.item_name}
+                </span>
+              </Popover>
+              <div>
+                <span className="fs-7"><b>ASIN:</b> <span className="text-primary">{record?.asin1}</span></span>
+                {" | "}
+                <span className="fs-7"><b>SKU:</b> <span className="text-primary">{record?.seller_sku}</span></span>
+              </div>
+            </div>
+          </div>
+        ),
+        width: 300,
+      },
+      { title: "Brand Name", dataIndex: "brand_name", key: "brand_name" },
+      { title: "Status", dataIndex: "status", key: "status" },
+      { title: "Seller SKU", dataIndex: "seller_sku", key: "seller_sku" },
+      {
+        title: "Price",
+        dataIndex: "price",
+        key: "price",
+        render: (price) => <label>${NumberWithCommas(price)}</label>,
+      },
+      { title: "Stock Quantity", dataIndex: "stock_quantity", key: "stock_quantity" },
+      { title: "Fulfillment Channel", dataIndex: "fulfillment_channel", key: "fulfillment_channel" },
+    ];
+  } else if (type === "campaigns_rejected") {
+    return [
+      {
+        title: "#",
+        width: 20,
+        fixed: "left",
+        render: (text) => (
+          <span>
+            {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + text?.key}
+          </span>
+        ),
+      },
+      { title: "Campaign Name", dataIndex: "campaign_name", key: "campaign_name", width: 280 },
+      { title: "Campaign ID", dataIndex: "campaign_id", key: "campaign_id" },
+      { title: "Advertising Type", dataIndex: "advertising_type", key: "advertising_type" },
+      { title: "State", dataIndex: "state", key: "state" },
+      { title: "Serving Status", dataIndex: "serving_status", key: "serving_status" },
+    ];
   } else if (type === "adv_performance_reduced") {
+    return [
+      {
+        title: "#",
+        width: 20,
+        fixed: "left",
+        render: (text) => (
+          <span>
+            {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + text?.key}
+          </span>
+        ),
+      },
+      { title: "Advertising Type", dataIndex: "advertising_type", key: "advertising_type" },
+      {
+        title: "Previous Sales",
+        dataIndex: "previous_sales",
+        key: "previous_sales",
+        render: (v) => `$${NumberWithCommas(v ?? 0)}`,
+      },
+      {
+        title: "Current Sales",
+        dataIndex: "current_sales",
+        key: "current_sales",
+        render: (v) => `$${NumberWithCommas(v ?? 0)}`,
+      },
+      {
+        title: "Sales Drop %",
+        dataIndex: "sales_drop_pct",
+        key: "sales_drop_pct",
+        render: (v) => `${v ?? 0}%`,
+      },
+      { title: "Previous Impressions", dataIndex: "previous_impressions", key: "previous_impressions", render: (v) => NumberWithCommas(v ?? 0) },
+      { title: "Current Impressions", dataIndex: "current_impressions", key: "current_impressions", render: (v) => NumberWithCommas(v ?? 0) },
+    ];
   } else if (type === "diff_sku_of_same_asin") {
     return [
       {

@@ -468,10 +468,10 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as RecommendationAlertQuery;
       const data = await advertisingService.getRecommendationAlerts(req.user!.id, q);
-      res.status(200).json(data.records);
+      res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      res.status(500).json({ success: false, message: msg });
+      res.status(500).json({ status: false, message: msg });
     }
   },
 
@@ -480,10 +480,10 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as RecommendationAlertQuery;
       const data = await advertisingService.getRecommendationProductList(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      res.status(500).json({ success: false, message: msg });
+      res.status(500).json({ status: false, message: msg });
     }
   },
 
@@ -492,30 +492,34 @@ export const advertisingController = {
     try {
       const { marketplace_id } = req.query as { marketplace_id?: string };
       if (!marketplace_id) {
-        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        res.status(400).json({ status: false, message: 'marketplace_id is required' });
         return;
       }
       const data = await advertisingService.getUnreadAlertCounts(req.user!.id, marketplace_id);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      res.status(500).json({ success: false, message: msg });
+      res.status(500).json({ status: false, message: msg });
     }
   },
 
   // PUT /api/v1/recommendation-alerts/update-unread-notification
   async markAlertsRead(req: Request, res: Response): Promise<void> {
     try {
-      const { marketplace_id, alert_types } = req.body as { marketplace_id?: string; alert_types?: string[] };
+      const { marketplace_id, alert_type, alert_types } = req.body as {
+        marketplace_id?: string;
+        alert_type?: string;
+        alert_types?: string[];
+      };
       if (!marketplace_id) {
-        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        res.status(400).json({ status: false, message: 'marketplace_id is required' });
         return;
       }
-      const data = await advertisingService.markAlertsRead(req.user!.id, { marketplace_id, alert_types });
-      res.status(200).json({ success: true, message: data.message });
+      const data = await advertisingService.markAlertsRead(req.user!.id, { marketplace_id, alert_type, alert_types });
+      res.status(200).json({ status: true, message: data.message });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      res.status(500).json({ success: false, message: msg });
+      res.status(500).json({ status: false, message: msg });
     }
   },
 

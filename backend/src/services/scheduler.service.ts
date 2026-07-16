@@ -108,14 +108,27 @@ async function scheduleRecommendationGeneration(
 ): Promise<void> {
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+
       await recommendationQueue.add(
         'generate-recommendations',
-        { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id },
+        jobData,
         {
           jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id),
           repeat: { pattern: '0 4 * * *' }, // daily at 4 AM
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
+
+      // Immediate one-shot on every startup so alerts are never stale after a cold
+      // start or Redis outage. jobId includes date to allow one re-run per day.
+      const today = new Date().toISOString().slice(0, 10);
+      await recommendationQueue.add(
+        'generate-recommendations',
+        jobData,
+        {
+          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_${user.id}_${marketplace_id}_${today}`,
+        },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate recommendation job: ${err.message}`));
     }
   }
 }
@@ -428,6 +441,10 @@ export const schedulerService = {
         // Immediate one-shot so new user sees campaign data without waiting until 9 AM
         campaignSyncQueue.add('sync-campaigns', base, {
           jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_onboard_${userId}_${marketplace_id}`,
+        }),
+        // Immediate one-shot so new user sees recommendation alerts without waiting until 4 AM
+        recommendationQueue.add('generate-recommendations', base, {
+          jobId: `${QUEUE_NAMES.RECOMMENDATION}_onboard_${userId}_${marketplace_id}`,
         }),
         // Immediate targeting list rebuild for new user
         targetingSyncQueue.add('sync-targeting', { userId, dbName }, {

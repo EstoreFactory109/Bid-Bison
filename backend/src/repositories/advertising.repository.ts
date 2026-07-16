@@ -1325,6 +1325,37 @@ export const advertisingRepository = {
 
   // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
 
+  async getAlertCountsByType(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<Record<string, number>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT alert_type, COUNT(*) AS total
+       FROM recommendation_alerts_history
+       WHERE marketplace_id = ?
+       GROUP BY alert_type`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const result: Record<string, number> = {};
+    for (const row of rows as RowDataPacket[]) {
+      result[String(row['alert_type'] ?? '')] = Number(row['total'] ?? 0);
+    }
+    return result;
+  },
+
+  async deleteAlertsByType(
+    dbName: string,
+    marketplaceId: string,
+    alertType: string,
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `DELETE FROM recommendation_alerts_history WHERE marketplace_id = ? AND alert_type = ?`,
+      [marketplaceId, alertType],
+    ).catch(() => null);
+  },
+
   async listRecommendationAlerts(
     dbName: string,
     q: { marketplace_id?: string; alert_type?: string; is_read?: boolean | string; start_date?: string; end_date?: string },

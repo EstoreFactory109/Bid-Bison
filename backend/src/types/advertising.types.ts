@@ -346,12 +346,19 @@ export interface ActionLogsQuery extends DateRangeQuery {
 }
 
 export type RecommendationAlertType =
-  | 'negative_seller_feedbacks'
-  | 'payment_billing_notifications'
+  | 'out_of_stock'
+  | 'non_advertised'
   | 'buyBox_affected_products'
+  | 'diff_sku_of_same_asin'
+  | 'ineligible_ads'
+  | 'campaigns_rejected'
+  | 'payment_billing_notifications'
   | 'acos_increasing_by_higher_margin'
+  | 'negative_product_review'
+  | 'negative_seller_feedbacks'
   | 'adv_performance_reduced'
-  | 'diff_sku_of_same_asin';
+  | 'product_issue_duration'
+  | 'sales_price_changes';
 
 export type RecommendationSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -370,9 +377,12 @@ export interface GeneratedRecommendation {
 export interface RecommendationAlertQuery {
   marketplace_id?: string;
   alert_type?: RecommendationAlertType;
+  type?: string;
   is_read?: boolean | string;
   start_date?: string;
   end_date?: string;
+  page?: number | string;
+  'per-page'?: number | string;
 }
 
 export interface KpiSnapshot {
