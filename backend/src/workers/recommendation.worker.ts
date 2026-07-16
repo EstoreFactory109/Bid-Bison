@@ -363,6 +363,67 @@ async function runProductAlerts(
     await insertAlerts(pool, marketplaceId, 'adv_performance_reduced', alerts);
     logger.info(`recommendation-product: adv_performance_reduced=${alerts.length} marketplace=${marketplaceId}`);
   }
+
+  // ── buyBox_affected_products ─────────────────────────────────────────────
+  // Products where we don't own the buy box (latest row per ASIN/SKU)
+  {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT sku, asin, seller_id, buy_box_price, buy_box_status, reflected_date, marketplace_id
+       FROM product_offer_data
+       WHERE marketplace_id = ? AND (buy_box_status IS NULL OR buy_box_status != 'True')
+       ORDER BY reflected_date DESC, id DESC`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
+    await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows as Record<string, unknown>[]);
+    logger.info(`recommendation-product: buyBox_affected_products=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
+
+  // ── ineligible_ads ───────────────────────────────────────────────────────
+  // Products with a non-empty ineligible_status (cannot be advertised)
+  {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT ${PRODUCT_COLS}
+       FROM product_report_data p
+       ${LATEST_PRODUCT_JOIN}
+       WHERE p.marketplace_id = ? AND p.ineligible_status IS NOT NULL AND p.ineligible_status != ''`,
+      [marketplaceId, marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    await clearAlerts(pool, marketplaceId, 'ineligible_ads');
+    await insertAlerts(pool, marketplaceId, 'ineligible_ads', rows as Record<string, unknown>[]);
+    logger.info(`recommendation-product: ineligible_ads=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
+
+  // ── payment_billing_notifications ────────────────────────────────────────
+  // Active billing/payment alerts from Amazon Advertising
+  {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT severity, payment_due_date, suspension_date, description, priority,
+              title, notification_name, marketplace_id, advertiser_type,
+              advertiser_id, billing_status_code
+       FROM payment_billing_notifications
+       WHERE marketplace_id = ?
+       ORDER BY id DESC`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    await clearAlerts(pool, marketplaceId, 'payment_billing_notifications');
+    await insertAlerts(pool, marketplaceId, 'payment_billing_notifications', rows as Record<string, unknown>[]);
+    logger.info(`recommendation-product: payment_billing_notifications=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
+
+  // ── negative_seller_feedbacks ────────────────────────────────────────────
+  // Seller feedback with rating <= 3 (no marketplace_id on this table — tenant-scoped)
+  {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT feedback_date, date, rating, comments, response, order_id, rater_email
+       FROM negative_seller_feedbacks
+       WHERE rating <= 3
+       ORDER BY id DESC`,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    await clearAlerts(pool, marketplaceId, 'negative_seller_feedbacks');
+    await insertAlerts(pool, marketplaceId, 'negative_seller_feedbacks', rows as Record<string, unknown>[]);
+    logger.info(`recommendation-product: negative_seller_feedbacks=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
 }
 
 // ── Main job handler ──────────────────────────────────────────────────────────
