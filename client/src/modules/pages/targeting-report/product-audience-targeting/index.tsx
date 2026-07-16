@@ -1,4 +1,4 @@
-import { Input, Select } from "antd";
+import { Input, Select, Tag } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -188,6 +188,14 @@ const ProductAudienceTargeting = () => {
       dataIndex: "fulfillment_channel",
       key: "fulfillment_channel",
       width: 120,
+      render: (text) => {
+        if (!text) return null;
+        return (
+          <Tag className="fw-bold" color={text === "DEFAULT" ? "#f50" : "#531dab"}>
+            {text === "DEFAULT" ? "FBM" : text === "AMAZON_NA" ? "FBA" : text}
+          </Tag>
+        );
+      },
     },
   ];
 
