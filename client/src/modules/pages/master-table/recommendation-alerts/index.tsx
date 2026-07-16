@@ -114,7 +114,7 @@ const RecommendationAndAlerts = () => {
     );
     if (response?.status) {
       setLoading(false);
-      set_alert_list(response?.data);
+      set_alert_list(response?.data?.data);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -132,7 +132,7 @@ const RecommendationAndAlerts = () => {
     );
     if (response?.status) {
       setNotificationLoading(false);
-      set_notification_list(response?.data);
+      set_notification_list(response?.data?.data);
     } else {
       setNotificationLoading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -148,8 +148,8 @@ const RecommendationAndAlerts = () => {
     );
     if (response?.status) {
       message.destroy();
-      setAllProductList(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
+      setAllProductList(response?.data?.data?.records);
+      setTotalPage(response?.data?.data?.pagination?.totalCount);
       setIsProductListLoading(false);
       setIsOpenModal(true);
     } else {
