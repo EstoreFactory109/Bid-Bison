@@ -11,17 +11,12 @@ interface BidSyncJobData {
   marketplaceId: string;
 }
 
-async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
-  const { dbName, marketplaceId, userId } = data;
-  const client = new AmazonAdvertisingClient(dbName, marketplaceId);
-
-  logger.info(`bid-sync: fetching SP keyword bids userId=${userId} marketplace=${marketplaceId}`);
-  const keywords = await client.listAllSpKeywords();
-  logger.info(`bid-sync: fetched ${keywords.length} SP keywords`);
-
-  if (!keywords.length) return;
-
-  const pool = getTenantPool(dbName);
+async function applyBidUpdates(
+  pool: ReturnType<typeof getTenantPool>,
+  keywords: { keywordId: string; bid: number }[],
+  marketplaceId: string,
+  reportTable: string,
+): Promise<number> {
   const BATCH = 200;
   let updated = 0;
 
@@ -41,9 +36,9 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     ).catch(() => [null]);
     if (res) updated += (res as any).affectedRows ?? 0;
 
-    // Update sp_targeting_report so future targeting syncs also pick up correct bids
+    // Mirror into the report table so the rule evaluator reads fresh bids
     await pool.query(
-      `UPDATE sp_targeting_report
+      `UPDATE ${reportTable}
        SET keyword_bid = CASE keyword_id ${caseExpr} ELSE keyword_bid END,
            updated_at = UNIX_TIMESTAMP()
        WHERE keyword_id IN (${inPlaceholders}) AND marketplace_id = ?`,
@@ -51,7 +46,39 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     ).catch(() => null);
   }
 
-  logger.info(`bid-sync: updated ${updated} rows in all_targeting_list userId=${userId}`);
+  return updated;
+}
+
+async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
+  const { dbName, marketplaceId, userId } = data;
+  const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+  const pool = getTenantPool(dbName);
+
+  // ── SP keywords ────────────────────────────────────────────────────────────
+  logger.info(`bid-sync: fetching SP keyword bids userId=${userId} marketplace=${marketplaceId}`);
+  const spKeywords = await client.listAllSpKeywords().catch((err: Error) => {
+    logger.warn(`bid-sync: SP keyword fetch failed userId=${userId}: ${err.message}`);
+    return [] as { keywordId: string; bid: number }[];
+  });
+  logger.info(`bid-sync: fetched ${spKeywords.length} SP keywords`);
+
+  if (spKeywords.length) {
+    const updated = await applyBidUpdates(pool, spKeywords, marketplaceId, 'sp_targeting_report');
+    logger.info(`bid-sync: SP updated ${updated} rows userId=${userId}`);
+  }
+
+  // ── SB keywords ────────────────────────────────────────────────────────────
+  logger.info(`bid-sync: fetching SB keyword bids userId=${userId} marketplace=${marketplaceId}`);
+  const sbKeywords = await client.listAllSbKeywords().catch((err: Error) => {
+    logger.warn(`bid-sync: SB keyword fetch failed userId=${userId}: ${err.message}`);
+    return [] as { keywordId: string; bid: number }[];
+  });
+  logger.info(`bid-sync: fetched ${sbKeywords.length} SB keywords`);
+
+  if (sbKeywords.length) {
+    const updated = await applyBidUpdates(pool, sbKeywords, marketplaceId, 'sb_targeting_report');
+    logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
+  }
 }
 
 let lastError = '';

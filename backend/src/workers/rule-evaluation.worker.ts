@@ -638,16 +638,31 @@ async function executeSbBidRule(
     return;
   }
 
+  // Current bids from all_targeting_list (kept fresh by bid-sync worker).
+  // sb_targeting_report.keyword_bid is not populated by Amazon's report API,
+  // so we look up actual live bids here instead.
+  const [bidRows] = await pool.query<RowDataPacket[]>(
+    `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
+     WHERE marketplace_id = ? AND keyword_bid > 0 GROUP BY keyword_id`,
+    [data.marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const bidByKeyword = new Map<string, number>(
+    (bidRows as RowDataPacket[]).map(r => [String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0)]),
+  );
+
   const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td         = today();
   const pending: PendingApply[] = [];
-  let evaluated = 0, matched = 0;
+  let evaluated = 0, matched = 0, skippedNoBid = 0;
 
   for (const kw of keywords) {
-    evaluated++;
     const keywordId = String(kw['keyword_id'] ?? '');
     if (!keywordId || applied.has(keywordId)) continue;
 
+    const currentBid = bidByKeyword.get(keywordId);
+    if (!currentBid || currentBid <= 0) { skippedNoBid++; continue; }
+
+    evaluated++;
     const metrics = {
       impressions:     Number(kw['impressions'] ?? 0),
       clicks:          Number(kw['clicks'] ?? 0),
@@ -666,7 +681,6 @@ async function executeSbBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const currentBid = Math.max(Number(kw['current_bid'] ?? 0.02), 0.02);
     const newBid     = computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
@@ -711,7 +725,7 @@ async function executeSbBidRule(
 
   logger.info(
     `rule-eval(SB): rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
+    `skippedNoBid=${skippedNoBid} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
   );
 }
 

@@ -664,4 +664,26 @@ export class AmazonAdvertisingClient {
 
     return all;
   }
+
+  async listAllSbKeywords(): Promise<{ keywordId: string; bid: number }[]> {
+    const all: { keywordId: string; bid: number }[] = [];
+    const PAGE = 100;
+    let startIndex = 0;
+
+    while (true) {
+      const resp = await this.get<Array<{ keywordId?: string; bid?: number; state?: string }>>(
+        `/v2/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
+      );
+      const page = Array.isArray(resp) ? resp : [];
+      for (const kw of page) {
+        if (kw.keywordId && kw.bid != null) {
+          all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
+        }
+      }
+      if (page.length < PAGE) break;
+      startIndex += PAGE;
+    }
+
+    return all;
+  }
 }
