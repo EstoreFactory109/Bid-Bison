@@ -142,8 +142,8 @@ export const userController = {
   async updateSelfProfile(req: Request, res: Response): Promise<void> {
     try {
       const userId = String(req.user!.id);
-      const { name, contact_no } = req.body as { name?: string; contact_no?: string };
-      const data = await userManagementService.updateSelfProfile(userId, { name, contact_no });
+      const { name, contact_no, country_code } = req.body as { name?: string; contact_no?: string; country_code?: string };
+      const data = await userManagementService.updateSelfProfile(userId, { name, contact_no, country_code });
       res.status(200).json({ status: true, message: 'Profile updated successfully', data });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on profile update';

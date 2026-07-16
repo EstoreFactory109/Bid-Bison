@@ -167,7 +167,11 @@ export const authService = {
     // sendWelcomeEmail(finalUser.email, finalUser.name ?? 'there').catch((err: unknown) => {
     //   logger.warn(`completeSignup: welcome email failed for userId=${finalUser.id}: ${String(err)}`);
     // });
-    sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email).catch((err: unknown) => {
+    const phoneForNotify = [finalUser.country_code, finalUser.contact_no]
+      .filter((p) => p != null && String(p).trim() !== '')
+      .join(' ')
+      .trim();
+    sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email, phoneForNotify).catch((err: unknown) => {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
 

@@ -11,6 +11,7 @@ import { hasAuthToken } from "../../core/auth/tokenStorage";
 import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
+import AddPhoneModal from "./add-phone-modal";
 
 /**
  * True when the current session is locked out because its (managing) agency is
@@ -291,6 +292,7 @@ const PageIndex = () => {
               className="content d-flex flex-column flex-column-fluid"
               id="kt_content"
             >
+              <AddPhoneModal />
               {showPlanAlert && (
                 <Modal
                   open={showPlanAlert}
