@@ -239,10 +239,19 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
 // ─── Support contact (sent to NOTIFY_EMAILS list) ────────────────────────────
 
 export async function sendSupportEmail(fromUserEmail: string, subject: string, message: string): Promise<void> {
-  if (!NOTIFY_EMAILS.length) return;
-  const html = `<!DOCTYPE html>
+  const safeEmail   = fromUserEmail.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const safeSubject = subject.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeMessage = message.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  // ── Email 1: internal team notification ──────────────────────────────────
+  if (NOTIFY_EMAILS.length) {
+    const teamHtml = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Support Request — Bid Bison</title></head>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Support Request — Bid Bison</title>
+</head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
     <tr><td align="center">
@@ -264,22 +273,22 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
                 &#128172; New Support Message
               </td></tr>
             </table>
-            <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#0F1923;">${subject.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</h1>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
+            <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#0F1923;">${safeSubject}</h1>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;border-radius:8px 8px 0 0;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">From</div>
-                  <a href="mailto:${fromUserEmail}" style="font-size:15px;color:#E8A020;text-decoration:none;">${fromUserEmail}</a>
+                  <a href="mailto:${safeEmail}" style="font-size:15px;color:#E8A020;text-decoration:none;">${safeEmail}</a>
                 </td>
               </tr>
               <tr>
-                <td style="padding:20px 24px;background-color:#FFFFFF;">
+                <td style="padding:20px 24px;background-color:#FFFFFF;border-radius:0 0 8px 8px;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:10px;">Message</div>
-                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${message.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>
+                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
                 </td>
               </tr>
             </table>
-            <p style="margin:0;font-size:13px;color:#94A3B8;">Reply directly to <a href="mailto:${fromUserEmail}" style="color:#E8A020;text-decoration:none;">${fromUserEmail}</a> to respond.</p>
+            <p style="margin:0;font-size:13px;color:#94A3B8;">Reply directly to <a href="mailto:${safeEmail}" style="color:#E8A020;text-decoration:none;">${safeEmail}</a> to respond.</p>
           </td>
         </tr>
         <tr>
@@ -292,18 +301,118 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
   </table>
 </body>
 </html>`;
+    try {
+      const info = await transporter.sendMail({
+        from:    `"Bid Bison Support" <${fromEmail}>`,
+        to:      NOTIFY_EMAILS,
+        replyTo: fromUserEmail,
+        subject: `[Support] ${subject}`,
+        html:    teamHtml,
+      });
+      console.log(`[mail] Support email sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    } catch (err) {
+      console.error(`[mail] Failed to send support notification email:`, err);
+      throw err;
+    }
+  }
+
+  // ── Email 2: confirmation to the user ────────────────────────────────────
+  const confirmHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>We received your message — Bid Bison</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+
+        <!-- Header -->
+        <tr>
+          <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
+            <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Support</div>
+          </td>
+        </tr>
+
+        <!-- Body -->
+        <tr>
+          <td style="background-color:#FFFFFF;padding:48px 40px;border-radius:0 0 12px 12px;">
+
+            <!-- Checkmark -->
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr><td align="center" style="padding-bottom:28px;">
+                <table cellpadding="0" cellspacing="0">
+                  <tr><td style="width:64px;height:64px;background-color:#E8A020;border-radius:50%;text-align:center;vertical-align:middle;">
+                    <svg width="30" height="30" viewBox="0 0 30 30" xmlns="http://www.w3.org/2000/svg" style="display:block;margin:17px auto 0;">
+                      <path d="M6 15.5L12 22L24 10" stroke="#0F1923" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                    </svg>
+                  </td></tr>
+                </table>
+              </td></tr>
+            </table>
+
+            <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;text-align:center;">We received your message</h1>
+            <p style="margin:0 0 32px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Our support team will review it and get back to you as soon as possible.</p>
+
+            <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
+
+            <!-- Message summary -->
+            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Your message</div>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;">
+              <tr>
+                <td style="padding:14px 20px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;border-radius:8px 8px 0 0;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">Subject</div>
+                  <div style="font-size:14px;font-weight:600;color:#0F1923;">${safeSubject}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:16px 20px;background-color:#FFFFFF;border-radius:0 0 8px 8px;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Message</div>
+                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
+                </td>
+              </tr>
+            </table>
+
+            <!-- CTA -->
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr><td align="center">
+                <a href="${appUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">Go to Dashboard &#8594;</a>
+              </td></tr>
+            </table>
+
+          </td>
+        </tr>
+
+        <!-- Footer -->
+        <tr>
+          <td style="padding:24px 40px;text-align:center;">
+            <p style="margin:0 0 6px;font-size:12px;color:#94A3B8;line-height:1.6;">
+              You received this because you submitted a support request on Bid Bison.<br>
+              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
+            </p>
+            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+          </td>
+        </tr>
+
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
   try {
     const info = await transporter.sendMail({
-      from:     `"Bid Bison Support" <${fromEmail}>`,
-      to:       NOTIFY_EMAILS,
-      replyTo:  fromUserEmail,
-      subject:  `[Support] ${subject}`,
-      html,
+      from:    `"Bid Bison Support" <${fromEmail}>`,
+      to:      fromUserEmail,
+      subject: `We received your message: ${subject}`,
+      html:    confirmHtml,
     });
-    console.log(`[mail] Support email sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] Support confirmation sent to ${fromUserEmail} — messageId: ${info.messageId}`);
   } catch (err) {
-    console.error(`[mail] Failed to send support email:`, err);
-    throw err;
+    console.error(`[mail] Failed to send support confirmation email:`, err);
+    // Don't rethrow — confirmation failure shouldn't block the user's submission
   }
 }
 
