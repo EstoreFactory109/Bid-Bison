@@ -126,7 +126,7 @@ async function scheduleRecommendationGeneration(
         'generate-recommendations',
         jobData,
         {
-          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_${user.id}_${marketplace_id}_${today}`,
+          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_v2_${user.id}_${marketplace_id}_${today}`,
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate recommendation job: ${err.message}`));
     }

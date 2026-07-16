@@ -136,8 +136,14 @@ const LATEST_PRODUCT_JOIN = `
 `;
 
 const PRODUCT_COLS = `
-  p.asin1, p.seller_sku, p.item_name, p.image_url, p.brand_name,
-  p.status, p.listing_id, p.price, p.new_price, p.stock_quantity,
+  p.asin1, p.seller_sku, p.item_name,
+  COALESCE(NULLIF(p.image_url, ''), (
+    SELECT p2.image_url FROM product_report_data p2
+    WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
+      AND p2.image_url IS NOT NULL AND p2.image_url <> ''
+    ORDER BY p2.id DESC LIMIT 1
+  )) AS image_url,
+  p.brand_name, p.status, p.listing_id, p.price, p.new_price, p.stock_quantity,
   p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
 `;
 

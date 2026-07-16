@@ -2,6 +2,17 @@ import { Popover } from "antd";
 import { NumberWithCommas } from "../../../../../config";
 import dayjs from "dayjs";
 
+const ProductImage = ({ src }: { src?: string }) => (
+  <img
+    src={src || ""}
+    alt=""
+    onError={(e) => {
+      (e.currentTarget as HTMLImageElement).src =
+        "/assets/media/svg/avatars/blank.svg";
+    }}
+  />
+);
+
 export const GetColumns = (type, all_filters) => {
   if (type === "out_of_stock") {
     return [
@@ -24,7 +35,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm ">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
@@ -123,7 +134,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
@@ -354,7 +365,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
@@ -596,7 +607,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
@@ -671,7 +682,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
@@ -778,7 +789,7 @@ export const GetColumns = (type, all_filters) => {
         render: (text, record) => (
           <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
             <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm ">
-              <img src={record?.image_url} />
+              <ProductImage src={record?.image_url} />
             </div>
             <div className="d-flex flex-column">
               <Popover
