@@ -315,10 +315,11 @@ function SignUp() {
                           const c = allCountry.find((d: any) => d?.code === props.value);
                           if (!c) return props.label ?? "+Code";
                           return (
-                            <span style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", lineHeight: 1, whiteSpace: "nowrap", verticalAlign: "middle" }}>
                               <img
                                 src={`https://flagcdn.com/w20/${(c.code as string).toLowerCase()}.png`}
-                                style={{ width: "16px", height: "12px", objectFit: "cover" }}
+                                alt=""
+                                style={{ width: "18px", height: "13px", objectFit: "cover", flexShrink: 0, display: "block" }}
                               />
                               +{c.phone_code}
                             </span>

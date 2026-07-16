@@ -17,8 +17,9 @@ export default function AddPhoneModal() {
 
   // Missing phone → eligible for the popup. Derived from stored user_data so the
   // popup naturally reappears next load until a phone is saved.
+  const isAdmin  = userData?.user_type === 1 || localStorage.getItem("user_type") === "1";
   const hasPhone = Boolean(String(userData?.contact_no ?? "").trim());
-  const [open, setOpen] = useState(!hasPhone);
+  const [open, setOpen] = useState(!hasPhone && !isAdmin);
   const [allCountry, setAllCountry] = useState<any[]>([]);
   const [countriesLoading, setCountriesLoading] = useState(true);
   const [countryCode, setCountryCode] = useState<string | null>(null);
@@ -61,7 +62,7 @@ export default function AddPhoneModal() {
     [allCountry]
   );
 
-  if (hasPhone || !open) return null;
+  if (isAdmin || hasPhone || !open) return null;
 
   const handleSave = async () => {
     const trimmed = phone.trim();
@@ -136,10 +137,11 @@ export default function AddPhoneModal() {
             const c = allCountry.find((d: any) => d?.code === props.value);
             if (!c) return props.label ?? "+Code";
             return (
-              <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, lineHeight: 1, whiteSpace: "nowrap", verticalAlign: "middle" }}>
                 <img
                   src={`https://flagcdn.com/w20/${(c.code as string).toLowerCase()}.png`}
-                  style={{ width: 16, height: 12, objectFit: "cover" }}
+                  alt=""
+                  style={{ width: 18, height: 13, objectFit: "cover", flexShrink: 0, display: "block" }}
                 />
                 +{c.phone_code}
               </span>
