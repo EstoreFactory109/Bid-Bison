@@ -210,7 +210,7 @@ async function writeLog(
 
 type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
 type PendingApply = { entityId: string; isTarget: boolean; bid: number; log: LogBase };
-type BidResp = Array<{ code?: string; campaignId?: string; description?: string }>;
+type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; description?: string }>;
 type Appliers = {
   keyword?: (u: Array<{ keywordId: string; bid: number }>) => Promise<BidResp>;
   target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
@@ -225,7 +225,7 @@ function isTargetingClause(matchType: unknown): boolean {
 function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason?: string }> {
   const m = new Map<string, { ok: boolean; reason?: string }>();
   for (const r of resp ?? []) {
-    const id = String(r?.campaignId ?? '');
+    const id = String(r?.keywordId ?? r?.targetId ?? r?.campaignId ?? '');
     if (!id) continue;
     const ok = String(r?.code ?? '').toUpperCase() === 'SUCCESS';
     m.set(id, ok ? { ok: true } : { ok: false, reason: r?.description || r?.code || 'Amazon API error' });
@@ -593,7 +593,7 @@ async function executeSbBidRule(
   const conds: string[] = [
     't.marketplace_id = ?',
     't.report_date BETWEEN ? AND ?',
-    't.keyword_status = "ENABLED"',
+    't.ad_keyword_status = "ENABLED"',
     't.keyword_id IS NOT NULL',
   ];
   const params: unknown[] = [data.marketplaceId, start, end];
@@ -616,16 +616,16 @@ async function executeSbBidRule(
        IFNULL(SUM(t.impressions),0) AS impressions,
        IFNULL(SUM(t.clicks),0)      AS clicks,
        ROUND(IFNULL(SUM(t.cost),0),2)                AS spend,
-       ROUND(IFNULL(SUM(t.attributed_sales_14d),0),2) AS sales,
-       IFNULL(SUM(t.attributed_conversions_14d),0)   AS orders,
-       IFNULL(SUM(t.attributed_orders_new_to_brand_14d),0) AS ntb_orders,
-       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.attributed_sales_14d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(t.attributed_sales_14d)/NULLIF(SUM(t.cost),0),0),2)       AS roas,
-       ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2)                     AS cpc,
-       ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2)        AS ctr,
-       ROUND(IFNULL((SUM(t.attributed_conversions_14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr,
-       ROUND(IFNULL((SUM(t.attributed_orders_new_to_brand_14d)/NULLIF(SUM(t.attributed_conversions_14d),0))*100,0),2) AS ntb_order_share
-     FROM sb_keywords_report_v2 t
+       ROUND(IFNULL(SUM(t.sales),0),2)               AS sales,
+       IFNULL(SUM(t.purchases),0)                    AS orders,
+       IFNULL(SUM(t.new_to_brand_purchases),0)       AS ntb_orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales),0))*100,0),2)              AS acos,
+       ROUND(IFNULL(SUM(t.sales)/NULLIF(SUM(t.cost),0),0),2)                    AS roas,
+       ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2)                   AS cpc,
+       ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2)      AS ctr,
+       ROUND(IFNULL((SUM(t.purchases)/NULLIF(SUM(t.clicks),0))*100,0),2)        AS cvr,
+       ROUND(IFNULL((SUM(t.new_to_brand_purchases)/NULLIF(SUM(t.purchases),0))*100,0),2) AS ntb_order_share
+     FROM sb_targeting_report t
      WHERE ${conds.join(' AND ')}
      GROUP BY t.keyword_id, t.campaign_id, t.ad_group_id, t.match_type
      HAVING SUM(t.impressions) > 0`,
@@ -633,7 +633,10 @@ async function executeSbBidRule(
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const keywords = kwRows as RowDataPacket[];
-  if (!keywords.length) return;
+  if (!keywords.length) {
+    logger.debug(`rule-eval(SB): sub-rule ${ruleId} found 0 keywords (window=${start}..${end}) — no SB keyword data for this marketplace`);
+    return;
+  }
 
   const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
   const td         = today();
