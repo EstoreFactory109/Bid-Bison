@@ -456,6 +456,8 @@ export interface RecommendationJobData {
   userId: string;
   dbName: string;
   marketplaceId: string;
+  userEmail: string;
+  userName: string;
   dateRange?: { start: string; end: string };
 }
 

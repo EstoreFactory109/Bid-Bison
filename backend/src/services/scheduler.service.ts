@@ -47,6 +47,8 @@ function jitterMinute(seed: string, offset = 0): number {
 type UserWithMarketplaces = {
   id: string;
   db_name: string;
+  email: string;
+  name: string;
   marketplaces: Array<{ marketplace_id: string }>;
 };
 
@@ -60,7 +62,7 @@ async function fetchAllUsersWithMarketplaces(): Promise<UserWithMarketplaces[]> 
   for (const user of users) {
     const uid = String(user.id);
     const marketplaces = await getActiveMarketplaces(uid, user.db_name);
-    result.push({ id: uid, db_name: user.db_name, marketplaces });
+    result.push({ id: uid, db_name: user.db_name, email: user.email ?? '', name: user.name ?? '', marketplaces });
   }
   return result;
 }
@@ -108,7 +110,13 @@ async function scheduleRecommendationGeneration(
 ): Promise<void> {
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+      const jobData = {
+        userId: user.id,
+        dbName: user.db_name,
+        marketplaceId: marketplace_id,
+        userEmail: user.email,
+        userName: user.name,
+      };
 
       await recommendationQueue.add(
         'generate-recommendations',
@@ -126,7 +134,7 @@ async function scheduleRecommendationGeneration(
         'generate-recommendations',
         jobData,
         {
-          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_v8_${user.id}_${marketplace_id}_${today}`,
+          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_v9_${user.id}_${marketplace_id}_${today}`,
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate recommendation job: ${err.message}`));
     }

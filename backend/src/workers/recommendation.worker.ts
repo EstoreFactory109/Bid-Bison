@@ -6,6 +6,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
 import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
+import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -562,6 +563,73 @@ async function runProductAlerts(
   }
 }
 
+// ── Alert notification: email user when counts increase ───────────────────────
+
+async function checkAndNotify(
+  pool: ReturnType<typeof getTenantPool>,
+  data: RecommendationJobData,
+): Promise<void> {
+  if (!data.userEmail) return;
+
+  // Current counts for today from recommendation_alerts_history
+  const [countRows] = await pool.query<RowDataPacket[]>(
+    `SELECT alert_type, COUNT(*) AS cnt
+     FROM recommendation_alerts_history
+     WHERE marketplace_id = ? AND history_date = CURDATE()
+     GROUP BY alert_type`,
+    [data.marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  if (!(countRows as RowDataPacket[]).length) return;
+
+  // Last notified counts from recommendation_alert_state
+  const [stateRows] = await pool.query<RowDataPacket[]>(
+    `SELECT alert_type, last_notified_count
+     FROM recommendation_alert_state
+     WHERE marketplace_id = ?`,
+    [data.marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const lastState = new Map<string, number>();
+  for (const row of stateRows as RowDataPacket[]) {
+    lastState.set(String(row['alert_type']), Number(row['last_notified_count'] ?? 0));
+  }
+
+  // Find alert types where count increased
+  const changes: AlertChange[] = [];
+  for (const row of countRows as RowDataPacket[]) {
+    const alertType    = String(row['alert_type']);
+    const currentCount = Number(row['cnt'] ?? 0);
+    const lastCount    = lastState.get(alertType) ?? 0;
+
+    if (currentCount > lastCount) {
+      changes.push({
+        alertType,
+        label: ALERT_LABELS[alertType] ?? alertType,
+        previousCount: lastCount,
+        currentCount,
+      });
+    }
+  }
+
+  if (!changes.length) return;
+
+  // Send one email listing all changes
+  await sendRecommendationAlertEmail(data.userEmail, data.userName, changes);
+
+  // Update stored state for every changed type
+  for (const change of changes) {
+    await pool.query(
+      `INSERT INTO recommendation_alert_state (alert_type, marketplace_id, last_notified_count, updated_at)
+       VALUES (?, ?, ?, UNIX_TIMESTAMP())
+       ON DUPLICATE KEY UPDATE last_notified_count = VALUES(last_notified_count), updated_at = UNIX_TIMESTAMP()`,
+      [change.alertType, data.marketplaceId, change.currentCount],
+    ).catch(() => null);
+  }
+
+  logger.info(`recommendation-alert: email sent to ${data.userEmail} changes=${changes.length} marketplace=${data.marketplaceId}`);
+}
+
 // ── Main job handler ──────────────────────────────────────────────────────────
 
 async function runRecommendations(data: RecommendationJobData): Promise<void> {
@@ -571,6 +639,12 @@ async function runRecommendations(data: RecommendationJobData): Promise<void> {
     runKpiAlerts(data),
     runProductAlerts(pool, data.marketplaceId),
   ]);
+
+  // After all alerts are written, compare counts with last-notified state
+  // and send one email if anything increased.
+  await checkAndNotify(pool, data).catch((err: Error) =>
+    logger.warn(`recommendation-alert: checkAndNotify failed marketplace=${data.marketplaceId}: ${err.message}`),
+  );
 }
 
 // ── Worker ────────────────────────────────────────────────────────────────────

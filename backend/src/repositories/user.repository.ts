@@ -207,12 +207,12 @@ export const userRepository = {
       .where(eq(users.id, n));
   },
 
-  async findActiveWithDb(): Promise<Array<{ id: number; db_name: string }>> {
+  async findActiveWithDb(): Promise<Array<{ id: number; db_name: string; email: string; name: string }>> {
     const rows = await db
-      .select({ id: users.id, db_name: users.db_name })
+      .select({ id: users.id, db_name: users.db_name, email: users.email, name: users.name })
       .from(users)
       .where(eq(users.migration_status, 1));
-    return rows.filter((r): r is { id: number; db_name: string } => Boolean(r.db_name));
+    return rows.filter((r): r is { id: number; db_name: string; email: string; name: string } => Boolean(r.db_name));
   },
 
   async updateAdvertisingFields(id: string | number, fields: {

@@ -887,6 +887,107 @@ export async function sendWeeklyPerformanceEmail(
   }
 }
 
+// ─── Recommendation alert notification ────────────────────────────────────────
+
+export type AlertChange = {
+  alertType: string;
+  label: string;
+  previousCount: number;
+  currentCount: number;
+};
+
+export const ALERT_LABELS: Record<string, string> = {
+  out_of_stock:                    'Out of Stock',
+  non_advertised:                  'Non-Advertised Products',
+  buyBox_affected_products:        'BuyBox Affected Products',
+  diff_sku_of_same_asin:           'Different SKUs of Same ASIN',
+  ineligible_ads:                  'Ineligible Ads',
+  campaigns_rejected:              'Campaigns Getting Rejected',
+  payment_billing_notifications:   'Payment / CC Issue in Advertised Account',
+  acos_increasing_by_higher_margin:'ACoS Increasing by Higher Margin',
+  negative_product_review:         'Getting Negative Product Reviews',
+  negative_seller_feedbacks:       'Negative Seller Feedbacks',
+  adv_performance_reduced:         'Advertising Performance Reduced',
+  product_issue_duration:          'Product Issue Duration',
+  sales_price_changes:             'Sales Price Changes',
+};
+
+function alertChangesHtml(changes: AlertChange[]): string {
+  const rows = changes.map((c) => {
+    const isNew  = c.previousCount === 0;
+    const badge  = isNew
+      ? `<span style="background-color:#FEF3C7;color:#92400E;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;text-transform:uppercase;letter-spacing:0.6px;margin-left:8px;">New</span>`
+      : '';
+    const change = isNew
+      ? `<span style="color:#DC2626;font-weight:700;">${c.currentCount}</span>`
+      : `<span style="color:#64748B;">${c.previousCount}</span> &rarr; <span style="color:#DC2626;font-weight:700;">${c.currentCount}</span>`;
+
+    return `<tr>
+      <td style="padding:12px 16px;border-bottom:1px solid #F1F4F8;font-size:14px;color:#0F1923;font-weight:500;">
+        ${c.label}${badge}
+      </td>
+      <td style="padding:12px 16px;border-bottom:1px solid #F1F4F8;font-size:14px;text-align:right;font-variant-numeric:tabular-nums;">
+        ${change}
+      </td>
+    </tr>`;
+  }).join('');
+
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;margin-bottom:28px;">
+    <thead>
+      <tr style="background-color:#F8FAFB;">
+        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;text-align:left;">Alert Type</th>
+        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;text-align:right;">Count</th>
+      </tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+export async function sendRecommendationAlertEmail(
+  email: string,
+  name: string,
+  changes: AlertChange[],
+): Promise<void> {
+  if (!changes.length) return;
+  const firstName   = name.split(' ')[0] ?? name;
+  const alertsUrl   = appUrl.replace('/dashboard', '/recommendation-alerts');
+  const newCount    = changes.filter((c) => c.previousCount === 0).length;
+  const updCount    = changes.length - newCount;
+  const subjectParts: string[] = [];
+  if (newCount)  subjectParts.push(`${newCount} new alert type${newCount > 1 ? 's' : ''}`);
+  if (updCount)  subjectParts.push(`${updCount} alert${updCount > 1 ? 's' : ''} increased`);
+
+  const body = `
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:18px;">
+      <table cellpadding="0" cellspacing="0">
+        <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+          &#9888; Recommendation Alerts
+        </td></tr>
+      </table>
+    </td></tr></table>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">New alerts detected, ${firstName}</h1>
+    <p style="margin:0 0 24px;font-size:14px;color:#64748B;line-height:1.7;">
+      The following recommendation alerts have new or increased counts in your account. Review them and take action to improve your Amazon performance.
+    </p>
+    ${alertChangesHtml(changes)}
+    ${ctaButton('View Recommendation Alerts &#8594;', alertsUrl)}
+    <p style="margin:20px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
+      You will only receive this email when alert counts increase — not for the same numbers again.
+    </p>`;
+
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `[BidBison] ${subjectParts.join(' & ')} — action needed`,
+      html:    sequenceBase('BidBison Recommendation Alerts', body),
+    });
+    console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] recommendation-alert failed for ${email}:`, err);
+  }
+}
+
 // ─── Alert email ──────────────────────────────────────────────────────────────
 
 export async function sendAlertEmail(
