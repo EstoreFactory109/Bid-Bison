@@ -467,43 +467,43 @@ export const GetColumns = (type, all_filters) => {
         fixed: "left",
         render: (text) => (
           <span>
-            {(all_filters?.page - 1) * all_filters?.["per-page"] +
-              1 +
-              text?.key}
+            {(all_filters?.page - 1) * all_filters?.["per-page"] + 1 + text?.key}
           </span>
         ),
       },
-
       {
-        title: "SKU",
-        dataIndex: "sku",
-        key: "sku",
+        title: "Product",
+        dataIndex: "item_name",
+        key: "item_name",
+        render: (text, record) => (
+          <div className="d-flex align-items-center border border-dashed border-gray-300 p-3 rounded bdr-left-user1">
+            <div className="symbol symbol-50px overflow-hidden me-3 shadow-sm">
+              <ProductImage src={record?.image_url} />
+            </div>
+            <div className="d-flex flex-column">
+              <span className="text-gray-800 mb-1 fw-bolder popoverActionIconSingleLine fs-6" style={{ width: "250px" }}>
+                {record?.item_name || record?.asin}
+              </span>
+              <div>
+                <span className="fs-7"><b>ASIN:</b> <span className="text-primary">{record?.asin}</span></span>
+                {" | "}
+                <span className="fs-7"><b>SKU:</b> <span className="text-primary">{record?.sku}</span></span>
+              </div>
+            </div>
+          </div>
+        ),
+        width: 320,
       },
       {
-        title: "ASIN",
-        dataIndex: "asin",
-        key: "asin",
+        title: "Buy Box %",
+        dataIndex: "buy_box_percentage",
+        key: "buy_box_percentage",
+        render: (v) => `${Number(v ?? 0).toFixed(1)}%`,
       },
       {
-        title: "Seller ID",
-        dataIndex: "seller_id",
-        key: "seller_id",
-      },
-      {
-        title: "Buy Box Price",
-        dataIndex: "buy_box_price",
-        key: "buy_box_price",
-      },
-      {
-        title: "Buy Box Status",
-        dataIndex: "buy_box_status",
-        key: "buy_box_status",
-        render: (text) => (text === "True" ? "Yes" : "No"),
-      },
-      {
-        title: "Reflected Date",
-        dataIndex: "reflected_date",
-        key: "reflected_date",
+        title: "Report Date",
+        dataIndex: "report_date",
+        key: "report_date",
       },
     ];
   } else if (type === "acos_increasing_by_higher_margin") {

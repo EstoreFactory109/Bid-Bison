@@ -167,81 +167,187 @@ async function runProductAlerts(
   }
 
   // ── non_advertised ───────────────────────────────────────────────────────
+  // Products with no SP ad impression in the last 30 days
   {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT ${PRODUCT_COLS}
        FROM product_report_data p
        ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.is_non_advertised = 1`,
-      [marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+       WHERE p.marketplace_id = ?
+         AND p.asin1 NOT IN (
+           SELECT DISTINCT advertised_asin
+           FROM sp_advertised_product_report
+           WHERE marketplace_id = ?
+             AND advertised_asin IS NOT NULL AND advertised_asin != ''
+             AND report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+         )`,
+      [marketplaceId, marketplaceId, marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: non_advertised query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'non_advertised');
     await insertAlerts(pool, marketplaceId, 'non_advertised', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: non_advertised=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
   }
 
   // ── sales_price_changes ──────────────────────────────────────────────────
+  // new_price is never written by the pipeline. Instead compare the current price
+  // (latest row per ASIN) with the price from the oldest row created > 7 days ago.
+  // If prices differ, a price change occurred in the last 7 days.
   {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ${PRODUCT_COLS}
+      `SELECT
+         p.asin1, p.seller_sku, p.item_name,
+         (
+           SELECT p2.image_url FROM product_report_data p2
+           WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
+             AND p2.image_url IS NOT NULL AND p2.image_url != ''
+           ORDER BY p2.id DESC LIMIT 1
+         ) AS image_url,
+         p.brand_name, p.status, p.listing_id,
+         p.price AS current_price, p_hist.price AS previous_price,
+         p.stock_quantity, p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
        FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.new_price > 0 AND ABS(p.new_price - p.price) > 0.01`,
-      [marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+       INNER JOIN (
+         SELECT asin1, MAX(id) AS max_id
+         FROM product_report_data WHERE marketplace_id = ? GROUP BY asin1
+       ) _latest ON p.id = _latest.max_id
+       INNER JOIN (
+         SELECT asin1, MAX(id) AS hist_id
+         FROM product_report_data
+         WHERE marketplace_id = ? AND created_at < UNIX_TIMESTAMP() - 604800
+         GROUP BY asin1
+       ) _hist ON p.asin1 = _hist.asin1
+       INNER JOIN product_report_data p_hist ON p_hist.id = _hist.hist_id
+       WHERE p.marketplace_id = ?
+         AND p.price > 0 AND p_hist.price > 0
+         AND ABS(p.price - p_hist.price) > 0.01`,
+      [marketplaceId, marketplaceId, marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: sales_price_changes query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'sales_price_changes');
     await insertAlerts(pool, marketplaceId, 'sales_price_changes', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: sales_price_changes=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
   }
 
   // ── diff_sku_of_same_asin ────────────────────────────────────────────────
-  // ASINs with multiple SKUs where at least one SKU is non-advertised
+  // ASINs that have more than one distinct seller_sku in the product catalog.
+  // Returns one row per ASIN (latest product data) plus sku_count and all_skus.
   {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ${PRODUCT_COLS}
+      `SELECT
+         p.asin1, p.seller_sku, p.item_name,
+         (
+           SELECT p2.image_url FROM product_report_data p2
+           WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
+             AND p2.image_url IS NOT NULL AND p2.image_url != ''
+           ORDER BY p2.id DESC LIMIT 1
+         ) AS image_url,
+         p.brand_name, p.status, p.listing_id, p.price, p.new_price, p.stock_quantity,
+         p.ineligible_status, p.fulfillment_channel, p.source, p.product_id,
+         _multi.sku_count,
+         _multi.all_skus
        FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.asin1 IN (
-         SELECT asin1 FROM product_report_data
+       INNER JOIN (
+         SELECT asin1, MAX(id) AS max_id
+         FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
-         HAVING COUNT(DISTINCT seller_sku) > 1 AND MAX(is_non_advertised) = 1
-       )`,
+       ) _latest ON p.id = _latest.max_id
+       INNER JOIN (
+         SELECT asin1,
+                COUNT(DISTINCT seller_sku)            AS sku_count,
+                GROUP_CONCAT(DISTINCT seller_sku)     AS all_skus
+         FROM product_report_data
+         WHERE marketplace_id = ?
+         GROUP BY asin1
+         HAVING COUNT(DISTINCT seller_sku) > 1
+       ) _multi ON p.asin1 = _multi.asin1
+       WHERE p.marketplace_id = ?`,
       [marketplaceId, marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: diff_sku_of_same_asin query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'diff_sku_of_same_asin');
     await insertAlerts(pool, marketplaceId, 'diff_sku_of_same_asin', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: diff_sku_of_same_asin=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
   }
 
-  // ── product_issue_duration (OOS > 3 days based on repeated stock_quantity = 0) ──
+  // ── product_issue_duration ───────────────────────────────────────────────
+  // Products currently OOS that also had a stock_quantity = 0 row created > 3 days ago.
+  // updated_at is refreshed on every sync so it cannot detect duration — we use
+  // the presence of an older historical row with stock=0 instead.
   {
-    // Products that are OOS AND have been so since at least 3 days ago
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ${PRODUCT_COLS}
+      `SELECT ${PRODUCT_COLS}, _oos.first_oos_at
        FROM product_report_data p
        ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.stock_quantity = 0
-         AND p.updated_at < UNIX_TIMESTAMP() - 259200`,
-      [marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+       INNER JOIN (
+         SELECT asin1, MIN(created_at) AS first_oos_at
+         FROM product_report_data
+         WHERE marketplace_id = ? AND stock_quantity = 0
+         GROUP BY asin1
+         HAVING MIN(created_at) < UNIX_TIMESTAMP() - 259200
+       ) _oos ON p.asin1 = _oos.asin1
+       WHERE p.marketplace_id = ? AND p.stock_quantity = 0`,
+      [marketplaceId, marketplaceId, marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: product_issue_duration query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'product_issue_duration');
     await insertAlerts(pool, marketplaceId, 'product_issue_duration', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: product_issue_duration=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
   }
 
   // ── campaigns_rejected ───────────────────────────────────────────────────
-  // Read from the campaign_getting_rejected table (populated by the ADV pipeline)
+  // Campaigns whose latest campaign_status is not ENABLED across SP / SB / SD.
+  // campaign_getting_rejected is never populated by the pipeline, so we derive
+  // this from the campaign report tables which advSaver.ts does write to.
   {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT campaign_id, campaign_name, advertising_type, serving_status, state
-       FROM campaign_getting_rejected
-       WHERE marketplace_id = ?
-       GROUP BY campaign_id
-       ORDER BY MAX(id) DESC
-       LIMIT 500`,
-      [marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+      `SELECT t.campaign_id, t.campaign_name, t.campaign_status, 'SP' AS advertising_type
+       FROM sp_campaigns_report t
+       INNER JOIN (
+         SELECT campaign_id, MAX(report_date) AS max_date
+         FROM sp_campaigns_report WHERE marketplace_id = ? GROUP BY campaign_id
+       ) _l ON t.campaign_id = _l.campaign_id AND t.report_date = _l.max_date
+       WHERE t.marketplace_id = ?
+         AND t.campaign_status IS NOT NULL AND t.campaign_status != ''
+         AND UPPER(t.campaign_status) != 'ENABLED'
+
+       UNION ALL
+
+       SELECT t.campaign_id, t.campaign_name, t.campaign_status, 'SB' AS advertising_type
+       FROM sb_campaigns_report t
+       INNER JOIN (
+         SELECT campaign_id, MAX(report_date) AS max_date
+         FROM sb_campaigns_report WHERE marketplace_id = ? GROUP BY campaign_id
+       ) _l ON t.campaign_id = _l.campaign_id AND t.report_date = _l.max_date
+       WHERE t.marketplace_id = ?
+         AND t.campaign_status IS NOT NULL AND t.campaign_status != ''
+         AND UPPER(t.campaign_status) != 'ENABLED'
+
+       UNION ALL
+
+       SELECT t.campaign_id, t.campaign_name, t.campaign_status, 'SD' AS advertising_type
+       FROM sd_campaigns_report t
+       INNER JOIN (
+         SELECT campaign_id, MAX(report_date) AS max_date
+         FROM sd_campaigns_report WHERE marketplace_id = ? GROUP BY campaign_id
+       ) _l ON t.campaign_id = _l.campaign_id AND t.report_date = _l.max_date
+       WHERE t.marketplace_id = ?
+         AND t.campaign_status IS NOT NULL AND t.campaign_status != ''
+         AND UPPER(t.campaign_status) != 'ENABLED'`,
+      [marketplaceId, marketplaceId, marketplaceId, marketplaceId, marketplaceId, marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: campaigns_rejected query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'campaigns_rejected');
     await insertAlerts(pool, marketplaceId, 'campaigns_rejected', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: campaigns_rejected=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
@@ -365,30 +471,52 @@ async function runProductAlerts(
   }
 
   // ── buyBox_affected_products ─────────────────────────────────────────────
-  // Products where we don't own the buy box (latest row per ASIN/SKU)
+  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100
   {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT sku, asin, seller_id, buy_box_price, buy_box_status, reflected_date, marketplace_id
-       FROM product_offer_data
-       WHERE marketplace_id = ? AND (buy_box_status IS NULL OR buy_box_status != 'True')
-       ORDER BY reflected_date DESC, id DESC`,
-      [marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+      `SELECT f.child_asin AS asin, f.listing_sku AS sku, f.title AS item_name,
+              f.buy_box_percentage, f.date AS report_date,
+              (
+                SELECT p2.image_url FROM product_report_data p2
+                WHERE p2.asin1 = f.child_asin AND p2.marketplace_id = f.marketplace_id
+                  AND p2.image_url IS NOT NULL AND p2.image_url != ''
+                ORDER BY p2.id DESC LIMIT 1
+              ) AS image_url
+       FROM fba_sales_and_traffic_report f
+       INNER JOIN (
+         SELECT child_asin, MAX(date) AS max_date
+         FROM fba_sales_and_traffic_report
+         WHERE marketplace_id = ?
+         GROUP BY child_asin
+       ) _latest ON f.child_asin = _latest.child_asin AND f.date = _latest.max_date
+       WHERE f.marketplace_id = ? AND f.buy_box_percentage < 100
+         AND f.child_asin IS NOT NULL AND f.child_asin != ''`,
+      [marketplaceId, marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: buyBox_affected_products query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
     await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: buyBox_affected_products=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
   }
 
   // ── ineligible_ads ───────────────────────────────────────────────────────
-  // Products with a non-empty ineligible_status (cannot be advertised)
+  // Products whose listing status is NOT Active (Inactive, Suppressed, Incomplete, etc).
+  // ineligible_status column is never written by the pipeline, so we use status instead.
   {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT ${PRODUCT_COLS}
        FROM product_report_data p
        ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.ineligible_status IS NOT NULL AND p.ineligible_status != ''`,
+       WHERE p.marketplace_id = ?
+         AND p.status IS NOT NULL AND p.status != ''
+         AND LOWER(p.status) != 'active'`,
       [marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch((err: Error) => {
+      logger.warn(`recommendation-product: ineligible_ads query failed marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
     await clearAlerts(pool, marketplaceId, 'ineligible_ads');
     await insertAlerts(pool, marketplaceId, 'ineligible_ads', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: ineligible_ads=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
@@ -423,6 +551,14 @@ async function runProductAlerts(
     await clearAlerts(pool, marketplaceId, 'negative_seller_feedbacks');
     await insertAlerts(pool, marketplaceId, 'negative_seller_feedbacks', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: negative_seller_feedbacks=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
+
+  // ── negative_product_review ──────────────────────────────────────────────
+  // No dedicated table exists in the DB for product reviews — the pipeline does
+  // not fetch this data yet. Clear any stale rows so the count shows 0.
+  {
+    await clearAlerts(pool, marketplaceId, 'negative_product_review');
+    logger.warn(`recommendation-product: negative_product_review skipped — no data source table marketplace=${marketplaceId}`);
   }
 }
 
