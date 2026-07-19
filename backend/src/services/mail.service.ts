@@ -887,6 +887,112 @@ export async function sendWeeklyPerformanceEmail(
   }
 }
 
+// ─── Weekly report email (PDF attachment) ────────────────────────────────────
+
+export async function sendWeeklyReportEmail(
+  email: string,
+  name: string,
+  pdfBuffer: Buffer,
+  analysis: import('./weekly-report-pdf.service.js').WeeklyAnalysis,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+
+  const fmt$ = (n: number) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const salesLine = analysis.salesDirection === 'up'
+    ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week — great momentum!`
+    : analysis.salesDirection === 'down'
+      ? `📉 <strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week — review the action plan below.`
+      : `📊 <strong>Sales were flat</strong> compared to last week.`;
+
+  const acosLine = analysis.acosDirection === 'improved'
+    ? `✅ <strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}% — your ad spend is becoming more efficient.`
+    : analysis.acosDirection === 'worsened'
+      ? `⚠️ <strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}% — ad spend efficiency needs attention.`
+      : `ℹ️ <strong>ACoS stayed consistent</strong> week over week.`;
+
+  const roasLine = analysis.roas > 0
+    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong> — you're earning ${analysis.roas.toFixed(2)}x back for every $1 spent on ads.`
+    : '';
+
+  const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#0F1923';
+
+  const stepsHtml = analysis.nextSteps
+    .map(s => `<li style="margin-bottom:8px;color:#374151;font-size:14px;line-height:1.6;">${s}</li>`)
+    .join('');
+
+  const metricsRow = `
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:24px;">
+      <tr>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Attributed Sales</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(analysis.attributedSales)}</div>
+        </td>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Ad Cost</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(analysis.cost)}</div>
+        </td>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ACoS</div>
+          <div style="font-size:20px;font-weight:700;color:${acosColor};font-variant-numeric:tabular-nums;">${analysis.acos.toFixed(1)}%</div>
+        </td>
+        <td style="padding:18px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ROAS</div>
+          <div style="font-size:20px;font-weight:700;color:#16A34A;font-variant-numeric:tabular-nums;">${analysis.roas.toFixed(2)}x</div>
+        </td>
+      </tr>
+    </table>`;
+
+  const body = `
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Summary</h1>
+    <p style="margin:0 0 20px;font-size:13px;color:#94A3B8;">${analysis.dateRange}</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report is attached. Here's a quick snapshot:</p>
+
+    ${metricsRow}
+
+    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;border-radius:10px;padding:20px;margin-bottom:24px;">
+      <tr><td>
+        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">This Week At a Glance</div>
+        <p style="margin:0 0 10px;font-size:14px;color:#1E293B;line-height:1.7;">${salesLine}</p>
+        <p style="margin:0 0 10px;font-size:14px;color:#1E293B;line-height:1.7;">${acosLine}</p>
+        ${roasLine ? `<p style="margin:0;font-size:14px;color:#1E293B;line-height:1.7;">${roasLine}</p>` : ''}
+      </td></tr>
+    </table>
+
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:24px;">
+      <tr><td style="padding:18px 24px;">
+        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Recommended Next Steps</div>
+        <ul style="margin:0;padding-left:20px;">
+          ${stepsHtml}
+        </ul>
+      </td></tr>
+    </table>
+
+    <p style="margin:0 0 20px;font-size:13px;color:#64748B;">📎 <strong>Full report is attached</strong> — open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
+
+    ${ctaButton('View Dashboard &#8594;', appUrl)}`;
+
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Your weekly Amazon report is ready — ${analysis.dateRange}`,
+      html:    sequenceBase('Weekly Performance Report', body),
+      attachments: [
+        {
+          filename:    `weekly-report-${new Date().toISOString().slice(0, 10)}.pdf`,
+          content:     pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    });
+    console.log(`[mail] weekly-report sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] weekly-report failed for ${email}:`, err);
+    throw err;
+  }
+}
+
 // ─── Recommendation alert notification ────────────────────────────────────────
 
 export type AlertChange = {

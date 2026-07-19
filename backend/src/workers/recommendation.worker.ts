@@ -615,7 +615,7 @@ async function checkAndNotify(
   if (!changes.length) return;
 
   // Send one email listing all changes
-  await sendRecommendationAlertEmail(data.userEmail, data.userName, changes);
+  await sendRecommendationAlertEmail(data.userEmail ?? '', data.userName ?? '', changes);
 
   // Update stored state for every changed type
   for (const change of changes) {
