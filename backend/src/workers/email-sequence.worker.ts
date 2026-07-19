@@ -66,6 +66,67 @@ async function fetchWeeklyMetrics(dbName: string): Promise<WeeklyMetrics | null>
   }
 }
 
+export type DataArrivedMetrics = {
+  spend: number;
+  sales: number;
+  acos: number;
+  roas: number;
+  clicks: number;
+  impressions: number;
+  enabledCampaigns: number;
+};
+
+async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetrics | null> {
+  try {
+    const pool = getTenantPool(dbName);
+
+    const [adRows] = await pool.query<RowDataPacket[]>(`
+      SELECT
+        COALESCE(SUM(cost),        0) AS spend,
+        COALESCE(SUM(attr_sales),  0) AS sales,
+        COALESCE(SUM(clicks),      0) AS clicks,
+        COALESCE(SUM(impressions), 0) AS impressions
+      FROM (
+        SELECT cost, sales14d AS attr_sales, clicks, impressions
+          FROM sp_campaigns_report
+         WHERE report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+        UNION ALL
+        SELECT cost, sales AS attr_sales, clicks, impressions
+          FROM sb_campaigns_report
+         WHERE report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+        UNION ALL
+        SELECT cost, sales AS attr_sales, clicks, impressions
+          FROM sd_campaigns_report
+         WHERE report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+      ) _c
+    `);
+
+    const [campRows] = await pool.query<RowDataPacket[]>(`
+      SELECT COUNT(DISTINCT campaign_id) AS cnt
+        FROM all_campaign_list
+       WHERE UPPER(campaign_status) = 'ENABLED'
+    `);
+
+    const ad   = (adRows as RowDataPacket[])[0] ?? {};
+    const camp = (campRows as RowDataPacket[])[0] ?? {};
+
+    const spend = Number(ad['spend']) || 0;
+    const sales = Number(ad['sales']) || 0;
+
+    return {
+      spend,
+      sales,
+      acos:             spend > 0 && sales > 0 ? (spend / sales) * 100 : 0,
+      roas:             spend > 0 ? sales / spend : 0,
+      clicks:           Number(ad['clicks'])      || 0,
+      impressions:      Number(ad['impressions'])  || 0,
+      enabledCampaigns: Number(camp['cnt'])        || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function processJob(job: Job<EmailJobData>): Promise<void> {
   const { type, userId, email, name, dbName, followupNumber, alertType, alertMessage } = job.data;
 
@@ -128,7 +189,8 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const user = await userRepository.findById(userId);
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
-      await sendDataArrivedEmail(userEmail, userName);
+      const metrics = user?.db_name ? await fetchDataArrivedMetrics(user.db_name) : null;
+      await sendDataArrivedEmail(userEmail, userName, metrics);
       break;
     }
 

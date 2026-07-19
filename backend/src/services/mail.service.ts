@@ -704,17 +704,58 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
 
 // ─── Data arrived (sent to user after first sync completes) ──────────────────
 
-export async function sendDataArrivedEmail(email: string, name: string): Promise<void> {
+export async function sendDataArrivedEmail(
+  email: string,
+  name: string,
+  metrics?: import('../workers/email-sequence.worker.js').DataArrivedMetrics | null,
+): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
-  const body = `
-    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
-      <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
-        <span style="font-size:28px;line-height:60px;">&#127881;</span>
-      </td></tr></table>
-    </td></tr></table>
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Your data has arrived, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations — your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+
+  const fmt$ = (n: number) =>
+    '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtN = (n: number) =>
+    n.toLocaleString('en-US');
+
+  const hasData = metrics != null && (metrics.spend > 0 || metrics.sales > 0 || metrics.enabledCampaigns > 0);
+
+  const metricsSection = hasData ? `
+    <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">Last 30 Days at a Glance</div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:8px;">
+      <tr>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Ad Spend</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(metrics!.spend)}</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Attributed Sales</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(metrics!.sales)}</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ACoS</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${metrics!.acos.toFixed(1)}%</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ROAS</div>
+          <div style="font-size:20px;font-weight:700;color:#16A34A;font-variant-numeric:tabular-nums;">${metrics!.roas.toFixed(2)}x</div>
+        </td>
+      </tr>
+    </table>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:28px;">
+      <tr>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Clicks</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmtN(metrics!.clicks)}</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Impressions</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmtN(metrics!.impressions)}</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Active Campaigns</div>
+          <div style="font-size:20px;font-weight:700;color:#2563EB;font-variant-numeric:tabular-nums;">${fmtN(metrics!.enabledCampaigns)}</div>
+        </td>
+      </tr>
+    </table>` : `
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
       <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
         <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Campaign analytics</div>
@@ -728,7 +769,18 @@ export async function sendDataArrivedEmail(email: string, name: string): Promise
         <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Sales reporting</div>
         <div style="font-size:13px;color:#64748B;line-height:1.5;">Track organic vs. paid sales, orders, and revenue by marketplace from a single dashboard.</div>
       </td></tr>
-    </table>
+    </table>`;
+
+  const body = `
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
+      <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
+        <span style="font-size:28px;line-height:60px;">&#127881;</span>
+      </td></tr></table>
+    </td></tr></table>
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Your data has arrived, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations — your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    ${metricsSection}
     ${ctaButton('View Your Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
