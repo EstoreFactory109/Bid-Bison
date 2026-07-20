@@ -1,5 +1,6 @@
 import { createRequire } from 'module';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { getMarketplaceById, CURRENCY_SYMBOLS } from '../utils/marketplace.data.js';
 
 const _require = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -45,6 +46,17 @@ export type WeeklyAdvertising = {
   impressions: number;
 };
 
+// Per-week row used in both history table and line chart
+export type WeeklyCombinedHistory = {
+  weekLabel: string;
+  totalSales: number;     // from fba_sales_and_traffic_report
+  orders: number;         // total_order_items from fba
+  adSpend: number;        // sum cost from campaign reports
+  attributedSales: number;
+  acos: number;           // adSpend / attributedSales * 100
+  tacos: number;          // adSpend / totalSales * 100
+};
+
 export type WeeklyReportData = {
   dateRange: string;
   prevDateRange: string;
@@ -52,10 +64,12 @@ export type WeeklyReportData = {
   overallPrev: WeeklyOverall;
   advertising: WeeklyAdvertising;
   advertisingPrev: WeeklyAdvertising;
-  overallHistory: Array<WeeklyOverall & { weekLabel: string }>;
+  combinedHistory: WeeklyCombinedHistory[];
   advertisingHistory: Array<WeeklyAdvertising & { weekLabel: string; acos: number; roas: number; cpc: number }>;
   campaignType: { sp: number; sb: number; sd: number };
   matchType: Record<string, number>;
+  currencySymbol: string;  // e.g. '£', '€', '$'
+  currencyCode: string;    // ISO code e.g. 'GBP', 'EUR', 'USD'
 };
 
 export type WeeklyAnalysis = {
@@ -91,22 +105,32 @@ function makeDateRanges() {
 }
 
 // ── Formatters ───────────────────────────────────────────────────────────────
-const $c  = (n: number) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// $c is currency-aware — built per-marketplace inside buildDoc / lineChartSvg
 const num = (n: number) => n.toLocaleString('en-US');
 const pct = (n: number) => n.toFixed(2) + '%';
 
+function makeCurrencyFmt(symbol: string, code: string): (n: number) => string {
+  const noDecimals = code === 'JPY' || code === 'KRW';
+  return (n: number) =>
+    symbol + n.toLocaleString('en-US', {
+      minimumFractionDigits: noDecimals ? 0 : 2,
+      maximumFractionDigits: noDecimals ? 0 : 2,
+    });
+}
+
 function chg(
   curr: number, prev: number,
-  fmt: 'currency' | 'number' | 'percent',
+  fmtType: 'currency' | 'number' | 'percent',
   lowerIsBetter = false,
+  fmtCurrency: (n: number) => string = (n) => '$' + n.toFixed(2),
 ): { text: string; color: string } {
   if (prev === 0) return { text: '—', color: '#94A3B8' };
   const diff    = curr - prev;
   const diffPct = (diff / Math.abs(prev)) * 100;
   const isGood  = lowerIsBetter ? diff <= 0 : diff >= 0;
   const arrow   = diff >= 0 ? '▲' : '▼';
-  const absVal  = fmt === 'currency' ? $c(Math.abs(diff))
-    : fmt === 'percent' ? pct(Math.abs(diff))
+  const absVal  = fmtType === 'currency' ? fmtCurrency(Math.abs(diff))
+    : fmtType === 'percent' ? pct(Math.abs(diff))
     : num(Math.abs(diff));
   return {
     text:  `${arrow} ${absVal}   ${diff >= 0 ? '+' : ''}${diffPct.toFixed(2)}%`,
@@ -178,36 +202,67 @@ async function qAdvertising(pool: Pool, mid: string, dStart: number, dEnd: numbe
   };
 }
 
-async function qOverallHistory(pool: Pool, mid: string): Promise<Array<WeeklyOverall & { weekLabel: string }>> {
-  const [rows] = await pool.query<RowDataPacket[]>(`
-    SELECT
-      YEARWEEK(date, 1)                          AS yw,
-      DATE_FORMAT(MIN(date), '%m/%d/%Y')          AS ws,
-      DATE_FORMAT(MAX(date), '%m/%d/%Y')          AS we,
-      COALESCE(SUM(ordered_product_sales),  0)   AS ops,
-      COALESCE(SUM(units_ordered),          0)   AS uo,
-      COALESCE(SUM(units_ordered_b2b),      0)   AS uob2b,
-      COALESCE(SUM(total_order_items),      0)   AS toi,
-      COALESCE(AVG(unit_session_percentage),0)   AS usp,
-      COALESCE(SUM(sessions),               0)   AS sess,
-      COALESCE(SUM(page_views),             0)   AS pv
-    FROM fba_sales_and_traffic_report
-    WHERE marketplace_id = ?
-      AND date >= DATE_SUB(CURDATE(), INTERVAL 42 DAY)
-    GROUP BY YEARWEEK(date, 1)
+// Combined history: merges fba overall + advertising data by calendar week (last 4 weeks)
+async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombinedHistory[]> {
+  const [adRows] = await pool.query<RowDataPacket[]>(`
+    SELECT yw,
+      DATE_FORMAT(MIN(ws), '%m/%d') AS ws_fmt,
+      DATE_FORMAT(MAX(we), '%m/%d') AS we_fmt,
+      SUM(cost)             AS cost,
+      SUM(attributed_sales) AS attr_sales,
+      SUM(clicks)           AS clicks,
+      SUM(impressions)      AS impr
+    FROM (
+      SELECT YEARWEEK(report_date,1) AS yw, MIN(report_date) AS ws, MAX(report_date) AS we,
+             SUM(cost) AS cost, SUM(sales14d) AS attributed_sales,
+             SUM(clicks) AS clicks, SUM(impressions) AS impressions
+        FROM sp_campaigns_report
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+       GROUP BY YEARWEEK(report_date,1)
+      UNION ALL
+      SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
+             SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
+        FROM sb_campaigns_report
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+       GROUP BY YEARWEEK(report_date,1)
+      UNION ALL
+      SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
+             SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
+        FROM sd_campaigns_report
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+       GROUP BY YEARWEEK(report_date,1)
+    ) _u
+    GROUP BY yw
     ORDER BY yw DESC
-    LIMIT 6
+    LIMIT 4
+  `, [mid, mid, mid]).catch(() => [[]] as [RowDataPacket[]]);
+
+  const [ovRows] = await pool.query<RowDataPacket[]>(`
+    SELECT YEARWEEK(date,1) AS yw,
+      COALESCE(SUM(ordered_product_sales), 0) AS total_sales,
+      COALESCE(SUM(total_order_items),     0) AS orders
+    FROM fba_sales_and_traffic_report
+    WHERE marketplace_id = ? AND date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+    GROUP BY YEARWEEK(date,1)
   `, [mid]).catch(() => [[]] as [RowDataPacket[]]);
-  return (rows as RowDataPacket[]).map(r => ({
-    weekLabel:             `${String(r['ws'])} – ${String(r['we'])}`,
-    orderedProductSales:   Number(r['ops'])   || 0,
-    unitsOrdered:          Number(r['uo'])    || 0,
-    unitsOrderedB2b:       Number(r['uob2b']) || 0,
-    totalOrderItems:       Number(r['toi'])   || 0,
-    unitSessionPercentage: Number(r['usp'])   || 0,
-    sessions:              Number(r['sess'])  || 0,
-    pageViews:             Number(r['pv'])    || 0,
-  }));
+
+  const ovMap = new Map((ovRows as RowDataPacket[]).map(r => [String(r['yw']), r as RowDataPacket]));
+
+  return (adRows as RowDataPacket[]).map(r => {
+    const ov        = ovMap.get(String(r['yw']));
+    const totalSales = Number(ov?.['total_sales']) || 0;
+    const adSpend    = Number(r['cost'])           || 0;
+    const attrSales  = Number(r['attr_sales'])     || 0;
+    return {
+      weekLabel:      `${String(r['ws_fmt'])} – ${String(r['we_fmt'])}`,
+      totalSales,
+      orders:         Number(ov?.['orders'])        || 0,
+      adSpend,
+      attributedSales: attrSales,
+      acos:  adSpend > 0 && attrSales > 0  ? (adSpend / attrSales)  * 100 : 0,
+      tacos: adSpend > 0 && totalSales > 0 ? (adSpend / totalSales) * 100 : 0,
+    };
+  });
 }
 
 async function qAdvertisingHistory(
@@ -226,24 +281,24 @@ async function qAdvertisingHistory(
              SUM(cost) AS cost, SUM(sales14d) AS attributed_sales,
              SUM(clicks) AS clicks, SUM(impressions) AS impressions
         FROM sp_campaigns_report
-       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 42 DAY)
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
       UNION ALL
       SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
              SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
         FROM sb_campaigns_report
-       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 42 DAY)
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
       UNION ALL
       SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
              SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
         FROM sd_campaigns_report
-       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 42 DAY)
+       WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
     ) _u
     GROUP BY yw
     ORDER BY yw DESC
-    LIMIT 6
+    LIMIT 4
   `, [mid, mid, mid]).catch(() => [[]] as [RowDataPacket[]]);
 
   return (rows as RowDataPacket[]).map(r => {
@@ -314,19 +369,23 @@ export async function fetchWeeklyReportData(pool: Pool, marketplaceId: string): 
   const [
     overall, overallPrev,
     advertising, advertisingPrev,
-    overallHistory, advertisingHistory,
+    combinedHistory, advertisingHistory,
     campaignType, matchType,
   ] = await Promise.all([
     qOverall(pool, marketplaceId, 7, 0),
     qOverall(pool, marketplaceId, 14, 7),
     qAdvertising(pool, marketplaceId, 7, 0),
     qAdvertising(pool, marketplaceId, 14, 7),
-    qOverallHistory(pool, marketplaceId),
+    qCombinedHistory(pool, marketplaceId),
     qAdvertisingHistory(pool, marketplaceId),
     qCampaignType(pool, marketplaceId),
     qMatchType(pool, marketplaceId),
   ]);
-  return { dateRange: dr.current, prevDateRange: dr.prev, overall, overallPrev, advertising, advertisingPrev, overallHistory, advertisingHistory, campaignType, matchType };
+  const entry         = getMarketplaceById(marketplaceId);
+  const currencyCode  = entry?.currency_code ?? 'USD';
+  const currencySymbol = (currencyCode && CURRENCY_SYMBOLS[currencyCode]) ? CURRENCY_SYMBOLS[currencyCode] : '$';
+
+  return { dateRange: dr.current, prevDateRange: dr.prev, overall, overallPrev, advertising, advertisingPrev, combinedHistory, advertisingHistory, campaignType, matchType, currencySymbol, currencyCode };
 }
 
 // ── Analysis (for email body) ─────────────────────────────────────────────────
@@ -409,6 +468,82 @@ function donutSvg(segments: { value: number; color: string }[], size = 100): str
   return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg">${paths}</svg>`;
 }
 
+// Line chart: Attributed Sales vs Ad Spend over N weeks (chronological order, oldest left)
+function lineChartSvg(weeks: WeeklyCombinedHistory[], fmt: (n: number) => string): string {
+  const W = 535, H = 210;
+  const lm = 72, rm = 20, tm = 36, bm = 44;
+  const pw = W - lm - rm;
+  const ph = H - tm - bm;
+
+  const salesData = weeks.map(w => w.attributedSales);
+  const spendData = weeks.map(w => w.adSpend);
+  const maxVal    = Math.max(...salesData, ...spendData, 1);
+  // Round max up to a clean multiple for y-axis
+  const yMax = Math.ceil(maxVal / 1000) * 1000 || 1;
+
+  const n = weeks.length;
+  const xPos = (i: number): number => lm + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw);
+  const yPos = (v: number): number => tm + ph * (1 - v / yMax);
+
+  // Y-axis grid + labels (4 levels)
+  let grid = '';
+  for (let t = 1; t <= 4; t++) {
+    const frac = t / 4;
+    const y = (tm + ph * (1 - frac)).toFixed(1);
+    const label = fmt(Math.round(yMax * frac));
+    grid += `<line x1="${lm}" y1="${y}" x2="${W - rm}" y2="${y}" stroke="#E2E8F0" stroke-width="0.5" stroke-dasharray="3,3"/>`;
+    grid += `<text x="${lm - 6}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" font-size="7" font-family="sans-serif" fill="#94A3B8">${label}</text>`;
+  }
+
+  // Build polyline point strings
+  const salesPoints = weeks.map((_, i) => `${xPos(i).toFixed(1)},${yPos(salesData[i]).toFixed(1)}`).join(' ');
+  const spendPoints = weeks.map((_, i) => `${xPos(i).toFixed(1)},${yPos(spendData[i]).toFixed(1)}`).join(' ');
+
+  // Area fills (subtle)
+  const salesArea  = `${lm},${(tm + ph).toFixed(1)} ` + salesPoints + ` ${(W - rm)},${(tm + ph).toFixed(1)}`;
+  const spendArea  = `${lm},${(tm + ph).toFixed(1)} ` + spendPoints + ` ${(W - rm)},${(tm + ph).toFixed(1)}`;
+
+  // Dots + value labels
+  let salesDots = '', spendDots = '';
+  for (let i = 0; i < weeks.length; i++) {
+    const sx = xPos(i).toFixed(1), sy = yPos(salesData[i]).toFixed(1);
+    const dx = xPos(i).toFixed(1), dy = yPos(spendData[i]).toFixed(1);
+    salesDots += `<circle cx="${sx}" cy="${sy}" r="3.5" fill="#2563EB" stroke="#fff" stroke-width="1"/>`;
+    salesDots += `<text x="${sx}" y="${(Number(sy) - 7).toFixed(1)}" text-anchor="middle" font-size="6.5" font-family="sans-serif" fill="#2563EB">${fmt(Math.round(salesData[i]))}</text>`;
+    spendDots += `<circle cx="${dx}" cy="${dy}" r="3.5" fill="#E8A020" stroke="#fff" stroke-width="1"/>`;
+    spendDots += `<text x="${dx}" y="${(Number(dy) - 7).toFixed(1)}" text-anchor="middle" font-size="6.5" font-family="sans-serif" fill="#E8A020">${fmt(Math.round(spendData[i]))}</text>`;
+  }
+
+  // X-axis labels
+  let xLabels = '';
+  for (let i = 0; i < weeks.length; i++) {
+    xLabels += `<text x="${xPos(i).toFixed(1)}" y="${(H - bm + 14).toFixed(1)}" text-anchor="middle" font-size="7" font-family="sans-serif" fill="#64748B">${weeks[i].weekLabel}</text>`;
+  }
+
+  // Legend
+  const lx = W - rm - 140;
+  const legend = `
+    <rect x="${lx}" y="${tm - 24}" width="9" height="9" rx="2" fill="#2563EB" opacity="0.9"/>
+    <text x="${lx + 13}" y="${tm - 16}" font-size="7.5" font-family="sans-serif" fill="#374151">Attributed Sales</text>
+    <rect x="${lx}" y="${tm - 12}" width="9" height="9" rx="2" fill="#E8A020" opacity="0.9"/>
+    <text x="${lx + 13}" y="${tm - 4}" font-size="7.5" font-family="sans-serif" fill="#374151">Ad Spend</text>
+  `;
+
+  return `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+    ${grid}
+    <line x1="${lm}" y1="${tm}" x2="${lm}" y2="${H - bm}" stroke="#CBD5E1" stroke-width="0.5"/>
+    <line x1="${lm}" y1="${H - bm}" x2="${W - rm}" y2="${H - bm}" stroke="#CBD5E1" stroke-width="0.5"/>
+    <polygon points="${salesArea}" fill="#2563EB" opacity="0.06"/>
+    <polygon points="${spendArea}" fill="#E8A020" opacity="0.06"/>
+    <polyline points="${salesPoints}" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round"/>
+    <polyline points="${spendPoints}" fill="none" stroke="#E8A020" stroke-width="2" stroke-linejoin="round"/>
+    ${salesDots}
+    ${spendDots}
+    ${xLabels}
+    ${legend}
+  </svg>`;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function metricCard(label: string, value: string, change: { text: string; color: string }): any {
   return {
@@ -467,7 +602,13 @@ function td(text: string, align: 'left' | 'right' = 'right'): any {
 function buildDoc(data: WeeklyReportData, userName: string): any {
   const { overall, overallPrev, advertising, advertisingPrev } = data;
 
-  // Derived values
+  // Marketplace-aware currency formatter — same symbol as dashboard (£, €, $, ...)
+  const $c = makeCurrencyFmt(data.currencySymbol, data.currencyCode);
+  // Convenience wrapper so callers don't have to repeat $c everywhere
+  const chgC = (curr: number, prev: number, lowerIsBetter = false) =>
+    chg(curr, prev, 'currency', lowerIsBetter, $c);
+
+  // Derived current-week values
   const tacos     = overall.orderedProductSales > 0 ? (advertising.cost / overall.orderedProductSales) * 100 : 0;
   const tacosPrev = overallPrev.orderedProductSales > 0 ? (advertisingPrev.cost / overallPrev.orderedProductSales) * 100 : 0;
   const acos      = advertising.cost > 0 && advertising.attributedSales > 0 ? (advertising.cost / advertising.attributedSales) * 100 : 0;
@@ -491,6 +632,9 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
   const mtEntries = Object.entries(data.matchType);
   const mtTotal   = mtEntries.reduce((s, [, v]) => s + v, 0);
   const mtSegments = mtEntries.map(([k, v]) => ({ value: v, color: mtColors[k] ?? '#94A3B8' }));
+
+  // Line chart: reverse so oldest week is on left
+  const chartWeeks = [...data.combinedHistory].reverse();
 
   const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -521,85 +665,84 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
       },
       { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 535, y2: 0, lineWidth: 1, lineColor: '#E2E8F0' }], margin: [0, 0, 0, 0] },
 
-      // ── Overall Performance ──────────────────────────────────────────────────
+      // ── 1. Overall Performance of Last Week ──────────────────────────────────
       ...sectionTitle('Overall Performance of Last Week'),
       {
         table: {
           widths: ['*', '*', '*', '*', '*'],
           body: [[
-            metricCard('ORDERED PRODUCT SALES', $c(overall.orderedProductSales),
-              chg(overall.orderedProductSales, overallPrev.orderedProductSales, 'currency')),
-            metricCard('UNITS ORDERED', num(overall.unitsOrdered),
-              chg(overall.unitsOrdered, overallPrev.unitsOrdered, 'number')),
-            metricCard('TOTAL ORDER ITEMS', num(overall.totalOrderItems),
+            metricCard('TOTAL SALES', $c(overall.orderedProductSales),
+              chgC(overall.orderedProductSales, overallPrev.orderedProductSales)),
+            metricCard('ORDERS', num(overall.totalOrderItems),
               chg(overall.totalOrderItems, overallPrev.totalOrderItems, 'number')),
+            metricCard('AD SPEND', $c(advertising.cost),
+              chgC(advertising.cost, advertisingPrev.cost, true)),
+            metricCard('ACOS', pct(acos),
+              chg(acos, acosPrev, 'percent', true)),
             metricCard('TACOS', pct(tacos),
               chg(tacos, tacosPrev, 'percent', true)),
-            metricCard('UNIT SESSION %', pct(overall.unitSessionPercentage),
-              chg(overall.unitSessionPercentage, overallPrev.unitSessionPercentage, 'percent')),
           ]],
         },
         layout: metricLayout,
       },
 
-      // ── Advertising Performance ──────────────────────────────────────────────
+      // ── 2. Advertising Performance of Last Week ──────────────────────────────
       ...sectionTitle('Advertising Performance of Last Week'),
       {
         table: {
           widths: ['*', '*', '*', '*', '*'],
           body: [[
             metricCard('ATTRIBUTED SALES', $c(advertising.attributedSales),
-              chg(advertising.attributedSales, advertisingPrev.attributedSales, 'currency')),
+              chgC(advertising.attributedSales, advertisingPrev.attributedSales)),
             metricCard('COST', $c(advertising.cost),
-              chg(advertising.cost, advertisingPrev.cost, 'currency', true)),
+              chgC(advertising.cost, advertisingPrev.cost, true)),
             metricCard('ACOS', pct(acos),
               chg(acos, acosPrev, 'percent', true)),
-            metricCard('ROAS (14 DAY)', `$${roas.toFixed(2)}`,
+            metricCard('ROAS (14 DAY)', `${data.currencySymbol}${roas.toFixed(2)}`,
               chg(roas, roasPrev, 'number')),
             metricCard('CPC', $c(cpc),
-              chg(cpc, cpcPrev, 'currency', true)),
+              chgC(cpc, cpcPrev, true)),
           ]],
         },
         layout: metricLayout,
       },
 
-      // ── Overall Performance by Week (history table) ──────────────────────────
+      // ── 3. Overall Performance by Week (4 weeks) ─────────────────────────────
       ...sectionTitle('Overall Performance by Week'),
       {
         table: {
           headerRows: 1,
-          widths: [90, 70, 60, 55, 55, 55, 65],
+          widths: [90, 70, 55, 58, 50, 55],
           body: [
             [
-              th('Report Date'), th('Ordered Product Sales'), th('Total Order Items'),
-              th('Units Ordered B2B'), th('Sessions'), th('Page Views'), th('Unit Session %'),
+              th('Week'), th('Total Sales'), th('Orders'),
+              th('Ad Spend'), th('ACoS'), th('TACoS'),
             ],
-            ...data.overallHistory.map(r => [
+            ...data.combinedHistory.map(r => [
               td(r.weekLabel, 'left'),
-              td($c(r.orderedProductSales)),
-              td(num(r.totalOrderItems)),
-              td(num(r.unitsOrderedB2b)),
-              td(num(r.sessions)),
-              td(num(r.pageViews)),
-              td(pct(r.unitSessionPercentage)),
+              td($c(r.totalSales)),
+              td(num(r.orders)),
+              td($c(r.adSpend)),
+              td(r.acos > 0 ? pct(r.acos) : '—'),
+              td(r.tacos > 0 ? pct(r.tacos) : '—'),
             ]),
-            ...(data.overallHistory.length === 0
-              ? [[{ text: 'No data available', fontSize: 8, color: '#94A3B8', colSpan: 7, alignment: 'center' }, {}, {}, {}, {}, {}, {}]]
+            ...(data.combinedHistory.length === 0
+              ? [[{ text: 'No data available', fontSize: 8, color: '#94A3B8', colSpan: 6, alignment: 'center' }, {}, {}, {}, {}, {}]]
               : []),
           ],
         },
         layout: dataLayout,
       },
 
-      // ── Advertising Performance by Week (history table) ──────────────────────
+      // ── 4. Advertising Performance by Week (4 weeks) ─────────────────────────
       ...sectionTitle('Advertising Performance by Week'),
       {
         table: {
           headerRows: 1,
-          widths: [90, 65, 55, 45, 55, 48, 60, 42],
+          widths: [90, 70, 55, 45, 55, 48, 65, 42],
           body: [
             [
-              th('Report Date'), th('Attributed Sales'), th('Cost'), th('ACoS'),
+              th('Week'), th('Attributed Sales'), th('Cost'), th('ACoS'),
               th('RoAS (14 day)'), th('Clicks'), th('Impressions'), th('CPC'),
             ],
             ...data.advertisingHistory.map(r => [
@@ -607,7 +750,7 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
               td($c(r.attributedSales)),
               td($c(r.cost)),
               td(pct(r.acos)),
-              td(`$${r.roas.toFixed(2)}`),
+              td(`${data.currencySymbol}${r.roas.toFixed(2)}`),
               td(num(r.clicks)),
               td(num(r.impressions)),
               td($c(r.cpc)),
@@ -620,13 +763,13 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
         layout: dataLayout,
       },
 
-      // ── Charts row (forced onto its own page to prevent mid-column splits) ─────
+      // ── 5 & 6. Sales Breakdown + Line Chart (new page) ────────────────────────
       {
         stack: [
+          // 5. Donut charts
           ...sectionTitle('Sales Breakdown'),
           {
             columns: [
-              // Campaign type
               {
                 stack: [
                   { text: 'Average Order Value By Campaign Type', fontSize: 9, bold: true, color: '#374151', margin: [0, 0, 0, 8] },
@@ -646,7 +789,6 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
                 ],
                 width: '50%',
               },
-              // Match type
               {
                 stack: [
                   { text: 'Average Order Value By Keyword Match Types', fontSize: 9, bold: true, color: '#374151', margin: [0, 0, 0, 8] },
@@ -672,6 +814,13 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
             columnGap: 20,
             margin: [0, 0, 0, 10],
           },
+
+          // 6. Line chart: 4-week trend
+          ...sectionTitle('4-Week Trend: Attributed Sales vs Ad Spend'),
+          ...(chartWeeks.length > 0
+            ? [{ svg: lineChartSvg(chartWeeks, $c), width: 535, margin: [0, 0, 0, 0] }]
+            : [{ text: 'No weekly data available for trend chart.', fontSize: 8, color: '#94A3B8', margin: [0, 8, 0, 0] }]
+          ),
         ],
         pageBreak: 'before',
       },

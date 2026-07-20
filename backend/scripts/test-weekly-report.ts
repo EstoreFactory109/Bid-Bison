@@ -80,9 +80,9 @@ for (const userId of TEST_USER_IDS) {
     });
     if (!data) continue;
 
-    console.log(`  │  Overall sales:  $${data.overall.orderedProductSales.toFixed(2)}`);
-    console.log(`  │  Ad cost:        $${data.advertising.cost.toFixed(2)}`);
-    console.log(`  │  History rows:   overall=${data.overallHistory.length}, advertising=${data.advertisingHistory.length}`);
+    console.log(`  │  Overall sales:  ${data.currencySymbol}${data.overall.orderedProductSales.toFixed(2)}`);
+    console.log(`  │  Ad cost:        ${data.currencySymbol}${data.advertising.cost.toFixed(2)}`);
+    console.log(`  │  History rows:   combined=${data.combinedHistory.length}, advertising=${data.advertisingHistory.length}`);
 
     // Generate PDF
     const pdfBuffer = await generateWeeklyReportPdf(data, user.name ?? 'Seller').catch(err => {
