@@ -949,7 +949,8 @@ export async function sendWeeklyReportEmail(
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
 
-  const fmt$ = (n: number) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sym  = analysis.currencySymbol ?? '$';
+  const fmt$ = (n: number) => sym + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const salesLine = analysis.salesDirection === 'up'
     ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week — great momentum!`
@@ -964,7 +965,7 @@ export async function sendWeeklyReportEmail(
       : `ℹ️ <strong>ACoS stayed consistent</strong> week over week.`;
 
   const roasLine = analysis.roas > 0
-    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong> — you're earning ${analysis.roas.toFixed(2)}x back for every $1 spent on ads.`
+    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong> — you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
     : '';
 
   const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#0F1923';
@@ -997,8 +998,15 @@ export async function sendWeeklyReportEmail(
 
   const body = `
     <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Summary</h1>
-    <p style="margin:0 0 20px;font-size:13px;color:#94A3B8;">${analysis.dateRange}</p>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report is attached. Here's a quick snapshot:</p>
+    <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${analysis.dateRange}</p>
+    <p style="margin:0 0 20px;font-size:13px;">
+      <span style="color:#E8A020;font-weight:700;">${analysis.salesChannel}</span>
+      <span style="color:#CBD5E1;"> · </span>
+      <span style="color:#64748B;">${analysis.marketplaceName}</span>
+      <span style="color:#CBD5E1;"> · </span>
+      <span style="color:#64748B;">${name}</span>
+    </p>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report for <strong>${analysis.salesChannel}</strong> is attached. Here's a quick snapshot:</p>
 
     ${metricsRow}
 
@@ -1028,7 +1036,7 @@ export async function sendWeeklyReportEmail(
     const info = await transporter.sendMail({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `Your weekly Amazon report is ready — ${analysis.dateRange}`,
+      subject: `${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
       html:    sequenceBase('Weekly Performance Report', body),
       attachments: [
         {

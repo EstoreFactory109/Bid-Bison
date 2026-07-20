@@ -68,8 +68,10 @@ export type WeeklyReportData = {
   advertisingHistory: Array<WeeklyAdvertising & { weekLabel: string; acos: number; roas: number; cpc: number }>;
   campaignType: { sp: number; sb: number; sd: number };
   matchType: Record<string, number>;
-  currencySymbol: string;  // e.g. '£', '€', '$'
-  currencyCode: string;    // ISO code e.g. 'GBP', 'EUR', 'USD'
+  currencySymbol: string;   // e.g. '£', '€', '$'
+  currencyCode: string;     // ISO code e.g. 'GBP', 'EUR', 'USD'
+  marketplaceName: string;  // e.g. 'United Kingdom', 'Germany'
+  salesChannel: string;     // e.g. 'Amazon.co.uk', 'Amazon.de'
 };
 
 export type WeeklyAnalysis = {
@@ -87,6 +89,10 @@ export type WeeklyAnalysis = {
   cpc: number;
   clicks: number;
   orderedProductSales: number;
+  // Marketplace context for email/PDF
+  currencySymbol: string;
+  marketplaceName: string;
+  salesChannel: string;
 };
 
 // ── Date helpers ─────────────────────────────────────────────────────────────
@@ -139,30 +145,54 @@ function chg(
 }
 
 // ── SQL helpers ───────────────────────────────────────────────────────────────
+// Mirrors dashboard logic: totalSales = order_report_data.item_price + ad-attributed sales
+// Orders = SP purchases7d + SB units_sold + SD purchases
 async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): Promise<WeeklyOverall> {
-  const [rows] = await pool.query<RowDataPacket[]>(`
-    SELECT
-      COALESCE(SUM(ordered_product_sales),  0) AS ops,
-      COALESCE(SUM(units_ordered),          0) AS uo,
-      COALESCE(SUM(units_ordered_b2b),      0) AS uob2b,
-      COALESCE(SUM(total_order_items),      0) AS toi,
-      COALESCE(AVG(unit_session_percentage),0) AS usp,
-      COALESCE(SUM(sessions),               0) AS sess,
-      COALESCE(SUM(page_views),             0) AS pv
-    FROM fba_sales_and_traffic_report
+  const [orderRows] = await pool.query<RowDataPacket[]>(`
+    SELECT ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
+    FROM order_report_data
     WHERE marketplace_id = ?
-      AND date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
-      AND date <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+      AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+      AND purchase_date_n <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
   `, [mid, dStart, dEnd]).catch(() => [[]] as [RowDataPacket[]]);
-  const r = (rows as RowDataPacket[])[0] ?? {};
+
+  const [adRows] = await pool.query<RowDataPacket[]>(`
+    SELECT
+      COALESCE(SUM(attr_sales),     0) AS attr_sales,
+      COALESCE(SUM(unit_ordered),   0) AS unit_ordered
+    FROM (
+      SELECT sales14d   AS attr_sales, purchases7d AS unit_ordered
+        FROM sp_campaigns_report
+       WHERE marketplace_id = ?
+         AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+         AND report_date <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+      UNION ALL
+      SELECT sales AS attr_sales, units_sold AS unit_ordered
+        FROM sb_campaigns_report
+       WHERE marketplace_id = ?
+         AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+         AND report_date <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+      UNION ALL
+      SELECT sales AS attr_sales, purchases AS unit_ordered
+        FROM sd_campaigns_report
+       WHERE marketplace_id = ?
+         AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+         AND report_date <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+    ) _c
+  `, [mid, dStart, dEnd, mid, dStart, dEnd, mid, dStart, dEnd]).catch(() => [[]] as [RowDataPacket[]]);
+
+  const orderSales = Number((orderRows as RowDataPacket[])[0]?.['order_sales']) || 0;
+  const attrSales  = Number((adRows as RowDataPacket[])[0]?.['attr_sales'])     || 0;
+  const unitOrdered = Number((adRows as RowDataPacket[])[0]?.['unit_ordered'])  || 0;
+
   return {
-    orderedProductSales:   Number(r['ops'])   || 0,
-    unitsOrdered:          Number(r['uo'])    || 0,
-    unitsOrderedB2b:       Number(r['uob2b']) || 0,
-    totalOrderItems:       Number(r['toi'])   || 0,
-    unitSessionPercentage: Number(r['usp'])   || 0,
-    sessions:              Number(r['sess'])  || 0,
-    pageViews:             Number(r['pv'])    || 0,
+    orderedProductSales:   orderSales + attrSales,
+    unitsOrdered:          unitOrdered,
+    unitsOrderedB2b:       0,
+    totalOrderItems:       unitOrdered,
+    unitSessionPercentage: 0,
+    sessions:              0,
+    pageViews:             0,
   };
 }
 
@@ -208,26 +238,27 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
     SELECT yw,
       DATE_FORMAT(MIN(ws), '%m/%d') AS ws_fmt,
       DATE_FORMAT(MAX(we), '%m/%d') AS we_fmt,
-      SUM(cost)             AS cost,
-      SUM(attributed_sales) AS attr_sales,
-      SUM(clicks)           AS clicks,
-      SUM(impressions)      AS impr
+      SUM(cost)           AS cost,
+      SUM(attr_sales)     AS attr_sales,
+      SUM(unit_ordered)   AS unit_ordered,
+      SUM(clicks)         AS clicks,
+      SUM(impressions)    AS impr
     FROM (
       SELECT YEARWEEK(report_date,1) AS yw, MIN(report_date) AS ws, MAX(report_date) AS we,
-             SUM(cost) AS cost, SUM(sales14d) AS attributed_sales,
+             SUM(cost) AS cost, SUM(sales14d) AS attr_sales, SUM(purchases7d) AS unit_ordered,
              SUM(clicks) AS clicks, SUM(impressions) AS impressions
         FROM sp_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
       UNION ALL
       SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
-             SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
+             SUM(cost), SUM(sales), SUM(units_sold), SUM(clicks), SUM(impressions)
         FROM sb_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
       UNION ALL
       SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
-             SUM(cost), SUM(sales), SUM(clicks), SUM(impressions)
+             SUM(cost), SUM(sales), SUM(purchases), SUM(clicks), SUM(impressions)
         FROM sd_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
@@ -237,26 +268,28 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
     LIMIT 4
   `, [mid, mid, mid]).catch(() => [[]] as [RowDataPacket[]]);
 
+  // Order revenue from order_report_data (mirrors dashboard TACoS source)
   const [ovRows] = await pool.query<RowDataPacket[]>(`
-    SELECT YEARWEEK(date,1) AS yw,
-      COALESCE(SUM(ordered_product_sales), 0) AS total_sales,
-      COALESCE(SUM(total_order_items),     0) AS orders
-    FROM fba_sales_and_traffic_report
-    WHERE marketplace_id = ? AND date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
-    GROUP BY YEARWEEK(date,1)
+    SELECT YEARWEEK(purchase_date_n, 1) AS yw,
+           ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
+    FROM order_report_data
+    WHERE marketplace_id = ? AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+    GROUP BY YEARWEEK(purchase_date_n, 1)
   `, [mid]).catch(() => [[]] as [RowDataPacket[]]);
 
   const ovMap = new Map((ovRows as RowDataPacket[]).map(r => [String(r['yw']), r as RowDataPacket]));
 
   return (adRows as RowDataPacket[]).map(r => {
-    const ov        = ovMap.get(String(r['yw']));
-    const totalSales = Number(ov?.['total_sales']) || 0;
+    const ov         = ovMap.get(String(r['yw']));
+    const orderSales = Number(ov?.['order_sales']) || 0;
     const adSpend    = Number(r['cost'])           || 0;
     const attrSales  = Number(r['attr_sales'])     || 0;
+    const totalSales = orderSales + attrSales;       // matches dashboard formula
+    const orders     = Number(r['unit_ordered'])   || 0;
     return {
-      weekLabel:      `${String(r['ws_fmt'])} – ${String(r['we_fmt'])}`,
+      weekLabel:       `${String(r['ws_fmt'])} – ${String(r['we_fmt'])}`,
       totalSales,
-      orders:         Number(ov?.['orders'])        || 0,
+      orders,
       adSpend,
       attributedSales: attrSales,
       acos:  adSpend > 0 && attrSales > 0  ? (adSpend / attrSales)  * 100 : 0,
@@ -381,11 +414,13 @@ export async function fetchWeeklyReportData(pool: Pool, marketplaceId: string): 
     qCampaignType(pool, marketplaceId),
     qMatchType(pool, marketplaceId),
   ]);
-  const entry         = getMarketplaceById(marketplaceId);
-  const currencyCode  = entry?.currency_code ?? 'USD';
+  const entry          = getMarketplaceById(marketplaceId);
+  const currencyCode   = entry?.currency_code ?? 'USD';
   const currencySymbol = (currencyCode && CURRENCY_SYMBOLS[currencyCode]) ? CURRENCY_SYMBOLS[currencyCode] : '$';
+  const marketplaceName = entry?.name ?? marketplaceId;
+  const salesChannel    = entry?.sales_channel ?? '';
 
-  return { dateRange: dr.current, prevDateRange: dr.prev, overall, overallPrev, advertising, advertisingPrev, combinedHistory, advertisingHistory, campaignType, matchType, currencySymbol, currencyCode };
+  return { dateRange: dr.current, prevDateRange: dr.prev, overall, overallPrev, advertising, advertisingPrev, combinedHistory, advertisingHistory, campaignType, matchType, currencySymbol, currencyCode, marketplaceName, salesChannel };
 }
 
 // ── Analysis (for email body) ─────────────────────────────────────────────────
@@ -433,6 +468,9 @@ export function generateWeeklyAnalysis(data: WeeklyReportData): WeeklyAnalysis {
     cpc,
     clicks:              advertising.clicks,
     orderedProductSales: overall.orderedProductSales,
+    currencySymbol:  data.currencySymbol,
+    marketplaceName: data.marketplaceName,
+    salesChannel:    data.salesChannel,
   };
 }
 
@@ -650,13 +688,20 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
           {
             stack: [
               { text: 'Amazon Weekly Sales Summary', fontSize: 18, bold: true, color: '#0F1923' },
-              { text: `Last Week (${data.dateRange})`, fontSize: 10, color: '#64748B', margin: [0, 4, 0, 0] },
+              {
+                text: [
+                  { text: `${data.salesChannel}  `, fontSize: 10, bold: true, color: '#E8A020' },
+                  { text: `· ${data.marketplaceName}`, fontSize: 10, color: '#64748B' },
+                ],
+                margin: [0, 3, 0, 0],
+              },
+              { text: `Last Week (${data.dateRange})`, fontSize: 9, color: '#94A3B8', margin: [0, 2, 0, 0] },
             ],
           },
           {
             stack: [
               { text: 'Bid Bison', fontSize: 14, bold: true, color: '#E8A020', alignment: 'right' },
-              { text: `Created by: ${userName}`, fontSize: 8, color: '#94A3B8', alignment: 'right', margin: [0, 3, 0, 0] },
+              { text: `Seller: ${userName}`, fontSize: 8, color: '#94A3B8', alignment: 'right', margin: [0, 3, 0, 0] },
               { text: `Exported: ${today}`, fontSize: 8, color: '#94A3B8', alignment: 'right' },
             ],
           },
