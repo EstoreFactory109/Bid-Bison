@@ -314,11 +314,6 @@ export const GetColumns = (type, all_filters) => {
         key: "feedback_date",
       },
       {
-        title: "Status",
-        dataIndex: "status",
-        key: "status",
-      },
-      {
         title: "Rating",
         dataIndex: "rating",
         key: "rating",
@@ -731,8 +726,7 @@ export const GetColumns = (type, all_filters) => {
       { title: "Campaign Name", dataIndex: "campaign_name", key: "campaign_name", width: 280 },
       { title: "Campaign ID", dataIndex: "campaign_id", key: "campaign_id" },
       { title: "Advertising Type", dataIndex: "advertising_type", key: "advertising_type" },
-      { title: "State", dataIndex: "state", key: "state" },
-      { title: "Serving Status", dataIndex: "serving_status", key: "serving_status" },
+      { title: "State", dataIndex: "campaign_status", key: "campaign_status" },
     ];
   } else if (type === "adv_performance_reduced") {
     return [
