@@ -1,6 +1,19 @@
 import { createRequire } from 'module';
+import { fileURLToPath } from 'url';
+import { dirname, resolve } from 'path';
+import { readFileSync } from 'fs';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { getMarketplaceById, CURRENCY_SYMBOLS } from '../utils/marketplace.data.js';
+
+// Load logos at module init (base64 data URIs — pdfmake local file access is disabled)
+const _dir = dirname(fileURLToPath(import.meta.url));
+function _loadLogo(rel: string): string {
+  try {
+    return 'data:image/png;base64,' + readFileSync(resolve(_dir, rel)).toString('base64');
+  } catch { return ''; }
+}
+const _esfLogo = _loadLogo('../../../../client/public/assets/media/esf_logo.png');
+const _bbLogo  = _loadLogo('../../../../client/public/assets/media/bidbison_logo.png');
 
 const _require = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -685,25 +698,40 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
       // ── Header ──────────────────────────────────────────────────────────────
       {
         columns: [
+          // Left: ESF logo + report title + marketplace + date
           {
             stack: [
-              { text: 'Amazon Weekly Sales Summary', fontSize: 18, bold: true, color: '#0F1923' },
+              _esfLogo
+                ? { image: _esfLogo, fit: [110, 32], margin: [0, 0, 0, 6] }
+                : { text: 'eStore Factory', fontSize: 11, bold: true, color: '#64748B', margin: [0, 0, 0, 6] },
+              { text: 'Amazon Weekly Sales Summary', fontSize: 17, bold: true, color: '#0F1923' },
               {
                 text: [
-                  { text: `${data.salesChannel}  `, fontSize: 10, bold: true, color: '#E8A020' },
-                  { text: `· ${data.marketplaceName}`, fontSize: 10, color: '#64748B' },
+                  { text: `${data.salesChannel}`, fontSize: 9, bold: true, color: '#E8A020' },
+                  { text: `  ·  ${data.marketplaceName}`, fontSize: 9, color: '#64748B' },
                 ],
                 margin: [0, 3, 0, 0],
               },
-              { text: `Last Week (${data.dateRange})`, fontSize: 9, color: '#94A3B8', margin: [0, 2, 0, 0] },
+              { text: `Last Week  ${data.dateRange}`, fontSize: 8, color: '#94A3B8', margin: [0, 2, 0, 0] },
             ],
           },
+          // Right: Bid Bison logo + brand + seller + date
           {
             stack: [
-              { text: 'Bid Bison', fontSize: 14, bold: true, color: '#E8A020', alignment: 'right' },
+              {
+                columns: [
+                  _bbLogo
+                    ? { image: _bbLogo, fit: [22, 22], width: 26, margin: [0, 1, 0, 0] }
+                    : {},
+                  { text: 'Bid Bison', fontSize: 14, bold: true, color: '#E8A020', alignment: 'left' },
+                ],
+                columnGap: 4,
+                alignment: 'right',
+              },
               { text: `Seller: ${userName}`, fontSize: 8, color: '#94A3B8', alignment: 'right', margin: [0, 3, 0, 0] },
               { text: `Exported: ${today}`, fontSize: 8, color: '#94A3B8', alignment: 'right' },
             ],
+            width: 160,
           },
         ],
         margin: [0, 0, 0, 4],
