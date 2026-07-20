@@ -13,11 +13,16 @@ import {
   sendFollowUpEmail,
   sendDataArrivedEmail,
   sendReconnectRequiredEmail,
-  sendWeeklyPerformanceEmail,
+  sendWeeklyReportEmail,
   sendAlertEmail,
   sendOtpReminderEmail,
   sendNextStepAdminNotification,
 } from '../services/mail.service.js';
+import {
+  fetchWeeklyReportData,
+  generateWeeklyReportPdf,
+  generateWeeklyAnalysis,
+} from '../services/weekly-report-pdf.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -39,32 +44,6 @@ async function hasAllCredentials(dbName: string): Promise<boolean> {
   }
 }
 
-type WeeklyMetrics = { spend: number; sales: number; impressions: number; clicks: number };
-
-async function fetchWeeklyMetrics(dbName: string): Promise<WeeklyMetrics | null> {
-  try {
-    const pool = getTenantPool(dbName);
-    const [rows] = await pool.query<RowDataPacket[]>(`
-      SELECT
-        COALESCE(SUM(cost), 0)                 AS spend,
-        COALESCE(SUM(attributed_sales_14d), 0) AS sales,
-        COALESCE(SUM(impressions), 0)           AS impressions,
-        COALESCE(SUM(clicks), 0)                AS clicks
-      FROM all_campaign_list
-      WHERE updated_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-    `);
-    const row = (rows as RowDataPacket[])[0];
-    if (!row) return null;
-    return {
-      spend:       Number(row['spend'])       || 0,
-      sales:       Number(row['sales'])       || 0,
-      impressions: Number(row['impressions']) || 0,
-      clicks:      Number(row['clicks'])      || 0,
-    };
-  } catch {
-    return null;
-  }
-}
 
 export type DataArrivedMetrics = {
   spend: number;
@@ -204,10 +183,41 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
 
     case 'weekly-performance': {
       const user = await userRepository.findById(userId);
-      if (!user?.email) return;
-      const db      = user.db_name ?? dbName;
-      const metrics = db ? await fetchWeeklyMetrics(db) : null;
-      await sendWeeklyPerformanceEmail(user.email, user.name ?? 'there', metrics ?? null);
+      if (!user?.email || !user.db_name) return;
+
+      const pool = getTenantPool(user.db_name);
+
+      // Fetch all active marketplaces for this user
+      const [mktRows] = await pool
+        .query<RowDataPacket[]>(
+          `SELECT DISTINCT marketplace_id FROM user_credentials WHERE status = 1 AND marketplace_id IS NOT NULL`,
+        )
+        .catch(() => [[] as RowDataPacket[]]);
+
+      const marketplaceIds = (mktRows as RowDataPacket[])
+        .map((r) => r['marketplace_id'] as string)
+        .filter(Boolean);
+
+      if (marketplaceIds.length === 0) {
+        logger.warn(`email-worker: weekly-performance userId=${userId} — no active marketplaces, skipping`);
+        return;
+      }
+
+      for (const marketplaceId of marketplaceIds) {
+        try {
+          const data = await fetchWeeklyReportData(pool, marketplaceId);
+          const pdfBuffer = await generateWeeklyReportPdf(data, user.name ?? 'Seller');
+          const analysis = generateWeeklyAnalysis(data);
+          await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis);
+          logger.info(
+            `email-worker: weekly-performance sent userId=${userId} marketplace=${marketplaceId}`,
+          );
+        } catch (err) {
+          logger.error(
+            `email-worker: weekly-performance failed userId=${userId} marketplace=${marketplaceId}: ${String(err)}`,
+          );
+        }
+      }
       break;
     }
 
