@@ -423,14 +423,14 @@ export const GetColumns = (type, all_filters) => {
       },
       {
         title: "Old Price",
-        dataIndex: "price",
-        key: "price",
+        dataIndex: "previous_price",
+        key: "previous_price",
         render: (price) => (price > 0 ? `$${price}` : "N/A"),
       },
       {
         title: "New Price",
-        dataIndex: "new_price",
-        key: "new_price",
+        dataIndex: "current_price",
+        key: "current_price",
         render: (new_price) => `$${new_price}`,
       },
       {
