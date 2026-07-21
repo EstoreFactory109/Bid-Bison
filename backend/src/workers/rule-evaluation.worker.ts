@@ -212,7 +212,7 @@ type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
 type PendingApply = { entityId: string; isTarget: boolean; bid: number; log: LogBase };
 type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; description?: string }>;
 type Appliers = {
-  keyword?: (u: Array<{ keywordId: string; bid: number }>) => Promise<BidResp>;
+  keyword?: (u: Array<{ keywordId: string; bid: number; adGroupId?: string }>) => Promise<BidResp>;
   target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
 };
 
@@ -268,7 +268,8 @@ async function applyAndLog(
     }
   };
 
-  await run(pending.filter(p => !p.isTarget), appliers.keyword, p => ({ keywordId: p.entityId, bid: p.bid }));
+  // adGroupId is required by the SB keyword endpoint; SP ignores it. Sourced from the log row.
+  await run(pending.filter(p => !p.isTarget), appliers.keyword, p => ({ keywordId: p.entityId, bid: p.bid, adGroupId: p.log.ad_group_id }));
   await run(pending.filter(p => p.isTarget), appliers.target, p => ({ targetId: p.entityId, bid: p.bid }));
 
   let applied = 0;

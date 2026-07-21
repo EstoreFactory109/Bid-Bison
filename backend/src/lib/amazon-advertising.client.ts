@@ -157,14 +157,16 @@ export class AmazonAdvertisingClient {
     return data.access_token;
   }
 
-  private async headers(cred: AdCredential, contentType = 'application/json'): Promise<Record<string, string>> {
+  private async headers(cred: AdCredential, contentType = 'application/json', acceptOverride?: string): Promise<Record<string, string>> {
     const raw = await this.resolveToken(cred);
     const token = typeof raw === 'string' ? raw.trim().replace(/^Bearer\s+/i, '') : '';
     if (!token) {
       throw new Error('Advertising access token is empty after refresh. Check user_credentials JSON.');
     }
-    // v3 vendor types expect the same Accept as Content-Type; plain Accept: application/json can cause 403s.
-    const accept = contentType.includes('vnd.') ? contentType : 'application/json';
+    // Most v3 vendor types expect Accept == Content-Type. But some endpoints use a PAIRED
+    // request/response media type (e.g. SB keyword updates: Content-Type application/json,
+    // Accept application/vnd.sbkeywordresponse.v3+json) — acceptOverride sets Accept explicitly.
+    const accept = acceptOverride ?? (contentType.includes('vnd.') ? contentType : 'application/json');
     return {
       Authorization: `Bearer ${token}`,
       'Amazon-Advertising-API-ClientId': String(cred.client_id ?? '').trim(),
@@ -237,12 +239,12 @@ export class AmazonAdvertisingClient {
     return resp.json() as Promise<T>;
   }
 
-  async put<T = unknown>(path: string, body: unknown, contentType?: string): Promise<T> {
+  async put<T = unknown>(path: string, body: unknown, contentType?: string, acceptOverride?: string): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
     const resp = await fetch(url.toString(), {
       method: 'PUT',
-      headers: await this.headers(cred, contentType),
+      headers: await this.headers(cred, contentType, acceptOverride),
       body: JSON.stringify(body),
     });
     // v3 endpoints return 207 Multi-Status on partial success — that is still "ok"
@@ -515,23 +517,30 @@ export class AmazonAdvertisingClient {
   // gets a flat AdApiUpdateResponse[] whether Amazon returns a v2 array or a v3 wrapper
   // ({keywords:{success,error}}) — otherwise a wrapper shape would make every entity
   // log as 'failed' even when the bid actually applied.
-  // SB update endpoints also moved off /v2 → use /sb/keywords + sbkeyword.v3 (path verified;
-  // /v2/sb/keywords 404s). Response runs through normalizeUpdateResponse so both a v2/v3 array
-  // and a {keywords:{success,error}} wrapper are handled. NOTE: the write path could not be
-  // load-tested (it changes live bids) — verify on the first live run.
+  // SB keyword updates use a PAIRED media type (verified live): request body is plain
+  // application/json, response Accept is application/vnd.sbkeywordresponse.v3+json. Sending the
+  // sbkeyword.v3 type as Content-Type gives 415; sending it as Accept gives 406. Response runs
+  // through normalizeUpdateResponse to flatten either an array or a {keywords:{success,error}} wrapper.
+  private static readonly SB_KW_ACCEPT = 'application/vnd.sbkeywordresponse.v3+json';
   async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch, 'application/vnd.sbkeyword.v3+json')));
+      // SB requires adGroupId on each keyword ("Keyword was specified without an ad group id").
+      async (batch) => this.normalizeUpdateResponse(await this.put(
+        '/sb/keywords',
+        batch.map(u => ({ keywordId: u.keywordId, adGroupId: u.adGroupId, bid: u.bid })),
+        'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
   async bulkUpdateSbKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/vnd.sbkeyword.v3+json')));
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
+  // SB target updates (not used by the keyword-based AI strategies). Uses /sb/targets; the exact
+  // paired media type is unconfirmed, so this may need the same treatment as keywords if used.
   async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.targetId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/targets', batch, 'application/vnd.sbtargeting.v3+json')));
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/targets', batch, 'application/json', 'application/vnd.sbtargetresponse.v3+json')));
   }
 
   // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────

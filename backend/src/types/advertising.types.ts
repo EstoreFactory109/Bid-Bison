@@ -560,6 +560,8 @@ export interface CampaignUpdatePayload {
 export interface KeywordBidUpdatePayload {
   keywordId: string;
   bid: number;
+  /** Required by the Sponsored Brands keyword update endpoint (ignored by SP). */
+  adGroupId?: string;
 }
 
 export interface TargetBidUpdatePayload {
