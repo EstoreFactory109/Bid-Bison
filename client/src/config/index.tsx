@@ -135,9 +135,9 @@ export const getTableLoading = (numberOfColumns) => {
   const numberOfRows = 10;
   const renderedRows = [...Array(numberOfRows)].map((e, i) => (
     <tr key={i}>
-      {[...Array(numberOfColumns)]?.map((d) => {
+      {[...Array(numberOfColumns)]?.map((d, j) => {
         return (
-          <td>
+          <td key={j}>
             <Skeleton.Button active block />
           </td>
         );
