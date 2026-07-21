@@ -1044,7 +1044,7 @@ export const advertisingRepository = {
 
   async listMasterRules(
     dbName: string,
-    q: { marketplace_id?: string; rule_type?: string; rule_status?: string; search?: string },
+    q: { marketplace_id?: string; rule_type?: string; rule_status?: string; search?: string; rule_mode?: string; rule_mode_not?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1056,6 +1056,8 @@ export const advertisingRepository = {
     if (q.rule_type)      { conds.push('rule_type = ?');      params.push(q.rule_type); }
     if (q.rule_status)    { conds.push('rule_status = ?');    params.push(q.rule_status); }
     if (q.search)         { conds.push('name LIKE ?');        params.push(`%${q.search}%`); }
+    if (q.rule_mode)      { conds.push('rule_mode = ?');      params.push(q.rule_mode); }
+    if (q.rule_mode_not)  { conds.push('rule_mode != ?');     params.push(q.rule_mode_not); }
 
     const where = `WHERE ${conds.join(' AND ')}`;
     const [countRows] = await pool.query<RowDataPacket[]>(

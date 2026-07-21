@@ -247,13 +247,12 @@ export const rulePresetService = {
     const { dbName } = await requireDb(userId);
     const rows = await advertisingRepository.listMasterRules(
       dbName,
-      { marketplace_id: marketplaceId },
-      200,
+      { marketplace_id: marketplaceId, rule_mode: STRATEGY_RULE_MODE },
+      500,
       0,
     );
 
     const records = (rows.rows as Record<string, unknown>[])
-      .filter((r) => String(r['rule_mode'] ?? '') === STRATEGY_RULE_MODE)
       .map((r) => {
         let meta: Partial<StrategyMeta> = {};
         try { meta = JSON.parse(String(r['description'] ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
@@ -274,7 +273,7 @@ export const rulePresetService = {
         };
       });
 
-    return { records };
+    return { records, total: rows.total };
   },
 
   /** Activate or deactivate a strategy (reuses the existing repository method). */

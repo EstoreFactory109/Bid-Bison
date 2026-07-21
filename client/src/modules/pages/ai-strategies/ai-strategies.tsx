@@ -36,6 +36,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const [strategies, setStrategies] = useState([]);
   const [strategiesLoading, setStrategiesLoading] = useState(true);
+  const [strategiesPage, setStrategiesPage] = useState(1);
+  const [strategiesPageSize, setStrategiesPageSize] = useState(10);
 
   const [setupOpen, setSetupOpen] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState(null);
@@ -131,6 +133,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const GetStrategies = async (marketplace_id) => {
     setStrategiesLoading(true);
+    setStrategiesPage(1);
     const response = await MakeApiCall(
       `rule-presets/active?marketplace_id=${marketplace_id}`,
       "get",
@@ -344,7 +347,17 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                 loading={strategiesLoading}
                 columns={strategyColumns}
                 dataSource={strategies}
-                pagination={{ pageSize: 10 }}
+                pagination={{
+                  current: strategiesPage,
+                  pageSize: strategiesPageSize,
+                  total: strategies.length,
+                  showSizeChanger: true,
+                  pageSizeOptions: ["10", "20", "50", "100"],
+                  onChange: (page, size) => {
+                    setStrategiesPage(page);
+                    setStrategiesPageSize(size);
+                  },
+                }}
                 locale={{
                   emptyText:
                     "No AI Strategies yet. Pick a goal above to set one up.",

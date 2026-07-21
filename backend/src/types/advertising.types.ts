@@ -331,6 +331,8 @@ export interface RuleListQuery extends PaginationQuery {
   rule_type?: RuleType;
   rule_status?: RuleStatus;
   search?: string;
+  rule_mode?: string;
+  rule_mode_not?: string;
 }
 
 export interface RuleLogsQuery extends PaginationQuery, DateRangeQuery {

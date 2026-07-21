@@ -143,7 +143,7 @@ const RuleBook = () => {
 
   const GetRuleManagementList = async (filters) => {
     const response = await MakeApiCall(
-      `rule-management/get-rules${ConvertParams(filters)}`,
+      `rule-management/get-rules${ConvertParams(filters)}&rule_mode_not=AI_STRATEGY`,
       `get`,
       null,
       true
@@ -151,7 +151,7 @@ const RuleBook = () => {
     if (response?.status) {
       const d = response?.data as any;
       setLoading(false);
-      setRuleList((d?.records || []).filter((r: any) => r?.rule_mode !== "AI_STRATEGY"));
+      setRuleList(d?.records || []);
       setTotalPage(d?.pagination?.totalCount);
     } else {
       setLoading(false);
