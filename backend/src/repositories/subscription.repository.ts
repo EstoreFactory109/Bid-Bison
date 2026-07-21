@@ -115,10 +115,13 @@ async function updateUserStripeInfo(
     .where(eq(users.id, id));
 }
 
-async function updateUserStripeStatus(userId: string | number, stripeStatus: string): Promise<void> {
+async function updateUserStripeStatus(userId: string | number, stripeStatus: string, renewalDate?: number | null): Promise<void> {
   const id = parseUserId(userId);
   if (id === null) return;
-  await db.update(users).set({ stripe_status: stripeStatus }).where(eq(users.id, id));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const patch: any = { stripe_status: stripeStatus };
+  if (renewalDate !== undefined) patch.stripe_renewal_date = renewalDate ?? null;
+  await db.update(users).set(patch).where(eq(users.id, id));
 }
 
 // ── Tenant DB (pool queries) ──────────────────────────────────────────────────

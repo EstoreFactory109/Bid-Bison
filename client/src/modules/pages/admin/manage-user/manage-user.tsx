@@ -504,10 +504,12 @@ const ManageUser = () => {
   }, []);
 
   const PLAN_STATUS_MAP: Record<string, { label: string; cls: string }> = {
-    active:    { label: "Paid",     cls: "bg-success" },
-    trialing:  { label: "Trial",    cls: "bg-warning" },
-    canceling: { label: "Cancel",   cls: "bg-danger"  },
+    active:    { label: "Paid",     cls: "bg-success"   },
+    trialing:  { label: "Trial",    cls: "bg-warning"   },
+    canceling: { label: "Cancel",   cls: "bg-danger"    },
     canceled:  { label: "Expired",  cls: "bg-secondary" },
+    inactive:  { label: "Inactive", cls: "bg-secondary" },
+    past_due:  { label: "Past Due", cls: "bg-danger"    },
   };
 
   const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {

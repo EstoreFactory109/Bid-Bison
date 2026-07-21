@@ -40,10 +40,11 @@ function computeNextPeriod(anchor: number, interval: BillingInterval): number {
 }
 
 /**
- * Map a Stripe subscription to the simplified `users.stripe_status` value:
- *  - purchased (active or trialing)      → 'active'
+ * Map a Stripe subscription to the `users.stripe_status` value:
+ *  - trialing                            → 'trialing'
+ *  - active (paid)                       → 'active'
  *  - cancellation scheduled (period end) → 'canceling'
- *  - ended / immediately cancelled       → 'inactive'
+ *  - ended / immediately cancelled       → 'canceled'
  *  - payment problems                    → 'past_due'
  */
 function mapUserStripeStatus(stripeSub: Pick<Stripe.Subscription, 'status' | 'cancel_at_period_end'>): string {
@@ -52,11 +53,12 @@ function mapUserStripeStatus(stripeSub: Pick<Stripe.Subscription, 'status' | 'ca
   }
   switch (stripeSub.status) {
     case 'active':
-    case 'trialing':
       return 'active';
+    case 'trialing':
+      return 'trialing';
     case 'canceled':
     case 'incomplete_expired':
-      return 'inactive';
+      return 'canceled';
     case 'past_due':
     case 'unpaid':
       return 'past_due';
@@ -573,9 +575,7 @@ async function syncSubscriptionFromStripe(
     currency: stripeSub.currency,
   });
 
-  // Simplified status on the main users table: purchase (active OR trialing)
-  // → 'active'; scheduled cancel → 'canceling'; ended → 'inactive'.
-  await subscriptionRepository.updateUserStripeStatus(ctx.userId, mapUserStripeStatus(stripeSub));
+  await subscriptionRepository.updateUserStripeStatus(ctx.userId, mapUserStripeStatus(stripeSub), periodEnd);
 
   // Seed initial usage rows for the new plan
   if (plan) {
