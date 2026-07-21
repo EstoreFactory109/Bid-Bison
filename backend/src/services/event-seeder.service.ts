@@ -78,12 +78,19 @@ const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: strin
   { event_type: ADV_REPORT, event_name: 'SP Placement' },
   { event_type: ADV_REPORT, event_name: 'SB Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SB Keywords' },
+  // SB Targeting → sb_targeting_report, the table the SB AI-strategy rule engine reads.
+  // Distinct from SB Keywords (→ sb_keywords_report); without this the SB rule engine
+  // finds 0 rows and never applies bids or writes logs.
+  { event_type: ADV_REPORT, event_name: 'SB Targeting' },
   { event_type: ADV_REPORT, event_name: 'SB Search Term' },
   { event_type: ADV_REPORT, event_name: 'SB Advertised ASINs' },
   { event_type: ADV_REPORT, event_name: 'SBV Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SD Campaigns' },
   { event_type: ADV_REPORT, event_name: 'SD Ad Group' },
   { event_type: ADV_REPORT, event_name: 'SD Targets' },
+  // SD Targeting → sd_targeting_report (rich v3 columns the SD AI-strategy engine reads).
+  // Distinct from 'SD Targets' (→ sd_targets_report). Without this the SD engine finds no data.
+  { event_type: ADV_REPORT, event_name: 'SD Targeting' },
   { event_type: ADV_REPORT, event_name: 'SD Advertised ASINs' },
   { event_type: ADV_REPORT, event_name: 'SD Purchased Product' },
   { event_type: ADV_REPORT, event_name: 'ST Campaigns' },
@@ -145,6 +152,14 @@ const ADV_MAP: AdvEntry[] = [
     campaign_type: 'SPONSORED_BRANDS', record_type: 'keywords',
   },
   {
+    // record_type MUST be 'sbTargeting' — the pipeline key is `${campaign_type}/${record_type}`
+    // = 'SPONSORED_BRANDS/sbTargeting', which is the only key that saves into sb_targeting_report
+    // (the table the SB AI-strategy rule engine reads). 'targets' would resolve to a non-existent
+    // key and silently do nothing.
+    match: /\bsb\b.*(targets?|targeting)|sponsored_brands.*(targets?|targeting)/i,
+    campaign_type: 'SPONSORED_BRANDS', record_type: 'sbTargeting',
+  },
+  {
     match: /\bsb\b.*search.?term|sponsored_brands.*search.?term/i,
     campaign_type: 'SPONSORED_BRANDS', record_type: 'sbSearchTerm',
     is_search_term: true,
@@ -166,6 +181,14 @@ const ADV_MAP: AdvEntry[] = [
   {
     match: /\bsd\b.*ad.?group|sponsored_display.*ad.?group/i,
     campaign_type: 'SPONSORED_DISPLAY', record_type: 'sdAdGroup',
+  },
+  {
+    // MUST precede the generic SD targets matcher below: "SD Targeting" resolves here to
+    // record_type 'sdTargeting' → SPONSORED_DISPLAY/sdTargeting → sd_targeting_report (the
+    // rich table the SD rule engine reads). "SD Targets" (no "targeting") falls through to
+    // the generic entry → record_type 'targets' → sd_targets_report (unchanged).
+    match: /\bsd\b.*targeting|sponsored_display.*targeting/i,
+    campaign_type: 'SPONSORED_DISPLAY', record_type: 'sdTargeting',
   },
   {
     match: /\bsd\b.*(targets?|targeting)|sponsored_display.*(targets?|targeting)/i,
@@ -557,5 +580,104 @@ export const eventSeederService = {
     await eventSeederRepository.deactivatePreviousStatus(dbName);
 
     return inserted;
+  },
+};
+
+/**
+ * One-time-per-tenant backfill that adds the 'SB Targeting' and 'SD Targeting'
+ * Advertising-Report config rows to every already-onboarded tenant.
+ *
+ * Why this exists: the SB and SD AI-strategy rule engines read `sb_targeting_report`
+ * / `sd_targeting_report`, populated only by the `sbTargeting` / `sdTargeting` record
+ * types (event_names 'SB Targeting' / 'SD Targeting'). Those reports were added to
+ * ADV_DEFAULT_CONFIGS, but defaults are only inserted on credential connect — so
+ * existing users would never get the rows without this backfill, leaving SB/SD
+ * strategies with no data (no bids applied, no logs). New/reconnecting users get them
+ * automatically via seedDefaultConfigs.
+ *
+ * Mirrors the credentialConstraintService / schemaIndexBackfillService pattern:
+ * runs once at startup, fully idempotent (insertDefaultSchedulerConfigs skips the
+ * existing (event_type, event_name, profile_id) triple), non-fatal per tenant.
+ *
+ * Scoping is derived from the tenant's existing Advertising-Report config rows so
+ * each (marketplace_id, profile_id) combo that already pulls ADV reports also gets
+ * the new rows. seedForUser's ad-type gate still prevents seeding for marketplaces
+ * with no SB/SD campaigns, so this never creates dead events.
+ */
+const MISSING_ADV_REPORTS = ['SB Targeting', 'SD Targeting'] as const;
+
+export const aiStrategyReportBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    let tenantsWithNewRows = 0;
+    let totalRowsInserted  = 0;
+
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      try {
+        const configs = await eventSeederRepository.getActiveConfigs(tenant.db_name);
+
+        // Distinct (marketplace_id, profile_id) combos from existing ADV rows,
+        // carrying marketplace/region so the new rows match their siblings.
+        const combos = new Map<string, { marketplace_id: string; marketplace: string | null; region: string | null; profile_id: string | null }>();
+        for (const c of configs) {
+          if (c.event_type !== ADV_REPORT || !c.marketplace_id) continue;
+          const key = `${c.marketplace_id}::${c.profile_id ?? ''}`;
+          if (!combos.has(key)) {
+            combos.set(key, { marketplace_id: c.marketplace_id, marketplace: c.marketplace, region: c.region, profile_id: c.profile_id });
+          }
+        }
+        if (!combos.size) continue;
+
+        // Build every missing-report row per combo, grouped by marketplace_id
+        // (insertDefaultSchedulerConfigs dedupes against existing rows for
+        // configs[0].marketplace_id only, so call it once per marketplace group).
+        const byMarketplace = new Map<string, DefaultSchedulerConfigRow[]>();
+        for (const combo of combos.values()) {
+          for (const eventName of MISSING_ADV_REPORTS) {
+            const row: DefaultSchedulerConfigRow = {
+              event_type:          ADV_REPORT,
+              event_name:          eventName,
+              marketplace_id:      combo.marketplace_id,
+              marketplace:         combo.marketplace,
+              region:              combo.region,
+              profile_id:          combo.profile_id,
+              // Backfill ~30 days once so existing strategies have a full lookback
+              // window immediately; deactivatePreviousStatus flips this off after the
+              // first seed so it never re-runs. Rolling window matches the defaults.
+              previous_days:       30,
+              previous_status:     'active',
+              update_daily_days:   7,
+              update_daily_status: 'active',
+            };
+            const list = byMarketplace.get(combo.marketplace_id) ?? [];
+            list.push(row);
+            byMarketplace.set(combo.marketplace_id, list);
+          }
+        }
+
+        let insertedForTenant = 0;
+        for (const rows of byMarketplace.values()) {
+          insertedForTenant += await eventSeederRepository.insertDefaultSchedulerConfigs(tenant.db_name, rows);
+        }
+
+        if (insertedForTenant > 0) {
+          tenantsWithNewRows += 1;
+          totalRowsInserted  += insertedForTenant;
+          // Seed events immediately so SB/SD data lands without waiting for the 01:00 cron.
+          await eventSeederService.seedForUser(String(tenant.id), tenant.db_name).catch((err: Error) =>
+            logger.warn(`aiStrategyReportBackfill: seedForUser failed for tenant ${tenant.db_name} — ${err.message}`),
+          );
+        }
+      } catch (err) {
+        logger.warn(`aiStrategyReportBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      }
+    }
+
+    logger.info(
+      `aiStrategyReportBackfill: added SB/SD Targeting configs to ${tenantsWithNewRows}/${tenants.length} tenants (${totalRowsInserted} rows)`,
+    );
   },
 };
