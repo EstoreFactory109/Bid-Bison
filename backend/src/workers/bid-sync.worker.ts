@@ -79,6 +79,23 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, sbKeywords, marketplaceId, 'sb_targeting_report');
     logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
   }
+
+  // ── SD targets ───────────────────────────────────────────────────────────────
+  // The SD report carries no bid, so the SD rule engine's current bid comes from
+  // all_targeting_list — populated here. SD target ids live in the keyword_id column
+  // (targeting-sync stores targeting_id there for SD), so applyBidUpdates keys on it.
+  logger.info(`bid-sync: fetching SD target bids userId=${userId} marketplace=${marketplaceId}`);
+  const sdTargets = await client.listAllSdTargets().catch((err: Error) => {
+    logger.warn(`bid-sync: SD target fetch failed userId=${userId}: ${err.message}`);
+    return [] as { targetId: string; bid: number }[];
+  });
+  logger.info(`bid-sync: fetched ${sdTargets.length} SD targets`);
+
+  if (sdTargets.length) {
+    const sdAsKeywords = sdTargets.map(t => ({ keywordId: t.targetId, bid: t.bid }));
+    const updated = await applyBidUpdates(pool, sdAsKeywords, marketplaceId, 'sd_targeting_report');
+    logger.info(`bid-sync: SD updated ${updated} rows userId=${userId}`);
+  }
 }
 
 let lastError = '';

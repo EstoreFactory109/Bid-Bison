@@ -103,7 +103,10 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
     'SPONSORED_DISPLAY/sdAdGroup':             { table: 'sd_ad_group_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/sdAdvertisedProduct':   { table: 'sd_asins_report',               deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/asins':                 { table: 'sd_asins_report',               deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
-    'SPONSORED_DISPLAY/sdTargeting':           { table: 'sd_targets_report',             deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
+    // sdTargeting carries the rich v3 columns (ad_keyword_status, detail_page_views, sales,
+    // purchases, new_to_brand_purchases) the SD rule engine reads → route to sd_targeting_report.
+    // The minimal 'targets' variant still lands in sd_targets_report (used by report-export).
+    'SPONSORED_DISPLAY/sdTargeting':           { table: 'sd_targeting_report',           deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/targets':               { table: 'sd_targets_report',             deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] },
     'SPONSORED_DISPLAY/sdPurchasedProduct':    { table: 'sd_purchased_product_report',   deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
     // Sponsored TV

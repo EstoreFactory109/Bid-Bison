@@ -567,9 +567,10 @@ async function executeBudgetRule(
 }
 
 // ─── Sponsored Brands bid rule (AI Strategies — SB) ─────────────────────────────
-// Mirrors executeBidRule but reads sb_keywords_report_v2, computes the SB-specific
-// NTB order-share signal, and pushes via the SB keyword endpoint. Reached only for
-// rules whose master metadata sets ad_type=SPONSORED_BRANDS — never for SP/custom rules.
+// Mirrors executeBidRule but reads sb_targeting_report (populated by the 'SB Targeting'
+// /sbTargeting report), computes the SB-specific NTB order-share signal, and pushes via
+// the SB keyword endpoint. Reached only for rules whose master metadata sets
+// ad_type=SPONSORED_BRANDS — never for SP/custom rules.
 
 async function executeSbBidRule(
   pool: Pool,
@@ -586,7 +587,7 @@ async function executeSbBidRule(
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
   if (!criteria.length) {
-    logger.debug(`rule-eval(SB): sub-rule ${ruleId} has no criteria, skipping`);
+    logger.info(`rule-eval(SB): sub-rule ${ruleId} has no criteria, skipping`);
     return;
   }
 
@@ -609,7 +610,10 @@ async function executeSbBidRule(
 
   const [kwRows] = await pool.query<RowDataPacket[]>(
     `SELECT
-       t.keyword_id, MAX(t.keyword_text) AS keyword, t.match_type,
+       -- keyword_text can land blank (the pipeline's global KEY_MAP maps keywordText→
+       -- a 'keyword' column that sb_targeting_report lacks); fall back to targeting_text
+       -- so logs show the actual target phrase instead of an empty label.
+       t.keyword_id, MAX(COALESCE(NULLIF(t.keyword_text, ''), t.targeting_text)) AS keyword, t.match_type,
        t.campaign_id, MAX(t.campaign_name) AS campaign_name,
        t.ad_group_id, MAX(t.ad_group_name) AS ad_group_name,
        MAX(t.keyword_bid) AS current_bid,
@@ -634,7 +638,7 @@ async function executeSbBidRule(
 
   const keywords = kwRows as RowDataPacket[];
   if (!keywords.length) {
-    logger.debug(`rule-eval(SB): sub-rule ${ruleId} found 0 keywords (window=${start}..${end}) — no SB keyword data for this marketplace`);
+    logger.info(`rule-eval(SB): sub-rule ${ruleId} found 0 keywords (window=${start}..${end}) — no SB keyword data in sb_targeting_report for this marketplace`);
     return;
   }
 
@@ -787,7 +791,9 @@ async function executeSdBidRule(
 
   const [tgtRows] = await pool.query<RowDataPacket[]>(
     `SELECT
-       t.targeting_id, MAX(t.targeting_text) AS target_text,
+       -- targeting_text can be blank (the sdTargeting report carries targetingExpression,
+       -- not a text); fall back to targeting_expression so logs show the real target.
+       t.targeting_id, MAX(COALESCE(NULLIF(t.targeting_text, ''), t.targeting_expression)) AS target_text,
        t.campaign_id, MAX(t.campaign_name) AS campaign_name,
        t.ad_group_id, MAX(t.ad_group_name) AS ad_group_name,
        IFNULL(SUM(t.impressions),0) AS impressions,

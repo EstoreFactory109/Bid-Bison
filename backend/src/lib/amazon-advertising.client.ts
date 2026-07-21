@@ -22,6 +22,12 @@ const AD_API_BASE: Record<string, string> = {
   fe: 'https://advertising-api-fe.amazon.com',
 };
 
+// Max entities per bulk bid/state update request. Amazon rejects oversized batches
+// with a 400 INVALID_ARGUMENT ("Value '[...]' failed to satisfy constraint"). 100 sits
+// at or below every update endpoint's array-size limit (SP v3 ≤1000, SB/SD v2 ≤100),
+// so it can never trip that validation regardless of ad type.
+const BULK_UPDATE_CHUNK = 100;
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -435,50 +441,108 @@ export class AmazonAdvertisingClient {
     return this.normalizeUpdateResponse(raw);
   }
 
+  /**
+   * Split a bulk bid/state update into BULK_UPDATE_CHUNK-sized batches, run each
+   * through `fn`, and concatenate the per-batch responses. This keeps every request
+   * under Amazon's per-call array-size limit (the cause of the 400 INVALID_ARGUMENT
+   * failures on large SP keyword updates).
+   *
+   * Errors are isolated per batch: a batch that fails does NOT abort the remaining
+   * batches. Instead each entity in the failed batch gets a synthetic ERROR response
+   * (carrying the real reason) so callers still log those entities as 'failed' with a
+   * meaningful message while successful batches are applied and reported normally.
+   */
+  private async runChunkedUpdate<T>(
+    items: T[],
+    idOf: (item: T) => string,
+    fn: (batch: T[]) => Promise<AdApiUpdateResponse[]>,
+  ): Promise<AdApiUpdateResponse[]> {
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < items.length; i += BULK_UPDATE_CHUNK) {
+      const batch = items.slice(i, i + BULK_UPDATE_CHUNK);
+      try {
+        out.push(...await fn(batch));
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        logger.warn(
+          `ad-client: bulk update batch ${Math.floor(i / BULK_UPDATE_CHUNK)} ` +
+          `(${batch.length} items) failed: ${reason}`,
+        );
+        for (const item of batch) {
+          // campaignId is the id carrier the response normalizer / caller's result
+          // map coalesce on (keywordId ?? targetId ?? campaignId).
+          out.push({ code: 'ERROR', description: reason, campaignId: idOf(item) } as AdApiUpdateResponse);
+        }
+      }
+    }
+    return out;
+  }
+
   async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const keywords = updates.map(u => ({ keywordId: u.keywordId, bid: u.bid }));
-    const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    return this.runChunkedUpdate(updates, u => String(u.keywordId), async (batch) => {
+      const keywords = batch.map(u => ({ keywordId: u.keywordId, bid: u.bid }));
+      const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
   }
 
   async bulkUpdateKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
-    const keywords = updates.map(u => ({ keywordId: u.keywordId, state: u.state }));
-    const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    return this.runChunkedUpdate(updates, u => String(u.keywordId), async (batch) => {
+      const keywords = batch.map(u => ({ keywordId: u.keywordId, state: u.state }));
+      const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
   }
 
   async bulkUpdateSpTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const targets = updates.map(u => ({ targetId: u.targetId, bid: u.bid }));
-    const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
+      const targets = batch.map(u => ({ targetId: u.targetId, bid: u.bid }));
+      const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
   }
 
   async bulkUpdateSpTargetStates(updates: { targetId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
-    const targets = updates.map(u => ({ targetId: u.targetId, state: u.state }));
-    const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
+      const targets = batch.map(u => ({ targetId: u.targetId, state: u.state }));
+      const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
   }
 
   // ── Sponsored Brands bid updates (AI Strategies — SB) ───────────────────────
+  // Responses run through normalizeUpdateResponse so the caller's result map always
+  // gets a flat AdApiUpdateResponse[] whether Amazon returns a v2 array or a v3 wrapper
+  // ({keywords:{success,error}}) — otherwise a wrapper shape would make every entity
+  // log as 'failed' even when the bid actually applied.
+  // SB update endpoints also moved off /v2 → use /sb/keywords + sbkeyword.v3 (path verified;
+  // /v2/sb/keywords 404s). Response runs through normalizeUpdateResponse so both a v2/v3 array
+  // and a {keywords:{success,error}} wrapper are handled. NOTE: the write path could not be
+  // load-tested (it changes live bids) — verify on the first live run.
   async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sb/keywords', updates);
+    return this.runChunkedUpdate(updates, u => String(u.keywordId),
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch, 'application/vnd.sbkeyword.v3+json')));
   }
 
   async bulkUpdateSbKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sb/keywords', updates.map(u => ({ keywordId: u.keywordId, state: u.state })));
+    return this.runChunkedUpdate(updates, u => String(u.keywordId),
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/vnd.sbkeyword.v3+json')));
   }
 
   async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sb/targets', updates);
+    return this.runChunkedUpdate(updates, u => String(u.targetId),
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/targets', batch, 'application/vnd.sbtargeting.v3+json')));
   }
 
   // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────
   async bulkUpdateSdTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sd/targets', updates);
+    return this.runChunkedUpdate(updates, u => String(u.targetId),
+      async (batch) => this.normalizeUpdateResponse(await this.put('/v2/sd/targets', batch)));
   }
 
   async bulkUpdateSdTargetStates(updates: { targetId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sd/targets', updates.map(u => ({ targetId: u.targetId, state: u.state })));
+    return this.runChunkedUpdate(updates, u => String(u.targetId),
+      async (batch) => this.normalizeUpdateResponse(await this.put('/v2/sd/targets', batch.map(u => ({ targetId: u.targetId, state: u.state })))));
   }
 
   // ── Product / category targeting ────────────────────────────────────────────
@@ -671,13 +735,48 @@ export class AmazonAdvertisingClient {
     let startIndex = 0;
 
     while (true) {
+      // SB moved off the /v2 namespace: the correct endpoint is GET /sb/keywords with the
+      // sbkeyword.v3 vendor media type. (/v2/sb/keywords returns 404; plain Accept returns 406.)
       const resp = await this.get<Array<{ keywordId?: string; bid?: number; state?: string }>>(
-        `/v2/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
+        `/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
+        undefined,
+        'application/vnd.sbkeyword.v3+json',
       );
       const page = Array.isArray(resp) ? resp : [];
       for (const kw of page) {
         if (kw.keywordId && kw.bid != null) {
           all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
+        }
+      }
+      if (page.length < PAGE) break;
+      startIndex += PAGE;
+    }
+
+    return all;
+  }
+
+  /**
+   * List all SD targets with their current bids, for bid-sync to populate
+   * all_targeting_list (the SD rule engine's current-bid source). Mirrors
+   * listAllSbKeywords' v2 paginated GET. Targets on vCPM/no-bid campaigns come back
+   * with bid null/absent and are skipped (bid-only entities are what the engine needs).
+   *
+   * NOTE: verify the SD targets-list endpoint/response shape against the current
+   * Amazon SD API before relying on live results (same caveat class as SB).
+   */
+  async listAllSdTargets(): Promise<{ targetId: string; bid: number }[]> {
+    const all: { targetId: string; bid: number }[] = [];
+    const PAGE = 100;
+    let startIndex = 0;
+
+    while (true) {
+      const resp = await this.get<Array<{ targetId?: string; bid?: number; state?: string }>>(
+        `/sd/targets?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
+      );
+      const page = Array.isArray(resp) ? resp : [];
+      for (const tg of page) {
+        if (tg.targetId && tg.bid != null) {
+          all.push({ targetId: String(tg.targetId), bid: Number(tg.bid) });
         }
       }
       if (page.length < PAGE) break;
