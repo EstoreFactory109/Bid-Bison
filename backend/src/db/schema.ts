@@ -50,6 +50,7 @@ export const users = mysqlTable('users', {
   deleted_at: bigint('deleted_at', { mode: 'number' }),
   deleted_by: int('deleted_by'),
   stripe_status: varchar('stripe_status', { length: 50 }),
+  stripe_renewal_date: bigint('stripe_renewal_date', { mode: 'number' }),
 });
 
 export const subscriptionPlans = mysqlTable('subscription_plans', {

@@ -235,6 +235,7 @@ export const userManagementRepository = {
     active: number;
     trialing: number;
     canceling: number;
+    canceled: number;
   }> {
     const rows = await db
       .select({
@@ -245,16 +246,17 @@ export const userManagementRepository = {
       .where(isNull(users.deleted_at))
       .groupBy(users.stripe_status);
 
-    let total = 0, active = 0, trialing = 0, canceling = 0;
+    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0;
     for (const row of rows) {
       const n = Number(row.count ?? 0);
       total += n;
       const s = (row.stripe_status ?? '').toLowerCase();
-      if (s === 'active')                         active    += n;
-      else if (s === 'trialing')                  trialing  += n;
-      else if (s === 'canceling' || s === 'canceled') canceling += n;
+      if (s === 'active')          active    += n;
+      else if (s === 'trialing')   trialing  += n;
+      else if (s === 'canceling')  canceling += n;
+      else if (s === 'canceled')   canceled  += n;
     }
-    return { total, active, trialing, canceling };
+    return { total, active, trialing, canceling, canceled };
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

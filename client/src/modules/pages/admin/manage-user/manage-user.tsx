@@ -48,7 +48,7 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 type SortKey = "updated_at" | "pending_reports" | "stripe_status";
 type SortOrder = "asc" | "desc";
-type PlanStatus = "all" | "active" | "canceling" | "trialing";
+type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled";
 
 interface Filters {
   page: number;
@@ -80,13 +80,14 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean } | null>>({});
+  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null } | null>>({});
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
     trialing: 0,
     canceling: 0,
+    canceled: 0,
   });
 
   // Search input (controlled — drives debounce timer)
@@ -492,11 +493,22 @@ const ManageUser = () => {
 
   // ── Display helpers -------------------------------------------------------
 
-  const getUserTypeLabel = useCallback((userType: any) => {
-    if (String(userType) === "2") return "User";
-    if (String(userType) === "3") return "Seller";
-    return "-";
+  // Derives User Type label: agencies by user_type, sellers/vendors by amz_seller_type
+  const getUserTypeLabel = useCallback((userType: any, amzSellerType?: string | null) => {
+    if (String(userType) === "2") return { label: "Agency",   cls: "badge-light-info" };
+    if (String(userType) === "4") return { label: "Organization", cls: "badge-light-primary" };
+    const t = (amzSellerType ?? "").toLowerCase();
+    if (t === "vendor")  return { label: "Vendor", cls: "badge-light-warning" };
+    if (t === "seller")  return { label: "Seller", cls: "badge-light-primary" };
+    return null;
   }, []);
+
+  const PLAN_STATUS_MAP: Record<string, { label: string; cls: string }> = {
+    active:    { label: "Paid",     cls: "bg-success" },
+    trialing:  { label: "Trial",    cls: "bg-warning" },
+    canceling: { label: "Cancel",   cls: "bg-danger"  },
+    canceled:  { label: "Expired",  cls: "bg-secondary" },
+  };
 
   const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
     if (connectionStatusLoading) {
@@ -601,7 +613,7 @@ const ManageUser = () => {
                       Members Statistics
                     </span>
                     <span className="member-stats-row mt-2">
-                      {/* Total — clears all filters */}
+                      {/* Total */}
                       <span
                         className={`member-stat-chip total${planStatusFilter === "all" ? " chip-active" : ""}`}
                         onClick={() => onPlanFilterSelect("all")}
@@ -612,37 +624,48 @@ const ManageUser = () => {
                         <strong>{loading ? "…" : memberStats.total}</strong>
                       </span>
 
-                      {/* Active */}
+                      {/* Paid (active) */}
                       <span
                         className={`member-stat-chip active${planStatusFilter === "active" ? " chip-active" : ""}`}
                         onClick={() => onPlanFilterSelect("active")}
-                        title="Filter by Active"
+                        title="Filter by Paid"
                       >
                         <span className="chip-dot" />
-                        Active&nbsp;
+                        Paid&nbsp;
                         <strong>{loading ? "…" : memberStats.active}</strong>
                       </span>
 
-                      {/* Trialing */}
+                      {/* Trial (trialing) */}
                       <span
                         className={`member-stat-chip trialing${planStatusFilter === "trialing" ? " chip-active" : ""}`}
                         onClick={() => onPlanFilterSelect("trialing")}
-                        title="Filter by Trialing"
+                        title="Filter by Trial"
                       >
                         <span className="chip-dot" />
                         Trial&nbsp;
                         <strong>{loading ? "…" : memberStats.trialing}</strong>
                       </span>
 
-                      {/* Canceling */}
+                      {/* Cancel (canceling) */}
                       <span
                         className={`member-stat-chip canceling${planStatusFilter === "canceling" ? " chip-active" : ""}`}
                         onClick={() => onPlanFilterSelect("canceling")}
-                        title="Filter by Canceling"
+                        title="Filter by Cancel"
                       >
                         <span className="chip-dot" />
-                        Canceling&nbsp;
+                        Cancel&nbsp;
                         <strong>{loading ? "…" : memberStats.canceling}</strong>
+                      </span>
+
+                      {/* Expired (canceled) */}
+                      <span
+                        className={`member-stat-chip canceled${planStatusFilter === "canceled" ? " chip-active" : ""}`}
+                        onClick={() => onPlanFilterSelect("canceled")}
+                        title="Filter by Expired"
+                      >
+                        <span className="chip-dot" />
+                        Expired&nbsp;
+                        <strong>{loading ? "…" : memberStats.canceled}</strong>
                       </span>
                     </span>
                   </h3>
@@ -662,8 +685,7 @@ const ManageUser = () => {
                             <th className="w-75px text-center index-col">#</th>
                             <th className="min-w-200px">Name</th>
                             <th className="min-w-125px">User Type</th>
-                            <th className="min-w-125px">AMZ Type</th>
-                            <th className="min-w-125px">Contact No</th>
+                            <th className="min-w-125px text-center">Card Connected</th>
                             <th className="min-w-140px">Seller Account</th>
                             <th className="min-w-140px">Ads Account</th>
                             <th className="min-w-175px">Switch User</th>
@@ -702,10 +724,9 @@ const ManageUser = () => {
                                         marginLeft: 4,
                                         fontWeight: 400,
                                         opacity: 0.75,
-                                        textTransform: "capitalize",
                                       }}
                                     >
-                                      ({planStatusFilter})
+                                      ({PLAN_STATUS_MAP[planStatusFilter]?.label ?? planStatusFilter})
                                     </span>
                                   )}{" "}
                                   <span className="sort-indicator">
@@ -719,26 +740,11 @@ const ManageUser = () => {
                                   >
                                     {(
                                       [
-                                        {
-                                          key: "all",
-                                          label: "All",
-                                          cls: "bg-secondary",
-                                        },
-                                        {
-                                          key: "active",
-                                          label: "Active",
-                                          cls: "bg-success",
-                                        },
-                                        {
-                                          key: "canceling",
-                                          label: "Canceling",
-                                          cls: "bg-danger",
-                                        },
-                                        {
-                                          key: "trialing",
-                                          label: "Trialing",
-                                          cls: "bg-warning",
-                                        },
+                                        { key: "all",       label: "All",     cls: "bg-secondary" },
+                                        { key: "active",    label: "Paid",    cls: "bg-success"   },
+                                        { key: "trialing",  label: "Trial",   cls: "bg-warning"   },
+                                        { key: "canceling", label: "Cancel",  cls: "bg-danger"    },
+                                        { key: "canceled",  label: "Expired", cls: "bg-secondary" },
                                       ] as const
                                     ).map((item) => (
                                       <button
@@ -773,7 +779,7 @@ const ManageUser = () => {
                               }
                               onClick={() => onSortToggle("updated_at")}
                             >
-                              Dates{" "}
+                              Joining Date{" "}
                               <span className="sort-indicator">
                                 {getSortIndicator("updated_at")}
                               </span>
@@ -836,28 +842,31 @@ const ManageUser = () => {
                                         {d?.name || "-"}
                                       </span>
                                       <span style={{ fontSize: "11px" }}>{d?.email || "-"}</span>
+                                      {d?.contact_no && (
+                                        <span style={{ fontSize: "11px", color: "var(--color-text-muted, #888)" }}>
+                                          {formatContactNo(d.contact_no, d.country_code)}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                 </td>
 
                                 {/* User Type */}
-                                <td>{getUserTypeLabel(d?.user_type)}</td>
-
-                                {/* AMZ Type */}
                                 <td>
                                   {(() => {
-                                    const t = connectionStatus[d?.id]?.amz_seller_type;
-                                    if (!t) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
-                                    return (
-                                      <span className={`badge badge-light-${t === 'vendor' ? 'warning' : 'primary'}`}>
-                                        {t.charAt(0).toUpperCase() + t.slice(1)}
-                                      </span>
-                                    );
+                                    const label = getUserTypeLabel(d?.user_type, connectionStatus[d?.id]?.amz_seller_type);
+                                    if (!label) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
+                                    return <span className={`badge ${label.cls}`}>{label.label}</span>;
                                   })()}
                                 </td>
 
-                                {/* Contact No */}
-                                <td>{formatContactNo(d?.contact_no, d?.country_code)}</td>
+                                {/* Card Connected */}
+                                <td className="text-center">
+                                  {d?.stripe_id
+                                    ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span>
+                                    : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>
+                                  }
+                                </td>
 
                                 {/* Seller Account */}
                                 <td>{renderConnectionBadge(d?.id, 'sp')}</td>
@@ -901,35 +910,25 @@ const ManageUser = () => {
 
                                 {/* Plan Status */}
                                 <td>
-                                  <span
-                                    className={`badge fw-bold ${
-                                      d?.stripe_status === "active"
-                                        ? "bg-success"
-                                        : d?.stripe_status === "trialing"
-                                        ? "bg-warning"
-                                        : d?.stripe_status === "canceling" ||
-                                          d?.stripe_status === "canceled"
-                                        ? "bg-danger"
-                                        : ""
-                                    }`}
-                                    style={{ textTransform: "capitalize" }}
-                                  >
-                                    {d?.stripe_status || "-"}
-                                  </span>
+                                  {(() => {
+                                    const ps = PLAN_STATUS_MAP[d?.stripe_status ?? ""];
+                                    if (!ps) return <span className="text-muted" style={{ fontSize: 12 }}>{d?.stripe_status || "-"}</span>;
+                                    return <span className={`badge fw-bold ${ps.cls}`}>{ps.label}</span>;
+                                  })()}
                                 </td>
 
-                                {/* Dates */}
+                                {/* Joining Date / Renewal Date */}
                                 <td>
                                   {d?.created_at && (
                                     <div style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
-                                      <span>Joined </span>
+                                      <span>Joining </span>
                                       <strong>{moment(new Date(d.created_at * 1000)).format("MMM D, YYYY")}</strong>
                                     </div>
                                   )}
-                                  {d?.updated_at && (
-                                    <div style={{ fontSize: "12px", marginTop: "2px" }} title={moment(new Date(d.updated_at * 1000)).format("MMM D, YYYY hh:mm A")}>
-                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Active </span>
-                                      <strong>{moment(new Date(d.updated_at * 1000)).fromNow()}</strong>
+                                  {d?.stripe_renewal_date && (
+                                    <div style={{ fontSize: "12px", marginTop: "2px" }}>
+                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span>
+                                      <strong>{moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong>
                                     </div>
                                   )}
                                 </td>
