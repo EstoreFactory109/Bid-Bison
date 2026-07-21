@@ -192,15 +192,16 @@ export const SidebarWrapper = styled.div`
   }
 
   /* Book a Call — always red text + icon, regardless of selected state */
-  .book-a-call-menu-item .ant-menu-title-content > a,
-  .book-a-call-menu-item .ant-menu-title-content,
-  .book-a-call-menu-item .ant-menu-item-icon i,
-  .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content > a,
-  .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content {
+  .ant-menu-light .book-a-call-menu-item .ant-menu-title-content > a,
+  .ant-menu-light .book-a-call-menu-item .ant-menu-title-content,
+  .ant-menu-light .book-a-call-menu-item .ant-menu-item-icon,
+  .ant-menu-light .book-a-call-menu-item .ant-menu-item-icon i,
+  .ant-menu-light .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content > a,
+  .ant-menu-light .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content {
     color: #E5484D !important;
     font-weight: 600;
   }
-  .book-a-call-menu-item.ant-menu-item-selected {
+  .ant-menu-light .book-a-call-menu-item.ant-menu-item-selected {
     background: transparent !important;
     border-left: none !important;
   }
