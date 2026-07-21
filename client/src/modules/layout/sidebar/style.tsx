@@ -190,4 +190,18 @@ export const SidebarWrapper = styled.div`
   .ant-menu-light:not(.ant-menu-horizontal) .ant-menu-submenu-title:not(.ant-menu-item-selected):hover {
     background: var(--color-sidebar-hover) !important;
   }
+
+  /* Book a Call — always red text + icon, regardless of selected state */
+  .book-a-call-menu-item .ant-menu-title-content > a,
+  .book-a-call-menu-item .ant-menu-title-content,
+  .book-a-call-menu-item .ant-menu-item-icon i,
+  .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content > a,
+  .book-a-call-menu-item.ant-menu-item-selected .ant-menu-title-content {
+    color: #E5484D !important;
+    font-weight: 600;
+  }
+  .book-a-call-menu-item.ant-menu-item-selected {
+    background: transparent !important;
+    border-left: none !important;
+  }
 `;

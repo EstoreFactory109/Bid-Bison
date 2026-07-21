@@ -1,5 +1,6 @@
 import advertisementReport from "./advertisement-report";
 import applicationLogs from "./application-logs";
+import bookACall from "./book-a-call";
 import campaignManagement from "./campaign-management";
 import dashboard from "./dashboard";
 import dayParting from "./day-parting";
@@ -38,6 +39,7 @@ const getSidebarPayload = () => {
       // ...targetingReport,
       ...advertisementReport,
       ...setting,
+      ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),
       ...userAccounts,
       // ...dayParting

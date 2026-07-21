@@ -1,5 +1,6 @@
 import React from "react";
 import AddAmazonAccount from "../modules/pages/add-amazon-account";
+import BookACallPage from "../modules/pages/book-a-call";
 import AdvertisementReport from "../modules/pages/advertisement-report/advertisement-report";
 import AiStrategies from "../modules/pages/ai-strategies/ai-strategies";
 import CentralLog from "../modules/pages/application-logs/central-log";
@@ -131,7 +132,7 @@ export default [
   },
   {
     path: "/book-a-call",
-    component: <Setting />,
+    component: <BookACallPage />,
     exact: true,
   },
   {
