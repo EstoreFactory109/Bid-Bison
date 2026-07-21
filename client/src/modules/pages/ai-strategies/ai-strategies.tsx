@@ -10,6 +10,7 @@ import {
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
+import ViewRule from "../rule-book/lib/view-rule";
 
 /**
  * AI Strategies page.
@@ -45,6 +46,10 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [selectedActionLog, setSelectedActionLog] = useState(null);
+
+  const [viewRuleOpen, setViewRuleOpen] = useState(false);
+  const [viewRuleData, setViewRuleData] = useState(null);
+  const [viewRuleLoading, setViewRuleLoading] = useState(false);
 
   useEffect(() => {
     const userDataRaw = localStorage.getItem("user_data");
@@ -191,6 +196,24 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     }
   };
 
+  const openStrategyView = async (id) => {
+    setViewRuleLoading(true);
+    setViewRuleOpen(true);
+    const response = await MakeApiCall(`rule-management/get-rule/${id}`, "get", null, true);
+    if (response?.status) {
+      const raw = response?.data as any;
+      const d = raw?.data ?? raw;
+      setViewRuleData({
+        ...(d?.master_rule ?? d),
+        sub_rule_list: d?.sub_rules ?? d?.sub_rule_list ?? [],
+      });
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+      setViewRuleOpen(false);
+    }
+    setViewRuleLoading(false);
+  };
+
   const strategyColumns = [
     { title: "Strategy", dataIndex: "name", render: (t) => t || "-" },
     {
@@ -216,15 +239,41 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Campaign",
       dataIndex: "campaign_list",
-      render: (cl) => {
+      render: (cl, r) => {
         try {
           const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
-          const names = Object.values(obj || {});
-          return names?.length ? String(names[0]) : "-";
+          const names = Object.values(obj || {}) as string[];
+          if (!names.length) return "-";
+          return (
+            <span>
+              {String(names[0])}
+              {names.length > 1 && (
+                <Tooltip title={`${names.length} campaigns targeted`}>
+                  <span
+                    style={{ color: "#888", cursor: "pointer", marginLeft: 4 }}
+                    onClick={() => openStrategyView(r?.id)}
+                  >
+                    +{names.length - 1} more…
+                  </span>
+                </Tooltip>
+              )}
+            </span>
+          );
         } catch (e) {
           return "-";
         }
       },
+    },
+    {
+      title: "View",
+      width: 60,
+      render: (_t, r) => (
+        <Tooltip title="View strategy details">
+          <span style={{ cursor: "pointer" }} onClick={() => openStrategyView(r?.id)}>
+            <i className="fas fa-eye text-primary fs-3" />
+          </span>
+        </Tooltip>
+      ),
     },
     {
       title: "Logs",
@@ -444,6 +493,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           selectedMarketplace={selectedMarketplace}
         />
       )}
+
+      <ViewRule
+        show={viewRuleOpen}
+        onHide={() => { setViewRuleOpen(false); setViewRuleData(null); }}
+        data={viewRuleLoading ? null : viewRuleData}
+      />
     </>
   );
 
