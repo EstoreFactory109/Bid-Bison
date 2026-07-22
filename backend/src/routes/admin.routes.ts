@@ -34,5 +34,6 @@ router.post('/admin/settings/payment-collection',                ...auth, (req, 
 
 // ── User connection status ───────────────────────────────────────────────────
 router.get('/admin/users/connection-status',                     ...auth, (req, res) => adminController.getUserConnectionStatus(req, res));
+router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
 
 export default router;

@@ -1,4 +1,4 @@
-import {
+import React, {
   useCallback,
   useContext,
   useEffect,
@@ -80,7 +80,10 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null } | null>>({});
+  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean } | null>>({});
+  const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
+  const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
+  const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [memberStats, setMemberStats] = useState({
     total: 0,
@@ -173,9 +176,31 @@ const ManageUser = () => {
     );
     setConnectionStatusLoading(false);
     if (response?.status) {
-      setConnectionStatus((response?.data as any)?.data ?? {});
+      setConnectionStatus(prev => ({ ...prev, ...((response?.data as any)?.data ?? {}) }));
     }
   }, []);
+
+  const toggleAgencyExpand = useCallback(async (agencyId: number) => {
+    if (expandedAgencies.has(agencyId)) {
+      setExpandedAgencies(prev => { const s = new Set(prev); s.delete(agencyId); return s; });
+      return;
+    }
+    if (agencyClients[agencyId]) {
+      setExpandedAgencies(prev => new Set([...prev, agencyId]));
+      return;
+    }
+    setAgencyClientsLoading(prev => new Set([...prev, agencyId]));
+    const response = await MakeApiCall(`admin/agency-clients/${agencyId}`, "get", null, true);
+    setAgencyClientsLoading(prev => { const s = new Set(prev); s.delete(agencyId); return s; });
+    if (response?.status) {
+      const clients = (response?.data as any)?.data ?? [];
+      setAgencyClients(prev => ({ ...prev, [agencyId]: clients }));
+      setExpandedAgencies(prev => new Set([...prev, agencyId]));
+      GetConnectionStatus(clients);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  }, [expandedAgencies, agencyClients, GetConnectionStatus]);
 
   const GetUserList = useCallback(async (filters: Filters) => {
     setLoading(true);
@@ -503,13 +528,13 @@ const ManageUser = () => {
     return null;
   }, []);
 
-  const PLAN_STATUS_MAP: Record<string, { label: string; cls: string }> = {
-    active:    { label: "Paid",     cls: "bg-success"   },
-    trialing:  { label: "Trial",    cls: "bg-warning"   },
-    canceling: { label: "Cancel",   cls: "bg-danger"    },
-    canceled:  { label: "Expired",  cls: "bg-secondary" },
-    inactive:  { label: "Inactive", cls: "bg-secondary" },
-    past_due:  { label: "Past Due", cls: "bg-danger"    },
+  const PLAN_STATUS_MAP: Record<string, { label: string; dot: string; bg: string; color: string }> = {
+    active:    { label: "Paid",     dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
+    trialing:  { label: "Trial",    dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
+    canceling: { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    canceled:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    inactive:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    past_due:  { label: "Past Due", dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
   };
 
   const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
@@ -656,19 +681,9 @@ const ManageUser = () => {
                       >
                         <span className="chip-dot" />
                         Cancel&nbsp;
-                        <strong>{loading ? "…" : memberStats.canceling}</strong>
+                        <strong>{loading ? "…" : memberStats.canceling + memberStats.canceled}</strong>
                       </span>
 
-                      {/* Expired (canceled) */}
-                      <span
-                        className={`member-stat-chip canceled${planStatusFilter === "canceled" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("canceled")}
-                        title="Filter by Expired"
-                      >
-                        <span className="chip-dot" />
-                        Expired&nbsp;
-                        <strong>{loading ? "…" : memberStats.canceled}</strong>
-                      </span>
                     </span>
                   </h3>
                   <div className="card-toolbar" />
@@ -742,29 +757,20 @@ const ManageUser = () => {
                                   >
                                     {(
                                       [
-                                        { key: "all",       label: "All",     cls: "bg-secondary" },
-                                        { key: "active",    label: "Paid",    cls: "bg-success"   },
-                                        { key: "trialing",  label: "Trial",   cls: "bg-warning"   },
-                                        { key: "canceling", label: "Cancel",  cls: "bg-danger"    },
-                                        { key: "canceled",  label: "Expired", cls: "bg-secondary" },
+                                        { key: "all",       label: "All",     dot: "",  bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+                                        { key: "active",    label: "Paid",    dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
+                                        { key: "trialing",  label: "Trial",   dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
+                                        { key: "canceling", label: "Cancel",  dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
                                       ] as const
                                     ).map((item) => (
                                       <button
                                         type="button"
                                         key={item.key}
-                                        className={`plan-filter-option ${
-                                          planStatusFilter === item.key
-                                            ? "active"
-                                            : ""
-                                        }`}
-                                        onClick={() =>
-                                          onPlanFilterSelect(item.key)
-                                        }
+                                        className={`plan-filter-option ${planStatusFilter === item.key ? "active" : ""}`}
+                                        onClick={() => onPlanFilterSelect(item.key)}
                                       >
-                                        <span
-                                          className={`badge fw-bold ${item.cls}`}
-                                        >
-                                          {item.label}
+                                        <span className="badge" style={{ background: item.bg, color: item.color, fontWeight: 600, fontSize: 12 }}>
+                                          {item.dot}{item.dot ? " " : ""}{item.label}
                                         </span>
                                       </button>
                                     ))}
@@ -795,9 +801,9 @@ const ManageUser = () => {
                             getTableLoading(10)
                           ) : user_list?.length > 0 ? (
                             user_list.map((d: any, i: number) => (
+                              <React.Fragment key={d?.id ?? `${d?.email}-${i}`}>
                               <tr
                                 className="bg-light text-gray-800 manage-user-row"
-                                key={d?.id ?? `${d?.email}-${i}`}
                               >
                                 {/* # */}
                                 <td className="bdr-left-user text-center">
@@ -810,6 +816,15 @@ const ManageUser = () => {
                                 {/* Name */}
                                 <td>
                                   <div className="d-flex align-items-center">
+                                    {d?.user_type === 2 && (
+                                      <span
+                                        onClick={() => toggleAgencyExpand(d.id)}
+                                        style={{ cursor: "pointer", marginRight: 6, fontSize: 12, color: "var(--color-primary)", transition: "transform 0.15s" }}
+                                        title={expandedAgencies.has(d.id) ? "Collapse clients" : "Expand clients"}
+                                      >
+                                        {agencyClientsLoading.has(d.id) ? "⟳" : expandedAgencies.has(d.id) ? "▼" : "▶"}
+                                      </span>
+                                    )}
                                     <div className="symbol symbol-circle symbol-50px overflow-hidden me-3">
                                       {d?.photo ? (
                                         <img
@@ -864,9 +879,11 @@ const ManageUser = () => {
 
                                 {/* Card Connected */}
                                 <td className="text-center">
-                                  {d?.stripe_id
-                                    ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span>
-                                    : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>
+                                  {connectionStatusLoading
+                                    ? <span style={{ display: 'inline-block', width: 48, height: 16, borderRadius: 4, background: 'rgba(128,128,128,.15)', animation: 'pulse 1.5s ease-in-out infinite' }} />
+                                    : connectionStatus[d?.id]?.card_connected
+                                      ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span>
+                                      : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>
                                   }
                                 </td>
 
@@ -915,7 +932,7 @@ const ManageUser = () => {
                                   {(() => {
                                     const ps = PLAN_STATUS_MAP[d?.stripe_status ?? ""];
                                     if (!ps) return <span className="text-muted" style={{ fontSize: 12 }}>{d?.stripe_status || "-"}</span>;
-                                    return <span className={`badge fw-bold ${ps.cls}`}>{ps.label}</span>;
+                                    return <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span>;
                                   })()}
                                 </td>
 
@@ -962,6 +979,44 @@ const ManageUser = () => {
                                   </div>
                                 </td>
                               </tr>
+
+                              {/* Agency client sub-rows */}
+                              {d?.user_type === 2 && expandedAgencies.has(d.id) && (
+                                agencyClientsLoading.has(d.id)
+                                  ? <tr key={`loading-${d.id}`}><td colSpan={11} style={{ paddingLeft: 48, background: "var(--color-sidebar-hover, rgba(0,0,0,.03))" }}><span className="text-muted" style={{ fontSize: 12 }}>Loading clients…</span></td></tr>
+                                  : (agencyClients[d.id] ?? []).map((c: any) => (
+                                    <tr key={`client-${c.id}`} className="bg-light text-gray-800" style={{ borderLeft: "3px solid var(--color-primary)", opacity: 0.92 }}>
+                                      <td className="text-center" style={{ paddingLeft: 16 }}>—</td>
+                                      <td>
+                                        <div className="d-flex align-items-center" style={{ paddingLeft: 24 }}>
+                                          <div className="symbol symbol-circle symbol-35px overflow-hidden me-3">
+                                            {c?.photo
+                                              ? <img src={`${PhotoUrl}${c.photo}`} alt="" />
+                                              : <div style={{ height: 35, width: 35, background: "rgb(55 57 67)", borderRadius: "50%", color: "#fff", fontWeight: 500, fontSize: 16 }} className="d-flex justify-content-center align-items-center">
+                                                  <span style={{ textTransform: "uppercase" }}>{c?.name?.charAt(0)}</span>
+                                                </div>
+                                            }
+                                          </div>
+                                          <div className="d-flex flex-column">
+                                            <span className="text-gray-900 fw-bolder" style={{ fontSize: 13 }}>{c?.name || "-"}</span>
+                                            <span style={{ fontSize: 11 }}>{c?.email || "-"}</span>
+                                            {c?.contact_no && <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)" }}>{formatContactNo(c.contact_no, c.country_code)}</span>}
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td>{(() => { const l = getUserTypeLabel(c?.user_type, connectionStatus[c?.id]?.amz_seller_type); return l ? <span className={`badge ${l.cls}`}>{l.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>-</span>; })()}</td>
+                                      <td className="text-center">{connectionStatus[c?.id]?.card_connected ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span> : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>}</td>
+                                      <td>{renderConnectionBadge(c?.id, 'sp')}</td>
+                                      <td>{renderConnectionBadge(c?.id, 'ads')}</td>
+                                      <td><span className="d-flex align-items-center py-2 cursor-pointer" onClick={() => { setIsSwitching(true); message.loading("Switching…", 0); SwitchUser(c?.id); }}><i className="ki-duotone ki-fasten fs-1 text-primary"><span className="path1" /><span className="path2" /><span className="path3" /></i><span className="fw-bold text-gray-900 ms-2">Switch Account</span></span></td>
+                                      <td><span className="fw-bold">{c?.pending_reports ?? "0"}</span></td>
+                                      <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
+                                      <td>{c?.created_at && <div style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}><span>Joining </span><strong>{moment(new Date(c.created_at * 1000)).format("MMM D, YYYY")}</strong></div>}{c?.stripe_renewal_date && <div style={{ fontSize: 12, marginTop: 2 }}><span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span><strong>{moment(new Date(c.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong></div>}</td>
+                                      <td><div className="d-flex flex-shrink-0 justify-content-center"><span className="btn btn-icon bg-light btn-active-color-success btn-sm me-2" onClick={() => { set_user_data(c); setIsOpenUserModal(true); }}><i className="ki-outline ki-pencil fs-2 text-success" /></span></div></td>
+                                    </tr>
+                                  ))
+                              )}
+                              </React.Fragment>
                             ))
                           ) : (
                             <tr>

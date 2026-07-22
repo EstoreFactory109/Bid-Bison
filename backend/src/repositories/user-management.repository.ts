@@ -64,7 +64,12 @@ export const userManagementRepository = {
       );
     }
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      conditions.push(eq(users.stripe_status, opts.stripeStatus));
+      // 'canceling' chip means "all cancelled variants" — include hard-canceled + legacy inactive
+      if (opts.stripeStatus === 'canceling') {
+        conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else {
+        conditions.push(eq(users.stripe_status, opts.stripeStatus));
+      }
     }
     const where = and(...conditions);
 

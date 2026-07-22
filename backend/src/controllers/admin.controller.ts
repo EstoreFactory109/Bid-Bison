@@ -3,6 +3,8 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { adminService } from '../services/admin.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { stripeClient } from '../lib/stripe.client.js';
 import { logger } from '../utils/logger.js';
 import type { AdminSyncTriggerRequest } from '../types/advertising.types.js';
 
@@ -216,14 +218,27 @@ export class AdminController {
         return;
       }
 
-      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null }> = {};
+      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null; card_connected: boolean }> = {};
 
       await Promise.all(
         ids.map(async (id) => {
           try {
             const user = await userRepository.findById(id);
+
+            // Card connected: check Stripe for a real payment method
+            let card_connected = false;
+            if (user?.stripe_id) {
+              try {
+                const customer = await stripeClient.getCustomer(user.stripe_id);
+                if (customer && !('deleted' in customer)) {
+                  const c = customer as import('stripe').default.Customer;
+                  card_connected = !!(c.invoice_settings?.default_payment_method || c.default_source);
+                }
+              } catch { /* Stripe unavailable or test-mode customer — leave false */ }
+            }
+
             if (!user?.db_name) {
-              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null };
+              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected };
               return;
             }
             const pool = getTenantPool(user.db_name);
@@ -237,9 +252,10 @@ export class AdminController {
               sp_connected:    types.has('SP-API'),
               ads_connected:   types.has('Advertising-API'),
               amz_seller_type: (advRow?.['seller_type'] as string) ?? null,
+              card_connected,
             };
           } catch {
-            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null };
+            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected: false };
           }
         })
       );
@@ -248,6 +264,40 @@ export class AdminController {
     } catch (err) {
       logger.error('admin: getUserConnectionStatus failed', { error: String(err) }, req.correlationId);
       res.status(500).json({ error: 'Failed to retrieve connection status' });
+    }
+  }
+
+  // GET /api/v1/admin/agency-clients/:agencyId
+  async getAgencyClients(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = String(req.params['agencyId']);
+      const sellerIds = await userManagementRepository.getSellerIdsForAgency(agencyId);
+      if (sellerIds.length === 0) {
+        res.json({ status: true, data: [] });
+        return;
+      }
+      const users = await userManagementRepository.findSellersByIds(sellerIds);
+      const data = users.map((u) => {
+        const { password, db_name, verification_code, ...rest } = u as any;
+        void password; void db_name; void verification_code;
+        return {
+          ...rest,
+          password: null,
+          amazon_advertising_client_id: null,
+          amazon_advertising_client_secret: null,
+          amazon_advertising_return_url: null,
+          amazon_advertising_response: null,
+          amazon_advertising_access_token: null,
+          amazon_advertising_refresh_token: null,
+          amazon_advertising_access_token_expiry: null,
+          amazon_advertising_token_type: null,
+          seller_ids: [],
+        };
+      });
+      res.json({ status: true, data });
+    } catch (err) {
+      logger.error('admin: getAgencyClients failed', { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: 'Failed to retrieve agency clients' });
     }
   }
 }
