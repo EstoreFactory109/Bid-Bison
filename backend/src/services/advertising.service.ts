@@ -78,6 +78,87 @@ function safeJsonParse<T = unknown>(val: unknown, fallback: T): T {
   try { return JSON.parse(val) as T; } catch { return fallback; }
 }
 
+// `campaign_list` is stored in a 64KB TEXT column (master_rule_data + rule_management).
+// Writing past that silently TRUNCATES the JSON, which the rule worker then parses to `{}`
+// and — for a rule that was meant to be scoped — would run against the entire marketplace.
+// Reject oversized writes with a clear message instead of persisting a value that will be
+// truncated. Custom rules are a single master (unlike AI-strategy presets, which chunk into
+// multiple strategies), so the user must split into multiple rules.
+const MAX_CAMPAIGN_LIST_BYTES = 60_000; // margin under the 65535 column limit
+function assertCampaignListSize(map: Record<string, string>): string {
+  const json = JSON.stringify(map ?? {});
+  // Measure BYTES, not UTF-16 chars — the TEXT column limit is bytes, and multi-byte campaign
+  // names (e.g. JP/CN marketplaces) can exceed the byte cap well before the char count does.
+  if (Buffer.byteLength(json, 'utf8') > MAX_CAMPAIGN_LIST_BYTES) {
+    throw new Error(
+      `This rule covers too many campaigns for a single rule ` +
+      `(${Object.keys(map ?? {}).length} campaigns, ~${Math.round(json.length / 1024)}KB; limit ~${Math.round(MAX_CAMPAIGN_LIST_BYTES / 1024)}KB). ` +
+      `Please split them across multiple rules.`,
+    );
+  }
+  return json;
+}
+
+// Validate a custom rule's criteria BEFORE it is stored. A non-numeric/empty threshold reaches
+// the engine as NaN (a `!=` condition then matches every entity) or 0 (e.g. `acos >= 0` is
+// always true) — both silently mis-fire. Reject at write time so a broken rule can never be
+// saved. Empty criteria is allowed (the engine skips such rules). AI-strategy presets don't go
+// through here, so their generated criteria are unaffected.
+// Custom SB/SD rules carry their ad type in the master `description` as JSON (the convention
+// parseStrategyAdType reads). SP rules keep their description untouched.
+function buildRuleDescription(body: Partial<MasterRuleInput>): string | undefined {
+  const at = body.advertising_type;
+  if (at === 'SPONSORED_BRANDS' || at === 'SPONSORED_DISPLAY') {
+    return JSON.stringify({ ad_type: at });
+  }
+  return body.description;
+}
+
+// SB/SD custom rules are BID-only this release (SB → keywords, SD → targets). Reject anything
+// else at write time so a pause/enable, budget, or wrong-scope SB/SD rule can never be stored
+// (which the worker would otherwise skip or misroute).
+const SBSD_ALLOWED_ACTIONS = new Set([
+  'decrease_bids_percent', 'decrease_bids_value', 'increase_bids_percent', 'increase_bids_value',
+  'set_bids', 'INCREASE', 'DECREASE', 'SET_TO', 'do_nothing',
+]);
+function assertAdTypeSupported(body: Partial<MasterRuleInput>): void {
+  const at = body.advertising_type;
+  if (!at || at === 'SPONSORED_PRODUCTS') return;
+  const label = at === 'SPONSORED_BRANDS' ? 'Sponsored Brands' : 'Sponsored Display';
+  if (body.rule_type && body.rule_type !== 'bid') {
+    throw new Error(`${label} rules currently support bid changes only.`);
+  }
+  const wantScope = at === 'SPONSORED_BRANDS' ? 'keywords' : 'targets';
+  for (const sub of body.sub_rules ?? []) {
+    const action = String(sub.bid_change_type ?? '');
+    if (!SBSD_ALLOWED_ACTIONS.has(action)) {
+      throw new Error(`${label} rules currently support bid changes only (pause/enable and budget are not yet available).`);
+    }
+    const scope = String(sub.rule_type ?? wantScope);
+    if (scope !== wantScope) {
+      throw new Error(at === 'SPONSORED_BRANDS'
+        ? 'Sponsored Brands rules can target keywords only.'
+        : 'Sponsored Display rules can target products/targets only.');
+    }
+  }
+}
+
+const VALID_RULE_OPERATORS = new Set(['>=', '<=', '>', '<', '=', '==', '!=']);
+function assertValidCriteria(criteria: unknown, ruleName?: string): void {
+  if (!Array.isArray(criteria) || criteria.length === 0) return;
+  const where = ruleName ? ` (rule "${ruleName}")` : '';
+  for (const c of criteria) {
+    const cond = (c ?? {}) as Record<string, unknown>;
+    const attr = String(cond['attribute'] ?? '').trim();
+    const op   = String(cond['operator'] ?? '').trim();
+    const raw  = cond['value'];
+    if (!attr) throw new Error(`A rule condition is missing its metric${where}.`);
+    if (!VALID_RULE_OPERATORS.has(op)) throw new Error(`A rule condition on "${attr}" has an invalid operator "${op}"${where}.`);
+    const num = typeof raw === 'number' ? raw : (raw === '' || raw == null ? NaN : Number(raw));
+    if (!Number.isFinite(num)) throw new Error(`The threshold for "${attr}" must be a valid number${where}.`);
+  }
+}
+
 function parseSubRule(r: Record<string, unknown>) {
   return {
     ...r,
@@ -101,6 +182,7 @@ function serializeSubRule(
   masterId: number,
   master: Pick<MasterRuleInput, 'marketplace_id' | 'rule_type' | 'rule_status' | 'marketplace_name'>,
 ) {
+  assertValidCriteria(sub.criteria, sub.rule_name); // reject non-numeric/invalid thresholds before storing
   return {
     master_rule_id:                   masterId,
     rule_name:                        sub.rule_name,
@@ -1022,15 +1104,16 @@ export const advertisingService = {
 
   async createRule(userId: string, body: MasterRuleInput) {
     const { dbName } = await requireDb(userId);
+    assertAdTypeSupported(body);
     const masterId = await advertisingRepository.createMasterRule(dbName, {
       name:                  body.name,
-      description:           body.description,
+      description:           buildRuleDescription(body),
       rule_type:             body.rule_type,
       rule_status:           body.rule_status ?? 'ACTIVE',
       rule_mode:             body.rule_mode,
       marketplace_id:        body.marketplace_id,
       marketplace_name:      body.marketplace_name,
-      campaign_list:         JSON.stringify(body.campaign_list ?? {}),
+      campaign_list:         assertCampaignListSize(body.campaign_list ?? {}),
       asin_included:         JSON.stringify(body.asin_included ?? []),
       schedule_type:         body.schedule_type,
       schedule_day:          body.schedule_day,
@@ -1050,16 +1133,20 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
+    assertAdTypeSupported(body);
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, {
       name:               body.name,
-      description:        body.description,
+      // Only touch description when an ad type is explicitly provided (stamps the {ad_type}
+      // marker). Otherwise pass undefined so updateMasterRule skips the column and never wipes
+      // an existing SB/SD marker — which would silently misroute the rule to the SP executor.
+      description:        body.advertising_type ? buildRuleDescription(body) : undefined,
       rule_type:          body.rule_type,
       rule_status:        body.rule_status,
       rule_mode:          body.rule_mode,
       marketplace_id:     body.marketplace_id,
       marketplace_name:   body.marketplace_name,
-      campaign_list:      body.campaign_list ? JSON.stringify(body.campaign_list) : undefined,
+      campaign_list:      body.campaign_list ? assertCampaignListSize(body.campaign_list) : undefined,
       asin_included:      body.asin_included ? JSON.stringify(body.asin_included) : undefined,
       schedule_type:      body.schedule_type,
       schedule_day:       body.schedule_day,
@@ -1097,7 +1184,7 @@ export const advertisingService = {
     } catch { /* ignore */ }
 
     const merged = { ...existing, ...campaigns };
-    const mergedJson = JSON.stringify(merged);
+    const mergedJson = assertCampaignListSize(merged); // reject before the merged list overflows the column
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, { campaign_list: mergedJson });
     await advertisingRepository.updateSubRulesCampaignList(dbName, ruleId, mergedJson);

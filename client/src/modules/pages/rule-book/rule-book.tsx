@@ -182,10 +182,10 @@ const RuleBook = () => {
     }
   };
 
-  const GetCampaignList = async (marketplace_id) => {
+  const GetCampaignList = async (marketplace_id, adType = "SPONSORED_PRODUCTS") => {
     setLoading(true);
     const response = await MakeApiCall(
-      `advertising/get-all-campaigns?campaign_type=SPONSORED_PRODUCTS&marketplace_id=${marketplace_id}&state=ENABLED`,
+      `advertising/get-all-campaigns?campaign_type=${adType}&marketplace_id=${marketplace_id}&state=ENABLED`,
       `get`,
       null,
       true
@@ -891,6 +891,9 @@ const RuleBook = () => {
             selectedMarketplace={selected_marketplace}
             rule_details={rule_details}
             portfolioList={portfolioList}
+            onAdTypeChange={(adType) =>
+              GetCampaignList(selected_marketplace, adType)
+            }
             onSuccess={() => {
               setLoading(true);
               set_rule_details({});

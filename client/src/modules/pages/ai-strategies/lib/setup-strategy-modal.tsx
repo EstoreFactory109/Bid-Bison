@@ -85,42 +85,43 @@ const SetupStrategyModal = (props) => {
     }
 
     setSubmitting(true);
-    let successCount = 0;
-    let lastNewId = null;
 
-    for (const cid of selectedIds) {
+    // Create ONE consolidated strategy covering all selected campaigns (backend fans out
+    // over campaign_list). Previously this looped one /rule-presets/apply per campaign,
+    // creating a separate strategy per campaign.
+    const campaigns = selectedIds.map((cid) => {
       const campaign = (campaignList || []).find((c) => c?.campaign_id === cid);
-      const body = {
-        preset_key: preset?.key,
-        marketplace_id: marketplaceId,
-        marketplace_name: marketplaceName,
-        campaign_id: cid,
-        campaign_name: campaign?.campaign_name || cid,
-        target_acos: Number(targetAcos),
-        break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
-        bid_floor: Number(bidFloor),
-        bid_ceiling: Number(bidCeiling),
-        activate: true,
-        run_now: runNow,
-      };
-      const response = await MakeApiCall("rule-presets/apply", "post", body, true);
-      if (response?.status) {
-        successCount++;
-        lastNewId = response?.data?.data?.id;
-      }
-    }
+      return { campaign_id: cid, campaign_name: campaign?.campaign_name || cid };
+    });
 
+    const body = {
+      preset_key: preset?.key,
+      marketplace_id: marketplaceId,
+      marketplace_name: marketplaceName,
+      campaigns,
+      target_acos: Number(targetAcos),
+      break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
+      bid_floor: Number(bidFloor),
+      bid_ceiling: Number(bidCeiling),
+      activate: true,
+      run_now: runNow,
+    };
+
+    const response: any = await MakeApiCall("rule-presets/bulk-apply", "post", body, true);
     setSubmitting(false);
 
-    if (successCount > 0) {
+    if (response?.status) {
+      const newId =
+        response?.data?.data?.master_id ?? response?.data?.data?.ids?.[0] ?? null;
+      const count = response?.data?.data?.campaigns ?? campaigns.length;
       DisplayNotification(
         "success",
         "Success",
-        `Strategy applied to ${successCount} campaign${successCount > 1 ? "s" : ""}.`
+        `Strategy applied to ${count} campaign${count > 1 ? "s" : ""}.`
       );
       // Second arg = "ran immediately". When deferred (runNow=false) the parent offers
       // a preview of what the now-active strategy will do at its next scheduled run.
-      onSuccess && onSuccess(lastNewId, runNow);
+      onSuccess && onSuccess(newId, runNow);
       onHide && onHide();
     } else {
       DisplayNotification("error", "Error", "Failed to apply strategy.");

@@ -50,6 +50,7 @@ function AddRuleBookModal(props) {
     rule_details,
     onSuccess,
     portfolioList,
+    onAdTypeChange,
   } = props;
   const campaign_list: any[] = Array.isArray(campaign_list_raw) ? campaign_list_raw : [];
   const { Panel } = Collapse;
@@ -88,6 +89,7 @@ function AddRuleBookModal(props) {
   const [details, setDetails] = useState({
     marketplace_id: selectedMarketplace,
     name: "",
+    advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD — SB/SD are bid-only
     rule_type: null as string | null, // bid | search_term | budget
     rule_mode: null, // auto-run, manual
     schedule_type: null,
@@ -112,6 +114,12 @@ function AddRuleBookModal(props) {
       const newData = {
         marketplace_id: selectedMarketplace,
         name: rule_details?.name,
+        // SB/SD rules carry their ad type in the master description JSON ({ad_type}); SP rules
+        // have a plain/empty description → default SP.
+        advertising_type: (() => {
+          try { return JSON.parse(rule_details?.description || "{}")?.ad_type || "SPONSORED_PRODUCTS"; }
+          catch { return "SPONSORED_PRODUCTS"; }
+        })(),
         rule_type: rule_details?.rule_type ?? null,
         rule_mode: rule_details?.rule_mode, // auto-run, manual
         schedule_type: rule_details?.schedule_type,
@@ -499,7 +507,7 @@ function AddRuleBookModal(props) {
       {
         type: 'ad_group',
         campaign_ids: cId,
-        campaign_type: 'SPONSORED_PRODUCTS',
+        campaign_type: details?.advertising_type || 'SPONSORED_PRODUCTS',
         keyword_type: ['TARGETING_EXPRESSION', 'TARGETING_EXPRESSION_PREDEFINED'],
       },
       true
@@ -596,17 +604,74 @@ function AddRuleBookModal(props) {
             <div className="col-12 col-md-4">
               <div className="position-relative mr-4">
                 <label className="fw-bolder mb-1 text-primary">
+                  Ad Type <span className="text-danger">*</span>
+                </label>
+                <Select
+                  style={{ width: "100%" }}
+                  placeholder="Select Ad Type"
+                  size="large"
+                  options={[
+                    { label: "Sponsored Products", value: "SPONSORED_PRODUCTS" },
+                    { label: "Sponsored Brands", value: "SPONSORED_BRANDS" },
+                    { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
+                  ]}
+                  value={details?.advertising_type}
+                  onChange={(e) => {
+                    // SB/SD support bid rules only this release → force rule_type to "bid".
+                    const isSpsd = e !== "SPONSORED_PRODUCTS";
+                    setDetails({
+                      ...details,
+                      advertising_type: e,
+                      rule_type: isSpsd ? "bid" : details?.rule_type,
+                    });
+                    // Switching to SB/SD: reset each sub-rule's scope to the ad type's only valid
+                    // target (SB→keywords, SD→targets) and clear any now-invalid action/selection
+                    // so a stale Campaigns/Portfolios scope or budget/label action can't survive
+                    // (which the backend would otherwise reject on save).
+                    if (isSpsd) {
+                      const scope =
+                        e === "SPONSORED_BRANDS" ? "keywords" : "targets";
+                      setBasicInfo((prev) =>
+                        prev.map((s) => ({
+                          ...s,
+                          rule_type: scope,
+                          bid_change_type: null,
+                          bid_value: "",
+                          filtered_by: {
+                            ...(s.filtered_by || {}),
+                            campaign_list: [],
+                            portfolio_list: [],
+                            adgroup_list: [],
+                          },
+                        }))
+                      );
+                    }
+                    // Refetch campaigns/ad groups/keywords for the selected ad type.
+                    onAdTypeChange && onAdTypeChange(e);
+                  }}
+                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
+                />
+              </div>
+            </div>
+            <div className="col-12 col-md-4">
+              <div className="position-relative mr-4">
+                <label className="fw-bolder mb-1 text-primary">
                   Rule Type <span className="text-danger">*</span>
                 </label>
                 <Select
                   style={{ width: "100%" }}
                   placeholder="Select Rule Type"
                   size="large"
-                  options={[
-                    { label: "Bid", value: "bid" },
-                    { label: "Search Term", value: "search_term" },
-                    { label: "Budget", value: "budget" },
-                  ]}
+                  disabled={details?.advertising_type !== "SPONSORED_PRODUCTS"}
+                  options={
+                    details?.advertising_type !== "SPONSORED_PRODUCTS"
+                      ? [{ label: "Bid", value: "bid" }] // SB/SD: bid-only this release
+                      : [
+                          { label: "Bid", value: "bid" },
+                          { label: "Search Term", value: "search_term" },
+                          { label: "Budget", value: "budget" },
+                        ]
+                  }
                   value={details?.rule_type}
                   onChange={(e) => {
                     setDetails({ ...details, rule_type: e });
@@ -881,16 +946,21 @@ function AddRuleBookModal(props) {
                           style={{ width: "100%" }}
                           placeholder="Select Targeting Type"
                           size="large"
-                          options={[
-                            {
-                              label: "Campaigns",
-                              value: "campaigns",
-                            },
-                            { label: "Portfolios", value: "portfolios" },
-                            { label: "Keywords", value: "keywords" },
-                            { label: "Ad Groups", value: "ad_groups" },
-                            { label: "Targets", value: "targets" },
-                          ]}
+                          options={
+                            // SB/SD are bid-only this release: SB targets keywords, SD targets
+                            // products/targets. SP keeps the full set. ("Ad Groups" stays removed —
+                            // the engine has no ad-group applier.)
+                            details?.advertising_type === "SPONSORED_BRANDS"
+                              ? [{ label: "Keywords", value: "keywords" }]
+                              : details?.advertising_type === "SPONSORED_DISPLAY"
+                              ? [{ label: "Targets", value: "targets" }]
+                              : [
+                                  { label: "Campaigns", value: "campaigns" },
+                                  { label: "Portfolios", value: "portfolios" },
+                                  { label: "Keywords", value: "keywords" },
+                                  { label: "Targets", value: "targets" },
+                                ]
+                          }
                           value={d?.rule_type}
                           onChange={(e) => {
                             updateRuleTypeByIndex(i, e);
@@ -1175,46 +1245,9 @@ function AddRuleBookModal(props) {
                               value={d?.filtered_by?.campaign_targeting_type}
                             />
                           </div>
-                          <div className="col-12 col-md-6 col-lg-4 col-xl-3 mb-5">
-                            <label className="fw-bolder mb-1 text-gray-700">
-                              Campaign Type
-                            </label>
-                            <Select
-                              getPopupContainer={() =>
-                                document.getElementById(
-                                  "add-rule-contaitner-id"
-                                )
-                              }
-                              filterOption={(input, option) =>
-                                String(option?.label ?? "")
-                                  .toLowerCase()
-                                  .includes(input.toLowerCase())
-                              }
-                              style={{ width: "100%" }}
-                              size="large"
-                              allowClear
-                              onChange={(e, _) => {
-                                const myData = { ad_type: e };
-                                updateFilterByIndex(i, myData);
-                              }}
-                              placeholder="Select Campaign Type"
-                              options={[
-                                {
-                                  label: "Sponsored Products",
-                                  value: "SPONSORED_PRODUCTS",
-                                },
-                                {
-                                  label: "Sponsored Brands",
-                                  value: "SPONSORED_BRANDS",
-                                },
-                                {
-                                  label: "Sponsored Display",
-                                  value: "SPONSORED_DISPLAY",
-                                },
-                              ]}
-                              value={d?.filtered_by?.ad_type}
-                            />
-                          </div>
+                          {/* "Campaign Type" (SP/SB/SD) filter removed: Rule Book operates on
+                              Sponsored Products only (campaign picker fetches SPONSORED_PRODUCTS),
+                              so an ad-type filter was misleading. */}
                         </>
                       )}
                       {d?.rule_type === "campaigns" && (
@@ -1975,6 +2008,13 @@ function AddRuleBookModal(props) {
                                     ? ruleCampaignDD
                                     : d?.rule_type === "portfolios"
                                     ? rulePortfolioDD
+                                    : details?.advertising_type !== "SPONSORED_PRODUCTS"
+                                    ? // SB/SD are bid-only this release — hide pause/enable.
+                                      ruleKeywordDD.filter(
+                                        (o) =>
+                                          o.value !== "paused" &&
+                                          o.value !== "enabled"
+                                      )
                                     : ruleKeywordDD
                                 }
                                 getPopupContainer={(triggerNode) =>

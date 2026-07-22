@@ -4607,9 +4607,8 @@ export const ruleCampaignDD = [
     value: "increase_budget_value",
   },
   { label: "Set budget", value: "set_budget" },
-  { label: "Add Labels", value: "add_labels" },
-  { label: "Remove Labels", value: "remove_labels" },
-  { label: "Clear and Replace Labels", value: "clear_and_replace_labels" },
+  // Label actions removed: the rule-evaluation worker has no executor for them, so they
+  // were silently dropped (no-op). Hidden until label mutation is actually implemented.
   { label: "Pause", value: "paused" },
   { label: "Enable", value: "enabled" },
   { label: "Do nothing", value: "do_nothing" },
@@ -4632,9 +4631,7 @@ export const rulePortfolioDD = [
     value: "increase_budget_caps_value",
   },
   { label: "Set budget caps", value: "set_budget_caps" },
-  { label: "Add Labels", value: "add_labels" },
-  { label: "Remove Labels", value: "remove_labels" },
-  { label: "Clear and Replace Labels", value: "clear_and_replace_labels" },
+  // Label actions removed: no executor exists for them (they were silent no-ops).
   { label: "Do nothing", value: "do_nothing" },
 ];
 

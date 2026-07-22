@@ -302,6 +302,10 @@ export interface SubRule extends SubRuleInput {
 export interface MasterRuleInput {
   name: string;
   description?: string;
+  // Custom rules default to Sponsored Products. When SB/SD is chosen, the create/update flow
+  // stamps this into the master `description` JSON (the convention parseStrategyAdType reads),
+  // so the worker routes the rule to the SB/SD executors.
+  advertising_type?: 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORED_DISPLAY';
   rule_type: RuleType;
   rule_status?: RuleStatus;
   rule_mode?: string;

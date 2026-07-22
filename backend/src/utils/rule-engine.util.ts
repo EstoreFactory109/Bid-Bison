@@ -50,3 +50,29 @@ export function computeNewBudget(
   const delta = currentBudget * (increaseByPercentage / 100);
   return Math.max(0, Math.round((currentBudget + delta) * 100) / 100);
 }
+
+// Portfolio budget-cap math for portfolio rules. Unlike computeNewBudget (increase-only), this
+// supports increase / decrease / set for both percent and fixed value, mirroring computeNewBid's
+// structure. Optional min/max clamps bound the resulting cap.
+export function computeNewPortfolioBudget(
+  currentCap: number,
+  action: 'INCREASE' | 'DECREASE' | 'SET_TO',
+  valueType: 'PERCENTAGE' | 'FIXED',
+  value: number,
+  opts?: { min_cap?: number; max_cap?: number },
+): number {
+  let next = currentCap;
+  if (valueType === 'PERCENTAGE') {
+    const delta = currentCap * (value / 100);
+    if (action === 'INCREASE') next = currentCap + delta;
+    else if (action === 'DECREASE') next = currentCap - delta;
+    else if (action === 'SET_TO') next = value;
+  } else {
+    if (action === 'INCREASE') next = currentCap + value;
+    else if (action === 'DECREASE') next = currentCap - value;
+    else if (action === 'SET_TO') next = value;
+  }
+  if (opts?.min_cap !== undefined && next < opts.min_cap) next = opts.min_cap;
+  if (opts?.max_cap !== undefined && next > opts.max_cap) next = opts.max_cap;
+  return Math.max(0, Math.round(next * 100) / 100);
+}

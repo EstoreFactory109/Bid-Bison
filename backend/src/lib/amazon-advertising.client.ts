@@ -263,8 +263,9 @@ export class AmazonAdvertisingClient {
   private normalizeUpdateResponse(raw: unknown): AdApiUpdateResponse[] {
     if (Array.isArray(raw)) return raw as AdApiUpdateResponse[];
     const w = raw as any;
-    // Pick whichever v3 wrapper key is present
-    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets;
+    // Pick whichever v3 wrapper key is present. SP auto/product targets return a
+    // `targetingClauses` wrapper (not `targets`) — include it or applied bids look failed.
+    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets ?? w?.targetingClauses;
     if (wrapper) {
       const out: AdApiUpdateResponse[] = [];
       for (const s of wrapper.success ?? []) {
@@ -310,9 +311,19 @@ export class AmazonAdvertisingClient {
     return this.normalizeUpdateResponse(raw);
   }
 
-  // SB (Sponsored Brands) — v3 under /sb/campaigns
+  // SB (Sponsored Brands) campaigns are on the v4 API. Verified live: the old
+  // PUT /sb/campaigns (application/json) returns 406; PUT /sb/v4/campaigns with
+  // application/vnd.sbcampaignresource.v4+json and a {campaigns:[...]} body works
+  // (207 with a {campaigns:{success,error}} wrapper that normalizeUpdateResponse handles).
   async bulkUpdateSBCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/sb/campaigns', payloads, 'application/json');
+    const campaigns = payloads.map(p => {
+      const v4: Record<string, unknown> = { campaignId: p.campaignId };
+      if (p.state)            v4.state   = p.state;
+      if ((p as any).name)    v4.name    = (p as any).name;
+      if (p.budget)           v4.budget  = p.budget;
+      return v4;
+    });
+    const raw = await this.put('/sb/v4/campaigns', { campaigns }, 'application/vnd.sbcampaignresource.v4+json');
     return this.normalizeUpdateResponse(raw);
   }
 
@@ -342,7 +353,9 @@ export class AmazonAdvertisingClient {
   }
 
   async updateTargetBid(payload: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/sp/targets', { targets: [{ targetId: payload.targetId, bid: payload.bid }] }, 'application/vnd.spTarget.v3+json');
+    // SP targets use the targetingClauses body + spTargetingClause.v3 media type
+    // (plain spTarget.v3 → 415; body key `targets` → 400).
+    const raw = await this.put('/sp/targets', { targetingClauses: [{ targetId: payload.targetId, bid: payload.bid }] }, 'application/vnd.spTargetingClause.v3+json');
     return this.normalizeUpdateResponse(raw);
   }
 
@@ -496,18 +509,21 @@ export class AmazonAdvertisingClient {
     });
   }
 
+  // SP targets (incl. auto-targeting clauses: substitutes/complements/loose-match) use the
+  // targetingClauses body + spTargetingClause.v3 media type. Verified live: plain spTarget.v3
+  // → 415, body key `targets` → 400, `targetingClauses` + spTargetingClause.v3 → 207/success.
   async bulkUpdateSpTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
-      const targets = batch.map(u => ({ targetId: u.targetId, bid: u.bid }));
-      const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+      const targetingClauses = batch.map(u => ({ targetId: u.targetId, bid: u.bid }));
+      const raw = await this.put('/sp/targets', { targetingClauses }, 'application/vnd.spTargetingClause.v3+json');
       return this.normalizeUpdateResponse(raw);
     });
   }
 
   async bulkUpdateSpTargetStates(updates: { targetId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
-      const targets = batch.map(u => ({ targetId: u.targetId, state: u.state }));
-      const raw = await this.put('/sp/targets', { targets }, 'application/vnd.spTarget.v3+json');
+      const targetingClauses = batch.map(u => ({ targetId: u.targetId, state: u.state }));
+      const raw = await this.put('/sp/targets', { targetingClauses }, 'application/vnd.spTargetingClause.v3+json');
       return this.normalizeUpdateResponse(raw);
     });
   }
@@ -536,8 +552,12 @@ export class AmazonAdvertisingClient {
       async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
-  // SB target updates (not used by the keyword-based AI strategies). Uses /sb/targets; the exact
-  // paired media type is unconfirmed, so this may need the same treatment as keywords if used.
+  // ⚠️ SB product/category target bid updates. NO CALLER in the codebase (AI strategies are
+  // keyword-based). The correct Amazon contract could NOT be determined by live probing —
+  // /sb/targets returns 406 for every Accept tried and /sb/targets/list returns 415 for every
+  // Content-Type tried. DO NOT rely on this without confirming the endpoint against current
+  // Amazon docs first; it will fail (406) as written. Left in place (unused) rather than shipped
+  // as a wrong guess.
   async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.targetId),
       async (batch) => this.normalizeUpdateResponse(await this.put('/sb/targets', batch, 'application/json', 'application/vnd.sbtargetresponse.v3+json')));
@@ -707,6 +727,34 @@ export class AmazonAdvertisingClient {
 
   async updatePortfolio(payload: Record<string, unknown>): Promise<unknown> {
     return this.put<unknown>('/portfolios', { portfolios: [payload] });
+  }
+
+  // Portfolio budget-cap update for portfolio rules. Amazon's portfolio budget is its own shape
+  // { amount, currencyCode, startDate, endDate, policy } (NOT the campaign-style {budgetType,budget}).
+  // Callers pass the portfolio's EXISTING policy/dates so only the cap amount changes. The response
+  // wrapper { portfolios: { success:[{portfolioId}], error:[{description}] } } is not covered by
+  // normalizeUpdateResponse (which keys on campaign/keyword/target), so parse it here.
+  async updatePortfolioBudget(
+    portfolioId: string,
+    budget: { amount: number; currencyCode?: string; startDate?: string; endDate?: string; policy?: string },
+  ): Promise<{ ok: boolean; portfolioId: string; reason?: string }> {
+    const toAmazonDate = (d?: string) => (d ? d.replace(/-/g, '') : undefined);
+    const budgetObj: Record<string, unknown> = {
+      amount: Number(budget.amount),
+      currencyCode: budget.currencyCode || 'USD',
+      policy: budget.policy ?? 'dateRange',
+    };
+    if (budget.startDate) budgetObj['startDate'] = toAmazonDate(budget.startDate);
+    if (budget.endDate) budgetObj['endDate'] = toAmazonDate(budget.endDate);
+    const raw = (await this.updatePortfolio({ portfolioId, budget: budgetObj })) as Record<string, unknown>;
+    const obj = raw?.['portfolios'] as Record<string, unknown> | undefined;
+    const success = (obj?.['success'] as Record<string, unknown>[] | undefined) ?? [];
+    const error = (obj?.['error'] as Record<string, unknown>[] | undefined) ?? [];
+    if (success.some((s) => String(s?.['portfolioId']) === String(portfolioId)) || (success.length > 0 && error.length === 0)) {
+      return { ok: true, portfolioId };
+    }
+    const reason = error[0]?.['description'] ?? error[0]?.['details'] ?? 'Amazon did not confirm the portfolio budget update';
+    return { ok: false, portfolioId, reason: String(reason) };
   }
 
   async getBudgetRecommendedEvents(campaignId: string): Promise<unknown> {

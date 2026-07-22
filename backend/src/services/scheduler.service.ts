@@ -156,7 +156,9 @@ async function scheduleRuleEvaluation(
         },
         {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
-          repeat: { pattern: '0 7 * * *' }, // daily at 7 AM
+          // Noon, AFTER campaign-sync (09:00) and report-sync (11:00) land, so budget/
+          // campaign-state rules read fresh all_campaign_list instead of ~22h-stale data.
+          repeat: { pattern: '0 12 * * *' },
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
     }
@@ -383,6 +385,32 @@ async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
     );
 }
 
+// Reconciliation: surface tenants that are active but got NO rule-eval job while having
+// ACTIVE advertising rules — otherwise their automation silently never runs. The common cause
+// is an inactive/disconnected advertising credential (getActiveMarketplaces returns nothing)
+// or the tenant being filtered out by migration_status. We only pay a DB round-trip for the
+// anomaly (tenants with zero scheduled marketplaces), so this is cheap.
+async function reconcileRuleScheduling(users: UserWithMarketplaces[]): Promise<void> {
+  for (const user of users) {
+    if (user.marketplaces.length > 0) continue; // scheduled normally
+    try {
+      const pool = getTenantPool(user.db_name);
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS c FROM master_rule_data WHERE rule_status = 'ACTIVE' AND deleted_at IS NULL`,
+      ).catch(() => [[{ c: 0 }] as unknown as RowDataPacket[], null]);
+      const n = Number((rows as RowDataPacket[])[0]?.['c'] ?? 0);
+      if (n > 0) {
+        logger.error(
+          `scheduler: tenant ${user.email} (db=${user.db_name}) has ${n} ACTIVE advertising rule(s) but NO ` +
+          `active advertising marketplace — rule-eval will NOT run for it. Check user_credentials.status.`,
+        );
+      }
+    } catch (e) {
+      logger.warn(`scheduler: reconcile check failed for ${user.email}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+}
+
 export const schedulerService = {
   async start(): Promise<void> {
     logger.info('scheduler: initialising recurring jobs...');
@@ -410,6 +438,20 @@ export const schedulerService = {
     ]);
 
     logger.info('scheduler: all recurring jobs registered');
+
+    // C6: flag any active tenant that has rules but received no rule-eval job.
+    await reconcileRuleScheduling(users).catch((e) =>
+      logger.warn(`scheduler: reconciliation pass failed: ${e instanceof Error ? e.message : String(e)}`));
+
+    // C7: self-heal — periodically re-ensure rule-eval repeatables exist. A transient Redis
+    // failure during boot can drop a marketplace's repeatable until the next full restart;
+    // re-adding is idempotent (BullMQ dedupes by jobId), so this is a cheap safety net.
+    // Uses the boot-time `users` snapshot (newly onboarded users are covered by registerForUser).
+    setInterval(() => {
+      void scheduleRuleEvaluation(users)
+        .then(() => logger.info('scheduler: rule-eval repeatables re-ensured (self-heal tick)'))
+        .catch((e) => logger.warn(`scheduler: self-heal tick failed: ${e instanceof Error ? e.message : String(e)}`));
+    }, 60 * 60 * 1000).unref();
   },
 
   /** Re-register jobs for a single user (called after user onboarding). */
@@ -439,7 +481,7 @@ export const schedulerService = {
         }),
         ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
           jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id),
-          repeat: { pattern: '0 7 * * *' },
+          repeat: { pattern: '0 12 * * *' }, // noon, after campaign-sync (09:00) + report-sync (11:00)
         }),
         // Daily 9 AM repeat
         campaignSyncQueue.add('sync-campaigns', base, {

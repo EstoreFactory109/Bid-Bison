@@ -56,9 +56,19 @@ const server = app.listen(PORT, () => {
     .finally(() => {
       // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing
       // tenants so the SB/SD AI-strategy rule engines have data to read. Idempotent.
-      aiStrategyReportBackfillService.ensureForAllTenants().catch((err: Error) => {
-        logger.error(`AI-strategy report backfill failed: ${err.message}`);
-      });
+      // Retry once on total failure, then re-run daily so a failed/partial pass self-heals
+      // instead of leaving sb/sd_targeting_report empty until the next deploy.
+      const runBackfill = async (): Promise<void> => {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try { await aiStrategyReportBackfillService.ensureForAllTenants(); return; }
+          catch (err) {
+            logger.error(`AI-strategy report backfill attempt ${attempt}/2 failed: ${(err as Error).message}`);
+          }
+        }
+      };
+      void runBackfill();
+      // Daily self-heal (idempotent: insertDefaultSchedulerConfigs dedupes existing rows).
+      setInterval(() => { void runBackfill(); }, 24 * 60 * 60 * 1000).unref();
     });
 });
 

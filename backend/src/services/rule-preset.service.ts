@@ -86,6 +86,162 @@ function resolveCriterionValue(c: PresetCriterion, targetAcos: number, breakEven
   return c.value;
 }
 
+/**
+ * Split a {campaignId: name} map into chunks whose serialized JSON stays under maxBytes.
+ * campaign_list is a TEXT column (~64KB); one strategy must never exceed it or MySQL
+ * silently truncates the JSON. Size-based (not count-based) so long names can't overflow.
+ * Returns [{}] would never happen — always ≥1 chunk for a non-empty map.
+ */
+export function chunkCampaignMap(map: Record<string, string>, maxBytes = 50_000): Array<Record<string, string>> {
+  const ids = Object.keys(map);
+  const chunks: Array<Record<string, string>> = [];
+  let cur: Record<string, string> = {};
+  for (const id of ids) {
+    // Tentatively add, then check the serialized size; roll back to a new chunk if over.
+    // Measure BYTES (not UTF-16 chars) — the TEXT column limit is bytes, and multi-byte
+    // campaign names (JP/CN) can exceed it well before the char count does.
+    cur[id] = map[id]!;
+    if (Buffer.byteLength(JSON.stringify(cur), 'utf8') > maxBytes && Object.keys(cur).length > 1) {
+      delete cur[id];
+      chunks.push(cur);
+      cur = { [id]: map[id]! };
+    }
+  }
+  if (Object.keys(cur).length) chunks.push(cur);
+  return chunks;
+}
+
+/** Validate + resolve the shared numeric params for a preset apply (single or bulk). */
+function resolvePresetParams(
+  preset: RulePreset,
+  p: { target_acos: number; break_even?: number; bid_floor?: number; bid_ceiling?: number },
+): { targetAcos: number; breakEven: number | null; bidFloor: number; bidCeiling: number } {
+  if (!Number.isFinite(p.target_acos) || p.target_acos <= 0) {
+    throw new Error('A valid Target ACoS is required to start the automation.');
+  }
+  if (preset.needsBreakEven && (!Number.isFinite(p.break_even ?? NaN) || (p.break_even ?? 0) <= 0)) {
+    throw new Error('This strategy requires a valid Break-even ACoS.');
+  }
+  const targetAcos = p.target_acos;
+  const breakEven = preset.needsBreakEven ? Number(p.break_even) : null;
+  const bidFloor = Number.isFinite(p.bid_floor ?? NaN) ? Number(p.bid_floor) : PRESET_DEFAULT_BID_FLOOR;
+  const bidCeiling = Number.isFinite(p.bid_ceiling ?? NaN) ? Number(p.bid_ceiling) : PRESET_DEFAULT_BID_CEILING;
+  if (bidCeiling <= bidFloor) throw new Error('Bid ceiling must be greater than bid floor.');
+  return { targetAcos, breakEven, bidFloor, bidCeiling };
+}
+
+/**
+ * Build ONE AI-strategy master + its per-tier bid sub-rules for the given campaignList
+ * (a {campaignId: name} map that may hold ONE or MANY campaigns). The rule engine already
+ * fans out over Object.keys(campaign_list) → campaign_id IN (...), so a single strategy can
+ * legitimately cover many campaigns. Shared by applyPreset (1 campaign) and bulkApplyPreset (N).
+ */
+async function createStrategyFromPreset(
+  dbName: string,
+  userId: string,
+  preset: RulePreset,
+  campaignList: Record<string, string>,
+  p: {
+    marketplace_id: string;
+    marketplace_name?: string;
+    targetAcos: number;
+    breakEven: number | null;
+    bidFloor: number;
+    bidCeiling: number;
+    strategyName: string;
+    activate?: boolean;
+    run_now?: boolean;
+  },
+): Promise<{ id: number; preset_key: string; status: string; tiers_created: number; campaigns: number; message: string }> {
+  const meta: StrategyMeta = {
+    ai_strategy: true,
+    preset_key: preset.key,
+    preset_name: preset.name,
+    ad_type: preset.adType ?? 'SPONSORED_PRODUCTS',
+    lookback_days: preset.lookbackDays,
+    run_every_days: preset.runEveryDays,
+    target_acos: p.targetAcos,
+    break_even: p.breakEven,
+    bid_floor: p.bidFloor,
+    bid_ceiling: p.bidCeiling,
+  };
+  const campaignListJson = JSON.stringify(campaignList);
+  const campaignCount = Object.keys(campaignList).length;
+
+  // ── master rule (marked as an AI strategy; INACTIVE until activated) ──
+  const masterId = await advertisingRepository.createMasterRule(dbName, {
+    name: p.strategyName.slice(0, 100),
+    description: JSON.stringify(meta),
+    rule_type: 'bid',
+    rule_status: p.activate ? 'ACTIVE' : 'INACTIVE',
+    rule_mode: STRATEGY_RULE_MODE,
+    marketplace_id: p.marketplace_id,
+    marketplace_name: p.marketplace_name,
+    campaign_list: campaignListJson,
+    asin_included: JSON.stringify([]),
+  });
+
+  // ── one bid sub-rule per tier (always ACTIVE so targeted dry-run evaluates them),
+  //    each carrying the SAME multi-campaign campaign_list ──
+  for (const tier of preset.tiers) {
+    const criteria = tier.criteria.map((c) => ({
+      attribute: c.attribute,
+      operator: c.operator,
+      value: resolveCriterionValue(c, p.targetAcos, p.breakEven),
+    }));
+    const bidValue = tier.action.toFloor ? p.bidFloor : tier.action.value;
+
+    await advertisingRepository.createSubRule(dbName, {
+      master_rule_id: masterId,
+      rule_name: `${preset.name} — ${tier.code} ${tier.label}`.slice(0, 200),
+      rule_type: 'bid',
+      marketplace_id: p.marketplace_id,
+      marketplace_name: p.marketplace_name,
+      rule_status: 'ACTIVE',
+      campaign_list: campaignListJson,
+      asin_included: JSON.stringify([]),
+      criteria: JSON.stringify(criteria),
+      bid_change_type: tier.action.type,
+      bid_value: bidValue,
+      bid_value_type: tier.action.valueType,
+      min_bid: p.bidFloor,
+      max_bid: p.bidCeiling,
+    });
+  }
+
+  logger.info(
+    `rule-preset: applied preset=${preset.key} master=${masterId} campaigns=${campaignCount} ` +
+    `activate=${Boolean(p.activate)} userId=${userId}`,
+  );
+
+  // When activated immediately, enqueue a single live evaluation now (covers all campaigns
+  // in the list) instead of waiting for the daily cron. Defer with run_now:false.
+  if (p.activate && p.run_now !== false) {
+    const jobId = `preset_activate_${userId}_${masterId}_${Date.now()}`;
+    await ruleEvaluationQueue.add(
+      'user-trigger',
+      { userId: String(userId), dbName, marketplaceId: p.marketplace_id, masterRuleId: masterId, mode: 'live' as const },
+      { jobId },
+    ).catch((err) =>
+      logger.warn(`rule-preset: failed to enqueue live run for master=${masterId}: ${err.message}`),
+    );
+    logger.info(`rule-preset: enqueued live evaluation master=${masterId} userId=${userId}`);
+  }
+
+  return {
+    id: masterId,
+    preset_key: preset.key,
+    status: p.activate ? 'ACTIVE' : 'INACTIVE',
+    tiers_created: preset.tiers.length,
+    campaigns: campaignCount,
+    message: p.activate
+      ? (p.run_now !== false
+          ? 'AI Strategy activated and queued for immediate execution.'
+          : 'AI Strategy activated. It will run at the next scheduled evaluation.')
+      : 'AI Strategy created. Run a preview, then activate it.',
+  };
+}
+
 export const rulePresetService = {
   /** Catalog for the dashboard cards. */
   listPresets() {
@@ -103,116 +259,22 @@ export const rulePresetService = {
     const preset = getPresetByKey(input.preset_key);
     if (!preset) throw new Error(`Unknown preset: ${input.preset_key}`);
 
-    if (!Number.isFinite(input.target_acos) || input.target_acos <= 0) {
-      throw new Error('A valid Target ACoS is required to start the automation.');
-    }
-    if (preset.needsBreakEven && (!Number.isFinite(input.break_even ?? NaN) || (input.break_even ?? 0) <= 0)) {
-      throw new Error('This strategy requires a valid Break-even ACoS.');
-    }
     if (!input.campaign_id) throw new Error('campaign_id is required.');
-
-    const targetAcos = input.target_acos;
-    const breakEven = preset.needsBreakEven ? Number(input.break_even) : null;
-    const bidFloor = Number.isFinite(input.bid_floor ?? NaN) ? Number(input.bid_floor) : PRESET_DEFAULT_BID_FLOOR;
-    const bidCeiling = Number.isFinite(input.bid_ceiling ?? NaN) ? Number(input.bid_ceiling) : PRESET_DEFAULT_BID_CEILING;
-    if (bidCeiling <= bidFloor) throw new Error('Bid ceiling must be greater than bid floor.');
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, input);
 
     const campaignList = { [input.campaign_id]: input.campaign_name ?? input.campaign_id };
-
-    const meta: StrategyMeta = {
-      ai_strategy: true,
-      preset_key: preset.key,
-      preset_name: preset.name,
-      ad_type: preset.adType ?? 'SPONSORED_PRODUCTS',
-      lookback_days: preset.lookbackDays,
-      run_every_days: preset.runEveryDays,
-      target_acos: targetAcos,
-      break_even: breakEven,
-      bid_floor: bidFloor,
-      bid_ceiling: bidCeiling,
-    };
-
     const strategyName =
       input.strategy_name?.trim() ||
       `${preset.name} · ${input.campaign_name ?? input.campaign_id}`;
 
-    // ── master rule (marked as an AI strategy; INACTIVE until activated) ──
-    const masterId = await advertisingRepository.createMasterRule(dbName, {
-      name: strategyName.slice(0, 100),
-      description: JSON.stringify(meta),
-      rule_type: 'bid',
-      rule_status: input.activate ? 'ACTIVE' : 'INACTIVE',
-      rule_mode: STRATEGY_RULE_MODE,
+    return createStrategyFromPreset(dbName, userId, preset, campaignList, {
       marketplace_id: input.marketplace_id,
       marketplace_name: input.marketplace_name,
-      campaign_list: JSON.stringify(campaignList),
-      asin_included: JSON.stringify([]),
+      targetAcos, breakEven, bidFloor, bidCeiling,
+      strategyName,
+      activate: input.activate,
+      run_now: input.run_now,
     });
-
-    // ── one bid sub-rule per tier (always ACTIVE so targeted dry-run evaluates them) ──
-    for (const tier of preset.tiers) {
-      const criteria = tier.criteria.map((c) => ({
-        attribute: c.attribute,
-        operator: c.operator,
-        value: resolveCriterionValue(c, targetAcos, breakEven),
-      }));
-
-      const bidValue = tier.action.toFloor ? bidFloor : tier.action.value;
-
-      await advertisingRepository.createSubRule(dbName, {
-        master_rule_id: masterId,
-        rule_name: `${preset.name} — ${tier.code} ${tier.label}`.slice(0, 200),
-        rule_type: 'bid',
-        marketplace_id: input.marketplace_id,
-        marketplace_name: input.marketplace_name,
-        rule_status: 'ACTIVE',
-        campaign_list: JSON.stringify(campaignList),
-        asin_included: JSON.stringify([]),
-        criteria: JSON.stringify(criteria),
-        bid_change_type: tier.action.type,
-        bid_value: bidValue,
-        bid_value_type: tier.action.valueType,
-        min_bid: bidFloor,
-        max_bid: bidCeiling,
-      });
-    }
-
-    logger.info(
-      `rule-preset: applied preset=${preset.key} master=${masterId} campaign=${input.campaign_id} ` +
-      `activate=${Boolean(input.activate)} userId=${userId}`,
-    );
-
-    // When activated immediately, enqueue a live evaluation right now instead of
-    // waiting for the daily 7 AM cron. Callers can defer to the cron with run_now:false.
-    if (input.activate && input.run_now !== false) {
-      const jobId = `preset_activate_${userId}_${masterId}_${Date.now()}`;
-      await ruleEvaluationQueue.add(
-        'user-trigger',
-        {
-          userId: String(userId),
-          dbName,
-          marketplaceId: input.marketplace_id,
-          masterRuleId: masterId,
-          mode: 'live' as const,
-        },
-        { jobId },
-      ).catch((err) =>
-        logger.warn(`rule-preset: failed to enqueue live run for master=${masterId}: ${err.message}`),
-      );
-      logger.info(`rule-preset: enqueued live evaluation master=${masterId} userId=${userId}`);
-    }
-
-    return {
-      id: masterId,
-      preset_key: preset.key,
-      status: input.activate ? 'ACTIVE' : 'INACTIVE',
-      tiers_created: preset.tiers.length,
-      message: input.activate
-        ? (input.run_now !== false
-            ? 'AI Strategy activated and queued for immediate execution.'
-            : 'AI Strategy activated. It will run at the next scheduled evaluation.')
-        : 'AI Strategy created. Run a preview, then activate it.',
-    };
   },
 
   /**
@@ -296,36 +358,64 @@ export const rulePresetService = {
     return { id: masterRuleId, message: 'Strategy deleted.' };
   },
 
+  /**
+   * Apply a preset to MANY campaigns as ONE consolidated strategy: a single master_rule_data
+   * whose campaign_list holds all campaigns (the engine fans out via campaign_id IN (...)).
+   * Previously this looped applyPreset per campaign, creating one strategy per campaign.
+   */
   async bulkApplyPreset(userId: string, input: BulkApplyPresetInput) {
-    const applied: Array<{ campaign_id: string; master_id: number }> = [];
-    const failed: Array<{ campaign_id: string; error: string }> = [];
+    const { dbName } = await requireDb(userId);
 
-    for (const camp of input.campaigns) {
-      try {
-        const result = await rulePresetService.applyPreset(userId, {
-          preset_key:      input.preset_key,
-          marketplace_id:  input.marketplace_id,
-          marketplace_name: input.marketplace_name,
-          campaign_id:     camp.campaign_id,
-          campaign_name:   camp.campaign_name,
-          target_acos:     input.target_acos,
-          break_even:      input.break_even,
-          bid_floor:       input.bid_floor,
-          bid_ceiling:     input.bid_ceiling,
-          activate:        input.activate,
-          run_now:         input.run_now,
-        });
-        applied.push({ campaign_id: camp.campaign_id, master_id: result.id });
-      } catch (err) {
-        failed.push({ campaign_id: camp.campaign_id, error: err instanceof Error ? err.message : 'Failed' });
-      }
+    const preset = getPresetByKey(input.preset_key);
+    if (!preset) throw new Error(`Unknown preset: ${input.preset_key}`);
+    if (!Array.isArray(input.campaigns) || input.campaigns.length === 0) {
+      throw new Error('At least one campaign is required.');
     }
 
-    const msg = failed.length
-      ? `Applied to ${applied.length} campaign(s). ${failed.length} failed.`
-      : `Applied to ${applied.length} campaign(s).`;
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, input);
 
-    return { applied: applied.length, failed: failed.length, ids: applied.map(r => r.master_id), errors: failed, message: msg };
+    // Build the multi-campaign map (dedupe by campaign_id; ignore blanks).
+    const campaignList: Record<string, string> = {};
+    for (const c of input.campaigns) {
+      if (c?.campaign_id) campaignList[String(c.campaign_id)] = c.campaign_name ?? String(c.campaign_id);
+    }
+    const n = Object.keys(campaignList).length;
+    if (!n) throw new Error('No valid campaign ids provided.');
+
+    // Split into chunks that fit the TEXT campaign_list column (~64KB). Normal applies are
+    // one chunk → one strategy; only very large selections produce multiple strategies.
+    const chunks = chunkCampaignMap(campaignList);
+    const ids: number[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const part = chunks[i]!;
+      const partN = Object.keys(part).length;
+      const name = chunks.length === 1
+        ? `${preset.name} · ${partN} campaign${partN === 1 ? '' : 's'}`
+        : `${preset.name} · ${partN} campaigns (part ${i + 1}/${chunks.length})`;
+      const result = await createStrategyFromPreset(dbName, userId, preset, part, {
+        marketplace_id: input.marketplace_id,
+        marketplace_name: input.marketplace_name,
+        targetAcos, breakEven, bidFloor, bidCeiling,
+        strategyName: name,
+        activate: input.activate,
+        run_now: input.run_now,
+      });
+      ids.push(result.id);
+    }
+
+    // Backward-compatible shape (ids[] + master_id) plus the campaign + strategy counts.
+    return {
+      applied: ids.length,
+      failed: 0,
+      master_id: ids[0],
+      ids,
+      campaigns: n,
+      strategies: ids.length,
+      status: input.activate ? 'ACTIVE' : 'INACTIVE',
+      errors: [] as Array<{ campaign_id: string; error: string }>,
+      message: `AI Strategy applied to ${n} campaign${n === 1 ? '' : 's'}`
+        + (ids.length > 1 ? ` across ${ids.length} strategies.` : '.'),
+    };
   },
 };
 

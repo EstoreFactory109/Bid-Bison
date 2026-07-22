@@ -613,6 +613,7 @@ export const aiStrategyReportBackfillService = {
 
     let tenantsWithNewRows = 0;
     let totalRowsInserted  = 0;
+    let tenantsFailed      = 0;
 
     for (const tenant of tenants) {
       if (!tenant.db_name) continue;
@@ -672,12 +673,15 @@ export const aiStrategyReportBackfillService = {
           );
         }
       } catch (err) {
+        tenantsFailed += 1;
         logger.warn(`aiStrategyReportBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       }
     }
 
-    logger.info(
-      `aiStrategyReportBackfill: added SB/SD Targeting configs to ${tenantsWithNewRows}/${tenants.length} tenants (${totalRowsInserted} rows)`,
-    );
+    const summary = `aiStrategyReportBackfill: added SB/SD Targeting configs to ${tenantsWithNewRows}/${tenants.length} tenants (${totalRowsInserted} rows)`;
+    // Elevate to error when any tenant failed — these tenants' SB/SD rules will match 0 rows
+    // silently until the next successful pass, so the failure must be visible.
+    if (tenantsFailed > 0) logger.error(`${summary}; ${tenantsFailed} tenant(s) FAILED — their SB/SD reports may be empty`);
+    else logger.info(summary);
   },
 };

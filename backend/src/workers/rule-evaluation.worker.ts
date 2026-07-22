@@ -25,7 +25,8 @@ import { getTenantPool }                from '../lib/tenant-db.js';
 import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
-import { evaluateRule, computeNewBid, computeNewBudget } from '../utils/rule-engine.util.js';
+import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { logger }                       from '../utils/logger.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
@@ -102,6 +103,18 @@ function safeJson<T>(v: unknown, fb: T): T {
 
 function today(): string { return new Date().toISOString().slice(0, 10); }
 
+// Normalize a value that may be a JS Date (mysql2 returns DATE columns as Date objects — the
+// tenant pool has no dateStrings), an ISO string, or a YYYY-MM-DD string into YYYY-MM-DD.
+// Returns undefined for empty/invalid input.
+function toYmd(v: unknown): string | undefined {
+  if (v == null || v === '') return undefined;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v.toISOString().slice(0, 10);
+  const s = String(v);
+  const d = new Date(s);
+  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : undefined;
+}
+
 // ─── dedup / retry guard ────────────────────────────────────────────────────
 
 // Stop retrying an entity after this many failed days (with no success in between).
@@ -132,7 +145,13 @@ async function entitiesToSkip(
      FROM adv_applied_rule_logs
      WHERE rule_id = ? AND marketplace_id = ? AND date >= DATE_SUB(?, INTERVAL 30 DAY)`,
     [ruleId, marketplaceId, td],
-  ).catch(() => [[] as RowDataPacket[], null]);
+  ).catch((err) => {
+    // A failure here empties the skip set (dedup fails OPEN), so in live mode the same
+    // entities get re-applied and re-logged. Surface it instead of masquerading as "nothing
+    // applied yet" so a real DB fault is diagnosable.
+    logger.error(`rule-eval: entitiesToSkip query failed for rule=${ruleId} — dedup will fail open: ${err instanceof Error ? err.message : String(err)}`);
+    return [[] as RowDataPacket[], null];
+  });
 
   type Agg = { attemptedToday: boolean; lastSuccess: string; failedDays: Set<string> };
   const byEntity = new Map<string, Agg>();
@@ -175,25 +194,35 @@ async function writeLog(
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
   await ensureAppliedRuleLogStatusType(pool);
-  await pool.query(
+  const sql =
     `INSERT INTO adv_applied_rule_logs
        (date, rule_type, rule_id, master_rule_id, advertising_type,
         campaign_id, campaign_name, ad_group_id, ad_group_name,
         keyword_id, keyword_text, match_type,
         old_bid, new_bid, old_budget, new_budget,
         display_change_text, remark, marketplace_id, status, created_at, updated_at)
-     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`,
-    [
-      p.date, p.rule_type, p.rule_id, p.master_rule_id, p.advertising_type ?? null,
-      p.campaign_id ?? null, p.campaign_name ?? null,
-      p.ad_group_id ?? null, p.ad_group_name ?? null,
-      p.keyword_id ?? null, p.keyword_text ?? null, p.match_type ?? null,
-      p.old_bid ?? null, p.new_bid ?? null,
-      p.old_budget ?? null, p.new_budget ?? null,
-      p.display_change_text ?? null, p.remark ?? null,
-      p.marketplace_id, p.status,
-    ],
-  ).catch(e => logger.warn(`rule-eval: log insert failed: ${e.message}`));
+     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`;
+  const params = [
+    p.date, p.rule_type, p.rule_id, p.master_rule_id, p.advertising_type ?? null,
+    p.campaign_id ?? null, p.campaign_name ?? null,
+    p.ad_group_id ?? null, p.ad_group_name ?? null,
+    p.keyword_id ?? null, p.keyword_text ?? null, p.match_type ?? null,
+    p.old_bid ?? null, p.new_bid ?? null,
+    p.old_budget ?? null, p.new_budget ?? null,
+    p.display_change_text ?? null, p.remark ?? null,
+    p.marketplace_id, p.status,
+  ];
+  // A live apply whose log row fails to write is invisible to entitiesToSkip next run, so the
+  // same entity gets re-applied daily. Retry a few times before giving up, and log at ERROR
+  // (not warn) on total failure so the duplicate-apply risk is visible.
+  // NOTE: the dedup `date` written here and the compare in entitiesToSkip both derive from
+  // today() (UTC), so they stay internally consistent regardless of DB session timezone.
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { await pool.query(sql, params); return; }
+    catch (e) { lastErr = e; }
+  }
+  logger.error(`rule-eval: log insert FAILED after 3 attempts (rule=${p.rule_id} entity=${p.keyword_id ?? p.campaign_id ?? '?'} status=${p.status}) — entity may be re-applied next run: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
 }
 
 // ─── apply-then-log helper ──────────────────────────────────────────────────
@@ -209,11 +238,14 @@ async function writeLog(
 // appropriate appliers for the ad type (SP: both, SB: keyword, SD: target).
 
 type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
-type PendingApply = { entityId: string; isTarget: boolean; bid: number; log: LogBase };
+// A pending change is EITHER a bid change (bid set) OR a state change (state set).
+type PendingApply = { entityId: string; isTarget: boolean; bid?: number; state?: 'ENABLED' | 'PAUSED'; log: LogBase };
 type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; description?: string }>;
 type Appliers = {
   keyword?: (u: Array<{ keywordId: string; bid: number; adGroupId?: string }>) => Promise<BidResp>;
   target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
+  keywordState?: (u: Array<{ keywordId: string; state: string }>) => Promise<BidResp>;
+  targetState?: (u: Array<{ targetId: string; state: string }>) => Promise<BidResp>;
 };
 
 // Auto-targeting ("close-match" etc.) and manual product/category targets report a
@@ -268,9 +300,17 @@ async function applyAndLog(
     }
   };
 
-  // adGroupId is required by the SB keyword endpoint; SP ignores it. Sourced from the log row.
-  await run(pending.filter(p => !p.isTarget), appliers.keyword, p => ({ keywordId: p.entityId, bid: p.bid, adGroupId: p.log.ad_group_id }));
-  await run(pending.filter(p => p.isTarget), appliers.target, p => ({ targetId: p.entityId, bid: p.bid }));
+  // State-change rules (pause/enable) route to the state appliers; bid rules to the bid appliers.
+  // A given applyAndLog call is entirely one kind (one rule = one action).
+  const isStateMode = pending.some(p => p.state != null);
+  if (isStateMode) {
+    await run(pending.filter(p => !p.isTarget), appliers.keywordState, p => ({ keywordId: p.entityId, state: p.state }));
+    await run(pending.filter(p => p.isTarget), appliers.targetState, p => ({ targetId: p.entityId, state: p.state }));
+  } else {
+    // adGroupId is required by the SB keyword endpoint; SP ignores it. Sourced from the log row.
+    await run(pending.filter(p => !p.isTarget), appliers.keyword, p => ({ keywordId: p.entityId, bid: p.bid, adGroupId: p.log.ad_group_id }));
+    await run(pending.filter(p => p.isTarget), appliers.target, p => ({ targetId: p.entityId, bid: p.bid }));
+  }
 
   let applied = 0;
   for (const p of pending) {
@@ -279,6 +319,31 @@ async function applyAndLog(
     await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
   }
   return applied;
+}
+
+// Guard for entity-scoped rules (bid / keyword-target state): the campaign filter is
+// applied only when campaignIds is non-empty, so an empty list would run the rule against
+// the ENTIRE marketplace. A rule that was scoped to campaigns but whose campaign_list parses
+// empty is either genuinely empty or a truncated/corrupt TEXT column — either way, skip it.
+// (executeBudgetRule / executeCampaignStateRule already bail on empty campaignIds inline.)
+// AI strategies always carry a non-empty campaign_list, so this never affects them.
+function shouldSkipUnscoped(sub: Record<string, unknown>, campaignIds: string[], ruleId: number): boolean {
+  if (campaignIds.length) return false;
+  // Truncation/corruption is only detectable when campaign_list is still a raw JSON STRING that
+  // parsed to nothing (presets store it as a string). A normalized custom rule has already been
+  // turned into an object/map, so an empty object there is just a legitimately empty selection —
+  // don't raise the scary "truncated" error for it.
+  const raw = sub['campaign_list'];
+  const rawCl = typeof raw === 'string' ? raw.trim() : '';
+  if (rawCl && rawCl !== '{}' && rawCl !== '[]') {
+    logger.error(
+      `rule-eval: rule=${ruleId} campaign_list present but parsed empty (len=${rawCl.length}) — ` +
+      `skipping to avoid a marketplace-wide apply (likely truncated/corrupt campaign_list)`,
+    );
+  } else {
+    logger.info(`rule-eval: rule=${ruleId} has no campaigns — skipping`);
+  }
+  return true;
 }
 
 // ─── bid rule ─────────────────────────────────────────────────────────────────
@@ -301,6 +366,7 @@ async function executeBidRule(
     logger.info(`rule-eval: bid rule=${ruleId} has no criteria, skipping`);
     return;
   }
+  if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   // ── fetch keyword-level metrics ──
   const conds: string[] = [
@@ -567,6 +633,313 @@ async function executeBudgetRule(
   );
 }
 
+// ─── portfolio budget-cap rule (Rule Book custom rules) ──────────────────────────
+// Adjusts a PORTFOLIO's budget cap (not a campaign budget). Scopes by portfolio ids from the
+// sub-rule, aggregates portfolio-level spend across SP/SB/SD (reusing getPortfolioCampaignMetrics),
+// evaluates criteria, and applies via the portfolio update endpoint. Portfolio-level metrics
+// available here are spend/sales/clicks/impressions and their ratios (acos/roas/cpc/ctr); orders
+// and cvr are not aggregated per-portfolio and evaluate as 0.
+async function executePortfolioBudgetRule(
+  pool: Pool,
+  data: RuleEvaluationJobData,
+  masterId: number,
+  sub: Record<string, unknown>,
+  start: string,
+  end: string,
+): Promise<void> {
+  const ruleId       = Number(sub['id']);
+  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
+  const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map(String).filter(Boolean);
+  if (!criteria.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no criteria, skipping`); return; }
+  if (!portfolioIds.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no portfolios — skipping`); return; }
+
+  // Portfolio-level metrics don't include orders/cvr (not aggregated per portfolio); those would
+  // evaluate as 0 and make a criterion like `orders < N` or `cvr < N` match unconditionally.
+  // Skip loudly rather than mis-fire on a metric we can't compute at the portfolio level.
+  const UNAVAILABLE = new Set(['unit_ordered', 'total_orders', 'cvr']);
+  const badAttr = (criteria as Array<Record<string, unknown>>).find((c) => UNAVAILABLE.has(String(c?.['attribute'] ?? '')));
+  if (badAttr) {
+    logger.warn(`rule-eval: portfolio rule=${ruleId} uses a metric not available at portfolio level ("${String(badAttr['attribute'])}") — skipping to avoid a false match`);
+    return;
+  }
+
+  const action = String(sub['bid_change_type'] ?? '').toUpperCase();
+  const valueType = String(sub['bid_value_type'] ?? 'FIXED').toUpperCase() === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED';
+  const value = Number(sub['bid_value'] ?? 0);
+  if (!['INCREASE', 'DECREASE', 'SET_TO'].includes(action)) {
+    logger.info(`rule-eval: portfolio rule=${ruleId} unsupported action "${action}", skipping`);
+    return;
+  }
+
+  // Portfolio-level metrics across SP/SB/SD (sum each ad type's per-campaign spend into the
+  // owning portfolio).
+  const metricsByPortfolio = new Map<string, { spend: number; sales: number; clicks: number; impressions: number }>();
+  try {
+    const m = await advertisingRepository.getPortfolioCampaignMetrics(data.dbName, data.marketplaceId, start, end);
+    const pidByCampaign = new Map<string, string>();
+    for (const c of m.campaigns) {
+      const pid = String(c['portfolio_id'] ?? ''); const cid = String(c['campaign_id'] ?? '');
+      if (pid && cid) pidByCampaign.set(cid, pid);
+    }
+    const addRows = (rows: RowDataPacket[]) => {
+      for (const r of rows) {
+        const pid = pidByCampaign.get(String(r['campaign_id'] ?? '')); if (!pid) continue;
+        const agg = metricsByPortfolio.get(pid) ?? { spend: 0, sales: 0, clicks: 0, impressions: 0 };
+        agg.spend += Number(r['spend'] ?? 0); agg.sales += Number(r['sales14d'] ?? 0);
+        agg.clicks += Number(r['clicks'] ?? 0); agg.impressions += Number(r['impressions'] ?? 0);
+        metricsByPortfolio.set(pid, agg);
+      }
+    };
+    addRows(m.sp); addRows(m.sb); addRows(m.sd);
+  } catch (err) {
+    logger.error(`rule-eval: portfolio metrics query failed rule=${ruleId}: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+
+  // Current caps + policy/dates from the local portfolio cache.
+  const [portRows] = await pool.query<RowDataPacket[]>(
+    `SELECT portfolio_id, name, amount AS current_cap, policy, start_date, end_date, currency_code
+     FROM campaign_portfolios WHERE marketplace_id = ? AND portfolio_id IN (${portfolioIds.map(() => '?').join(',')})`,
+    [data.marketplaceId, ...portfolioIds],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const portById = new Map<string, RowDataPacket>();
+  for (const r of portRows as RowDataPacket[]) portById.set(String(r['portfolio_id']), r);
+
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const td = today();
+  let matched = 0;
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+
+  for (const pid of portfolioIds) {
+    if (applied.has(pid)) continue;
+    const port = portById.get(pid);
+    const currentCap = Number(port?.['current_cap'] ?? 0);
+    // A percent change needs an existing cap; only an absolute SET_TO can seed a capless portfolio.
+    if (currentCap <= 0 && !(action === 'SET_TO' && value > 0)) continue;
+
+    const agg = metricsByPortfolio.get(pid) ?? { spend: 0, sales: 0, clicks: 0, impressions: 0 };
+    const metrics = {
+      impressions: agg.impressions, clicks: agg.clicks, spend: agg.spend, sales: agg.sales,
+      orders: 0, unit_ordered: 0,
+      acos: agg.sales > 0 ? Math.round((agg.spend / agg.sales) * 10000) / 100 : 0,
+      roas: agg.spend > 0 ? Math.round((agg.sales / agg.spend) * 100) / 100 : 0,
+      cpc:  agg.clicks > 0 ? Math.round((agg.spend / agg.clicks) * 100) / 100 : 0,
+      ctr:  agg.impressions > 0 ? Math.round((agg.clicks / agg.impressions) * 10000) / 100 : 0,
+      cvr: 0,
+    };
+    if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
+    matched++;
+
+    const newCap = computeNewPortfolioBudget(currentCap, action as 'INCREASE' | 'DECREASE' | 'SET_TO', valueType, value);
+    if (newCap === currentCap) continue;
+    const name = String(port?.['name'] ?? '');
+    const disp = `Portfolio budget cap $${currentCap} → $${newCap}`;
+    let status = 'dry_run', remark: string | undefined;
+
+    if (data.mode === 'live') {
+      try {
+        const res = await client.updatePortfolioBudget(pid, {
+          amount: newCap,
+          currencyCode: String(port?.['currency_code'] ?? 'USD'),
+          // mysql2 returns DATE columns as JS Date objects; normalize to YYYY-MM-DD so the
+          // client's date formatting produces a valid Amazon date (not "Mon Jul 20 2026 …").
+          startDate: toYmd(port?.['start_date']),
+          endDate: toYmd(port?.['end_date']),
+          policy: port?.['policy'] ? String(port['policy']) : 'dateRange',
+        });
+        status = res.ok ? 'success' : 'failed';
+        remark = res.ok ? undefined : res.reason;
+        if (res.ok) {
+          await pool.query(
+            `UPDATE campaign_portfolios SET amount = ?, updated_at = UNIX_TIMESTAMP() WHERE portfolio_id = ? AND marketplace_id = ?`,
+            [newCap, pid, data.marketplaceId],
+          ).catch(() => null);
+        }
+      } catch (err) { status = 'failed'; remark = err instanceof Error ? err.message : String(err); }
+    }
+
+    await writeLog(pool, {
+      date: td, rule_type: 'budget', rule_id: ruleId, master_rule_id: masterId,
+      campaign_id: pid, campaign_name: name,
+      old_budget: currentCap, new_budget: newCap,
+      display_change_text: disp, remark, marketplace_id: data.marketplaceId, status,
+    });
+  }
+  logger.info(`rule-eval: portfolio-budget rule=${ruleId} matched=${matched} mode=${data.mode} userId=${data.userId}`);
+}
+
+// ─── state rule: pause / enable (Rule Book custom rules — SP) ────────────────────
+// Maps a sub-rule action of 'paused'/'enabled' to a state change. Returns the target
+// state, or null when the action is not a state action (bid/budget/do_nothing/etc.).
+function stateActionOf(sub: Record<string, unknown>): 'ENABLED' | 'PAUSED' | null {
+  const a = String(sub['bid_change_type'] ?? '').toLowerCase();
+  if (a === 'paused')  return 'PAUSED';
+  if (a === 'enabled') return 'ENABLED';
+  return null;
+}
+
+// Keyword/target pause-or-enable for SP custom rules. Mirrors executeBidRule's keyword fetch +
+// criteria eval, but applies a STATE change (not a bid) and only touches entities NOT already in
+// the target state (query filters to the opposite ad_keyword_status).
+async function executeStateRule(
+  pool: Pool,
+  data: RuleEvaluationJobData,
+  masterId: number,
+  sub: Record<string, unknown>,
+  start: string,
+  end: string,
+  targetState: 'ENABLED' | 'PAUSED',
+): Promise<void> {
+  const ruleId       = Number(sub['id']);
+  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
+  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
+  const campaignIds  = Object.keys(campaignList).filter(Boolean);
+  if (!criteria.length) { logger.info(`rule-eval: state rule=${ruleId} has no criteria, skipping`); return; }
+  if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
+
+  // Act on entities currently in the OPPOSITE state (so it's a real change / natural no-op skip).
+  const fromState = targetState === 'PAUSED' ? 'ENABLED' : 'PAUSED';
+  const conds: string[] = [
+    't.marketplace_id = ?', 't.report_date BETWEEN ? AND ?',
+    't.ad_keyword_status = ?', 't.keyword_id IS NOT NULL', 't.keyword_id != ""',
+  ];
+  const params: unknown[] = [data.marketplaceId, start, end, fromState];
+  if (campaignIds.length) { conds.push(`t.campaign_id IN (${campaignIds.map(() => '?').join(',')})`); params.push(...campaignIds); }
+  for (const f of filteredBy) if (f.field === 'match_type' && f.value) { conds.push('t.match_type = ?'); params.push(f.value); }
+
+  const [kwRows] = await pool.query<RowDataPacket[]>(
+    `SELECT t.keyword_id, MAX(t.targeting) AS keyword, t.match_type,
+       t.campaign_id, MAX(t.campaign_name) AS campaign_name, t.ad_group_id, MAX(t.ad_group_name) AS ad_group_name,
+       IFNULL(SUM(t.impressions),0) AS impressions, IFNULL(SUM(t.clicks),0) AS clicks,
+       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
+       IFNULL(SUM(t.purchases7d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+       ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
+       ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
+       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+     FROM sp_targeting_report t WHERE ${conds.join(' AND ')}
+     GROUP BY t.keyword_id, t.campaign_id, t.ad_group_id, t.match_type`,
+    // NOTE: unlike the bid paths, state (pause/enable) rules intentionally OMIT
+    // `HAVING SUM(impressions) > 0` — a common pause rule targets dormant/zero-impression
+    // keywords ("pause dead keywords"), which the HAVING filter would exclude.
+    params,
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const keywords = kwRows as RowDataPacket[];
+  if (!keywords.length) { logger.info(`rule-eval: state rule=${ruleId} found 0 ${fromState} entities`); return; }
+
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const td = today();
+  const pending: PendingApply[] = [];
+  let evaluated = 0, matched = 0;
+  for (const kw of keywords) {
+    const keywordId = String(kw['keyword_id'] ?? '');
+    if (!keywordId || applied.has(keywordId)) continue;
+    evaluated++;
+    const metrics = {
+      impressions: Number(kw['impressions'] ?? 0), clicks: Number(kw['clicks'] ?? 0), spend: Number(kw['spend'] ?? 0),
+      sales: Number(kw['sales'] ?? 0), orders: Number(kw['orders'] ?? 0), unit_ordered: Number(kw['orders'] ?? 0),
+      acos: Number(kw['acos'] ?? 0), roas: Number(kw['roas'] ?? 0), cpc: Number(kw['cpc'] ?? 0),
+      ctr: Number(kw['ctr'] ?? 0), cvr: Number(kw['cvr'] ?? 0),
+    };
+    if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
+    matched++;
+    pending.push({
+      entityId: keywordId,
+      isTarget: isTargetingClause(kw['match_type']),
+      state: targetState,
+      log: {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, advertising_type: 'SPONSORED_PRODUCTS',
+        campaign_id: String(kw['campaign_id'] ?? ''), campaign_name: String(kw['campaign_name'] ?? ''),
+        ad_group_id: String(kw['ad_group_id'] ?? ''), ad_group_name: String(kw['ad_group_name'] ?? ''),
+        keyword_id: keywordId, keyword_text: String(kw['keyword'] ?? ''), match_type: String(kw['match_type'] ?? ''),
+        display_change_text: `${targetState === 'PAUSED' ? 'Pause' : 'Enable'}: ${fromState} → ${targetState}`,
+        marketplace_id: data.marketplaceId,
+      },
+    });
+  }
+
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const appliedCount = await applyAndLog(pool, data.mode, pending, {
+    keywordState: (u) => client.bulkUpdateKeywordStates(u),
+    targetState:  (u) => client.bulkUpdateSpTargetStates(u),
+  });
+  logger.info(`rule-eval: state(${targetState}) rule=${ruleId} evaluated=${evaluated} matched=${matched} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`);
+}
+
+// Campaign pause/enable for SP custom rules. Fetches campaigns like executeBudgetRule and applies
+// a campaign state change to those currently in the opposite state.
+async function executeCampaignStateRule(
+  pool: Pool,
+  data: RuleEvaluationJobData,
+  masterId: number,
+  sub: Record<string, unknown>,
+  start: string,
+  end: string,
+  targetState: 'ENABLED' | 'PAUSED',
+): Promise<void> {
+  const ruleId       = Number(sub['id']);
+  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
+  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  const campaignIds  = Object.keys(campaignList).filter(Boolean);
+  if (!criteria.length || !campaignIds.length) return;
+
+  const [campRows] = await pool.query<RowDataPacket[]>(
+    `SELECT c.campaign_id, c.campaign_name, c.state AS current_state,
+       IFNULL(SUM(t.impressions),0) AS impressions, IFNULL(SUM(t.clicks),0) AS clicks,
+       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
+       IFNULL(SUM(t.purchases7d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+       ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
+       ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
+       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+     FROM all_campaign_list c
+     LEFT JOIN sp_targeting_report t ON t.campaign_id=c.campaign_id AND t.marketplace_id=c.marketplace_id AND t.report_date BETWEEN ? AND ?
+     WHERE c.marketplace_id = ? AND c.campaign_id IN (${campaignIds.map(() => '?').join(',')}) GROUP BY c.campaign_id`,
+    [start, end, data.marketplaceId, ...campaignIds],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  const campaigns = campRows as RowDataPacket[];
+  if (!campaigns.length) return;
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const td = today();
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  let matched = 0, ok = 0;
+
+  for (const camp of campaigns) {
+    const campaignId = String(camp['campaign_id'] ?? '');
+    if (!campaignId || applied.has(campaignId)) continue;
+    if (String(camp['current_state'] ?? '').toUpperCase() === targetState) continue; // already in target state
+    const metrics = {
+      impressions: Number(camp['impressions'] ?? 0), clicks: Number(camp['clicks'] ?? 0), spend: Number(camp['spend'] ?? 0),
+      sales: Number(camp['sales'] ?? 0), orders: Number(camp['orders'] ?? 0), unit_ordered: Number(camp['orders'] ?? 0),
+      acos: Number(camp['acos'] ?? 0), roas: Number(camp['roas'] ?? 0), cpc: Number(camp['cpc'] ?? 0),
+      ctr: Number(camp['ctr'] ?? 0), cvr: Number(camp['cvr'] ?? 0),
+    };
+    if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
+    matched++;
+    const disp = `${targetState === 'PAUSED' ? 'Pause' : 'Enable'} campaign: ${String(camp['current_state'] ?? '')} → ${targetState}`;
+    let status = 'dry_run', remark: string | undefined;
+    if (data.mode === 'live') {
+      try {
+        const resp = await client.bulkUpdateSPCampaigns([{ campaignId, state: targetState } as never]);
+        const good = (resp ?? []).some(r => String(r?.code).toUpperCase() === 'SUCCESS');
+        status = good ? 'success' : 'failed';
+        if (good) ok++; else remark = 'Amazon did not confirm the campaign state change';
+      } catch (err) { status = 'failed'; remark = err instanceof Error ? err.message : String(err); }
+    }
+    await writeLog(pool, {
+      date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, advertising_type: 'SPONSORED_PRODUCTS',
+      campaign_id: campaignId, campaign_name: String(camp['campaign_name'] ?? ''),
+      display_change_text: disp, remark, marketplace_id: data.marketplaceId, status,
+    });
+  }
+  logger.info(`rule-eval: campaign-state(${targetState}) rule=${ruleId} matched=${matched} applied=${ok} mode=${data.mode} userId=${data.userId}`);
+}
+
 // ─── Sponsored Brands bid rule (AI Strategies — SB) ─────────────────────────────
 // Mirrors executeBidRule but reads sb_targeting_report (populated by the 'SB Targeting'
 // /sbTargeting report), computes the SB-specific NTB order-share signal, and pushes via
@@ -591,6 +964,7 @@ async function executeSbBidRule(
     logger.info(`rule-eval(SB): sub-rule ${ruleId} has no criteria, skipping`);
     return;
   }
+  if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   const conds: string[] = [
     't.marketplace_id = ?',
@@ -754,6 +1128,7 @@ async function executeSdBidRule(
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
   if (!criteria.length) return;
+  if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   // vCPM campaigns to skip (never run click/ACoS rules on vCPM — "silent damage" guard).
   const [costRows] = await pool.query<RowDataPacket[]>(
@@ -918,6 +1293,17 @@ const FORM_BID_ACTIONS: Record<string, { type: string; valueType: string }> = {
   set_bids:              { type: 'SET_TO',   valueType: 'FIXED' },
 };
 
+// Portfolio budget-cap action tokens (from the client rulePortfolioDD) → canonical
+// {action, valueType}. Reuses the same bid_change_type/bid_value_type/bid_value fields that
+// executePortfolioBudgetRule reads.
+const FORM_PORTFOLIO_ACTIONS: Record<string, { type: string; valueType: string }> = {
+  decrease_budget_caps_percent: { type: 'DECREASE', valueType: 'PERCENTAGE' },
+  decrease_budget_caps_value:   { type: 'DECREASE', valueType: 'FIXED' },
+  increase_budget_caps_percent: { type: 'INCREASE', valueType: 'PERCENTAGE' },
+  increase_budget_caps_value:   { type: 'INCREASE', valueType: 'FIXED' },
+  set_budget_caps:              { type: 'SET_TO',   valueType: 'FIXED' },
+};
+
 function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...sub };
 
@@ -951,6 +1337,14 @@ function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unkn
     }
   }
 
+  // 2b) Portfolio budget-cap action — same canonical fields as the bid path.
+  const pAction = FORM_PORTFOLIO_ACTIONS[String(sub['bid_change_type'] ?? '')];
+  if (pAction) {
+    out['bid_change_type'] = pAction.type;
+    out['bid_value_type']  = pAction.valueType;
+    out['bid_value']       = Number(sub['bid_value'] ?? 0);
+  }
+
   // 3) filtered_by / campaign_list — the form nests campaigns inside a filtered_by
   //    object; the engine wants a campaign_list map plus a filtered_by array of
   //    {field,value}. Only convert when filtered_by is an object (form shape); an
@@ -967,6 +1361,13 @@ function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unkn
       }
       out['campaign_list'] = clMap;
     }
+    // Portfolio scope: the form nests portfolio ids under filtered_by.portfolio_list (array or
+    // a single id). Surface them as a flat portfolio_ids array for executePortfolioBudgetRule,
+    // since the reshaped filtered_by array below drops them.
+    const pl = obj['portfolio_list'];
+    if (pl != null && pl !== '') {
+      out['portfolio_ids'] = (Array.isArray(pl) ? pl : [pl]).map(String).filter(Boolean);
+    }
     const filters: Array<{ field: string; value: string }> = [];
     if (obj['keyword_match_type']) {
       filters.push({ field: 'match_type', value: String(obj['keyword_match_type']) });
@@ -977,9 +1378,28 @@ function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unkn
   return out;
 }
 
-async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
-  const { start, end } = lookbackRange(30);
+export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
+  // Scheduled sweeps delay the window end by 1 day so they don't act on the still-arriving
+  // latest day (Amazon report/attribution lag). On-demand "Run now" (masterRuleId set) keeps
+  // delayDays=0 — the user explicitly wants the freshest possible data.
+  const delayDays = data.masterRuleId ? 0 : 1;
+  const { start, end } = lookbackRange(30, delayDays);
   const pool = getTenantPool(data.dbName);
+
+  // Freshness signal: if the newest SP report row is older than the window end, the data
+  // pipeline is lagging and rules are evaluating over an incomplete window. Warn (don't
+  // block) so a stalled pipeline is visible instead of silently shrinking the window.
+  const [freshRows] = await pool.query<RowDataPacket[]>(
+    `SELECT MAX(report_date) AS latest FROM sp_targeting_report WHERE marketplace_id = ?`,
+    [data.marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const latest = toYmd((freshRows as RowDataPacket[])[0]?.['latest']);
+  if (latest && latest < end) {
+    logger.warn(
+      `rule-eval: sp_targeting_report latest=${latest} is older than window end=${end} ` +
+      `for userId=${data.userId} marketplace=${data.marketplaceId} — report pipeline may be lagging`,
+    );
+  }
 
   // Load ACTIVE master rules for this marketplace (or a specific one).
   // When masterRuleId is set, this is an on-demand ("Run now") trigger: run that
@@ -997,13 +1417,19 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
   const [masterRows] = await pool.query<RowDataPacket[]>(
     `SELECT id, name, description, rule_type, rule_mode FROM master_rule_data WHERE ${masterWhere}`,
     masterParams,
-  ).catch(() => [[] as RowDataPacket[], null]);
+  ).catch((err) => {
+    // If this fails the whole job silently does nothing (masters=[] → early return) and looks
+    // healthy. Log it so a DB fault is distinguishable from "this tenant has no rules".
+    logger.error(`rule-eval: master_rule_data query failed for userId=${data.userId} marketplace=${data.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+    return [[] as RowDataPacket[], null];
+  });
 
   const masters = masterRows as RowDataPacket[];
   if (!masters.length) return;
 
   let totalBidRules = 0;
   let totalBudgetRules = 0;
+  let totalStateRules = 0;
 
   for (const master of masters) {
     const masterId = Number(master['id']);
@@ -1014,7 +1440,7 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
     // read from the master metadata. SP keeps the global 30-day window unchanged.
     const stratRange = adType === 'SPONSORED_PRODUCTS'
       ? { start, end }
-      : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']));
+      : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']), delayDays);
 
     // The action class (bid/budget/search_term) lives on the master rule. Preset
     // (AI-Strategy) rules are already in the engine's canonical shape and must be
@@ -1060,7 +1486,34 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
       // Only custom rules with an explicit time_periods object get the user's setting.
       const subRange = resolveSubRuleRange(sub['time_periods'], stratRange);
 
-      if (actionClass === 'bid') {
+      // Pause/enable (state) actions take priority over the bid/budget action class —
+      // they're a state change, not a bid/budget change. SP-only (custom Rule Book rules).
+      const stateAction = stateActionOf(normSub);
+      if (stateAction && adType !== 'SPONSORED_PRODUCTS') {
+        // State (pause/enable) execution reads sp_targeting_report and applies via the SP
+        // state endpoints, so it is SP-only. Rule Book is SP-only by design and presets never
+        // emit paused/enabled, so this branch is defensive: if an SB/SD rule ever carries a
+        // state action, skip it rather than misroute an SB/SD entity id to the SP API.
+        logger.info(
+          `rule-eval: skipping ${adType} state sub-rule ${sub['id']} master=${masterId} — ` +
+          `pause/enable is supported for Sponsored Products only`,
+        );
+      } else if (stateAction) {
+        totalStateRules++;
+        const scope = String(sub['rule_type'] ?? '');
+        try {
+          if (scope === 'campaigns') {
+            await executeCampaignStateRule(pool, data, masterId, normSub, subRange.start, subRange.end, stateAction);
+          } else {
+            await executeStateRule(pool, data, masterId, normSub, subRange.start, subRange.end, stateAction);
+          }
+        } catch (err) {
+          logger.error(
+            `rule-eval: state sub-rule ${sub['id']} master=${masterId} failed: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } else if (actionClass === 'bid') {
         totalBidRules++;
         if (adType === 'SPONSORED_PRODUCTS') {
           // Isolate execution: one bad sub-rule must never abort the whole job and
@@ -1095,8 +1548,20 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
         }
       } else if (actionClass === 'budget') {
         totalBudgetRules++;
+        const scope = String(sub['rule_type'] ?? '');
+        // Campaign budget is SP-only (executeBudgetRule → SP /sp/campaigns). Portfolio budget
+        // caps are ad-type-agnostic (a portfolio spans ad types) and always resolve to SP here.
+        // Guard: never send an SB/SD campaign-budget rule to the SP endpoint.
+        if (scope !== 'portfolios' && adType !== 'SPONSORED_PRODUCTS') {
+          logger.info(`rule-eval: skipping ${adType} budget sub-rule ${sub['id']} master=${masterId} — campaign budget is Sponsored Products only`);
+          continue;
+        }
         try {
-          await executeBudgetRule(pool, data, masterId, normSub, subRange.start, subRange.end);
+          if (scope === 'portfolios') {
+            await executePortfolioBudgetRule(pool, data, masterId, normSub, subRange.start, subRange.end);
+          } else {
+            await executeBudgetRule(pool, data, masterId, normSub, subRange.start, subRange.end);
+          }
         } catch (err) {
           logger.error(
             `rule-eval: budget sub-rule ${sub['id']} master=${masterId} failed: ` +
@@ -1109,7 +1574,7 @@ async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
   }
 
   logger.info(
-    `rule-eval: done bidRules=${totalBidRules} budgetRules=${totalBudgetRules} ` +
+    `rule-eval: done bidRules=${totalBidRules} budgetRules=${totalBudgetRules} stateRules=${totalStateRules} ` +
     `mode=${data.mode} userId=${data.userId} marketplace=${data.marketplaceId}`,
   );
 }
@@ -1139,8 +1604,12 @@ ruleEvaluationWorker.on('error', (err) => {
   logger.error(`rule-evaluation worker error: ${text}`);
 });
 
-void ruleEvaluationWorker.run().catch((err) => {
-  logger.error(`rule-evaluation worker failed to start: ${String(err)}`);
-});
+// Auto-run in normal server/worker processes. Tests/CLI that only need runRuleEvaluation set
+// RULE_WORKER_AUTORUN=false so importing this module doesn't start consuming jobs.
+if (process.env['RULE_WORKER_AUTORUN'] !== 'false') {
+  void ruleEvaluationWorker.run().catch((err) => {
+    logger.error(`rule-evaluation worker failed to start: ${String(err)}`);
+  });
+}
 
 export { ruleEvaluationWorker };
