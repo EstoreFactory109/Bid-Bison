@@ -258,8 +258,8 @@ export const userManagementRepository = {
       const s = (row.stripe_status ?? '').toLowerCase();
       if (s === 'active')          active    += n;
       else if (s === 'trialing')   trialing  += n;
-      else if (s === 'canceling')  canceling += n;
-      else if (s === 'canceled')   canceled  += n;
+      else if (s === 'canceling')              canceling += n;
+      else if (s === 'canceled' || s === 'inactive') canceled  += n;
     }
     return { total, active, trialing, canceling, canceled };
   },
