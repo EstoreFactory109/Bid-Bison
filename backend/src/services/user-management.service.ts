@@ -52,6 +52,7 @@ export const userManagementService = {
     sortBy?: string;
     sortOrder?: string;
     stripeStatus?: string;
+    userType?: number;
   }) {
     // Run paginated list + global status counts + seller mappings in parallel
     const [{ data, total }, stats, mappings] = await Promise.all([
@@ -62,6 +63,7 @@ export const userManagementService = {
         sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
         sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
         stripeStatus: opts.stripeStatus,
+        userType:     opts.userType,
       }),
       userManagementRepository.getStatusCounts(),
       userManagementRepository.getAllMappings(),

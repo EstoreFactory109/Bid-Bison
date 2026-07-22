@@ -234,22 +234,27 @@ export const userManagementRepository = {
       .map(r => ({ agency_id: r.agency_id!, seller_id: r.seller_id! }));
   },
 
-  /** Global member counts by stripe_status — always from the full DB (not filtered). */
+  /** Global member counts by stripe_status + agency count — always from the full DB (not filtered). */
   async getStatusCounts(): Promise<{
     total: number;
     active: number;
     trialing: number;
     canceling: number;
     canceled: number;
+    agencies: number;
   }> {
-    const rows = await db
-      .select({
-        stripe_status: users.stripe_status,
-        count: sql<number>`COUNT(*)`,
-      })
-      .from(users)
-      .where(isNull(users.deleted_at))
-      .groupBy(users.stripe_status);
+    const [rows, agencyRows] = await Promise.all([
+      db.select({
+          stripe_status: users.stripe_status,
+          count: sql<number>`COUNT(*)`,
+        })
+        .from(users)
+        .where(isNull(users.deleted_at))
+        .groupBy(users.stripe_status),
+      db.select({ count: sql<number>`COUNT(*)` })
+        .from(users)
+        .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
+    ]);
 
     let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0;
     for (const row of rows) {
@@ -258,10 +263,11 @@ export const userManagementRepository = {
       const s = (row.stripe_status ?? '').toLowerCase();
       if (s === 'active')          active    += n;
       else if (s === 'trialing')   trialing  += n;
-      else if (s === 'canceling')              canceling += n;
+      else if (s === 'canceling')                    canceling += n;
       else if (s === 'canceled' || s === 'inactive') canceled  += n;
     }
-    return { total, active, trialing, canceling, canceled };
+    const agencies = Number(agencyRows[0]?.count ?? 0);
+    return { total, active, trialing, canceling, canceled, agencies };
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

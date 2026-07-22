@@ -60,6 +60,8 @@ interface Filters {
   sort_order: string;
   /** Stripe status filter — empty string means no filter. */
   plan_status: string;
+  /** User type filter — "2" = agencies only, empty = all. */
+  user_type: string;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────
@@ -91,6 +93,7 @@ const ManageUser = () => {
     trialing: 0,
     canceling: 0,
     canceled: 0,
+    agencies: 0,
   });
 
   // Search input (controlled — drives debounce timer)
@@ -101,6 +104,10 @@ const ManageUser = () => {
   // Plan filter UI state (display only)
   const [planStatusFilter, setPlanStatusFilter] = useState<PlanStatus>(
     () => (searchParams.get("plan_status") as PlanStatus) || "all"
+  );
+  // Agency filter UI state (display only)
+  const [agencyFilterActive, setAgencyFilterActive] = useState(
+    () => searchParams.get("user_type") === "2"
   );
   const [isPlanFilterOpen, setIsPlanFilterOpen] = useState(false);
 
@@ -122,6 +129,7 @@ const ManageUser = () => {
     sort_by: searchParams.get("sort_by") || "",
     sort_order: searchParams.get("sort_order") || "",
     plan_status: searchParams.get("plan_status") || "",
+    user_type: searchParams.get("user_type") || "",
   }));
 
   // ── Refs -----------------------------------------------------------------
@@ -151,6 +159,7 @@ const ManageUser = () => {
     if (all_filters.sort_by) params.sort_by = all_filters.sort_by;
     if (all_filters.sort_order) params.sort_order = all_filters.sort_order;
     if (all_filters.plan_status) params.plan_status = all_filters.plan_status;
+    if (all_filters.user_type) params.user_type = all_filters.user_type;
     setSearchParams(params, { replace: true });
   }, [all_filters]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -493,9 +502,9 @@ const ManageUser = () => {
       const plan = status === "all" ? "" : status;
       setPlanStatusFilter(status as PlanStatus);
       setIsPlanFilterOpen(false);
+      // "Total" also clears the agency filter
+      if (status === "all") setAgencyFilterActive(false);
 
-      // When a specific status is chosen, default-sort by stripe_status ASC
-      // so matching rows cluster together.
       const newSortKey: SortKey | null =
         plan ? "stripe_status" : sortState.key !== "stripe_status" ? sortState.key : null;
       const newSortOrder: SortOrder | null =
@@ -508,6 +517,8 @@ const ManageUser = () => {
         plan_status: plan,
         sort_by: newSortKey ?? "",
         sort_order: newSortOrder ?? "",
+        // "all" also clears agency filter
+        user_type: status === "all" ? "" : filtersRef.current.user_type,
       };
       set_all_filters(nextFilters);
       throttledGetUserList(nextFilters);
@@ -515,6 +526,19 @@ const ManageUser = () => {
     },
     [sortState, throttledGetUserList, scrollToTop]
   );
+
+  const onAgencyFilterSelect = useCallback(() => {
+    const next = !agencyFilterActive;
+    setAgencyFilterActive(next);
+    const nextFilters: Filters = {
+      ...filtersRef.current,
+      page: 1,
+      user_type: next ? "2" : "",
+    };
+    set_all_filters(nextFilters);
+    throttledGetUserList(nextFilters);
+    scrollToTop();
+  }, [agencyFilterActive, throttledGetUserList, scrollToTop]);
 
   // ── Display helpers -------------------------------------------------------
 
@@ -649,6 +673,17 @@ const ManageUser = () => {
                         <span className="chip-dot" />
                         Total&nbsp;
                         <strong>{loading ? "…" : memberStats.total}</strong>
+                      </span>
+
+                      {/* Agency */}
+                      <span
+                        className={`member-stat-chip agency${agencyFilterActive ? " chip-active" : ""}`}
+                        onClick={onAgencyFilterSelect}
+                        title="Filter by Agency users"
+                      >
+                        <span className="chip-dot" />
+                        Agency&nbsp;
+                        <strong>{loading ? "…" : memberStats.agencies}</strong>
                       </span>
 
                       {/* Paid (active) */}

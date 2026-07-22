@@ -91,6 +91,19 @@ export const Wrapper = styled.div`
     box-shadow: 0 0 0 2px rgba(247, 144, 9, 0.25);
   }
 
+  /* Agency */
+  .member-stat-chip.agency {
+    background: rgba(99, 102, 241, 0.10);
+    border-color: rgba(99, 102, 241, 0.25);
+    color: #6366f1;
+  }
+  .member-stat-chip.agency .chip-dot { background: #6366f1; }
+  .member-stat-chip.agency.chip-active {
+    background: rgba(99, 102, 241, 0.18);
+    border-color: #6366f1;
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+  }
+
   /* Canceling */
   .member-stat-chip.canceling {
     background: rgba(229, 72, 77, 0.10);

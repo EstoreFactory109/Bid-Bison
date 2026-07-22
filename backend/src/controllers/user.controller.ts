@@ -18,16 +18,18 @@ export const userController = {
         sort_by,
         sort_order,
         plan_status,
+        user_type,
       } = req.query as Record<string, string | undefined>;
       // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
       const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
       const data = await userManagementService.listUsers({
-        page:         page     ? Number(page)    : undefined,
-        pageSize:     perPage  ? Number(perPage) : undefined,
+        page:         page      ? Number(page)      : undefined,
+        pageSize:     perPage   ? Number(perPage)   : undefined,
         search,
         sortBy:       sort_by,
         sortOrder:    sort_order,
         stripeStatus: plan_status,
+        userType:     user_type ? Number(user_type) : undefined,
       });
       res.status(200).json(data);
     } catch {
