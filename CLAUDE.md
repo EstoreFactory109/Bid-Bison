@@ -11,7 +11,7 @@
 | `backend/` | ✅ Active — Node.js/TypeScript API |
 | `client/` | ✅ Active — React/Vite frontend |
 | `ts_pipeline/` | ✅ Active — TypeScript report pipeline |
-| `scripts/` | 🚫 **NEVER TOUCH** — Legacy PHP/Yii2, kept for reference only |
+| `scripts/` | 🚫 **NEVER TOUCH** — Legacy Python, kept for reference only |
 | `server/` | 🚫 **NEVER TOUCH** — Legacy PHP/Yii2, kept for reference only |
 
 ---
