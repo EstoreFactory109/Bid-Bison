@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -87,6 +88,8 @@ const ManageUser = () => {
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
   const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
+  const [connectionFilter, setConnectionFilter] = useState<{ card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' }>({ card: 'all', sp: 'all', ads: 'all' });
+  const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -447,6 +450,18 @@ const ManageUser = () => {
     return () => document.removeEventListener("mousedown", onOutsideClick);
   }, [isPlanFilterOpen]);
 
+  // Close connection filter dropdowns on outside click
+  useEffect(() => {
+    if (!openConnFilter) return;
+    const onOutsideClick = (event: MouseEvent) => {
+      const wraps = document.querySelectorAll('.conn-filter-wrap');
+      const inside = Array.from(wraps).some(w => w.contains(event.target as Node));
+      if (!inside) setOpenConnFilter(null);
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, [openConnFilter]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -540,6 +555,28 @@ const ManageUser = () => {
     scrollToTop();
   }, [agencyFilterActive, throttledGetUserList, scrollToTop]);
 
+  // ── Connection filter helpers ─────────────────────────────────────────────
+
+  const applyConnectionFilter = useCallback((key: 'card'|'sp'|'ads', val: 'all'|'yes'|'no') => {
+    const newFilter = { ...connectionFilter, [key]: val };
+    setConnectionFilter(newFilter);
+    setOpenConnFilter(null);
+    const active = newFilter.card !== 'all' || newFilter.sp !== 'all' || newFilter.ads !== 'all';
+    if (active) {
+      // Load ALL users so client-side filter sees every record, not just one page
+      const allFilters: Filters = { ...filtersRef.current, page: 1, 'per-page': Math.max(memberStats.total || 100, 100) };
+      set_all_filters(allFilters);
+      GetUserList(allFilters);
+    }
+  }, [connectionFilter, memberStats.total, GetUserList]);
+
+  const clearConnectionFilter = useCallback(() => {
+    setConnectionFilter({ card: 'all', sp: 'all', ads: 'all' });
+    const normalFilters: Filters = { ...filtersRef.current, page: 1, 'per-page': DefaultPerPage };
+    set_all_filters(normalFilters);
+    GetUserList(normalFilters);
+  }, [GetUserList]);
+
   // ── Display helpers -------------------------------------------------------
 
   // Derives User Type label: agencies by user_type, sellers/vendors by amz_seller_type
@@ -583,6 +620,22 @@ const ManageUser = () => {
       ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Connected</span>
       : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ Not connected</span>;
   };
+
+  // Client-side filter by connection status (only affects currently loaded page)
+  const displayedUsers = useMemo(() => {
+    const { card, sp, ads } = connectionFilter;
+    if (card === 'all' && sp === 'all' && ads === 'all') return user_list;
+    return user_list.filter((d: any) => {
+      const cs = connectionStatus[d?.id];
+      if (!cs) return true; // not yet loaded — include
+      if (card !== 'all' && (card === 'yes') !== !!cs.card_connected) return false;
+      if (sp   !== 'all' && (sp   === 'yes') !== cs.sp_connected)      return false;
+      if (ads  !== 'all' && (ads  === 'yes') !== cs.ads_connected)     return false;
+      return true;
+    });
+  }, [user_list, connectionStatus, connectionFilter]);
+
+  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all';
 
   // ── Render ----------------------------------------------------------------
 
@@ -737,9 +790,43 @@ const ManageUser = () => {
                             <th className="w-75px text-center index-col">#</th>
                             <th className="min-w-200px">Name</th>
                             <th className="min-w-125px">User Type</th>
-                            <th className="min-w-125px text-center">Card Connected</th>
-                            <th className="min-w-140px">Seller Account</th>
-                            <th className="min-w-140px">Ads Account</th>
+                            {(['card', 'sp', 'ads'] as const).map(col => {
+                              const label = col === 'card' ? 'Card' : col === 'sp' ? 'Seller Account' : 'Ads Account';
+                              const active = connectionFilter[col] !== 'all';
+                              return (
+                                <th key={col} className={col === 'card' ? 'min-w-125px text-center' : 'min-w-140px'}>
+                                  <div className="conn-filter-wrap" style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', gap: 4 }}>
+                                    <button type="button"
+                                      className={`plan-filter-btn conn-filter-btn${active ? ' conn-filter-active' : ''}`}
+                                      onClick={() => setOpenConnFilter(p => p === col ? null : col)}
+                                      title={`Filter by ${label}`}
+                                    >
+                                      {label}
+                                      <svg className="conn-filter-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" style={{ marginLeft: 5, opacity: active ? 1 : 0.45, flexShrink: 0 }}>
+                                        <path d="M6 10.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5z"/>
+                                      </svg>
+                                      {active && (
+                                        <span className="conn-filter-indicator">{connectionFilter[col] === 'yes' ? ' ●' : ' ○'}</span>
+                                      )}
+                                    </button>
+                                    {openConnFilter === col && (
+                                      <div className="plan-filter-dropdown" role="menu">
+                                        {(['all', 'yes', 'no'] as const).map(v => (
+                                          <button type="button" key={v}
+                                            className={`plan-filter-option${connectionFilter[col] === v ? ' active' : ''}`}
+                                            onClick={() => applyConnectionFilter(col, v)}
+                                          >
+                                            {v === 'all' ? 'All'
+                                              : v === 'yes' ? <span style={{ color: '#22c55e' }}>● Connected</span>
+                                              : <span style={{ color: '#9ca3af' }}>○ Not Connected</span>}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </th>
+                              );
+                            })}
                             <th className="min-w-175px">Switch User</th>
                             <th
                               className="min-w-175px sortable-col"
@@ -834,8 +921,8 @@ const ManageUser = () => {
                         <tbody>
                           {loading ? (
                             getTableLoading(10)
-                          ) : user_list?.length > 0 ? (
-                            user_list.map((d: any, i: number) => (
+                          ) : displayedUsers?.length > 0 ? (
+                            displayedUsers.map((d: any, i: number) => (
                               <React.Fragment key={d?.id ?? `${d?.email}-${i}`}>
                               <tr
                                 className="bg-light text-gray-800 manage-user-row"
@@ -1056,7 +1143,22 @@ const ManageUser = () => {
                           ) : (
                             <tr>
                               <td colSpan={11}>
-                                <NoData type="new" />
+                                {hasConnFilter ? (
+                                  <div style={{ textAlign: 'center', padding: '32px 16px' }}>
+                                    <div style={{ fontSize: 14, color: 'var(--color-text-muted, #888)', marginBottom: 10 }}>
+                                      No users match the current connection filters.
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-light"
+                                      onClick={clearConnectionFilter}
+                                    >
+                                      Clear connection filters
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <NoData type="new" />
+                                )}
                               </td>
                             </tr>
                           )}
@@ -1064,17 +1166,19 @@ const ManageUser = () => {
                       </table>
                     </div>
 
-                    {/* ── Sticky pagination ─────────────────────────── */}
-                    <div className="manage-user-pagination-sticky">
-                      <Pagination
-                        loading={loading}
-                        pageSize={all_filters["per-page"]}
-                        page={all_filters.page}
-                        totalPage={totalPage}
-                        onPerPage={onPerPage}
-                        onPageNo={onPageNo}
-                      />
-                    </div>
+                    {/* ── Sticky pagination — hidden when connection filter is active ── */}
+                    {!hasConnFilter && (
+                      <div className="manage-user-pagination-sticky">
+                        <Pagination
+                          loading={loading}
+                          pageSize={all_filters["per-page"]}
+                          page={all_filters.page}
+                          totalPage={totalPage}
+                          onPerPage={onPerPage}
+                          onPageNo={onPageNo}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

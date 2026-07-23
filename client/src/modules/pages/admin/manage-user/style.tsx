@@ -341,6 +341,24 @@ export const Wrapper = styled.div`
     background: var(--color-hover-bg);
   }
 
+  /* Connection filter button */
+  .conn-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .conn-filter-btn.conn-filter-active {
+    color: #6366f1;
+  }
+  .conn-filter-btn.conn-filter-active .conn-filter-icon {
+    opacity: 1;
+    color: #6366f1;
+  }
+  .conn-filter-indicator {
+    font-size: 10px;
+    margin-left: 2px;
+  }
+
   /* ─────────────────────────────────────────────────────────────────
      Sticky pagination bar
   ───────────────────────────────────────────────────────────────── */
