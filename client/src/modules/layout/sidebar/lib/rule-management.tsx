@@ -29,15 +29,15 @@ export default [
         ),
         label: GetLinks("/automation/day-parting", "Day Parting"),
       },
-      // {
-      //   key: "/automation/keyword-harvesting",
-      //   icon: (
-      //     <span className="menu-bullet">
-      //       <span className="bullet bullet-dot" />
-      //     </span>
-      //   ),
-      //   label: GetLinks("/automation/keyword-harvesting", "Keyword Harvesting"),
-      // },
+      {
+        key: "/automation/keyword-harvesting",
+        icon: (
+          <span className="menu-bullet">
+            <span className="bullet bullet-dot" />
+          </span>
+        ),
+        label: GetLinks("/automation/keyword-harvesting", "Keyword Harvesting"),
+      },
       // {
       //   key: "/keyword-management/keyword",
       //   icon: (
