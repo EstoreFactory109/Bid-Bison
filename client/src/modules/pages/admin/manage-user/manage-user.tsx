@@ -51,7 +51,7 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 type SortKey = "updated_at" | "pending_reports" | "stripe_status";
 type SortOrder = "asc" | "desc";
-type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled";
+type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired";
 
 interface Filters {
   page: number;
@@ -99,6 +99,7 @@ const ManageUser = () => {
     trialing: 0,
     canceling: 0,
     canceled: 0,
+    expired: 0,
     agencies: 0,
   });
 
@@ -607,12 +608,14 @@ const ManageUser = () => {
   }, []);
 
   const PLAN_STATUS_MAP: Record<string, { label: string; dot: string; bg: string; color: string }> = {
-    active:    { label: "Paid",     dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
-    trialing:  { label: "Trial",    dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
-    canceling: { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    canceled:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    inactive:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    past_due:  { label: "Past Due", dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    active:             { label: "Paid",     dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
+    trialing:           { label: "Trial",    dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
+    canceling:          { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    canceled:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    inactive:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    past_due:           { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+    incomplete_expired: { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+    unpaid:             { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
   };
 
   const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
@@ -798,6 +801,17 @@ const ManageUser = () => {
                         <strong>{loading ? "…" : memberStats.canceling + memberStats.canceled}</strong>
                       </span>
 
+                      {/* Expired (past_due / incomplete_expired / unpaid) */}
+                      <span
+                        className={`member-stat-chip expired${planStatusFilter === "expired" ? " chip-active" : ""}`}
+                        onClick={() => onPlanFilterSelect("expired")}
+                        title="Filter by Expired — plan lapsed due to non-payment"
+                      >
+                        <span className="chip-dot" />
+                        Expired&nbsp;
+                        <strong>{loading ? "…" : memberStats.expired ?? 0}</strong>
+                      </span>
+
                     </span>
                   </h3>
                   <div className="card-toolbar" />
@@ -909,6 +923,7 @@ const ManageUser = () => {
                                         { key: "active",    label: "Paid",    dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
                                         { key: "trialing",  label: "Trial",   dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
                                         { key: "canceling", label: "Cancel",  dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+                                        { key: "expired",   label: "Expired", dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
                                       ] as const
                                     ).map((item) => (
                                       <button

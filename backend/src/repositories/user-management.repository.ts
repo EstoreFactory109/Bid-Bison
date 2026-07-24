@@ -73,7 +73,14 @@ const listColumns = {
   stripe_status:               users.stripe_status,
   stripe_renewal_date:         users.stripe_renewal_date,
   email_subscribed:            users.email_subscribed,
-  // Excluded: password, db_name, verification_code, all amazon_advertising_* TEXT columns
+  // Excluded: password, verification_code, all amazon_advertising_* TEXT columns
+};
+
+// Export adds db_name so the controller can query tenant DBs for connection status.
+// db_name is never written to the CSV — it's internal-only.
+const exportInternalColumns = {
+  ...listColumns,
+  db_name: users.db_name,
 };
 
 export const userManagementRepository = {
@@ -107,9 +114,12 @@ export const userManagementRepository = {
       );
     }
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      // 'canceling' chip means "all cancelled variants" — include hard-canceled + legacy inactive
       if (opts.stripeStatus === 'canceling') {
+        // 'canceling' chip: all cancelled variants including legacy 'inactive'
         conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else if (opts.stripeStatus === 'expired') {
+        // 'expired' chip: plan lapsed due to non-payment (not explicitly canceled)
+        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
       } else {
         conditions.push(eq(users.stripe_status, opts.stripeStatus));
       }
@@ -159,6 +169,8 @@ export const userManagementRepository = {
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
       if (opts.stripeStatus === 'canceling') {
         conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else if (opts.stripeStatus === 'expired') {
+        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
       } else {
         conditions.push(eq(users.stripe_status, opts.stripeStatus));
       }
@@ -174,7 +186,7 @@ export const userManagementRepository = {
       }
       return desc(users.updated_at);
     })();
-    const data = await db.select(listColumns).from(users).where(where).orderBy(orderExpr);
+    const data = await db.select(exportInternalColumns).from(users).where(where).orderBy(orderExpr);
     return data as unknown as User[];
   },
 
@@ -348,6 +360,7 @@ export const userManagementRepository = {
     trialing: number;
     canceling: number;
     canceled: number;
+    expired: number;
     agencies: number;
   }> {
     const [rows, agencyRows] = await Promise.all([
@@ -363,18 +376,19 @@ export const userManagementRepository = {
         .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
     ]);
 
-    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0;
+    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0, expired = 0;
     for (const row of rows) {
       const n = Number(row.count ?? 0);
       total += n;
       const s = (row.stripe_status ?? '').toLowerCase();
-      if (s === 'active')          active    += n;
-      else if (s === 'trialing')   trialing  += n;
-      else if (s === 'canceling')                    canceling += n;
-      else if (s === 'canceled' || s === 'inactive') canceled  += n;
+      if      (s === 'active')                                       active    += n;
+      else if (s === 'trialing')                                     trialing  += n;
+      else if (s === 'canceling')                                    canceling += n;
+      else if (s === 'canceled' || s === 'inactive')                 canceled  += n;
+      else if (s === 'past_due' || s === 'incomplete_expired' || s === 'unpaid') expired += n;
     }
     const agencies = Number(agencyRows[0]?.count ?? 0);
-    return { total, active, trialing, canceling, canceled, agencies };
+    return { total, active, trialing, canceling, canceled, expired, agencies };
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

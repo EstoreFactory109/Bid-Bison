@@ -1,6 +1,9 @@
 import type { Request, Response } from 'express';
+import type { RowDataPacket } from 'mysql2/promise';
 import { userManagementService } from '../services/user-management.service.js';
 import { buildAdminUsersKey, getCached, setCached, invalidateAdminUsersList } from '../utils/cache.util.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { stripeClient } from '../lib/stripe.client.js';
 import {
   badRequest,
   conflict,
@@ -60,6 +63,42 @@ export const userController = {
         userType:     user_type ? Number(user_type) : undefined,
       });
 
+      // Fetch SP/Ads/Card connection status for all users in batches of 10
+      type ConnInfo = { sp: boolean; ads: boolean; card: boolean };
+      const connMap = new Map<number, ConnInfo>();
+
+      const fetchConn = async (u: (typeof data)[number]): Promise<void> => {
+        let card = false;
+        if ((u as any).stripe_id) {
+          try {
+            const customer = await stripeClient.getCustomer((u as any).stripe_id);
+            if (customer && !('deleted' in customer)) {
+              const c = customer as import('stripe').default.Customer;
+              card = !!(c.invoice_settings?.default_payment_method || c.default_source);
+            }
+          } catch { /* Stripe unavailable */ }
+        }
+        let sp = false, ads = false;
+        const dbName: string | null | undefined = (u as any).db_name;
+        if (dbName) {
+          try {
+            const pool = getTenantPool(dbName);
+            const [rows] = await pool.query<RowDataPacket[]>(
+              `SELECT credential_type FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`,
+            );
+            const types = new Set(rows.map((r) => String(r['credential_type'])));
+            sp  = types.has('SP-API');
+            ads = types.has('Advertising-API');
+          } catch { /* tenant DB unavailable */ }
+        }
+        connMap.set(u.id, { sp, ads, card });
+      };
+
+      const BATCH = 10;
+      for (let i = 0; i < data.length; i += BATCH) {
+        await Promise.all(data.slice(i, i + BATCH).map(fetchConn));
+      }
+
       const userTypeLabel = (type: number): string => {
         if (type === 2) return 'Agency';
         if (type === 3) return 'Seller';
@@ -67,20 +106,46 @@ export const userController = {
         return 'Admin';
       };
 
+      const yesNo = (v: boolean) => v ? 'Yes' : 'No';
       const escapeCell = (val: unknown): string =>
         `"${String(val ?? '').replace(/"/g, '""')}"`;
 
-      const headers = ['Name', 'Email', 'Contact No', 'Company Name', 'User Type', 'Plan Status', 'Created At', 'Updated At'];
-      const rows = data.map(u => [
-        u.name          ?? '',
-        u.email         ?? '',
-        u.contact_no    ?? '',
-        u.company_name  ?? '',
-        userTypeLabel(u.user_type),
-        u.stripe_status ?? '',
-        u.created_at ? new Date(u.created_at * 1000).toISOString().split('T')[0] : '',
-        u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',
-      ]);
+      const PHONE_CODES: Record<string, string> = {
+        AF:'93',AU:'61',BD:'880',BR:'55',CA:'1',CN:'86',EG:'20',FR:'33',DE:'49',
+        IN:'91',ID:'62',IT:'39',JP:'81',MX:'52',NL:'31',NZ:'64',NG:'234',PK:'92',
+        PH:'63',PL:'48',RU:'7',SA:'966',SG:'65',ZA:'27',KR:'82',ES:'34',SE:'46',
+        TR:'90',AE:'971',GB:'44',US:'1',VN:'84',
+      };
+      const formatPhone = (no: string | null | undefined, cc: string | null | undefined): string => {
+        if (!no) return '';
+        if (!cc) return no;
+        const code = PHONE_CODES[String(cc).toUpperCase()];
+        if (!code) return no;
+        const prefix = `+${code}`;
+        return no.startsWith(prefix) ? no : `${prefix} ${no}`;
+      };
+
+      const headers = [
+        'Name', 'Email', 'Contact No', 'Company Name',
+        'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
+        'Pending Reports', 'Plan Status', 'Joining Date',
+      ];
+      const rows = data.map(u => {
+        const conn = connMap.get(u.id) ?? { sp: false, ads: false, card: false };
+        return [
+          u.name          ?? '',
+          u.email         ?? '',
+          formatPhone(u.contact_no, u.country_code),
+          u.company_name  ?? '',
+          userTypeLabel(u.user_type),
+          yesNo(conn.card),
+          yesNo(conn.sp),
+          yesNo(conn.ads),
+          String(u.pending_reports ?? 0),
+          u.stripe_status ?? '',
+          u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',
+        ];
+      });
 
       const csv = [
         headers.map(escapeCell).join(','),
