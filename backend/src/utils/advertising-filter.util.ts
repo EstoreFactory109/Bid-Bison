@@ -9,6 +9,12 @@ const SP_HAVING_MAP: Record<string, string> = {
   spend: 'ROUND(SUM(cost),2)',
   spends: 'ROUND(SUM(cost),2)',
   sales7d: 'ROUND(SUM(sales7d),2)',
+  // Aliases emitted by the Keyword Harvesting filter drawer (metrics_filter attribute keys):
+  // "Total Sales" = sales, "Orders" = unit_ordered, "Total ACOS" = total_acos.
+  sales: 'ROUND(SUM(sales7d),2)',
+  orders: 'SUM(purchases7d)',
+  unit_ordered: 'SUM(purchases7d)',
+  total_acos: 'ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)',
   sales14d: 'ROUND(SUM(sales14d),2)',
   ACoS: 'ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)',
   RoAS: 'ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)',
@@ -45,7 +51,8 @@ export function buildHavingClause(
   for (const f of filters) {
     const expr = map[f.attribute];
     if (!expr) continue;
-    const op = String(f.operator);
+    // The UI filter drawer sends '==' for equality; normalize to SQL '='.
+    const op = String(f.operator) === '==' ? '=' : String(f.operator);
     if (!VALID_OPERATORS.has(op)) continue;
     conditions.push(`${expr} ${op} ?`);
     params.push(Number(f.value));

@@ -35,7 +35,7 @@ const getSidebarPayload = () => {
       // ...productAnalytics,
       // ...productDetails,
       ...recommendationAlerts,
-      // ...keywordManagement,
+      ...keywordManagement,
       // ...targetingReport,
       ...advertisementReport,
       ...setting,

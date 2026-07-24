@@ -236,6 +236,10 @@ async function scheduleKeywordHarvesting(
 ): Promise<void> {
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
+      // GATED FOR TESTING PHASE: scheduled harvest runs in dry_run (logs suggestions to the
+      // Action Log, applies nothing) so deploying on the real DB never auto-changes accounts
+      // unsupervised. Deliberate validation uses the manual "Run" button (live). Flip back to
+      // 'live' for production launch once validated. See also the onboarding enqueue below.
       const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id, mode: 'dry_run' };
 
       // 06:00 AM daily — after fresh search-term report data lands (pipeline finishes ~3-5 AM)
@@ -532,7 +536,7 @@ export const schedulerService = {
         { jobId: `${QUEUE_NAMES.BID_SYNC}_onboard_${userId}_${marketplace_id}` },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate bid-sync job: ${err.message}`));
 
-      // Keyword harvesting: daily 6AM for new user
+      // Keyword harvesting: daily 6AM. GATED FOR TESTING PHASE — dry_run (see scheduleKeywordHarvesting).
       await keywordHarvestingQueue.add('harvest-keywords',
         { userId, dbName, marketplaceId: marketplace_id, mode: 'dry_run' },
         { jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${userId}:${marketplace_id}`, repeat: { pattern: '0 6 * * *' } },

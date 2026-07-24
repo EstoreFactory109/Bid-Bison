@@ -77,6 +77,10 @@ function AddRuleBookModal(props) {
         value: null,
       },
     ],
+    // search_term (keyword harvesting) fields
+    negative_criteria: [] as any[],
+    move_to_negative_targeting_type: null as string | null,
+    move_to_negative_targeting_ids: [] as any[],
     time_periods: {
       type: "date_range", // date_range, lookback_period, month_to_date, week_to_date
       days: null,
@@ -144,6 +148,10 @@ function AddRuleBookModal(props) {
           bid_value: d?.bid_value, // then section
           max_bid: d?.max_bid, // then section
           criteria: parseMaybe(d?.criteria, []),
+          // search_term (keyword harvesting) fields
+          negative_criteria: parseMaybe(d?.negative_criteria, []),
+          move_to_negative_targeting_type: d?.move_to_negative_targeting_type,
+          move_to_negative_targeting_ids: parseMaybe(d?.move_to_negative_targeting_ids, []),
           time_periods: parseMaybe(d?.time_periods, {}),
           exclude_campaigns: parseMaybe(d?.exclude_campaigns, []),
         };
@@ -288,6 +296,59 @@ function AddRuleBookModal(props) {
 
     // Update the state with the modified array
     setBasicInfo(updatedBasicInfo);
+  };
+
+  // ── search_term (keyword harvesting) specific handlers ──
+  // Generic setter for a top-level sub-rule field (match type is stored inside filtered_by).
+  const updateSubRuleField = (gIndex, key, value) => {
+    setBasicInfo((prev) =>
+      prev.map((d, i) => (i === gIndex ? { ...d, [key]: value } : d))
+    );
+  };
+  const emptyCondition = () => ({
+    attribute: null,
+    measurement_type: null,
+    operator: null,
+    value: null,
+  });
+  // Toggle the separate negative-keyword criteria on/off (seeds one empty row when enabled).
+  const toggleNegativeCriteria = (gIndex, enabled) => {
+    setBasicInfo((prev) =>
+      prev.map((d, i) =>
+        i === gIndex
+          ? { ...d, negative_criteria: enabled ? [emptyCondition()] : [] }
+          : d
+      )
+    );
+  };
+  const updateNegCriteriaField = (gIndex, index, field, value) => {
+    setBasicInfo((prev) =>
+      prev.map((d, i) => {
+        if (i !== gIndex) return d;
+        const list = [...(d?.negative_criteria || [])];
+        list[index] = { ...list[index], [field]: value };
+        return { ...d, negative_criteria: list };
+      })
+    );
+  };
+  const addNegCriteria = (gIndex) => {
+    setBasicInfo((prev) =>
+      prev.map((d, i) =>
+        i === gIndex
+          ? { ...d, negative_criteria: [...(d?.negative_criteria || []), emptyCondition()] }
+          : d
+      )
+    );
+  };
+  const removeNegCriteria = (gIndex, index) => {
+    setBasicInfo((prev) =>
+      prev.map((d, i) => {
+        if (i !== gIndex) return d;
+        const list = [...(d?.negative_criteria || [])];
+        list.splice(index, 1);
+        return { ...d, negative_criteria: list };
+      })
+    );
   };
   const updateBidChangeType = (gIndex, change_type) => {
     setBasicInfo((prevBasicInfo) => {
@@ -434,6 +495,25 @@ function AddRuleBookModal(props) {
                 `Please enter criteria value of sub rule - ${bi?.rule_name}`
               );
           }
+        }
+
+        // Search Term (keyword harvesting) rules have no bid action or time-period
+        // window (fixed 30-day lookback). Validate their own fields instead.
+        if (details?.rule_type === "search_term") {
+          const negCriteria = bi?.negative_criteria || [];
+          if (negCriteria.length > 0) {
+            if (!bi?.move_to_negative_targeting_ids?.length)
+              return showError(
+                `Please select campaigns to add negatives to - ${bi?.rule_name}`
+              );
+            for (const c of negCriteria) {
+              if (!c?.attribute || !c?.measurement_type || !c?.operator || !c?.value)
+                return showError(
+                  `Please complete the wasteful-term criteria - ${bi?.rule_name}`
+                );
+            }
+          }
+          continue; // skip bid/time-period checks below
         }
 
         if (!bi?.bid_change_type)
@@ -668,7 +748,7 @@ function AddRuleBookModal(props) {
                       ? [{ label: "Bid", value: "bid" }] // SB/SD: bid-only this release
                       : [
                           { label: "Bid", value: "bid" },
-                          { label: "Search Term", value: "search_term" },
+                          { label: "Search Term (Beta)", value: "search_term" },
                           { label: "Budget", value: "budget" },
                         ]
                   }
@@ -1974,6 +2054,295 @@ function AddRuleBookModal(props) {
                         </>
                       </Panel>
                     </Collapse>
+                    {details?.rule_type === "search_term" && (
+                      <Collapse
+                        activeKey={[CollapseKey]}
+                        accordion={true}
+                        onChange={(key) => {
+                          setCollapseKeyChange(
+                            Array.isArray(key) ? key[0] ?? "" : key
+                          );
+                        }}
+                        className="border border-gray-300 bg-gray-100 border-dashed rounded mb-2 commonCollapseDiv"
+                      >
+                        <Panel
+                          header={
+                            <h3 className="fs-4 fw-semibold mb-0 ms-4">
+                              Keyword Harvesting
+                            </h3>
+                          }
+                          key={`harvest_${i}`}
+                        >
+                          {/* Match type for harvested keywords → filtered_by.keyword_match_type */}
+                          <div className="row g-5 mb-5">
+                            <div className="col-12 col-md-4">
+                              <label className="fw-bolder mb-1 text-gray-700">
+                                Harvested keyword match type
+                              </label>
+                              <Select
+                                style={{ width: "100%" }}
+                                size="large"
+                                placeholder="Match type"
+                                getPopupContainer={() =>
+                                  document.getElementById("add-rule-contaitner-id")
+                                }
+                                value={d?.filtered_by?.keyword_match_type || "EXACT"}
+                                onChange={(e) =>
+                                  updateFilterByIndex(i, { keyword_match_type: e })
+                                }
+                                options={[
+                                  { label: "Exact", value: "EXACT" },
+                                  { label: "Phrase", value: "PHRASE" },
+                                  { label: "Broad", value: "BROAD" },
+                                ]}
+                              />
+                              <div className="text-muted fs-8 mt-1">
+                                Winning search terms are created as new enabled keywords
+                                with this match type (bid = the term's average CPC).
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Optional: block wasteful terms as negative keywords */}
+                          <div className="row g-5 mb-3">
+                            <div className="col-12 col-md-4">
+                              <label className="fw-bolder mb-1 text-gray-700">
+                                Add negative keywords?
+                              </label>
+                              <Select
+                                style={{ width: "100%" }}
+                                size="large"
+                                getPopupContainer={() =>
+                                  document.getElementById("add-rule-contaitner-id")
+                                }
+                                value={
+                                  (d?.negative_criteria || []).length > 0
+                                    ? "yes"
+                                    : "no"
+                                }
+                                onChange={(e) =>
+                                  toggleNegativeCriteria(i, e === "yes")
+                                }
+                                options={[
+                                  { label: "No", value: "no" },
+                                  {
+                                    label: "Yes — block wasteful terms",
+                                    value: "yes",
+                                  },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          {(d?.negative_criteria || []).length > 0 && (
+                            <div className="border border-gray-300 border-dashed rounded p-4 mb-2">
+                              <div className="row g-5 mb-4">
+                                <div className="col-12 col-md-4">
+                                  <label className="fw-bolder mb-1 text-gray-700">
+                                    Negative match type
+                                  </label>
+                                  <Select
+                                    style={{ width: "100%" }}
+                                    size="large"
+                                    placeholder="Negative match type"
+                                    getPopupContainer={() =>
+                                      document.getElementById(
+                                        "add-rule-contaitner-id"
+                                      )
+                                    }
+                                    value={
+                                      d?.move_to_negative_targeting_type ||
+                                      "NEGATIVE_EXACT"
+                                    }
+                                    onChange={(e) =>
+                                      updateSubRuleField(
+                                        i,
+                                        "move_to_negative_targeting_type",
+                                        e
+                                      )
+                                    }
+                                    options={[
+                                      {
+                                        label: "Negative Exact",
+                                        value: "NEGATIVE_EXACT",
+                                      },
+                                      {
+                                        label: "Negative Phrase",
+                                        value: "NEGATIVE_PHRASE",
+                                      },
+                                    ]}
+                                  />
+                                </div>
+                                <div className="col-12 col-md-8">
+                                  <label className="fw-bolder mb-1 text-gray-700">
+                                    Add negatives to campaigns
+                                  </label>
+                                  <Select
+                                    mode="multiple"
+                                    maxTagCount="responsive"
+                                    style={{ width: "100%" }}
+                                    size="large"
+                                    allowClear
+                                    placeholder="Select campaigns"
+                                    getPopupContainer={() =>
+                                      document.getElementById(
+                                        "add-rule-contaitner-id"
+                                      )
+                                    }
+                                    filterOption={(input, option) =>
+                                      String(option?.label ?? "")
+                                        .toLowerCase()
+                                        .includes(input.toLowerCase())
+                                    }
+                                    value={d?.move_to_negative_targeting_ids || []}
+                                    onChange={(e) =>
+                                      updateSubRuleField(
+                                        i,
+                                        "move_to_negative_targeting_ids",
+                                        e
+                                      )
+                                    }
+                                    options={campaign_list?.map((c) => ({
+                                      label: c?.campaign_name,
+                                      value: c?.campaign_id,
+                                    }))}
+                                  />
+                                </div>
+                              </div>
+
+                              <label className="fw-bolder mb-2 text-gray-700">
+                                Wasteful-term criteria
+                              </label>
+                              {(d?.negative_criteria || []).map((s, j) => (
+                                <div
+                                  className="row g-5 mb-3 align-items-center"
+                                  key={`neg_${i}_${j}`}
+                                >
+                                  <div className="col-md-1 text-center">
+                                    <label className="fs-5 fw-bold mb-0 d-flex">
+                                      {j !== 0 && <div>And</div>}&nbsp;
+                                      <div>If</div>
+                                    </label>
+                                  </div>
+                                  <div className="col-md-3">
+                                    <Select
+                                      placeholder="Attribute"
+                                      allowClear
+                                      getPopupContainer={(triggerNode) =>
+                                        triggerNode.parentNode as HTMLElement
+                                      }
+                                      value={s?.attribute}
+                                      options={(
+                                        dropdownList?.attributes || []
+                                      )?.map((a) => ({
+                                        label: a?.label,
+                                        value: a?.key,
+                                      }))}
+                                      onChange={(e) =>
+                                        updateNegCriteriaField(i, j, "attribute", e)
+                                      }
+                                      style={{ width: "100%" }}
+                                    />
+                                  </div>
+                                  <div className="col-md-2 px-0">
+                                    <Select
+                                      allowClear
+                                      placeholder="Measurement Type"
+                                      getPopupContainer={(triggerNode) =>
+                                        triggerNode.parentNode as HTMLElement
+                                      }
+                                      value={s?.measurement_type}
+                                      options={[
+                                        { label: "In total", value: "in_total" },
+                                        {
+                                          label: "On average per day",
+                                          value: "aveg",
+                                        },
+                                      ]}
+                                      onChange={(e) =>
+                                        updateNegCriteriaField(
+                                          i,
+                                          j,
+                                          "measurement_type",
+                                          e
+                                        )
+                                      }
+                                      style={{ width: "100%" }}
+                                    />
+                                  </div>
+                                  <div className="col-md-2">
+                                    <Select
+                                      placeholder="Operator"
+                                      getPopupContainer={(triggerNode) =>
+                                        triggerNode.parentNode as HTMLElement
+                                      }
+                                      allowClear
+                                      value={s?.operator}
+                                      onChange={(e) =>
+                                        updateNegCriteriaField(i, j, "operator", e)
+                                      }
+                                      options={(
+                                        dropdownList?.operators || []
+                                      )?.map((op) => ({
+                                        label: op,
+                                        value: op,
+                                      }))}
+                                      style={{ width: "100%" }}
+                                    />
+                                  </div>
+                                  <div className="col-md-2 ps-0">
+                                    <Input
+                                      placeholder="Value"
+                                      value={s?.value}
+                                      onChange={(e) => {
+                                        const inputValue = e.target.value;
+                                        const isNonNegativeNumber =
+                                          /^(\d*\.?\d+|\d+\.?\d*)$/.test(
+                                            inputValue
+                                          );
+                                        if (
+                                          isNonNegativeNumber ||
+                                          inputValue === ""
+                                        ) {
+                                          updateNegCriteriaField(
+                                            i,
+                                            j,
+                                            "value",
+                                            inputValue
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="col-md-2 px-0">
+                                    <div className="d-flex">
+                                      {(d?.negative_criteria || []).length < 5 && (
+                                        <span
+                                          onClick={() => addNegCriteria(i)}
+                                          className="btn btn-light-info btn-sm btn-icon me-3"
+                                        >
+                                          <i className="fa fa-plus" />
+                                        </span>
+                                      )}
+                                      {(d?.negative_criteria || []).length > 1 && (
+                                        <span
+                                          className="btn btn-light-danger btn-sm btn-icon"
+                                          onClick={() => removeNegCriteria(i, j)}
+                                        >
+                                          <i className="fa fa-minus" />
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </Panel>
+                      </Collapse>
+                    )}
+                    {details?.rule_type !== "search_term" && (
+                    <>
                     <Collapse
                       activeKey={[CollapseKey]}
                       accordion={true}
@@ -2363,6 +2732,8 @@ function AddRuleBookModal(props) {
                         </>
                       </Panel>
                     </Collapse>
+                    </>
+                    )}
                     <Collapse
                       activeKey={[CollapseKey]}
                       accordion={true}
