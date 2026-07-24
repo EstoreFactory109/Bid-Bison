@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { userManagementService } from '../services/user-management.service.js';
+import { buildAdminUsersKey, getCached, setCached, invalidateAdminUsersList } from '../utils/cache.util.js';
 import {
   badRequest,
   conflict,
@@ -22,6 +23,14 @@ export const userController = {
       } = req.query as Record<string, string | undefined>;
       // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
       const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+
+      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage });
+      const cached = await getCached(cacheKey);
+      if (cached) {
+        res.status(200).json(cached);
+        return;
+      }
+
       const data = await userManagementService.listUsers({
         page:         page      ? Number(page)      : undefined,
         pageSize:     perPage   ? Number(perPage)   : undefined,
@@ -31,6 +40,7 @@ export const userController = {
         stripeStatus: plan_status,
         userType:     user_type ? Number(user_type) : undefined,
       });
+      void setCached(cacheKey, data);
       res.status(200).json(data);
     } catch {
       serverError(res, 'Something went wrong on get user list');
@@ -84,6 +94,7 @@ export const userController = {
         stripe_status: body.stripe_status,
       });
 
+      void invalidateAdminUsersList();
       res.status(200).json(user);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on add user';
@@ -115,6 +126,7 @@ export const userController = {
         ? (Number(body.email_subscribed) === 0 ? 0 : 1)
         : undefined;
       const user = await userManagementService.updateUser(id, { ...body, email_subscribed: emailSubscribed });
+      void invalidateAdminUsersList();
       res.status(200).json({ status: true, message: 'User updated successfully.', data: user });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
@@ -133,6 +145,7 @@ export const userController = {
     try {
       const { id } = req.params as { id: string };
       await userManagementService.deleteUser(id);
+      void invalidateAdminUsersList();
       res.status(200).json({ success: true, message: 'User Deleted.' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on delete user';

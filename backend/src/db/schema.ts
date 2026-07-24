@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, int, text, bigint, boolean, decimal } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index } from 'drizzle-orm/mysql-core';
 
 /** Main `users` table — aligned with live MySQL (legacy Yii app). */
 export const users = mysqlTable('users', {
@@ -53,7 +53,14 @@ export const users = mysqlTable('users', {
   stripe_renewal_date: bigint('stripe_renewal_date', { mode: 'number' }),
   // 1 = subscribed (default), 0 = user clicked unsubscribe link in email
   email_subscribed: int('email_subscribed').notNull().default(1),
-});
+}, (t) => ({
+  // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
+  idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),
+  // Covers user_type filters and the agency-count query
+  idxDeletedType:    index('idx_users_deleted_type').on(t.deleted_at, t.user_type),
+  // Covers stripe_status filter and GROUP BY stripe_status stats query
+  idxDeletedStripe:  index('idx_users_deleted_stripe').on(t.deleted_at, t.stripe_status),
+}));
 
 export const subscriptionPlans = mysqlTable('subscription_plans', {
   id:               int('id').primaryKey().autoincrement(),
@@ -83,4 +90,8 @@ export const agencySellerMapping = mysqlTable('agency_seller_mapping', {
   created_at: bigint('created_at', { mode: 'number' }),
   updated_at: bigint('updated_at', { mode: 'number' }),
   deleted_at: bigint('deleted_at', { mode: 'number' }),
-});
+}, (t) => ({
+  // Both indexes already exist on the live DB with these exact names
+  idxAgencyId: index('idx-agency_seller_mapping-agency_id').on(t.agency_id),
+  idxSellerId: index('idx-agency_seller_mapping-seller_id').on(t.seller_id),
+}));

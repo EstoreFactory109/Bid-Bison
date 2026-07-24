@@ -34,6 +34,48 @@ export interface UpdateUserData {
   email_subscribed?: number;
 }
 
+// Columns returned for list views — excludes credentials and large TEXT blobs that
+// sanitize() would null out anyway, keeping each row significantly smaller.
+const listColumns = {
+  id:                          users.id,
+  stripe_id:                   users.stripe_id,
+  rds_credential_id:           users.rds_credential_id,
+  server_credential_id:        users.server_credential_id,
+  parent:                      users.parent,
+  name:                        users.name,
+  seller_name:                 users.seller_name,
+  user_type:                   users.user_type,
+  email:                       users.email,
+  photo:                       users.photo,
+  contact_no:                  users.contact_no,
+  country_code:                users.country_code,
+  first_name:                  users.first_name,
+  last_name:                   users.last_name,
+  country:                     users.country,
+  state:                       users.state,
+  city:                        users.city,
+  zip_code:                    users.zip_code,
+  address:                     users.address,
+  email_verify:                users.email_verify,
+  migration_status:            users.migration_status,
+  company_registration_number: users.company_registration_number,
+  company_name:                users.company_name,
+  status:                      users.status,
+  pending_reports:             users.pending_reports,
+  user_status:                 users.user_status,
+  first_analysis_email_sent_at: users.first_analysis_email_sent_at,
+  default_marketplace:         users.default_marketplace,
+  campaign_filter:             users.campaign_filter,
+  created_at:                  users.created_at,
+  updated_at:                  users.updated_at,
+  deleted_at:                  users.deleted_at,
+  deleted_by:                  users.deleted_by,
+  stripe_status:               users.stripe_status,
+  stripe_renewal_date:         users.stripe_renewal_date,
+  email_subscribed:            users.email_subscribed,
+  // Excluded: password, db_name, verification_code, all amazon_advertising_* TEXT columns
+};
+
 export const userManagementRepository = {
   async findAll(opts: {
     page?: number;
@@ -87,11 +129,11 @@ export const userManagementRepository = {
     })();
 
     const [data, countRows] = await Promise.all([
-      db.select().from(users).where(where).orderBy(orderExpr).limit(size).offset(offset),
+      db.select(listColumns).from(users).where(where).orderBy(orderExpr).limit(size).offset(offset),
       db.select({ count: sql<number>`COUNT(*)` }).from(users).where(where),
     ]);
 
-    return { data, total: Number(countRows[0]?.count ?? 0) };
+    return { data: data as unknown as User[], total: Number(countRows[0]?.count ?? 0) };
   },
 
   async findById(id: string | number): Promise<User | undefined> {
@@ -234,6 +276,27 @@ export const userManagementRepository = {
         r.agency_id != null && r.seller_id != null && r.seller_id !== 0,
       )
       .map(r => ({ agency_id: r.agency_id!, seller_id: r.seller_id! }));
+  },
+
+  /** Fetch mappings only for the given agency IDs — much cheaper than getAllMappings() for paged lists. */
+  async getMappingsByAgencyIds(agencyIds: number[]): Promise<{ agency_id: number; seller_id: number }[]> {
+    if (agencyIds.length === 0) return [];
+    const rows = await db
+      .select({
+        agency_id: agencySellerMapping.agency_id,
+        seller_id: agencySellerMapping.seller_id,
+      })
+      .from(agencySellerMapping)
+      .where(
+        and(
+          inArray(agencySellerMapping.agency_id, agencyIds),
+          ne(agencySellerMapping.seller_id, 0),
+        ),
+      );
+    return rows.filter(
+      (r): r is { agency_id: number; seller_id: number } =>
+        r.agency_id != null && r.seller_id != null,
+    );
   },
 
   /** Global member counts by stripe_status + agency count — always from the full DB (not filtered). */
