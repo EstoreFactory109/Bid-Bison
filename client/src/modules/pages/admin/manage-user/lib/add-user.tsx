@@ -32,6 +32,7 @@ export default function ({ show, onHide, data }) {
     // address: "",
     user_type: 3,
     stripe_status: "active",
+    email_subscribed: 1,
   });
   useEffect(() => {
     if (data?.id) {
@@ -46,6 +47,7 @@ export default function ({ show, onHide, data }) {
         // address: data?.address,
         user_type: data?.user_type,
         stripe_status: data?.stripe_status === "inactive" ? "inactive" : "active",
+        email_subscribed: data?.email_subscribed === 0 ? 0 : 1,
       });
     }
     GetAllUserList();
@@ -105,6 +107,7 @@ export default function ({ show, onHide, data }) {
           user_type: String(userData.user_type),
           seller_id: newSeller,
           stripe_status: userData.stripe_status,
+          email_subscribed: userData.email_subscribed,
         },
         true,
         false
@@ -406,6 +409,24 @@ export default function ({ show, onHide, data }) {
                       >
                         <Radio value="active">Active</Radio>
                         <Radio value="inactive">Inactive</Radio>
+                      </Radio.Group>
+                    </div>
+                  </div>
+                )}
+                {!!userId && (
+                  <div className="row mt-4">
+                    <div className="col-md-12 fv-row">
+                      <label className="fs-6 fw-bold mb-2 me-4">
+                        Email Notifications
+                      </label>
+                      <Radio.Group
+                        onChange={(e) => {
+                          setUserDataValue("email_subscribed", e.target.value);
+                        }}
+                        value={userData?.email_subscribed}
+                      >
+                        <Radio value={1}>Yes</Radio>
+                        <Radio value={0}>No</Radio>
                       </Radio.Group>
                     </div>
                   </div>

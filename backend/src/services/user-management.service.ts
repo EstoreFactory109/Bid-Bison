@@ -168,6 +168,7 @@ export const userManagementService = {
     company_name?: string;
     seller_id?: string;
     stripe_status?: string;
+    email_subscribed?: number;
   }) {
     const user = await userManagementRepository.findById(id);
     if (!user) throw new Error('User not found');
@@ -177,13 +178,14 @@ export const userManagementService = {
     }
 
     await userManagementRepository.update(id, {
-      name:          input.name,
-      contact_no:    input.contact_no,
-      country_code:  input.country_code,
-      user_type:     input.user_type,
-      seller_name:   input.seller_name,
-      company_name:  input.company_name,
-      stripe_status: input.stripe_status,
+      name:             input.name,
+      contact_no:       input.contact_no,
+      country_code:     input.country_code,
+      user_type:        input.user_type,
+      seller_name:      input.seller_name,
+      company_name:     input.company_name,
+      stripe_status:    input.stripe_status,
+      email_subscribed: input.email_subscribed,
     });
 
     // Only rewrite seller mappings when the caller explicitly sent seller_id.

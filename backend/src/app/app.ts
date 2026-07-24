@@ -23,6 +23,7 @@ import reportExportRoutes from '../routes/report-export.routes.js';
 import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
 import agencyBroadcastRoutes from '../routes/agency-broadcast.routes.js';
+import emailPreferenceRoutes from '../routes/email-preference.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
@@ -125,6 +126,11 @@ app.use('/api/v1', systemLogRoutes);
 
 // ── User credentials / settings ───────────────────────────────────────────
 app.use('/api/v1', userSettingRoutes);
+
+// ── Email preference (public — one-click unsubscribe from email footer links) ──
+// Must be before all agencyGuard groups: authMiddleware intercepts any /api/v1/*
+// request that reaches those groups, blocking unauthenticated unsubscribe clicks.
+app.use('/api/v1', emailPreferenceRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', agencyGuard, advertisingRoutes);

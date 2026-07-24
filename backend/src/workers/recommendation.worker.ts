@@ -7,6 +7,7 @@ import { generateRecommendations, prioritizeRecommendations } from '../utils/rec
 import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
 import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
+import { userRepository } from '../repositories/user.repository.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -614,8 +615,23 @@ async function checkAndNotify(
 
   if (!changes.length) return;
 
+  // Only send recommendation emails on Monday (1) and Thursday (4) — avoids daily noise.
+  // The job still runs daily so in-app alert counts stay fresh.
+  const dayOfWeek = new Date().getDay(); // 0=Sun 1=Mon … 4=Thu … 6=Sat
+  if (dayOfWeek !== 1 && dayOfWeek !== 4) {
+    logger.info(`recommendation-alert: skipping email for userId=${data.userId} (not Mon/Thu, day=${dayOfWeek})`);
+    return;
+  }
+
+  // Check subscription before sending
+  const user = await userRepository.findById(data.userId).catch(() => null);
+  if (user?.email_subscribed === 0) {
+    logger.info(`recommendation-alert: skipping email for userId=${data.userId} (unsubscribed)`);
+    return;
+  }
+
   // Send one email listing all changes
-  await sendRecommendationAlertEmail(data.userEmail ?? '', data.userName ?? '', changes);
+  await sendRecommendationAlertEmail(data.userEmail ?? '', data.userName ?? '', changes, data.userId);
 
   // Update stored state for every changed type
   for (const change of changes) {

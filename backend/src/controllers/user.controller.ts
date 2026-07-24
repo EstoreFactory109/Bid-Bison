@@ -108,9 +108,13 @@ export const userController = {
         company_name?: string;
         seller_id?: string;
         stripe_status?: string;
+        email_subscribed?: number;
       };
 
-      const user = await userManagementService.updateUser(id, body);
+      const emailSubscribed = body.email_subscribed !== undefined
+        ? (Number(body.email_subscribed) === 0 ? 0 : 1)
+        : undefined;
+      const user = await userManagementService.updateUser(id, { ...body, email_subscribed: emailSubscribed });
       res.status(200).json({ status: true, message: 'User updated successfully.', data: user });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';

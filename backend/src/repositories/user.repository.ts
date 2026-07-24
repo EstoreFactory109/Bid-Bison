@@ -257,6 +257,15 @@ export const userRepository = {
    * @param id    User ID (string or number).
    * @param delta Amount to add — use a negative number to decrement.
    */
+  async setEmailSubscribed(id: string | number, value: 0 | 1): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
+      .set({ email_subscribed: value, updated_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, n));
+  },
+
   async incrementPendingReports(id: string | number, delta = 1): Promise<void> {
     const n = parseUserId(id);
     if (n === null) return;

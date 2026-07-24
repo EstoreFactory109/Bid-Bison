@@ -116,14 +116,19 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
 
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping signup-check for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
       const isConnected = user?.db_name
         ? await hasAllCredentials(user.db_name)
         : false;
 
       if (isConnected) {
-        await sendWelcomeConnectedEmail(userEmail, userName);
+        await sendWelcomeConnectedEmail(userEmail, userName, userId);
       } else {
-        await sendWelcomeNotConnectedEmail(userEmail, userName);
+        await sendWelcomeNotConnectedEmail(userEmail, userName, userId);
         for (let i = 1; i <= 3; i++) {
           await emailSequenceQueue
             .add(
@@ -151,6 +156,11 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
 
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping followup-${followupNumber} for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
       const isConnected = user?.db_name
         ? await hasAllCredentials(user.db_name)
         : false;
@@ -160,7 +170,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
-      await sendFollowUpEmail(userEmail, userName, followupNumber ?? 1);
+      await sendFollowUpEmail(userEmail, userName, followupNumber ?? 1, userId);
       break;
     }
 
@@ -168,8 +178,14 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const user = await userRepository.findById(userId);
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping data-arrived for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
       const metrics = user?.db_name ? await fetchDataArrivedMetrics(user.db_name) : null;
-      await sendDataArrivedEmail(userEmail, userName, metrics);
+      await sendDataArrivedEmail(userEmail, userName, metrics, userId);
       break;
     }
 
@@ -177,13 +193,24 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const user = await userRepository.findById(userId);
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
-      await sendReconnectRequiredEmail(userEmail, userName);
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping first-analysis-failed for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      await sendReconnectRequiredEmail(userEmail, userName, userId);
       break;
     }
 
     case 'weekly-performance': {
       const user = await userRepository.findById(userId);
       if (!user?.email || !user.db_name) return;
+
+      if (user.email_subscribed === 0) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (unsubscribed)`);
+        return;
+      }
 
       const pool = getTenantPool(user.db_name);
 
@@ -208,7 +235,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
           const data = await fetchWeeklyReportData(pool, marketplaceId);
           const pdfBuffer = await generateWeeklyReportPdf(data, user.name ?? 'Seller');
           const analysis = generateWeeklyAnalysis(data);
-          await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis);
+          await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis, userId);
           logger.info(
             `email-worker: weekly-performance sent userId=${userId} marketplace=${marketplaceId}`,
           );
@@ -222,7 +249,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
     }
 
     case 'alert': {
-      await sendAlertEmail(email, name, alertType ?? 'Alert', alertMessage ?? '');
+      const alertUser = await userRepository.findById(userId);
+      if (alertUser?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping alert for userId=${userId} (unsubscribed)`);
+        return;
+      }
+      await sendAlertEmail(email, name, alertType ?? 'Alert', alertMessage ?? '', userId);
       break;
     }
 
@@ -232,9 +264,13 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         logger.info(`email-worker: skipping otp-reminder for userId=${userId} (already verified)`);
         return;
       }
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping otp-reminder for userId=${userId} (unsubscribed)`);
+        return;
+      }
       const userEmail = user?.email ?? email;
       const userName  = user?.name  ?? name;
-      await sendOtpReminderEmail(userEmail, userName);
+      await sendOtpReminderEmail(userEmail, userName, userId);
       if (NOTIFY_EMAILS[0]) {
         await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent — email not yet verified').catch(
           (err: Error) => logger.warn(`email-worker: admin otp-reminder notification failed: ${err.message}`),

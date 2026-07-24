@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -6,7 +7,12 @@ const smtpPort = Number(process.env['SMTP_PORT'] ?? '587');
 const smtpUser = process.env['SMTP_USER_NAME'];
 const smtpPass = process.env['SMTP_PASSWORD'];
 const fromEmail = process.env['SUPPORT_EMAIL'] ?? smtpUser ?? 'no-reply@bidbison.com';
-const appUrl    = process.env['APP_URL'] ?? 'https://members.bidbison.com/dashboard';
+const appUrl    = process.env['APP_URL']  ?? 'https://members.bidbison.com/dashboard';
+const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
+
+function unsubscribeUrl(userId: string | number): string {
+  return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
+}
 
 // Comma-separated list of emails that receive new-user notifications
 const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
@@ -529,7 +535,17 @@ export async function sendAccountConnectedNotification(
 
 // ─── Sequence email helpers ───────────────────────────────────────────────────
 
-function sequenceBase(title: string, body: string): string {
+function sequenceBase(title: string, body: string, unsubUrl?: string): string {
+  const unsubBanner = unsubUrl
+    ? `<tr>
+        <td style="background-color:#FFF8EE;border-bottom:1px solid #FDE68A;padding:14px 40px;text-align:center;">
+          <p style="margin:0;font-size:14px;color:#78350F;line-height:1.5;">
+            Don&rsquo;t want to receive these emails?&nbsp;
+            <a href="${unsubUrl}" style="color:#B45309;font-weight:700;text-decoration:underline;font-size:14px;">Unsubscribe here</a>
+          </p>
+        </td>
+      </tr>`
+    : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -547,6 +563,7 @@ function sequenceBase(title: string, body: string): string {
             <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
+        ${unsubBanner}
         <tr>
           <td style="background-color:#FFFFFF;padding:44px 40px;border-radius:0 0 12px 12px;">
             ${body}
@@ -585,7 +602,7 @@ function demoBlock(): string {
 
 // ─── Welcome: account connected ───────────────────────────────────────────────
 
-export async function sendWelcomeConnectedEmail(email: string, name: string): Promise<void> {
+export async function sendWelcomeConnectedEmail(email: string, name: string, userId?: string | number): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const body = `
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
@@ -612,7 +629,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string): Pr
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `Welcome, ${firstName} — your Amazon accounts are connected!`,
-      html:    sequenceBase('Welcome to Bid Bison', body),
+      html:    sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] welcome-connected sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -623,7 +640,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string): Pr
 
 // ─── Welcome: account NOT yet connected ──────────────────────────────────────
 
-export async function sendWelcomeNotConnectedEmail(email: string, name: string): Promise<void> {
+export async function sendWelcomeNotConnectedEmail(email: string, name: string, userId?: string | number): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
@@ -650,7 +667,7 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string):
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `${firstName}, one step left — connect your Amazon accounts`,
-      html:    sequenceBase('Connect Your Amazon Accounts', body),
+      html:    sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] welcome-not-connected sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -679,7 +696,7 @@ const FOLLOWUP_COPY: Record<1 | 2 | 3, { subject: string; headline: string; body
   },
 };
 
-export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 | 3): Promise<void> {
+export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 | 3, userId?: string | number): Promise<void> {
   const firstName  = name.split(' ')[0] ?? name;
   const copy       = FOLLOWUP_COPY[num];
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
@@ -693,7 +710,7 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: copy.subject,
-      html:    sequenceBase('Bid Bison — Action Needed', body),
+      html:    sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] followup-${num} sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -708,6 +725,7 @@ export async function sendDataArrivedEmail(
   email: string,
   name: string,
   metrics?: import('../workers/email-sequence.worker.js').DataArrivedMetrics | null,
+  userId?: string | number,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
 
@@ -788,7 +806,7 @@ export async function sendDataArrivedEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
-      html:    sequenceBase('Your Data Has Arrived', body),
+      html:    sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] data-arrived sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -801,7 +819,7 @@ export async function sendDataArrivedEmail(
 // Sent when a new user's first fetch settles but the core dashboard reports failed
 // (typically a bad / revoked Amazon connection). Prompts them to reconnect.
 
-export async function sendReconnectRequiredEmail(email: string, name: string): Promise<void> {
+export async function sendReconnectRequiredEmail(email: string, name: string, userId?: string | number): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
@@ -828,7 +846,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string): P
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `${firstName}, action needed — reconnect your Amazon account`,
-      html:    sequenceBase('Reconnect Your Amazon Account', body),
+      html:    sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] reconnect-required sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -863,6 +881,7 @@ export async function sendWeeklyPerformanceEmail(
   email: string,
   name: string,
   metrics: WeeklyMetrics,
+  userId?: string | number,
 ): Promise<void> {
   const firstName  = name.split(' ')[0] ?? name;
   const now        = new Date();
@@ -930,7 +949,7 @@ export async function sendWeeklyPerformanceEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `Your weekly Amazon advertising report — ${range}`,
-      html:    sequenceBase('Weekly Performance Report', body),
+      html:    sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] weekly-performance sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -946,6 +965,7 @@ export async function sendWeeklyReportEmail(
   name: string,
   pdfBuffer: Buffer,
   analysis: import('./weekly-report-pdf.service.js').WeeklyAnalysis,
+  userId?: string | number,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
 
@@ -1037,7 +1057,7 @@ export async function sendWeeklyReportEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
-      html:    sequenceBase('Weekly Performance Report', body),
+      html:    sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       attachments: [
         {
           filename:    `weekly-report-${new Date().toISOString().slice(0, 10)}.pdf`,
@@ -1113,6 +1133,7 @@ export async function sendRecommendationAlertEmail(
   email: string,
   name: string,
   changes: AlertChange[],
+  userId?: string | number,
 ): Promise<void> {
   if (!changes.length) return;
   const firstName   = name.split(' ')[0] ?? name;
@@ -1146,7 +1167,7 @@ export async function sendRecommendationAlertEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `[BidBison] ${subjectParts.join(' & ')} — action needed`,
-      html:    sequenceBase('BidBison Recommendation Alerts', body),
+      html:    sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} — ${info.messageId}`);
   } catch (err) {
@@ -1161,6 +1182,7 @@ export async function sendAlertEmail(
   name: string,
   alertType: string,
   alertMessage: string,
+  userId?: string | number,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const escapedMsg = alertMessage.replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -1183,7 +1205,7 @@ export async function sendAlertEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `[Alert] ${alertType} — action needed in your BidBison account`,
-      html:    sequenceBase('BidBison Alert', body),
+      html:    sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] alert sent to ${email} type="${alertType}" — ${info.messageId}`);
   } catch (err) {
@@ -1194,7 +1216,7 @@ export async function sendAlertEmail(
 
 // ─── OTP reminder (sent to unverified users 24 h after signup) ───────────────
 
-export async function sendOtpReminderEmail(email: string, name: string): Promise<void> {
+export async function sendOtpReminderEmail(email: string, name: string, userId?: string | number): Promise<void> {
   const firstName  = name.split(' ')[0] ?? name;
   const signupUrl  = appUrl.replace('/dashboard', '/auth/sign-in');
   const body = `
@@ -1224,7 +1246,7 @@ export async function sendOtpReminderEmail(email: string, name: string): Promise
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       subject: `${firstName}, your Bid Bison account is waiting — verify your email to get started`,
-      html:    sequenceBase('Complete Your Bid Bison Signup', body),
+      html:    sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
     });
     console.log(`[mail] otp-reminder sent to ${email} — ${info.messageId}`);
   } catch (err) {

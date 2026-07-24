@@ -31,6 +31,7 @@ export interface UpdateUserData {
   seller_name?: string;
   company_name?: string;
   stripe_status?: string;
+  email_subscribed?: number;
 }
 
 export const userManagementRepository = {
@@ -147,7 +148,8 @@ export const userManagementRepository = {
     if (data.user_type    !== undefined) patch['user_type']    = userTypeFromBody(data.user_type);
     if (data.seller_name  !== undefined) patch['seller_name']  = data.seller_name;
     if (data.company_name !== undefined) patch['company_name'] = data.company_name;
-    if (data.stripe_status !== undefined) patch['stripe_status'] = data.stripe_status;
+    if (data.stripe_status     !== undefined) patch['stripe_status']     = data.stripe_status;
+    if (data.email_subscribed  !== undefined) patch['email_subscribed']  = data.email_subscribed;
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await db.update(users).set(patch as any).where(eq(users.id, n));

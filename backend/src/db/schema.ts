@@ -51,6 +51,8 @@ export const users = mysqlTable('users', {
   deleted_by: int('deleted_by'),
   stripe_status: varchar('stripe_status', { length: 50 }),
   stripe_renewal_date: bigint('stripe_renewal_date', { mode: 'number' }),
+  // 1 = subscribed (default), 0 = user clicked unsubscribe link in email
+  email_subscribed: int('email_subscribed').notNull().default(1),
 });
 
 export const subscriptionPlans = mysqlTable('subscription_plans', {
