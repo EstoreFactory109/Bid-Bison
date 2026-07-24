@@ -102,6 +102,13 @@ app.use(correlationMiddleware);
 // Export endpoints have an additional stricter limiter on their router below.
 app.use('/api/v1', apiLimiter);
 
+// ── Email preference — MUST be first after rate limiter ───────────────────
+// Several downstream routers (system-log, user-setting, support, onboarding…)
+// call router.use(authMiddleware) which fires for EVERY path that reaches the
+// router — not just their own routes. Registering here ensures GET /unsubscribe
+// is handled before any of those routers can intercept the unauthenticated click.
+app.use('/api/v1', emailPreferenceRoutes);
+
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);
 
@@ -126,11 +133,6 @@ app.use('/api/v1', systemLogRoutes);
 
 // ── User credentials / settings ───────────────────────────────────────────
 app.use('/api/v1', userSettingRoutes);
-
-// ── Email preference (public — one-click unsubscribe from email footer links) ──
-// Must be before all agencyGuard groups: authMiddleware intercepts any /api/v1/*
-// request that reaches those groups, blocking unauthenticated unsubscribe clicks.
-app.use('/api/v1', emailPreferenceRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', agencyGuard, advertisingRoutes);
