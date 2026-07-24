@@ -29,15 +29,8 @@ export default [
         ),
         label: GetLinks("/automation/day-parting", "Day Parting"),
       },
-      // {
-      //   key: "/automation/keyword-harvesting",
-      //   icon: (
-      //     <span className="menu-bullet">
-      //       <span className="bullet bullet-dot" />
-      //     </span>
-      //   ),
-      //   label: GetLinks("/automation/keyword-harvesting", "Keyword Harvesting"),
-      // },
+      // Manual Keyword Harvesting lives under the "Keyword Management" section
+      // (see keyword-management.tsx) — Automation is only for rule-based automation.
       // {
       //   key: "/keyword-management/keyword",
       //   icon: (
