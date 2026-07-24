@@ -136,6 +136,48 @@ export const userManagementRepository = {
     return { data: data as unknown as User[], total: Number(countRows[0]?.count ?? 0) };
   },
 
+  async findAllForExport(opts: {
+    search?: string;
+    sortBy?: 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null;
+    sortOrder?: 'asc' | 'desc' | null;
+    stripeStatus?: string;
+    userType?: number;
+  }): Promise<User[]> {
+    const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
+    if (opts.userType !== undefined) {
+      conditions.push(eq(users.user_type, opts.userType));
+    }
+    if (opts.search) {
+      conditions.push(
+        or(
+          like(users.name,       `%${opts.search}%`),
+          like(users.email,      `%${opts.search}%`),
+          like(users.contact_no, `%${opts.search}%`),
+        )!,
+      );
+    }
+    if (opts.stripeStatus && opts.stripeStatus !== 'all') {
+      if (opts.stripeStatus === 'canceling') {
+        conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else {
+        conditions.push(eq(users.stripe_status, opts.stripeStatus));
+      }
+    }
+    const where = and(...conditions);
+    const orderExpr = (() => {
+      if (opts.sortBy && opts.sortOrder) {
+        const d = opts.sortOrder === 'asc' ? asc : desc;
+        if (opts.sortBy === 'updated_at')      return d(users.updated_at);
+        if (opts.sortBy === 'pending_reports') return d(users.pending_reports);
+        if (opts.sortBy === 'stripe_status')   return d(users.stripe_status);
+        if (opts.sortBy === 'created_at')      return d(users.created_at);
+      }
+      return desc(users.updated_at);
+    })();
+    const data = await db.select(listColumns).from(users).where(where).orderBy(orderExpr);
+    return data as unknown as User[];
+  },
+
   async findById(id: string | number): Promise<User | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;

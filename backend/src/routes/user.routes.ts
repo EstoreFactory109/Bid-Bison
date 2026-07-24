@@ -36,6 +36,8 @@ router.get('/switch-user/:id',  adminMiddleware, (req, res) => userController.sw
 router.get('/agencies', adminMiddleware, (req, res) => userController.listAgencies(req, res));
 
 // User CRUD — only admins may list, create, update, or delete other accounts
+// /export must come before / so Express doesn't treat 'export' as a :id
+router.get('/export', adminMiddleware, (req, res) => userController.exportUsers(req, res));
 router.get('/',       adminMiddleware, (req, res) => userController.listUsers(req, res));
 router.post('/',      adminMiddleware, (req, res) => userController.createUser(req, res));
 router.post('/:id',   adminMiddleware, (req, res) => userController.updateUser(req, res));

@@ -102,6 +102,22 @@ export const userManagementService = {
     };
   },
 
+  async exportUsers(opts: {
+    search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    stripeStatus?: string;
+    userType?: number;
+  }): Promise<User[]> {
+    return userManagementRepository.findAllForExport({
+      search:       opts.search,
+      sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+      sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
+      stripeStatus: opts.stripeStatus,
+      userType:     opts.userType,
+    });
+  },
+
   async checkEmail(email: string): Promise<{ is_email: boolean; message: string }> {
     const user = await userManagementRepository.findByEmailNotDeleted(email);
     if (user) {

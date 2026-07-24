@@ -12,6 +12,8 @@ import {
   ConvertParams,
   DefaultPerPage,
   DisplayNotification,
+  DownloadCsvUsingApi,
+  ENDPOINT,
   PhotoUrl,
   getTableLoading,
 } from "../../../../config";
@@ -83,6 +85,7 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
+  const [exportLoading, setExportLoading] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean } | null>>({});
   const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
@@ -301,6 +304,20 @@ const ManageUser = () => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
+  };
+
+  const handleExport = () => {
+    setExportLoading(true);
+    const f = filtersRef.current;
+    const params = new URLSearchParams();
+    if (f.search)      params.set('search',      f.search);
+    if (f.sort_by)     params.set('sort_by',     f.sort_by);
+    if (f.sort_order)  params.set('sort_order',  f.sort_order);
+    if (f.plan_status) params.set('plan_status', f.plan_status);
+    if (f.user_type)   params.set('user_type',   f.user_type);
+    const qs = params.toString();
+    DownloadCsvUsingApi(`${ENDPOINT}user/export${qs ? `?${qs}` : ''}`, 'users');
+    setTimeout(() => setExportLoading(false), 2000);
   };
 
   // ── Business logic (unchanged) ------------------------------------------
@@ -680,6 +697,15 @@ const ManageUser = () => {
             </div>
             <div className="col-md-6 text-md-end">
               <div className="d-flex justify-content-end align-items-center gap-3">
+                <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
+                  <span
+                    className="btn fs-7 btn-light-primary fw-bold"
+                    onClick={handleExport}
+                    style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
+                  >
+                    {exportLoading ? 'Exporting...' : 'Export CSV'}
+                  </span>
+                </Tooltip>
                 {/* Global Stripe checkout card-collection toggle */}
                 <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
                   <span className="d-flex align-items-center gap-2">

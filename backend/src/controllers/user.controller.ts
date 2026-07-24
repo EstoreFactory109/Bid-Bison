@@ -47,6 +47,54 @@ export const userController = {
     }
   },
 
+  // GET /api/v1/user/export
+  async exportUsers(req: Request, res: Response): Promise<void> {
+    try {
+      const { search, sort_by, sort_order, plan_status, user_type } =
+        req.query as Record<string, string | undefined>;
+      const data = await userManagementService.exportUsers({
+        search,
+        sortBy:       sort_by,
+        sortOrder:    sort_order,
+        stripeStatus: plan_status,
+        userType:     user_type ? Number(user_type) : undefined,
+      });
+
+      const userTypeLabel = (type: number): string => {
+        if (type === 2) return 'Agency';
+        if (type === 3) return 'Seller';
+        if (type === 4) return 'Organization';
+        return 'Admin';
+      };
+
+      const escapeCell = (val: unknown): string =>
+        `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+      const headers = ['Name', 'Email', 'Contact No', 'Company Name', 'User Type', 'Plan Status', 'Created At', 'Updated At'];
+      const rows = data.map(u => [
+        u.name          ?? '',
+        u.email         ?? '',
+        u.contact_no    ?? '',
+        u.company_name  ?? '',
+        userTypeLabel(u.user_type),
+        u.stripe_status ?? '',
+        u.created_at ? new Date(u.created_at * 1000).toISOString().split('T')[0] : '',
+        u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',
+      ]);
+
+      const csv = [
+        headers.map(escapeCell).join(','),
+        ...rows.map(row => row.map(escapeCell).join(',')),
+      ].join('\r\n');
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="users.csv"');
+      res.status(200).send('﻿' + csv);
+    } catch {
+      serverError(res, 'Something went wrong on export users');
+    }
+  },
+
   // POST /api/v1/user/check-email
   async checkEmail(req: Request, res: Response): Promise<void> {
     try {
