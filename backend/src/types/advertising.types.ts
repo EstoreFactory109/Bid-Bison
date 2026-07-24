@@ -265,6 +265,8 @@ export interface SubRuleInput {
   campaign_list?: Record<string, string>;
   asin_included?: string[];
   criteria: RuleCondition[];
+  /** search_term rules only: separate criteria for wasteful terms to negate (independent of harvest criteria). */
+  negative_criteria?: RuleCondition[];
   filtered_by?: Array<{ field: string; value: string }>;
   bid_change_type?: BidChangeType;
   bid_value?: number;
@@ -944,6 +946,11 @@ export interface SearchTermQuery extends DateRangeQuery {
   search_term?: string;
   order_column?: string;
   order_value?: string;
+  is_negative?: number | string;
+  metric_filter?: MetricFilter[] | string;
+  page?: number | string;
+  'per-page'?: number | string;
+  pageSize?: number | string;
 }
 
 // Product & category targeting

@@ -19,6 +19,7 @@ export const ruleManagement = mysqlTable(
     campaign_list: text('campaign_list'),
     asin_included: text('asin_included'),
     criteria: text('criteria'),
+    negative_criteria: text('negative_criteria'),
     bid_change_type: varchar('bid_change_type', { length: 50 }),
     bid_value: float('bid_value'),
     bid_value_type: varchar('bid_value_type', { length: 50 }),

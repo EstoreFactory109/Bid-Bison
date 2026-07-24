@@ -11,8 +11,10 @@
  *      OR were already harvested today (dedup guard).
  *   4. Create the qualifying search terms as ENABLED keywords via Amazon
  *      Advertising API (default EXACT match; rule can override via filtered_by).
- *   5. If move_to_negative_targeting_ids is set: also add the term as a
- *      NEGATIVE_EXACT keyword in those campaigns (stops wasted spend on broad).
+ *   5. Independently, if the rule has a separate negative_criteria AND
+ *      move_to_negative_targeting_ids: evaluate each term against that criteria
+ *      and add wasteful terms as NEGATIVE_EXACT/PHRASE keywords in those campaigns
+ *      (stops wasted spend). A term promoted as a keyword is never also negated.
  *   6. Log every action in adv_applied_rule_logs.
  *
  * Runs daily at 06:00 AM — after fresh report data lands.
@@ -47,6 +49,62 @@ function lookback(days = 30): { start: string; end: string } {
 }
 
 function today(): string { return new Date().toISOString().slice(0, 10); }
+
+// The Rule Book form stores criteria thresholds as strings and nests campaigns + the
+// harvested-keyword match type inside a `filtered_by` OBJECT. The rule engine wants numeric
+// thresholds, a campaign_list map, and a match_type. Normalize the form shape here (mirrors
+// normalizeFormSubRule in rule-evaluation.worker.ts). Canonical shapes pass through unchanged.
+
+/** Coerce each criteria condition's `value` to a number (form stores it as a string). */
+function coerceCriteria(raw: unknown): unknown[] {
+  const arr = safeJson<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr.map((c) => {
+    const cond = (c ?? {}) as Record<string, unknown>;
+    return { ...cond, value: Number(cond['value']) };
+  });
+}
+
+/** Extract { campaignIds map, match type } from a form-shaped OR canonical filtered_by. */
+function normalizeScope(sub: Record<string, unknown>): {
+  campaignList: Record<string, string>;
+  matchType?: string;
+} {
+  const rawFb = safeJson<unknown>(sub['filtered_by'], null);
+  let campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  let matchType: string | undefined;
+
+  if (rawFb && !Array.isArray(rawFb) && typeof rawFb === 'object') {
+    // Form shape: filtered_by is an object with a campaign_list array + keyword_match_type.
+    const obj = rawFb as Record<string, unknown>;
+    const camps = Array.isArray(obj['campaign_list']) ? obj['campaign_list'] : [];
+    if (camps.length) {
+      const m: Record<string, string> = {};
+      for (const c of camps as Record<string, unknown>[]) {
+        const id = c?.['campaign_id'];
+        if (id != null && id !== '') m[String(id)] = String(c?.['campaign_name'] ?? '');
+      }
+      campaignList = m;
+    }
+    if (obj['keyword_match_type']) matchType = String(obj['keyword_match_type']);
+  } else if (Array.isArray(rawFb)) {
+    // Canonical shape: filtered_by is an array of { field, value }.
+    matchType = (rawFb as Array<{ field: string; value: string }>)
+      .find(f => f.field === 'match_type')?.value;
+  }
+
+  return { campaignList, matchType };
+}
+
+/** Normalize a list of campaign ids that may arrive as strings or as { campaign_id } objects. */
+function normalizeCampaignIds(raw: unknown): string[] {
+  const arr = safeJson<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>)['campaign_id'] : v))
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+}
 
 // ─── dedup guard ──────────────────────────────────────────────────────────────
 
@@ -125,17 +183,23 @@ async function executeHarvestRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
-  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
-  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
-  const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
-  const negTargetIds = safeJson<string[]>(sub['move_to_negative_targeting_ids'], []);
+  const criteria     = coerceCriteria(sub['criteria']);
+  const negCriteria  = coerceCriteria(sub['negative_criteria']);
+  const { campaignList, matchType } = normalizeScope(sub);
+  const negTargetIds = normalizeCampaignIds(sub['move_to_negative_targeting_ids']);
   const negType      = String(sub['move_to_negative_targeting_type'] ?? 'NEGATIVE_EXACT');
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
   if (!criteria.length || !campaignIds.length) return;
 
-  // Determine target match type (EXACT default, overridable via filtered_by)
-  const matchTypeOverride = filteredBy.find(f => f.field === 'match_type')?.value?.toUpperCase();
+  // Negatives run only when the rule has a separate wasteful-term criteria AND target
+  // campaigns to add them to. This is independent of the harvest (positive) criteria.
+  const negativesEnabled = negCriteria.length > 0 && negTargetIds.length > 0;
+  const safeNegType = (['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'].includes(negType)
+    ? negType : 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+
+  // Determine target match type (EXACT default, overridable via the rule's match type)
+  const matchTypeOverride = matchType?.toUpperCase();
   const targetMatchType   = (['EXACT', 'PHRASE', 'BROAD'].includes(matchTypeOverride ?? ''))
     ? matchTypeOverride! : 'EXACT';
 
@@ -178,7 +242,9 @@ async function executeHarvestRule(
 
   const toCreate:   Array<{ campaign_id: string; ad_group_id: string; keyword_text: string; match_type: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number; state: 'ENABLED' }> = [];
   const toNegative: Array<{ campaign_id: string; ad_group_id?: string; keyword_text: string; match_type: string }> = [];
-  let evaluated = 0, matched = 0;
+  const harvestedKeys = new Set<string>(); // terms promoted this run — never negate these
+  const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
+  let evaluated = 0, matched = 0, negated = 0;
 
   for (const st of searchTerms) {
     evaluated++;
@@ -187,10 +253,11 @@ async function executeHarvestRule(
     const termKey    = term.toLowerCase();
 
     if (!term) continue;
-    if (harvestedToday.has(termKey)) continue; // already harvested today
+    if (harvestedToday.has(termKey)) continue; // already processed today (harvest or negative)
 
-    const existing = existingMap.get(campaignId) ?? new Set();
-    if (existing.has(termKey)) continue; // already a keyword in this campaign
+    const adGroupId   = String(st['ad_group_id'] ?? '');
+    const campaignName= String(st['campaign_name'] ?? '');
+    const adGroupName = String(st['ad_group_name'] ?? '');
 
     const metrics = {
       impressions: Number(st['impressions'] ?? 0),
@@ -205,51 +272,57 @@ async function executeHarvestRule(
       cvr:         Number(st['cvr'] ?? 0),
     };
 
-    const result = evaluateRule({ criteria: criteria as never }, metrics);
-    if (!result.passed) continue;
+    // ── Harvest: promote profitable terms to enabled keywords ──
+    const existing = existingMap.get(campaignId) ?? new Set();
+    if (!existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
+      matched++;
 
-    matched++;
-    const adGroupId   = String(st['ad_group_id'] ?? '');
-    const campaignName= String(st['campaign_name'] ?? '');
-    const adGroupName = String(st['ad_group_name'] ?? '');
+      // Bid = average CPC from search term data, floored at $0.02
+      const suggestedBid = Math.max(Number(st['cpc'] ?? 0.02), 0.02);
+      const bid          = Math.round(suggestedBid * 100) / 100;
 
-    // Bid = average CPC from search term data, floored at $0.02
-    const suggestedBid = Math.max(Number(st['cpc'] ?? 0.02), 0.02);
-    const bid          = Math.round(suggestedBid * 100) / 100;
-
-    const displayText = `Harvest "${term}" as ${targetMatchType} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`;
-
-    toCreate.push({
-      campaign_id:  campaignId,
-      ad_group_id:  adGroupId,
-      keyword_text: term,
-      match_type:   targetMatchType as 'EXACT' | 'PHRASE' | 'BROAD',
-      bid,
-      state:        'ENABLED' as const,
-    });
-
-    // Negative keywords in exclusion campaigns
-    const safeNegType = (['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'].includes(negType)
-      ? negType : 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
-    for (const negCid of negTargetIds) {
-      toNegative.push({
-        campaign_id:  negCid,
+      toCreate.push({
+        campaign_id:  campaignId,
+        ad_group_id:  adGroupId,
         keyword_text: term,
-        match_type:   safeNegType,
+        match_type:   targetMatchType as 'EXACT' | 'PHRASE' | 'BROAD',
+        bid,
+        state:        'ENABLED' as const,
       });
+      harvestedKeys.add(termKey);
+
+      await writeLog(pool, {
+        ruleId, masterId, marketplaceId: data.marketplaceId,
+        campaignId, campaignName, adGroupId, adGroupName,
+        keywordText: term, matchType: targetMatchType, bid,
+        displayText: `Harvest "${term}" as ${targetMatchType} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+        status: logStatus,
+      });
+
+      // Add to existing set so we don't create duplicates within this batch
+      existing.add(termKey);
     }
 
-    // Log regardless of mode (apply in live only)
-    await writeLog(pool, {
-      ruleId, masterId, marketplaceId: data.marketplaceId,
-      campaignId, campaignName, adGroupId, adGroupName,
-      keywordText: term, matchType: targetMatchType, bid,
-      displayText,
-      status: data.mode === 'live' ? 'success' : 'dry_run',
-    });
-
-    // Add to existing set so we don't create duplicates within this batch
-    existing.add(termKey);
+    // ── Negatives: block wasteful terms (separate criteria, exclusion campaigns) ──
+    // Never negate a term we just promoted, to avoid promoting and blocking the same term.
+    if (negativesEnabled && !harvestedKeys.has(termKey)
+        && evaluateRule({ criteria: negCriteria as never }, metrics).passed) {
+      negated++;
+      for (const negCid of negTargetIds) {
+        toNegative.push({
+          campaign_id:  negCid,
+          keyword_text: term,
+          match_type:   safeNegType,
+        });
+      }
+      await writeLog(pool, {
+        ruleId, masterId, marketplaceId: data.marketplaceId,
+        campaignId, campaignName, adGroupId, adGroupName,
+        keywordText: term, matchType: safeNegType, bid: 0,
+        displayText: `Negate "${term}" as ${safeNegType} (clicks=${metrics.clicks} spend=$${metrics.spend} sales=$${metrics.sales})`,
+        status: logStatus,
+      });
+    }
   }
 
   // ── Apply via Amazon API ──
@@ -288,7 +361,7 @@ async function executeHarvestRule(
   }
 
   logger.info(
-    `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
+    `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
@@ -300,9 +373,11 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
   const { start, end } = lookback(30);
   const pool = getTenantPool(data.dbName);
 
+  // On-demand (masterRuleId) runs the rule regardless of mode; the scheduled cron runs only
+  // Auto Run rules — Manual rules wait for the "Run" button, mirroring rule-evaluation.
   const masterWhere = data.masterRuleId
     ? 'marketplace_id = ? AND deleted_at IS NULL AND id = ? AND rule_type = "search_term"'
-    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND rule_type = "search_term"';
+    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND rule_type = "search_term" AND COALESCE(rule_mode, \'\') <> \'manual\'';
   const masterParams = data.masterRuleId
     ? [data.marketplaceId, data.masterRuleId]
     : [data.marketplaceId];
@@ -319,7 +394,7 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
     const masterId = Number(master['id']);
 
     const [subRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, rule_type, criteria,
+      `SELECT id, rule_type, criteria, negative_criteria,
               campaign_list, filtered_by,
               move_to_negative_targeting_type,
               move_to_negative_targeting_ids,
