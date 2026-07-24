@@ -219,9 +219,6 @@ const UserAccounts = () => {
                           <th className="min-w-75px text-center">#</th>
                           <th className="min-w-200px">Name</th>
                           <th className="min-w-125px">User Type</th>
-                          <th className="min-w-175px text-center">
-                            Pending Reports
-                          </th>
                           <th className="min-w-175px">Created at</th>
                           <th className="min-w-175px">Updated at</th>
                           <th className="min-w-200px text-center">Action</th>
@@ -283,13 +280,6 @@ const UserAccounts = () => {
                                 </td>
                                 <td>
                                   {d?.user_type == 3 ? "Seller" : "User" || "-"}
-                                </td>
-                                <td>
-                                  <div className="d-flex align-items-center py-2 justify-content-center">
-                                    <span className="fw-bold">
-                                      {d?.pending_reports || "-"}
-                                    </span>
-                                  </div>
                                 </td>
                                 <td>
                                   {moment(
