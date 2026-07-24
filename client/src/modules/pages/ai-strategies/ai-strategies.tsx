@@ -9,6 +9,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
+import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewRule from "../rule-book/lib/view-rule";
 
@@ -43,6 +44,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [setupOpen, setSetupOpen] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState(null);
 
+  // Agency broadcast mode — user_type=2 means agency JWT (switches to client change type to 3/4)
+  const isAgency = contextValue?.data?.user_type == 2;
+  const [broadcastOpen, setBroadcastOpen]         = useState(false);
+  const [broadcastPreset, setBroadcastPreset]     = useState(null);
+  const [broadcastMarkets, setBroadcastMarkets]   = useState([]);
+
 
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [selectedActionLog, setSelectedActionLog] = useState(null);
@@ -67,10 +74,11 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       return;
     }
 
-    if (contextValue?.data?.user_type == 2 && !localStorage.getItem("sub_user_list")) {
-      setPresetsLoading(false);
+    // Agency context — user_type=2 means own JWT (switching to a client changes type to 3/4)
+    if (contextValue?.data?.user_type == 2) {
+      GetPresets();
+      GetBroadcastMarketplaces();
       setStrategiesLoading(false);
-      DisplayNotification("error", "Error", "User not found");
       return;
     }
 
@@ -88,6 +96,25 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       DisplayNotification("error", "Error", response?.message);
     }
     setPresetsLoading(false);
+  };
+
+  const GetBroadcastMarketplaces = async () => {
+    const response: any = await MakeApiCall("agency/broadcast/marketplaces", "get", null, true);
+    if (response?.status) {
+      const list = (response?.data?.data || []) as Array<{ marketplace_id: string; marketplace_name: string; client_count: number }>;
+      setBroadcastMarkets(
+        list.map((m) => ({
+          label: `${m.marketplace_name || m.marketplace_id} (${m.client_count} client${m.client_count !== 1 ? 's' : ''})`,
+          value: m.marketplace_id,
+          name:  m.marketplace_name || m.marketplace_id,
+        }))
+      );
+    }
+  };
+
+  const openBroadcast = (preset) => {
+    setBroadcastPreset(preset);
+    setBroadcastOpen(true);
   };
 
   const GetMarketplace = async () => {
@@ -365,27 +392,31 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               <div className="card-title d-flex flex-column">
                 <span className="fw-bold fs-3">AI Strategies</span>
                 <span className="text-muted fs-7">
-                  Pick a goal, enter your target ACoS, and let Bid Bison manage your bids.
+                  {isAgency
+                    ? "Pick a strategy and apply it to all your client accounts at once."
+                    : "Pick a goal, enter your target ACoS, and let Bid Bison manage your bids."}
                 </span>
               </div>
-              <div className="card-toolbar">
-                <Select
-                  className="w-250px"
-                  size="large"
-                  placeholder="Select marketplace"
-                  options={GetMarketplaceList(marketplaceList)}
-                  value={selectedMarketplace}
-                  open={false}
-                  suffixIcon={null}
-                  style={{ pointerEvents: 'none' }}
-                />
-              </div>
+              {!isAgency && (
+                <div className="card-toolbar">
+                  <Select
+                    className="w-250px"
+                    size="large"
+                    placeholder="Select marketplace"
+                    options={GetMarketplaceList(marketplaceList)}
+                    value={selectedMarketplace}
+                    open={false}
+                    suffixIcon={null}
+                    style={{ pointerEvents: 'none' }}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Active strategies */}
-        <div className="col-xxl-12">
+        {/* Active strategies — hidden in agency broadcast mode */}
+        {!isAgency && <div className="col-xxl-12">
           <div className="card">
             <div className="card-header border-0">
               <div className="card-title fw-bold fs-4">Your strategies</div>
@@ -414,7 +445,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               />
             </div>
           </div>
-        </div>
+        </div>}
 
         {/* Strategy cards — grouped by ad type */}
         <div className="col-xxl-12">
@@ -451,12 +482,21 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                                 ? "needs break-even ACoS"
                                 : "needs target ACoS"}
                             </span>
-                            <button
-                              className="btn btn-sm btn-primary fw-bold"
-                              onClick={() => openSetup(p)}
-                            >
-                              Set up
-                            </button>
+                            {isAgency ? (
+                              <button
+                                className="btn btn-sm btn-primary fw-bold"
+                                onClick={() => openBroadcast(p)}
+                              >
+                                Apply to All Clients
+                              </button>
+                            ) : (
+                              <button
+                                className="btn btn-sm btn-primary fw-bold"
+                                onClick={() => openSetup(p)}
+                              >
+                                Set up
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -479,6 +519,16 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           marketplaceName={marketplaceName}
           campaignList={setupCampaignList}
           currencySign={currencySign}
+        />
+      )}
+
+      {broadcastOpen && (
+        <AgencyBroadcastModal
+          show={broadcastOpen}
+          onHide={() => { setBroadcastOpen(false); setBroadcastPreset(null); }}
+          onSuccess={() => {}}
+          preset={broadcastPreset}
+          marketplaceOptions={broadcastMarkets}
         />
       )}
 

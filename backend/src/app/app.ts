@@ -22,6 +22,7 @@ import dayPartingRoutes from '../routes/day-parting.routes.js';
 import reportExportRoutes from '../routes/report-export.routes.js';
 import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
+import agencyBroadcastRoutes from '../routes/agency-broadcast.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
@@ -160,6 +161,9 @@ app.use('/api/v1', supportRoutes);
 
 // ── Onboarding status check ────────────────────────────────────────────────────
 app.use('/api/v1', onboardingRoutes);
+
+// ── Agency broadcast — agencies apply rules/strategies to all their clients ──
+app.use('/api/v1', agencyGuard, agencyBroadcastRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

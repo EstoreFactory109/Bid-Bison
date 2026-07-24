@@ -2,6 +2,8 @@ import UserAccounts from "../modules/pages/user-accounts/user-account";
 import Setting from "../modules/pages/setting";
 import SubscriptionSuccess from "../modules/pages/setting/lib/subscription-success";
 import CancelPayment from "../modules/pages/setting/lib/cancel-payment";
+import RuleBook from "../modules/pages/rule-book/rule-book";
+import Dayparting from "../modules/pages/day-parting/day-parting";
 
 /**
  * Restricted route table for AGENCY accounts (user_type = 2).
@@ -23,4 +25,6 @@ export default [
   { path: "/callbackads", component: <Setting />, exact: true },
   { path: "/subscription/checkout-success", component: <SubscriptionSuccess />, exact: true },
   { path: "/subscription/checkout-cancel", component: <CancelPayment />, exact: true },
+  { path: "/automation/rule-book", component: <RuleBook />, exact: true },
+  { path: "/automation/day-parting", component: <Dayparting />, exact: true },
 ];

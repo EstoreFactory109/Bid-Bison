@@ -45,9 +45,9 @@ const getSidebarPayload = () => {
       // ...dayParting
     ],
     admin: [...manageUser, ...manageAgencies],
-    // Agencies get a standalone console — just the client list. The full product
-    // menu appears only after they "log in" to a specific client (user_type 3).
-    agency: [...userAccounts],
+    // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
+    // The full product menu appears only after they "log in" to a specific client (user_type 3).
+    agency: [...userAccounts, ...ruleManagement],
   };
 };
 

@@ -79,13 +79,8 @@ const RuleBook = () => {
     }
     if (isAllowed) {
       if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-          GetAllDropdownValue();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
+        // Agency in own context — AI Strategies tab handles its own data loading
+        setLoading(false);
       } else {
         GetMarketplace();
         GetAllDropdownValue();

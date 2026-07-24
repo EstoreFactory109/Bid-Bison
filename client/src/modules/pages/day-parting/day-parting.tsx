@@ -60,12 +60,8 @@ const Dayparting = () => {
     }
     if (isAllowed) {
       if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
+        // Agency in own context — no tenant DB, show empty state
+        setLoading(false);
       } else {
         GetMarketplace();
       }

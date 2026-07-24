@@ -1,0 +1,110 @@
+import type { Request, Response } from 'express';
+import { agencyBroadcastService } from '../services/agency-broadcast.service.js';
+import { badRequest, serverError } from '../utils/response.util.js';
+
+export const agencyBroadcastController = {
+  // GET /api/v1/agency/broadcast/marketplaces
+  async getMarketplaces(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const data = await agencyBroadcastService.getClientMarketplaces(agencyId);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+
+  // POST /api/v1/agency/broadcast/ai-strategy
+  async broadcastAiStrategy(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+
+      const {
+        preset_key,
+        marketplace_id,
+        marketplace_name,
+        campaign_type,
+        target_acos,
+        break_even,
+        bid_floor,
+        bid_ceiling,
+      } = req.body as Record<string, unknown>;
+
+      if (!preset_key || !marketplace_id || !campaign_type || target_acos == null) {
+        badRequest(res, 'preset_key, marketplace_id, campaign_type, and target_acos are required');
+        return;
+      }
+
+      const summary = await agencyBroadcastService.broadcastAiStrategy(agencyId, {
+        preset_key:       String(preset_key),
+        marketplace_id:   String(marketplace_id),
+        marketplace_name: marketplace_name != null ? String(marketplace_name) : undefined,
+        campaign_type:    String(campaign_type),
+        target_acos:      Number(target_acos),
+        break_even:       break_even != null ? Number(break_even) : undefined,
+        bid_floor:        bid_floor  != null ? Number(bid_floor)  : undefined,
+        bid_ceiling:      bid_ceiling != null ? Number(bid_ceiling) : undefined,
+      });
+
+      res.status(200).json({ status: true, data: summary });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+
+  // POST /api/v1/agency/broadcast/rule
+  async broadcastRule(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+
+      const body = req.body as Record<string, unknown>;
+      if (!body['name'] || !body['marketplace_id'] || !body['rule_type'] || !body['campaign_type']) {
+        badRequest(res, 'name, marketplace_id, rule_type, and campaign_type are required');
+        return;
+      }
+      if (!Array.isArray(body['sub_rules']) || (body['sub_rules'] as unknown[]).length === 0) {
+        badRequest(res, 'sub_rules array is required');
+        return;
+      }
+
+      const summary = await agencyBroadcastService.broadcastRule(agencyId, body as any);
+      res.status(200).json({ status: true, data: summary });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+
+  // POST /api/v1/agency/broadcast/day-parting
+  async broadcastDayParting(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+
+      const body = req.body as Record<string, unknown>;
+      if (!body['name'] || !body['marketplace_id'] || !body['campaign_type']) {
+        badRequest(res, 'name, marketplace_id, and campaign_type are required');
+        return;
+      }
+      if (!Array.isArray(body['dayparting_configuration']) || (body['dayparting_configuration'] as unknown[]).length === 0) {
+        badRequest(res, 'dayparting_configuration is required');
+        return;
+      }
+
+      const summary = await agencyBroadcastService.broadcastDayParting(agencyId, {
+        name:                     String(body['name']),
+        campaign_type:            String(body['campaign_type']),
+        marketplace_id:           String(body['marketplace_id']),
+        days_data:                (body['days_data'] as object) ?? {},
+        timing_data:              (body['timing_data'] as object) ?? {},
+        dayparting_configuration: body['dayparting_configuration'] as any[],
+      });
+
+      res.status(200).json({ status: true, data: summary });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+};
