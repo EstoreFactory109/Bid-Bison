@@ -692,72 +692,105 @@ const ManageUser = () => {
         <div className="container-fluid" id="kt_content_container">
           {/* ── Toolbar row ──────────────────────────────────────────── */}
           <div className="row g-5 mb-5 manage-user-toolbar align-items-stretch">
-            {/* Search + action buttons */}
+            {/* Search + action buttons + quick filters */}
             <div className="col-md-6 col-xl-6">
-              <div className="d-flex flex-column gap-3 h-100">
-                <div className="position-relative">
+              <div className="card h-100">
+                <div className="card-body py-3 px-4 d-flex flex-column gap-3">
+                  {/* Search */}
                   <Input
                     style={{ width: "100%" }}
-                    prefix={
-                      <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
-                    }
+                    prefix={<i className="ki-outline ki-magnifier text-gray-800 fs-1" />}
                     className="form-control form-control-solid manage-user-search"
                     placeholder="Search name, email, mobile…"
                     size="large"
                     value={searchInput}
-                    onChange={(e) =>
-                      setSearchInput((e.target.value || "").replace(/\s+/g, " "))
-                    }
+                    onChange={(e) => setSearchInput((e.target.value || "").replace(/\s+/g, " "))}
                     onPressEnter={(e) => {
-                      const entered = (
-                        (e.target as HTMLInputElement).value || ""
-                      ).trim();
-                      if (searchDebounceRef.current)
-                        clearTimeout(searchDebounceRef.current);
+                      const entered = ((e.target as HTMLInputElement).value || "").trim();
+                      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                       setSearchInput(entered);
-                      const nextFilters: Filters = {
-                        ...filtersRef.current,
-                        page: 1,
-                        search: entered,
-                      };
+                      const nextFilters: Filters = { ...filtersRef.current, page: 1, search: entered };
                       set_all_filters(nextFilters);
                       throttledGetUserList(nextFilters);
                       scrollToTop();
                     }}
                   />
-                </div>
-                <div className="d-flex align-items-center gap-3 flex-wrap">
-                  <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
-                    <span
-                      className="btn fs-7 btn-light-primary fw-bold"
-                      onClick={handleExport}
-                      style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
-                    >
-                      {exportLoading ? 'Exporting...' : 'Export CSV'}
-                    </span>
-                  </Tooltip>
-                  <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
-                    <span className="d-flex align-items-center gap-2">
-                      <span className="fw-semibold fs-7 text-gray-700">
-                        Collect card at checkout
+
+                  {/* Action buttons */}
+                  <div className="d-flex align-items-center gap-3 flex-wrap">
+                    <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
+                      <span
+                        className="btn fs-7 btn-light-primary fw-bold"
+                        onClick={handleExport}
+                        style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
+                      >
+                        {exportLoading ? 'Exporting...' : 'Export CSV'}
                       </span>
-                      <Switch
-                        checked={collectCard ?? false}
-                        loading={cardToggleLoading || collectCard === null}
-                        disabled={collectCard === null}
-                        checkedChildren="On"
-                        unCheckedChildren="Off"
-                        onChange={ToggleCardCollection}
-                      />
-                    </span>
-                  </Tooltip>
-                  <span
-                    className="btn fs-7 btn-primary fw-bold"
-                    style={{ display: "none" }}
-                    onClick={() => setIsOpenUserModal(true)}
-                  >
-                    Add New User
-                  </span>
+                    </Tooltip>
+                    <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
+                      <span className="d-flex align-items-center gap-2">
+                        <span className="fw-semibold fs-7 text-gray-700">Collect card at checkout</span>
+                        <Switch
+                          checked={collectCard ?? false}
+                          loading={cardToggleLoading || collectCard === null}
+                          disabled={collectCard === null}
+                          checkedChildren="On"
+                          unCheckedChildren="Off"
+                          onChange={ToggleCardCollection}
+                        />
+                      </span>
+                    </Tooltip>
+                  </div>
+
+                  {/* Quick connection filters */}
+                  {([
+                    { key: 'card' as const, label: 'Card Connected' },
+                    { key: 'sp'   as const, label: 'Seller Account (SP-API)' },
+                    { key: 'ads'  as const, label: 'Ads Account (Ads-API)' },
+                  ]).map(({ key, label }) => (
+                    <div key={key} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span style={{ fontSize: 12, color: "var(--color-text-secondary)", width: 160, flexShrink: 0 }}>{label}</span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        {(['all', 'yes', 'no'] as const).map(val => {
+                          const active = connectionFilter[key] === val;
+                          const color = val === 'yes' ? '#22c55e' : val === 'no' ? '#9ca3af' : 'var(--color-text-secondary)';
+                          return (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => applyConnectionFilter(key, val)}
+                              style={{
+                                padding: "3px 12px",
+                                borderRadius: 20,
+                                fontSize: 12,
+                                fontWeight: active ? 700 : 400,
+                                border: `1px solid ${active ? color : 'var(--color-border)'}`,
+                                background: active ? (val === 'yes' ? 'rgba(34,197,94,.12)' : val === 'no' ? 'rgba(156,163,175,.12)' : 'var(--color-surface-raised)') : 'transparent',
+                                color: active ? color : 'var(--color-text-muted)',
+                                cursor: 'pointer',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              {val === 'all' ? 'All' : val === 'yes' ? '● Yes' : '○ No'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Clear filters link */}
+                  {hasConnFilter && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={clearConnectionFilter}
+                        style={{ background: 'none', border: 'none', padding: 0, fontSize: 12, color: 'var(--color-primary)', cursor: 'pointer', textDecoration: 'underline' }}
+                      >
+                        Clear connection filters
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -770,11 +803,11 @@ const ManageUser = () => {
                     Users by Country
                   </div>
                   {countryLoading ? (
-                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 300 }}>
+                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 200 }}>
                       <span style={{ color: "var(--color-text-muted)", fontSize: 12 }}>Loading…</span>
                     </div>
                   ) : !Array.isArray(countryStats) || countryStats.length === 0 ? (
-                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 300 }}>
+                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 200 }}>
                       <span style={{ color: "var(--color-text-muted)", fontSize: 12 }}>No country data</span>
                     </div>
                   ) : (() => {
@@ -786,21 +819,21 @@ const ManageUser = () => {
                       ...(otherCount > 0 ? ["Other"] : []),
                     ];
                     return (
-                      <div style={{ display: "flex", gap: 16, flex: 1, alignItems: "center" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 16, flex: 1 }}>
                         {/* Pie — left */}
-                        <div style={{ width: "52%", flexShrink: 0 }}>
+                        <div style={{ flexShrink: 0, width: 200 }}>
                           <ReactApexChart
                             type="pie"
-                            width="100%"
-                            height={320}
+                            width={200}
+                            height={200}
                             series={series}
                             options={{
                               labels,
                               colors: PIE_COLORS,
-                              chart: { background: "transparent", toolbar: { show: false } },
+                              chart: { background: "transparent", toolbar: { show: false }, sparkline: { enabled: true } },
                               dataLabels: { enabled: false },
                               legend: { show: false },
-                              stroke: { width: 1, colors: ["var(--color-surface)"] },
+                              stroke: { width: 2, colors: ["var(--color-surface)"] },
                               tooltip: {
                                 theme: "dark",
                                 y: {
@@ -812,12 +845,12 @@ const ManageUser = () => {
                             }}
                           />
                         </div>
-                        {/* Country list — right */}
-                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 7, overflowY: "auto", maxHeight: 320 }}>
+                        {/* Multi-column country grid — right */}
+                        <div style={{ flex: 1, display: "flex", flexWrap: "wrap", gap: "8px 0", alignContent: "flex-start" }}>
                           {labels.map((code, i) => (
-                            <div key={code} style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                              <span style={{ width: 9, height: 9, borderRadius: "50%", background: PIE_COLORS[i % PIE_COLORS.length], flexShrink: 0 }} />
-                              <span style={{ fontSize: 12, color: "var(--color-text-secondary)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            <div key={code} style={{ width: "50%", display: "flex", alignItems: "center", gap: 6, paddingRight: 10, minWidth: 0 }}>
+                              <span style={{ width: 8, height: 8, borderRadius: "50%", background: PIE_COLORS[i % PIE_COLORS.length], flexShrink: 0 }} />
+                              <span style={{ fontSize: 12, color: "var(--color-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
                                 {COUNTRY_NAMES[code] ?? code}
                               </span>
                               <span style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text-primary)", flexShrink: 0 }}>
