@@ -78,12 +78,11 @@ const RuleBook = () => {
       return; // Do not call any API on this page
     }
     if (isAllowed) {
+      GetAllDropdownValue();
       if (contextValue?.data?.user_type == 2) {
-        // Agency in own context — AI Strategies tab handles its own data loading
         setLoading(false);
       } else {
         GetMarketplace();
-        GetAllDropdownValue();
       }
     }
   }, [contextValue?.data?.selected_sub_user]);
