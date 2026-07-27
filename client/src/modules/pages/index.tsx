@@ -27,7 +27,7 @@ function isAgencyBlocked(): boolean {
 }
 
 // OAuth callback paths — skip credential check entirely so the OAuth token exchange can complete
-const ONBOARDING_BYPASS = new Set(['/callbacksp', '/callbackads', '/add-amazon-account']);
+const ONBOARDING_BYPASS = new Set(['/callbacksp', '/callbackads', '/add-amazon-account', '/sample-preview']);
 // sessionStorage key: set to '1' once credentials confirmed, cleared on logout/new session
 const CRED_CACHE_KEY = 'onboarding_credentials_ok';
 
@@ -175,7 +175,8 @@ const PageIndex = () => {
         location?.pathname === "/subscription/checkout-success" ||
         location?.pathname === "/setting" ||
         location?.pathname === "/support" ||
-        location?.pathname === "/book-a-call"
+        location?.pathname === "/book-a-call" ||
+        location?.pathname === "/sample-preview"
       ) {
         setShowPlanAlert(false);
       } else if (currentPath !== "/manage-user" && currentPath !== "/subscription-plan") {

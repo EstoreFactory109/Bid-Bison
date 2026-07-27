@@ -21,6 +21,7 @@ router.post('/ai/simulate',                     (req, res) => aiController.runSi
 
 // ── Strategic insights ────────────────────────────────────────────────────────
 router.get('/ai/insights',                      (req, res) => aiController.getStrategicInsights(req, res));
+router.get('/ai/insights/structural',           (req, res) => aiController.getStructuralInsight(req, res));
 
 // ── Optimization history ──────────────────────────────────────────────────────
 router.get('/ai/history',                       (req, res) => aiController.getOptimizationHistory(req, res));

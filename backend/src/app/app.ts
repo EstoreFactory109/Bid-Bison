@@ -24,6 +24,7 @@ import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
 import agencyBroadcastRoutes from '../routes/agency-broadcast.routes.js';
 import emailPreferenceRoutes from '../routes/email-preference.routes.js';
+import emailTrackRoutes from '../routes/email-track.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
@@ -108,6 +109,7 @@ app.use('/api/v1', apiLimiter);
 // router — not just their own routes. Registering here ensures GET /unsubscribe
 // is handled before any of those routers can intercept the unauthenticated click.
 app.use('/api/v1', emailPreferenceRoutes);
+app.use('/api/v1', emailTrackRoutes);
 
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);

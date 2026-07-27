@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
@@ -36,6 +36,11 @@ const PORT = Number(process.env['PORT'] ?? '3000');
 
 const server = app.listen(PORT, () => {
   logger.info(`Server running on http://localhost:${PORT}`);
+  // Sync main-DB schema (new/missing columns + tables) before anything else touches
+  // it. Non-blocking and idempotent (CREATE TABLE IF NOT EXISTS / ADD COLUMN IF missing).
+  mainDbMigrationService.syncSchema().catch((err: Error) => {
+    logger.error(`Main-DB schema sync failed: ${err.message}`);
+  });
   // Start scheduler after server is listening so DB is ready
   schedulerService.start().catch((err: Error) => {
     logger.error(`Scheduler failed to start: ${err.message}`);

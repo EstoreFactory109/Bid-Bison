@@ -277,4 +277,55 @@ export const userRepository = {
           WHERE id = ${n}`,
     ).catch(() => null);   // non-critical — Lambda sync is the authoritative fallback
   },
+
+  /**
+   * Atomically claim "first full connect" for a user: sets connected_at only if
+   * still null. Returns true if THIS caller won the claim — guarantees Email6
+   * (connected-but-inactive) gets scheduled exactly once even if SP-API and
+   * Advertising-API credential saves both trigger notifyAccountConnected() in a race.
+   */
+  async claimConnectedAt(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ connected_at: now, updated_at: now })
+      .where(and(eq(users.id, n), isNull(users.connected_at)));
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
+  },
+
+  /** Stamp last_active_at at login. Unconditional (overwrites on every login). */
+  async stampLastActive(id: string | number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
+      .set({ last_active_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, n));
+  },
+
+  /**
+   * Records a click on a tracked lifecycle-email CTA link. Idempotent — only the
+   * first click sets each rollup timestamp (guarded by isNull), so repeated clicks
+   * are harmless no-ops here (the full click history still lands in email_click_events).
+   */
+  async recordFirstClick(id: string | number, isSampleData: boolean): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    const now = Math.floor(Date.now() / 1000);
+    await db
+      .update(users)
+      .set(isSampleData ? { first_click_at: now, sample_data_clicked_at: now } : { first_click_at: now })
+      .where(and(eq(users.id, n), isNull(users.first_click_at)));
+    if (isSampleData) {
+      await db
+        .update(users)
+        .set({ sample_data_clicked_at: now })
+        .where(and(eq(users.id, n), isNull(users.sample_data_clicked_at)));
+    }
+  },
 };

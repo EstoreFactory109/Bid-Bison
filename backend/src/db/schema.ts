@@ -53,6 +53,17 @@ export const users = mysqlTable('users', {
   stripe_renewal_date: bigint('stripe_renewal_date', { mode: 'number' }),
   // 1 = subscribed (default), 0 = user clicked unsubscribe link in email
   email_subscribed: int('email_subscribed').notNull().default(1),
+  // Unix seconds of the first time both SP-API and Advertising-API credentials were
+  // connected. Set once (claim-then-set) by notifyAccountConnected(); anchors the
+  // Stage 5/6 lifecycle-email timers independently of signup time.
+  connected_at: bigint('connected_at', { mode: 'number' }),
+  // Unix seconds of the user's most recent successful login. Stamped at login only
+  // (not per-request) — used as the activity signal for the "connected but inactive" email.
+  last_active_at: bigint('last_active_at', { mode: 'number' }),
+  // Unix seconds of the first click on any tracked lifecycle-email CTA link.
+  first_click_at: bigint('first_click_at', { mode: 'number' }),
+  // Unix seconds of the first click specifically on the "explore with sample data" link.
+  sample_data_clicked_at: bigint('sample_data_clicked_at', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),
@@ -61,6 +72,28 @@ export const users = mysqlTable('users', {
   // Covers stripe_status filter and GROUP BY stripe_status stats query
   idxDeletedStripe:  index('idx_users_deleted_stripe').on(t.deleted_at, t.stripe_status),
 }));
+
+/**
+ * Audit trail behind the users.first_click_at / sample_data_clicked_at rollup flags.
+ * Populated by the public email-click redirect endpoint; not read on any hot path.
+ */
+export const emailClickEvents = mysqlTable(
+  'email_click_events',
+  {
+    id: int('id').primaryKey().autoincrement(),
+    user_id: int('user_id').notNull(),
+    // 'connect' | 'sample_data' | 'call_booking'
+    link_type: varchar('link_type', { length: 30 }).notNull(),
+    // 'email1' .. 'email4' — which lifecycle email the click came from
+    source_email: varchar('source_email', { length: 40 }).notNull(),
+    clicked_at: bigint('clicked_at', { mode: 'number' }).notNull(),
+    created_at: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('idx-email_click_events-user_id').on(table.user_id),
+    index('idx-email_click_events-user_id-link_type').on(table.user_id, table.link_type),
+  ],
+);
 
 export const subscriptionPlans = mysqlTable('subscription_plans', {
   id:               int('id').primaryKey().autoincrement(),

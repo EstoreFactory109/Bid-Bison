@@ -3,7 +3,7 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
-import { users, subscriptionPlans, agencySellerMapping } from '../db/schema.js';
+import { users, subscriptionPlans, agencySellerMapping, emailClickEvents } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -369,6 +369,7 @@ export const mainDbMigrationService = {
         users            as unknown as DrizzleTable,
         subscriptionPlans as unknown as DrizzleTable,
         agencySellerMapping as unknown as DrizzleTable,
+        emailClickEvents as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

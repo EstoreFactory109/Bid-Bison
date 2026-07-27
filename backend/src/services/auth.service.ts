@@ -3,7 +3,8 @@ import { userRepository } from '../repositories/user.repository.js';
 import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
 import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.service.js';
-import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
+import { emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
+import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { agencyAccessService } from './agency-access.service.js';
@@ -175,16 +176,27 @@ export const authService = {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
 
-    // 15-min check: if connected → send welcome-connected; otherwise → welcome-not-connected + 3 daily follow-ups
-    emailSequenceQueue
-      .add(
-        'signup-check',
-        { type: 'signup-check', userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
-        { jobId: `email-signup-check-${finalUser.id}`, delay: 15 * 60 * 1000 },
-      )
-      .catch((err: unknown) => {
-        logger.warn(`completeSignup: failed to queue signup-check for userId=${finalUser.id}: ${String(err)}`);
-      });
+    // Lifecycle sequence: Email1 fires immediately (unconditional), Email2-4 are
+    // enqueued up front too but each self-gates on connection/engagement state at
+    // fire time (see email-sequence.worker.ts) — so a user who connects in the
+    // meantime simply causes those jobs to no-op rather than needing to be cancelled.
+    const lifecycleJobs: Array<{ type: EmailJobData['type']; delay: number; suffix: string }> = [
+      { type: 'email1-connect-nudge',   delay: 0,              suffix: '1' },
+      { type: 'email2-trust-objection', delay: DAY_MS,         suffix: '2' },
+      { type: 'email3-live-call-offer', delay: 60 * 60 * 60 * 1000, suffix: '3' }, // ~60h (48-72h window midpoint)
+      { type: 'email4-final-nudge',     delay: 6 * DAY_MS,     suffix: '4' },      // ~144h (5-7d window midpoint)
+    ];
+    for (const j of lifecycleJobs) {
+      emailSequenceQueue
+        .add(
+          j.type,
+          { type: j.type, userId: String(finalUser.id), email: finalUser.email, name: finalUser.name ?? 'there' },
+          { jobId: `email-${j.type}-${finalUser.id}`, delay: j.delay },
+        )
+        .catch((err: unknown) => {
+          logger.warn(`completeSignup: failed to queue ${j.type} for userId=${finalUser.id}: ${String(err)}`);
+        });
+    }
 
     return {
       auth_token: generateToken(finalUser),
@@ -266,6 +278,12 @@ export const authService = {
 
     const valid = await comparePassword(input.password, user.password);
     if (!valid) throw new Error('Invalid credentials');
+
+    // Activity signal for the "connected but inactive" lifecycle email (Email6) —
+    // stamped at login only, not per-request, to avoid a DB write on every API call.
+    userRepository.stampLastActive(user.id).catch((err: unknown) => {
+      logger.warn(`login: failed to stamp last_active_at for userId=${user.id}: ${String(err)}`);
+    });
 
     const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
     return {

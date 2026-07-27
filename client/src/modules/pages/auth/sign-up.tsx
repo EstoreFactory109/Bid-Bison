@@ -3,8 +3,20 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
-import { Alert, Input, Select } from "antd";
+import { Alert, Input } from "antd";
 import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
+
+// Derives a display name from the email local-part at submit time (e.g.
+// "john.smith@x.com" -> "John smith") since the signup form no longer collects
+// a name field — the backend still requires a non-empty `name`, but the user
+// never sees or edits this value. Real name collection can happen later via
+// the profile page if the user wants to change it.
+function deriveNameFromEmail(email: string): string {
+  const local = email.split("@")[0] ?? "";
+  const cleaned = local.replace(/[._-]+/g, " ").trim();
+  if (!cleaned) return "New User";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
 
 type VerifyUserStored = {
   id?: string;
@@ -30,13 +42,8 @@ function SignUp() {
   const [isShowOTP, setIsShowOTP] = useState(false);
   const [verifyUserData, setVerifyUserData] = useState<VerifyUserStored>({});
   const [optValue, setOtpValue] = useState("");
-  const [allCountry, setAllCountry] = useState<any[]>([]);
-  const [countriesLoading, setCountriesLoading] = useState(true);
-  const [countryCode, setCountryCode] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState({
-    name: "",
     email: "",
-    contact_no: "",
   });
   const [resendLoading, setResendLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -47,50 +54,18 @@ function SignUp() {
       const data = safeJsonParse(raw, {}) as VerifyUserStored;
       setVerifyUserData(data);
       setUserInfo({
-        name: data?.name ?? "",
         email: data?.email ?? "",
-        contact_no: data?.contact_no ?? "",
       });
       setUserID(data?.id ?? "");
     }
-    // Serve from cache immediately so the dropdown is populated without waiting
-    const cached = localStorage.getItem("countries_cache");
-    if (cached) {
-      try {
-        const list = JSON.parse(cached);
-        if (Array.isArray(list) && list.length > 0) {
-          setAllCountry(list);
-          setCountriesLoading(false);
-        }
-      } catch {}
-    }
-    // Always refresh in background and update the cache
-    MakeApiCall("countries", "get", null, false).then((res: any) => {
-      setCountriesLoading(false);
-      if (res?.status) {
-        const list = (res.data as any)?.countries;
-        if (Array.isArray(list) && list.length > 0) {
-          setAllCountry(list);
-          localStorage.setItem("countries_cache", JSON.stringify(list));
-        }
-      }
-    });
   }, []);
 
   const submit = async () => {
     setLoading(true);
-    const trimmedPhone = (userInfo.contact_no ?? "").trim();
-    const selectedCountry = allCountry.find((c: any) => c?.code === countryCode);
-    const mergedContactNo = selectedCountry?.phone_code && trimmedPhone
-      ? (trimmedPhone.startsWith(`+${selectedCountry.phone_code}`)
-          ? trimmedPhone
-          : `+${selectedCountry.phone_code} ${trimmedPhone}`)
-      : trimmedPhone;
     const response = await MakeApiCall("sign-up", "post", {
-      ...userInfo,
-      contact_no: mergedContactNo,
+      name: deriveNameFromEmail(userInfo.email),
+      email: userInfo.email,
       password: password,
-      country_code: countryCode,
     });
     if (response?.status) {
       setIsShowOTP(true);
@@ -179,10 +154,7 @@ function SignUp() {
   const isSubmitDisabled = loading || (
     isOtpStep
       ? !optValue.trim()
-      : !userInfo.name.trim() ||
-        !countryCode ||
-        !userInfo.contact_no.trim() ||
-        !userInfo.email.trim() ||
+      : !userInfo.email.trim() ||
         !EMAIL_RE.test(userInfo.email) ||
         !password
   );
@@ -262,94 +234,21 @@ function SignUp() {
                   </div>
                 </div>
 
-                <div className="row g-5 mb-5 align-items-center">
-                  <div className="col-md-12 fv-row">
-                    {Object.entries(verifyUserData)?.length === 0 && (
-                      <label className="form-label fw-semibold mb-1">
-                        Full Name <span className="text-danger">*</span>
-                      </label>
-                    )}
-                    <Input
-                      disabled={Object.entries(verifyUserData)?.length > 0}
-                      className="ant_common_input auth-input"
-                      placeholder="Full Name"
-                      size="large"
-                      style={{ height: '50px' }}
-                      value={userInfo?.name}
-                      onChange={(e) => {
-                        setUserInfo({
-                          ...userInfo,
-                          name: e.target.value,
-                        });
-                      }}
-                    />
-                  </div>
-                  <div className="col-md-12 fv-row">
-                    {Object.entries(verifyUserData)?.length === 0 && (
-                      <label className="form-label fw-semibold mb-1">
-                        Phone Number <span className="text-danger">*</span>
-                      </label>
-                    )}
-                    <div className="d-flex gap-2" style={{ height: '50px' }}>
-                      <Select
-                        showSearch
-                        size="large"
-                        loading={countriesLoading}
-                        placeholder="+Code"
-                        disabled={Object.entries(verifyUserData)?.length > 0}
-                        className="ant_common_input auth-input"
-                        style={{ width: "145px", flexShrink: 0, height: '50px' }}
-                        value={countryCode}
-                        filterOption={(input, option: any) =>
-                          `${option?.phone_code ?? ""} ${option?.name ?? ""} ${option?.value ?? ""}`
-                            .toLowerCase()
-                            .includes(input.toLowerCase())
-                        }
-                        options={allCountry.map((d: any) => ({
-                          value: d?.code,
-                          phone_code: d?.phone_code,
-                          name: d?.name,
-                          label: `+${d?.phone_code} ${d?.name}`,
-                        }))}
-                        labelRender={(props: any) => {
-                          const c = allCountry.find((d: any) => d?.code === props.value);
-                          if (!c) return props.label ?? "+Code";
-                          return (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", lineHeight: 1, whiteSpace: "nowrap", verticalAlign: "middle" }}>
-                              <img
-                                src={`https://flagcdn.com/w20/${(c.code as string).toLowerCase()}.png`}
-                                alt=""
-                                style={{ width: "18px", height: "13px", objectFit: "cover", flexShrink: 0, display: "block" }}
-                              />
-                              +{c.phone_code}
-                            </span>
-                          );
-                        }}
-                        optionRender={(option: any) => (
-                          <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <img
-                              src={`https://flagcdn.com/w20/${(option.data?.value as string ?? "").toLowerCase()}.png`}
-                              style={{ width: "18px", height: "13px", objectFit: "cover" }}
-                            />
-                            <span>+{option.data?.phone_code}</span>
-                            <span style={{ color: "#888", fontSize: "12px" }}>{option.data?.name}</span>
-                          </span>
-                        )}
-                        onChange={(val) => setCountryCode(val)}
-                      />
-                      <Input
-                        disabled={Object.entries(verifyUserData)?.length > 0}
-                        className="ant_common_input auth-input"
-                        placeholder="Phone number"
-                        size="large"
-                        style={{ flex: 1, height: '50px' }}
-                        value={userInfo?.contact_no}
-                        onChange={(e) => {
-                          setUserInfo({ ...userInfo, contact_no: e.target.value });
-                        }}
+                {Object.entries(verifyUserData)?.length === 0 && (
+                  <div className="row mb-5">
+                    <div className="col-12">
+                      <Alert
+                        message="Read-only access. Revoke anytime. No suspension risk."
+                        type="info"
+                        showIcon
+                        closable={false}
+                        className="mb-5"
                       />
                     </div>
                   </div>
+                )}
+
+                <div className="row g-5 mb-5 align-items-center">
                   <div className="col-md-12 fv-row">
                     {Object.entries(verifyUserData)?.length === 0 && (
                       <label className="form-label fw-semibold mb-1">
