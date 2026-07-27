@@ -227,6 +227,15 @@ export default function OnboardingUser() {
           <p className="onb-tagline">
             Complete the setup below to start optimizing your campaigns with BidBison.
           </p>
+          {step <= 2 && (
+            <button
+              type="button"
+              className="onb-explore-link"
+              onClick={() => navigate('/sample-preview')}
+            >
+              Not ready to connect? Explore with sample data &#8594;
+            </button>
+          )}
         </div>
 
         {/* ── Stepper ── */}
@@ -275,7 +284,7 @@ export default function OnboardingUser() {
             />
           )}
           {step === 6 && (
-            <CompleteStep marketplaceName={marketplace?.name ?? ''} />
+            <CompleteStep marketplaceName={marketplace?.name ?? ''} marketplaceId={marketplace?.id ?? ''} />
           )}
         </div>
 

@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
+import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -12,6 +13,15 @@ const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
 
 function unsubscribeUrl(userId: string | number): string {
   return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
+}
+
+/**
+ * Wraps a lifecycle-email CTA link in a click-tracking redirect. The actual
+ * destination is never encoded in the URL — the redirect endpoint maps linkType
+ * to a fixed, allowlisted destination server-side (see email-track.controller.ts).
+ */
+function trackUrl(userId: string | number, linkType: ClickLinkType, sourceEmail: string): string {
+  return `${apiUrl}/api/v1/email-track/click?token=${generateClickToken(userId, linkType, sourceEmail)}`;
 }
 
 // Comma-separated list of emails that receive new-user notifications
@@ -590,12 +600,15 @@ function ctaButton(text: string, url: string): string {
   </td></tr></table>`;
 }
 
-function demoBlock(): string {
+function demoBlock(userId?: string | number, sourceEmail?: string): string {
+  const url = userId != null && sourceEmail
+    ? trackUrl(userId, 'call_booking', sourceEmail)
+    : demoCalUrl;
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:28px;">
   <tr><td style="padding:20px 24px;">
     <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Schedule a Free Demo</div>
     <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of BidBison? Book a 30-minute call with our team.</p>
-    <a href="${demoCalUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a Demo Call</a>
+    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a Demo Call</a>
   </td></tr>
 </table>`;
 }
@@ -715,6 +728,196 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     console.log(`[mail] followup-${num} sent to ${email} — ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] followup-${num} failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Lifecycle sequence: Email 1-6 ────────────────────────────────────────────
+// Replaces the old signup-check/welcome-connected/welcome-not-connected/followup
+// flow above (kept in place, unused by new code, for the in-flight-job deprecation
+// window — see email-sequence.worker.ts). Email1 is sent immediately at signup,
+// unconditionally; Email2-4 self-gate on connection/engagement state at fire time;
+// Email5/6 are triggered from the connect flow, not from signup.
+
+// Email 1 — sent immediately at signup, unconditional on connection status.
+export async function sendConnectNudgeEmail(email: string, name: string, userId: string | number): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const connectUrl = trackUrl(userId, 'connect', 'email1');
+  const sampleUrl = trackUrl(userId, 'sample_data', 'email1');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">You're in, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Before you do anything else, there's one step that unlocks everything: connecting your Amazon Ads account.</p>
+    <p style="margin:0 0 20px;font-size:14px;color:#475569;line-height:1.7;">It's read-only — we optimize your bids, we don't touch anything else, and you can revoke access in two clicks whenever you want.</p>
+    ${ctaButton('Connect your account &#8594;', connectUrl)}
+    <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#E8A020;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `You're in. One step left to see BidBison actually work`,
+      html:    sequenceBase('Connect Your Amazon Account', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] connect-nudge (email1) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] connect-nudge (email1) failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// Email 2 — sent at 24h if still not connected. Copy varies by whether the user
+// clicked the "sample data" link (curious-but-not-convinced) vs. did nothing at all.
+export async function sendTrustObjectionEmail(
+  email: string,
+  name: string,
+  userId: string | number,
+  variant: 'clicked_sample' | 'no_click',
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const connectUrl = trackUrl(userId, 'connect', 'email2');
+  const intro = variant === 'clicked_sample'
+    ? `Looks like you checked out the sample data — glad you did. Here&rsquo;s what connecting your real account actually looks like.`
+    : `Noticed you signed up but haven&rsquo;t connected your Amazon Ads account yet. Totally normal — handing over access to any tool feels like a bigger step than signing up.`;
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Quick question about connecting your account</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, ${intro}</p>
+    <p style="margin:0 0 12px;font-size:14px;font-weight:700;color:#0F1923;">Here's the short version of why it's safe:</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
+      <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+        <strong style="color:#0F1923;">Read-only.</strong> We can't touch your listings, inventory, or customer data.
+      </td></tr>
+      <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
+        <strong style="color:#0F1923;">Revoke anytime.</strong> Disconnect in one click, any time.
+      </td></tr>
+      <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
+        <strong style="color:#0F1923;">Amazon Solution Provider Portal.</strong> You'll see us listed as an authorized partner, not some random app.
+      </td></tr>
+    </table>
+    ${ctaButton('Connect now &#8594;', connectUrl)}
+    <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If something specific is holding you back, just reply and tell me. I read these.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Quick question about connecting your account`,
+      html:    sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] trust-objection (email2, ${variant}) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] trust-objection (email2) failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// Email 3 — sent at 48-72h, only to users who are still not connected AND showed
+// engagement (clicked something in Email1/2). Offers a live 15-min call.
+export async function sendLiveCallOfferEmail(email: string, name: string, userId: string | number): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const bookUrl = trackUrl(userId, 'call_booking', 'email3');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Want to walk through it live instead?</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, since you've been exploring, I'm happy to do this live if that's easier: 15 minutes, screen share, you connect while I'm there answering whatever comes up.</p>
+    ${ctaButton('Grab a 15-min slot &#8594;', bookUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">No pressure if not, just wanted the door open.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Want to walk through it live instead?`,
+      html:    sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] live-call-offer (email3) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] live-call-offer (email3) failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// Email 4 — sent at 5-7 days, only to users with ZERO engagement the whole time.
+// Lowest-effort ask — no call offer, that's the wrong ask for a cold lead.
+export async function sendFinalNudgeEmail(email: string, name: string, userId: string | number): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const connectUrl = trackUrl(userId, 'connect', 'email4');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Still want in? (closing this loop)</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, haven't heard from you since you signed up, so I'll keep this short. If BidBison isn't the right fit right now, no worries at all.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">If it is, connecting takes under 2 minutes and you'll see your account's live data immediately.</p>
+    ${ctaButton('Connect now &#8594;', connectUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If you want to tell me why you haven't yet, hit reply. Always looking to fix what's actually broken.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Still want in? (closing this loop)`,
+      html:    sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] final-nudge (email4) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] final-nudge (email4) failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// Email 5 — sent immediately (within minutes) when the user fully connects.
+// headline = the one live structural insight computed by structural-insight.service.ts,
+// or a generic fallback when nothing concrete was found.
+export async function sendConnectedInsightEmail(
+  email: string,
+  name: string,
+  userId: string | number,
+  insight: { headline: string; detail: string } | null,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const insightBlock = insight
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+        <tr><td style="padding:20px 24px;">
+          <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:6px;">&#128161; ${insight.headline}</div>
+          <div style="font-size:13px;color:#64748B;line-height:1.6;">${insight.detail}</div>
+        </td></tr>
+      </table>`
+    : `<p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your dashboard is ready to explore.</p>`;
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">You're connected, ${firstName}!</h1>
+    ${insightBlock}
+    ${ctaButton('See the full breakdown &#8594;', appUrl)}
+    <p style="margin:28px 0 0;font-size:14px;color:#475569;line-height:1.7;">Two things worth doing in the next few days:</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;">
+      <tr><td style="padding:6px 0;font-size:13px;color:#475569;">1. Review the bid recommendations on your top campaign</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#475569;">2. Set your target ACoS so automation kicks in</td></tr>
+    </table>
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;">Reply if anything looks off, I'll personally check it.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Your account is connected. Here's what we found already`,
+      html:    sequenceBase('Your Account Is Connected', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] connected-insight (email5) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] connected-insight (email5) failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// Email 6 — sent when the user has been fully connected for 3-5 days with no
+// login. Plain dashboard link — no click-tracking needed, the user's already connected.
+export async function sendInactiveLoginEmail(email: string, name: string, userId: string | number): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Did the numbers make sense?</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, you connected a few days ago and haven't been back since. Wanted to check whether the recommendations we surfaced made sense, or whether something in the dashboard was confusing.</p>
+    ${ctaButton('Log back in &#8594;', appUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If it's confusing, tell me where and I'll walk you through it directly.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Did the numbers make sense?`,
+      html:    sequenceBase('Checking In', body, unsubscribeUrl(userId)),
+    });
+    console.log(`[mail] inactive-login (email6) sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] inactive-login (email6) failed for ${email}:`, err);
     throw err;
   }
 }

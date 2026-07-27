@@ -1,7 +1,7 @@
 import { Worker } from 'bullmq';
 import type { Job } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
-import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue } from '../queues/email-sequence.queue.js';
+import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -11,6 +11,12 @@ import {
   sendWelcomeConnectedEmail,
   sendWelcomeNotConnectedEmail,
   sendFollowUpEmail,
+  sendConnectNudgeEmail,
+  sendTrustObjectionEmail,
+  sendLiveCallOfferEmail,
+  sendFinalNudgeEmail,
+  sendConnectedInsightEmail,
+  sendInactiveLoginEmail,
   sendDataArrivedEmail,
   sendReconnectRequiredEmail,
   sendWeeklyReportEmail,
@@ -23,8 +29,7 @@ import {
   generateWeeklyReportPdf,
   generateWeeklyAnalysis,
 } from '../services/weekly-report-pdf.service.js';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { computeStructuralInsight } from '../services/structural-insight.service.js';
 
 const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
   .split(',')
@@ -107,9 +112,15 @@ async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetri
 }
 
 async function processJob(job: Job<EmailJobData>): Promise<void> {
-  const { type, userId, email, name, dbName, followupNumber, alertType, alertMessage } = job.data;
+  const { type, userId, email, name, dbName, followupNumber, alertType, alertMessage, marketplaceId } = job.data;
 
   switch (type) {
+    // ── Legacy — never enqueued after this deploy (see auth.service.ts's
+    // completeSignup / user-setting.service.ts's notifyAccountConnected, which now
+    // enqueue the email1-6 types below instead). Kept unchanged so any job already
+    // sitting in Redis with a pre-deploy delay (up to 3 days) still processes
+    // correctly. Safe to delete these two cases + their mail.service.ts templates
+    // once confirmed no legacy jobs remain (emailSequenceQueue.getJobs(['delayed'])).
     case 'signup-check': {
       const user = await userRepository.findById(userId);
       // Resolve freshest email/name in case they changed after signup
@@ -171,6 +182,148 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       await sendFollowUpEmail(userEmail, userName, followupNumber ?? 1, userId);
+      break;
+    }
+
+    // ── Lifecycle sequence: Email 1-6 ─────────────────────────────────────────
+
+    case 'email1-connect-nudge': {
+      // Unconditional — sent immediately at signup regardless of connection status.
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email1-connect-nudge for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      await sendConnectNudgeEmail(userEmail, userName, userId);
+      break;
+    }
+
+    case 'email2-trust-objection': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email2-trust-objection for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      const isConnected = user?.db_name ? await hasAllCredentials(user.db_name) : false;
+      if (isConnected) {
+        logger.info(`email-worker: skipping email2-trust-objection for userId=${userId} (already connected)`);
+        return;
+      }
+
+      const variant = user?.sample_data_clicked_at != null ? 'clicked_sample' : 'no_click';
+      await sendTrustObjectionEmail(userEmail, userName, userId, variant);
+      break;
+    }
+
+    case 'email3-live-call-offer': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email3-live-call-offer for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      const isConnected = user?.db_name ? await hasAllCredentials(user.db_name) : false;
+      if (isConnected) {
+        logger.info(`email-worker: skipping email3-live-call-offer for userId=${userId} (already connected)`);
+        return;
+      }
+
+      // Only the engaged-but-unconnected segment gets the call offer — zero-engagement
+      // users are handled by email4-final-nudge instead.
+      if (user?.first_click_at == null) {
+        logger.info(`email-worker: skipping email3-live-call-offer for userId=${userId} (no engagement)`);
+        return;
+      }
+
+      await sendLiveCallOfferEmail(userEmail, userName, userId);
+      break;
+    }
+
+    case 'email4-final-nudge': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email4-final-nudge for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      const isConnected = user?.db_name ? await hasAllCredentials(user.db_name) : false;
+      if (isConnected) {
+        logger.info(`email-worker: skipping email4-final-nudge for userId=${userId} (already connected)`);
+        return;
+      }
+
+      // Only the zero-engagement segment — engaged users already got email3 instead.
+      if (user?.first_click_at != null) {
+        logger.info(`email-worker: skipping email4-final-nudge for userId=${userId} (already engaged via email3)`);
+        return;
+      }
+
+      await sendFinalNudgeEmail(userEmail, userName, userId);
+      break;
+    }
+
+    case 'email5-connected-insight': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email5-connected-insight for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      let insight: { headline: string; detail: string } | null = null;
+      if (user?.db_name && marketplaceId) {
+        try {
+          const result = await computeStructuralInsight(user.db_name, marketplaceId);
+          if (result.available) insight = { headline: result.headline, detail: result.detail };
+        } catch (err) {
+          logger.warn(`email-worker: computeStructuralInsight failed for userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      await sendConnectedInsightEmail(userEmail, userName, userId, insight);
+      break;
+    }
+
+    case 'email6-inactive-login': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping email6-inactive-login for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      const isConnected = user?.db_name ? await hasAllCredentials(user.db_name) : false;
+      if (!isConnected) {
+        logger.info(`email-worker: skipping email6-inactive-login for userId=${userId} (no longer connected)`);
+        return;
+      }
+
+      // Bail if the user has logged in since connecting — last_active_at is stamped
+      // at login only, so this is a proxy for "activity," not literal in-app action.
+      if (user?.last_active_at != null && user.connected_at != null && user.last_active_at >= user.connected_at) {
+        logger.info(`email-worker: skipping email6-inactive-login for userId=${userId} (active since connect)`);
+        return;
+      }
+
+      await sendInactiveLoginEmail(userEmail, userName, userId);
       break;
     }
 

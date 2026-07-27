@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
+import TrustBadges from '../../../../component/trust-badges';
 
 const SELLER_CENTRAL_URLS: Record<string, string> = {
   A2Q3Y263D00KWC: 'https://sellercentral.amazon.com.br',
@@ -77,16 +78,19 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
               <i className="ki-outline ki-check-circle" /> Connected successfully
             </span>
           ) : (
-            <Button
-              size="large"
-              style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
-              onClick={handleConnect}
-              disabled={!cred || redirecting}
-              loading={redirecting}
-            >
-              <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
-              {redirecting ? 'Redirecting to Amazon…' : 'Connect Seller Account'}
-            </Button>
+            <>
+              <TrustBadges />
+              <Button
+                size="large"
+                style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                onClick={handleConnect}
+                disabled={!cred || redirecting}
+                loading={redirecting}
+              >
+                <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
+                {redirecting ? 'Redirecting to Amazon…' : 'Connect Seller Account'}
+              </Button>
+            </>
           )}
         </div>
       </div>

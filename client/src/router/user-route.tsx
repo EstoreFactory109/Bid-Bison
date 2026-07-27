@@ -28,11 +28,17 @@ const PlacementReport = React.lazy(() => import("../modules/pages/placement/plac
 const Keyword = React.lazy(() => import("../modules/pages/targeting-report/keyword-report"));
 const KeywordSearchTermsReport = React.lazy(() => import("../modules/pages/targeting-report/keyword-search-term-report"));
 const ProductTargetSearchterm = React.lazy(() => import("../modules/pages/targeting-report/product-target-search-term"));
+const SamplePreview = React.lazy(() => import("../modules/pages/sample-preview"));
 
 export default [
   {
     path: "/onboarding-user",
     component: <OnboardingUser />,
+    exact: true,
+  },
+  {
+    path: "/sample-preview",
+    component: <SamplePreview />,
     exact: true,
   },
   {

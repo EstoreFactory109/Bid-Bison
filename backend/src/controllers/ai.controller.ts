@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { aiOptimizationService } from '../services/ai-optimization.service.js';
+import { computeStructuralInsight } from '../services/structural-insight.service.js';
 import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
 import type { SimulationInput, SimulationType } from '../types/advertising.types.js';
@@ -204,6 +205,26 @@ export class AiController {
     } catch (err) {
       logger.error('ai: getStrategicInsights failed', { error: String(err) }, req.correlationId);
       res.status(500).json({ error: 'Failed to generate strategic insights' });
+    }
+  }
+
+  // GET /api/v1/ai/insights/structural
+  // Fast, live-Ads-API-only "aha moment" finding for the just-connected onboarding
+  // Complete step — unlike getStrategicInsights, this never touches report tables,
+  // so it's available within minutes of connecting rather than 1-2h+ later.
+  async getStructuralInsight(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req, res);
+      if (!marketplaceId) return;
+
+      const dbName = await resolveDbName(req.user!.id) ?? '';
+      if (!dbName) { res.status(404).json({ error: 'User database not found' }); return; }
+
+      const insight = await computeStructuralInsight(dbName, marketplaceId);
+      res.json(insight);
+    } catch (err) {
+      logger.error('ai: getStructuralInsight failed', { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: 'Failed to compute structural insight' });
     }
   }
 

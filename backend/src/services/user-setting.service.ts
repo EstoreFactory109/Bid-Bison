@@ -21,19 +21,21 @@ function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean 
 
 /**
  * Fires when both SP-API and Advertising-API are present after a credential save —
- * including re-connects (no hadBothBefore guard). Sends the team notification and the
- * 15-min "welcome — connected" email.
+ * including re-connects (no hadBothBefore guard). Sends the team notification, stamps
+ * `connected_at` (once, first connect only), and enqueues Email5 (immediate, every
+ * connect) + Email6 (once, first connect only — see claimConnectedAt below).
  *
- * The user-facing "your first analysis is ready" (data-arrived) email is NO LONGER
- * queued here on a blind 15-hour timer — it is now sent by the first-analysis-email
- * poller once the account's first fetch actually completes (see
- * first-analysis-email.service.ts).
+ * The user-facing "your first analysis is ready" (data-arrived) email is NOT
+ * queued here — it is sent by the first-analysis-email poller once the account's
+ * first fetch actually completes (see first-analysis-email.service.ts). Email5 is
+ * a separate, faster "aha moment" built from live Ads API structure, not reports.
  */
 async function notifyAccountConnected(
   userId: string,
   dbName: string,
   credentialType: string,
   marketplace: string,
+  marketplaceId: string,
 ): Promise<void> {
   // Only act when BOTH credential types are present
   const rows = await userSettingRepository.listCredentials(dbName);
@@ -47,16 +49,33 @@ async function notifyAccountConnected(
     console.error(`[user-setting] Account-connected notification failed for userId=${userId}:`, err);
   });
 
-  // Queue welcome email to user 15 minutes after connecting
+  // Atomically claim "first full connect" — only the winning caller schedules Email6.
+  const firstConnect = await userRepository.claimConnectedAt(userId);
+
+  // Email5 fires on every connect event (including reconnects), fixed jobId so a
+  // burst of SP-API + Advertising-API completions for the same user naturally dedupes.
   emailSequenceQueue
     .add(
-      'signup-check',
-      { type: 'signup-check', userId, email: user.email, name: user.name ?? 'there' },
-      { jobId: `email-welcome-connected-${userId}`, delay: 15 * 60 * 1000 },
+      'email5-connected-insight',
+      { type: 'email5-connected-insight', userId, email: user.email, name: user.name ?? 'there', dbName, marketplaceId },
+      { jobId: `email-email5-connected-insight-${userId}`, delay: 0 },
     )
     .catch((err: unknown) => {
-      console.error(`[user-setting] Failed to queue welcome email for userId=${userId}:`, err);
+      console.error(`[user-setting] Failed to queue email5-connected-insight for userId=${userId}:`, err);
     });
+
+  // Email6 only on the actual first connect — not on every reconnect churn.
+  if (firstConnect) {
+    emailSequenceQueue
+      .add(
+        'email6-inactive-login',
+        { type: 'email6-inactive-login', userId, email: user.email, name: user.name ?? 'there', dbName },
+        { jobId: `email-email6-inactive-login-${userId}`, delay: 4 * 24 * 60 * 60 * 1000 }, // ~96h (3-5d window midpoint)
+      )
+      .catch((err: unknown) => {
+        console.error(`[user-setting] Failed to queue email6-inactive-login for userId=${userId}:`, err);
+      });
+  }
 
   // NOTE: the "data-arrived" / first-analysis email is intentionally NOT queued here.
   // It is now sent by the first-analysis-email poller when the first fetch actually
@@ -231,10 +250,10 @@ export const userSettingService = {
     }
 
     const primaryMkt = getMarketplaceById(input.marketplace_id);
-    await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', primaryMkt?.name ?? input.marketplace_id);
+    await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', primaryMkt?.name ?? input.marketplace_id, input.marketplace_id);
     for (const otherId of (input.other_marketplace_ids ?? [])) {
       const otherMkt = getMarketplaceById(otherId);
-      await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', otherMkt?.name ?? otherId);
+      await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', otherMkt?.name ?? otherId, otherId);
     }
   },
 
@@ -455,7 +474,7 @@ export const userSettingService = {
     // Notify team for each marketplace that was just connected
     for (const marketplaceId of marketplaceIdsInBatch) {
       const mkt = getMarketplaceById(marketplaceId);
-      await notifyAccountConnected(userId, user.db_name, 'Advertising API', mkt?.name ?? marketplaceId);
+      await notifyAccountConnected(userId, user.db_name, 'Advertising API', mkt?.name ?? marketplaceId, marketplaceId);
     }
   },
 

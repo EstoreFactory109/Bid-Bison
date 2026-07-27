@@ -4,8 +4,29 @@ import { logger } from '../utils/logger.js';
 
 export const EMAIL_SEQUENCE_QUEUE = 'email-sequence';
 
+// Unix-ms day constant shared by the enqueue site (auth.service.ts / user-setting.service.ts)
+// and the worker's fire-time gating logic, so both sides agree on delay math.
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
 export type EmailJobData = {
-  type: 'signup-check' | 'followup' | 'data-arrived' | 'first-analysis-failed' | 'weekly-performance' | 'alert' | 'otp-reminder';
+  type:
+    // Legacy — never enqueued after this deploy, kept so any already-queued
+    // (pre-deploy) delayed jobs still process correctly. Do not delete the
+    // corresponding worker cases until confirmed drained (see worker file header).
+    | 'signup-check'
+    | 'followup'
+    // Current lifecycle sequence (Stages 1-6 of the signup-to-activation spec)
+    | 'email1-connect-nudge'
+    | 'email2-trust-objection'
+    | 'email3-live-call-offer'
+    | 'email4-final-nudge'
+    | 'email5-connected-insight'
+    | 'email6-inactive-login'
+    | 'data-arrived'
+    | 'first-analysis-failed'
+    | 'weekly-performance'
+    | 'alert'
+    | 'otp-reminder';
   userId: string;
   email: string;
   name: string;
@@ -13,6 +34,7 @@ export type EmailJobData = {
   followupNumber?: 1 | 2 | 3;
   alertType?: string;
   alertMessage?: string;
+  marketplaceId?: string;
 };
 
 export const emailSequenceQueue = new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {

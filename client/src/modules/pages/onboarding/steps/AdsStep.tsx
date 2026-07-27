@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
+import TrustBadges from '../../../../component/trust-badges';
 
 interface Props {
   cred: any;
@@ -60,16 +61,19 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
               <i className="ki-outline ki-check-circle" /> Connected successfully
             </span>
           ) : (
-            <Button
-              size="large"
-              style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
-              onClick={handleConnect}
-              disabled={!cred || redirecting}
-              loading={redirecting}
-            >
-              <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
-              {redirecting ? 'Redirecting to Amazon…' : 'Connect Ads Account'}
-            </Button>
+            <>
+              <TrustBadges />
+              <Button
+                size="large"
+                style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
+                onClick={handleConnect}
+                disabled={!cred || redirecting}
+                loading={redirecting}
+              >
+                <i className="fab fa-amazon me-2" style={{ color: '#000' }} />
+                {redirecting ? 'Redirecting to Amazon…' : 'Connect Ads Account'}
+              </Button>
+            </>
           )}
         </div>
       </div>
