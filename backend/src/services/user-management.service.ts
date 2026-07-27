@@ -54,8 +54,9 @@ export const userManagementService = {
     stripeStatus?: string;
     userType?: number;
   }) {
-    // Run paginated list + global status counts + seller mappings in parallel
-    const [{ data, total }, stats, mappings] = await Promise.all([
+    // Run paginated list + global status counts in parallel; fetch mappings
+    // only for the current page's agency IDs (avoids a full-table scan).
+    const [{ data, total }, stats] = await Promise.all([
       userManagementRepository.findAll({
         page:         opts.page,
         pageSize:     opts.pageSize,
@@ -66,8 +67,11 @@ export const userManagementService = {
         userType:     opts.userType,
       }),
       userManagementRepository.getStatusCounts(),
-      userManagementRepository.getAllMappings(),
     ]);
+
+    const agencyIds = data.map(u => u.id);
+    const mappings  = await userManagementRepository.getMappingsByAgencyIds(agencyIds);
+
     const sellerMap = new Map<number, number[]>();
     for (const m of mappings) {
       if (m.agency_id == null || m.seller_id == null) continue;
@@ -96,6 +100,22 @@ export const userManagementService = {
         total_pages:  Math.ceil(total / size),
       },
     };
+  },
+
+  async exportUsers(opts: {
+    search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    stripeStatus?: string;
+    userType?: number;
+  }): Promise<User[]> {
+    return userManagementRepository.findAllForExport({
+      search:       opts.search,
+      sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+      sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
+      stripeStatus: opts.stripeStatus,
+      userType:     opts.userType,
+    });
   },
 
   async checkEmail(email: string): Promise<{ is_email: boolean; message: string }> {

@@ -80,15 +80,15 @@ export const Wrapper = styled.div`
 
   /* Trialing */
   .member-stat-chip.trialing {
-    background: rgba(247, 144, 9, 0.10);
-    border-color: rgba(247, 144, 9, 0.25);
-    color: #b45309;
+    background: rgba(251, 191, 36, 0.15);
+    border-color: rgba(251, 191, 36, 0.35);
+    color: #f59e0b;
   }
-  .member-stat-chip.trialing .chip-dot { background: #f79009; }
+  .member-stat-chip.trialing .chip-dot { background: #f59e0b; }
   .member-stat-chip.trialing.chip-active {
-    background: rgba(247, 144, 9, 0.18);
-    border-color: #f79009;
-    box-shadow: 0 0 0 2px rgba(247, 144, 9, 0.25);
+    background: rgba(251, 191, 36, 0.25);
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.30);
   }
 
   /* Agency */
@@ -115,6 +115,18 @@ export const Wrapper = styled.div`
     background: rgba(229, 72, 77, 0.18);
     border-color: var(--color-primary);
     box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.25);
+  }
+
+  .member-stat-chip.expired {
+    background: rgba(156, 163, 175, 0.12);
+    border-color: rgba(156, 163, 175, 0.30);
+    color: #9ca3af;
+  }
+  .member-stat-chip.expired .chip-dot { background: #9ca3af; }
+  .member-stat-chip.expired.chip-active {
+    background: rgba(156, 163, 175, 0.22);
+    border-color: #9ca3af;
+    box-shadow: 0 0 0 2px rgba(156, 163, 175, 0.30);
   }
 
   /* ─────────────────────────────────────────────────────────────────

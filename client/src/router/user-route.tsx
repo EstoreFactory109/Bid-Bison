@@ -182,7 +182,7 @@ export default [
     exact: true,
   },
   {
-    path: "/automation/keyword-harvesting",
+    path: "/keyword-management/keyword-targeting",
     component: <KeywordTargeting />,
     exact: true,
   },

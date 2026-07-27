@@ -1,5 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
-import { bidSyncQueue, campaignSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
+import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -165,6 +165,7 @@ function parseSubRule(r: Record<string, unknown>) {
     campaign_list:                 safeJsonParse(r['campaign_list'], {}),
     asin_included:                 safeJsonParse(r['asin_included'], []),
     criteria:                      safeJsonParse(r['criteria'], []),
+    negative_criteria:             safeJsonParse(r['negative_criteria'], []),
     filtered_by:                   safeJsonParse(r['filtered_by'], []),
     frequency:                     safeJsonParse(r['frequency'], []),
     time_periods:                  safeJsonParse(r['time_periods'], []),
@@ -183,6 +184,7 @@ function serializeSubRule(
   master: Pick<MasterRuleInput, 'marketplace_id' | 'rule_type' | 'rule_status' | 'marketplace_name'>,
 ) {
   assertValidCriteria(sub.criteria, sub.rule_name); // reject non-numeric/invalid thresholds before storing
+  assertValidCriteria(sub.negative_criteria, sub.rule_name); // same validation for the separate negative criteria
   return {
     master_rule_id:                   masterId,
     rule_name:                        sub.rule_name,
@@ -193,6 +195,7 @@ function serializeSubRule(
     campaign_list:                    JSON.stringify(sub.campaign_list ?? {}),
     asin_included:                    JSON.stringify(sub.asin_included ?? []),
     criteria:                         JSON.stringify(sub.criteria ?? []),
+    negative_criteria:                JSON.stringify(sub.negative_criteria ?? []),
     filtered_by:                      JSON.stringify(sub.filtered_by ?? []),
     bid_change_type:                  sub.bid_change_type,
     bid_value:                        sub.bid_value,
@@ -1222,12 +1225,24 @@ export const advertisingService = {
     const marketplaceId = String((master as Record<string, unknown>)['marketplace_id'] ?? '');
     if (!marketplaceId) throw new Error('Rule has no marketplace configured');
 
+    const ruleType = String((master as Record<string, unknown>)['rule_type'] ?? '');
     const jobId = `user_run_rule_${userId}_${ruleId}_${mode}_${Date.now()}`;
-    await ruleEvaluationQueue.add(
-      'user-trigger',
-      { userId: String(userId), dbName, marketplaceId, masterRuleId: ruleId, mode },
-      { jobId },
-    );
+
+    if (ruleType === 'search_term') {
+      // Keyword harvesting is a separate worker/queue; the rule-evaluation worker does not
+      // handle search_term rules, so route on-demand runs there instead.
+      await keywordHarvestingQueue.add(
+        'user-trigger',
+        { userId: String(userId), dbName, marketplaceId, masterRuleId: ruleId, mode },
+        { jobId },
+      );
+    } else {
+      await ruleEvaluationQueue.add(
+        'user-trigger',
+        { userId: String(userId), dbName, marketplaceId, masterRuleId: ruleId, mode },
+        { jobId },
+      );
+    }
 
     return {
       jobId,
@@ -1946,40 +1961,35 @@ export const advertisingService = {
   async getSearchTermData(userId: string, q: SearchTermQuery) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
-    const { rows } = await advertisingRepository.listSearchTerms(
-      dbName, { ...q, start_date, end_date }, 500, 0,
+    const metric_filter = parseMetricFilters(q.metric_filter);
+    // Server-side pagination + performance-threshold filtering so the UI can narrow tens of
+    // thousands of terms to the qualifying set instead of eyeballing them.
+    const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize);
+    const { rows, total } = await advertisingRepository.listSearchTerms(
+      dbName, { ...q, start_date, end_date, metric_filter }, limit, offset,
     );
 
-    // Group flat rows by keyword+campaign+ad_group for the harvesting UI.
-    // The frontend card-per-keyword design expects each item to have a nested
-    // search_term_list with the individual search terms that triggered it.
-    const grouped = new Map<string, Record<string, unknown>>();
-    for (const row of rows) {
-      const key = `${row['keyword']}::${row['campaign_id']}::${row['ad_group_id']}`;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          keyword: row['keyword'],
-          match_type: row['match_type'],
-          campaign_id: row['campaign_id'],
-          campaign_name: row['campaign_name'],
-          ad_group_id: row['ad_group_id'],
-          search_term_list: [],
-        });
-      }
-      (grouped.get(key)!['search_term_list'] as unknown[]).push({
-        id: row['search_term'],
-        search_term: row['search_term'],
-        impressions: row['impressions'],
-        clicks: row['clicks'],
-        cost: row['spend'],
-        sales7d: row['sales'],
-        purchases7d: row['orders'],
-        ACoS: row['ACoS'],
-        CPC: row['CPC'],
-        CTR: row['CTR'],
-      });
-    }
-    return { records: [...grouped.values()] };
+    // One flat row per search term (per source campaign/ad group) — the harvesting table
+    // renders these directly and defaults a harvest to the term's own campaign/ad group.
+    const records = rows.map((r) => ({
+      search_term: r['search_term'],
+      keyword: r['keyword'],
+      match_type: r['match_type'],
+      campaign_id: r['campaign_id'],
+      campaign_name: r['campaign_name'],
+      campaign_type: 'SPONSORED_PRODUCTS',
+      ad_group_id: r['ad_group_id'],
+      ad_group_name: r['ad_group_name'],
+      impressions: r['impressions'],
+      clicks: r['clicks'],
+      spend: r['spend'],
+      sales: r['sales'],
+      orders: r['orders'],
+      CPC: r['CPC'],
+      CTR: r['CTR'],
+      ACoS: r['ACoS'],
+    }));
+    return { records, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {

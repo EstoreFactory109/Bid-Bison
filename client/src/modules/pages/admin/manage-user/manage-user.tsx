@@ -12,6 +12,8 @@ import {
   ConvertParams,
   DefaultPerPage,
   DisplayNotification,
+  DownloadCsvUsingApi,
+  ENDPOINT,
   PhotoUrl,
   getTableLoading,
 } from "../../../../config";
@@ -49,7 +51,7 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 type SortKey = "updated_at" | "pending_reports" | "stripe_status";
 type SortOrder = "asc" | "desc";
-type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled";
+type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired";
 
 interface Filters {
   page: number;
@@ -83,6 +85,7 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
+  const [exportLoading, setExportLoading] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean } | null>>({});
   const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
@@ -96,6 +99,7 @@ const ManageUser = () => {
     trialing: 0,
     canceling: 0,
     canceled: 0,
+    expired: 0,
     agencies: 0,
   });
 
@@ -301,6 +305,20 @@ const ManageUser = () => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
+  };
+
+  const handleExport = () => {
+    setExportLoading(true);
+    const f = filtersRef.current;
+    const params = new URLSearchParams();
+    if (f.search)      params.set('search',      f.search);
+    if (f.sort_by)     params.set('sort_by',     f.sort_by);
+    if (f.sort_order)  params.set('sort_order',  f.sort_order);
+    if (f.plan_status) params.set('plan_status', f.plan_status);
+    if (f.user_type)   params.set('user_type',   f.user_type);
+    const qs = params.toString();
+    DownloadCsvUsingApi(`${ENDPOINT}user/export${qs ? `?${qs}` : ''}`, 'users');
+    setTimeout(() => setExportLoading(false), 2000);
   };
 
   // ── Business logic (unchanged) ------------------------------------------
@@ -590,12 +608,14 @@ const ManageUser = () => {
   }, []);
 
   const PLAN_STATUS_MAP: Record<string, { label: string; dot: string; bg: string; color: string }> = {
-    active:    { label: "Paid",     dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
-    trialing:  { label: "Trial",    dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
-    canceling: { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    canceled:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    inactive:  { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
-    past_due:  { label: "Past Due", dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    active:             { label: "Paid",     dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
+    trialing:           { label: "Trial",    dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
+    canceling:          { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    canceled:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    inactive:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    past_due:           { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+    incomplete_expired: { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+    unpaid:             { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
   };
 
   const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
@@ -680,6 +700,15 @@ const ManageUser = () => {
             </div>
             <div className="col-md-6 text-md-end">
               <div className="d-flex justify-content-end align-items-center gap-3">
+                <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
+                  <span
+                    className="btn fs-7 btn-light-primary fw-bold"
+                    onClick={handleExport}
+                    style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
+                  >
+                    {exportLoading ? 'Exporting...' : 'Export CSV'}
+                  </span>
+                </Tooltip>
                 {/* Global Stripe checkout card-collection toggle */}
                 <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
                   <span className="d-flex align-items-center gap-2">
@@ -770,6 +799,17 @@ const ManageUser = () => {
                         <span className="chip-dot" />
                         Cancel&nbsp;
                         <strong>{loading ? "…" : memberStats.canceling + memberStats.canceled}</strong>
+                      </span>
+
+                      {/* Expired (past_due / incomplete_expired / unpaid) */}
+                      <span
+                        className={`member-stat-chip expired${planStatusFilter === "expired" ? " chip-active" : ""}`}
+                        onClick={() => onPlanFilterSelect("expired")}
+                        title="Filter by Expired — plan lapsed due to non-payment"
+                      >
+                        <span className="chip-dot" />
+                        Expired&nbsp;
+                        <strong>{loading ? "…" : memberStats.expired ?? 0}</strong>
                       </span>
 
                     </span>
@@ -883,6 +923,7 @@ const ManageUser = () => {
                                         { key: "active",    label: "Paid",    dot: "●", bg: "rgba(34,197,94,.15)",   color: "#22c55e" },
                                         { key: "trialing",  label: "Trial",   dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
                                         { key: "canceling", label: "Cancel",  dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+                                        { key: "expired",   label: "Expired", dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
                                       ] as const
                                     ).map((item) => (
                                       <button

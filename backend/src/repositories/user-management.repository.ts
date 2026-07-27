@@ -34,6 +34,55 @@ export interface UpdateUserData {
   email_subscribed?: number;
 }
 
+// Columns returned for list views — excludes credentials and large TEXT blobs that
+// sanitize() would null out anyway, keeping each row significantly smaller.
+const listColumns = {
+  id:                          users.id,
+  stripe_id:                   users.stripe_id,
+  rds_credential_id:           users.rds_credential_id,
+  server_credential_id:        users.server_credential_id,
+  parent:                      users.parent,
+  name:                        users.name,
+  seller_name:                 users.seller_name,
+  user_type:                   users.user_type,
+  email:                       users.email,
+  photo:                       users.photo,
+  contact_no:                  users.contact_no,
+  country_code:                users.country_code,
+  first_name:                  users.first_name,
+  last_name:                   users.last_name,
+  country:                     users.country,
+  state:                       users.state,
+  city:                        users.city,
+  zip_code:                    users.zip_code,
+  address:                     users.address,
+  email_verify:                users.email_verify,
+  migration_status:            users.migration_status,
+  company_registration_number: users.company_registration_number,
+  company_name:                users.company_name,
+  status:                      users.status,
+  pending_reports:             users.pending_reports,
+  user_status:                 users.user_status,
+  first_analysis_email_sent_at: users.first_analysis_email_sent_at,
+  default_marketplace:         users.default_marketplace,
+  campaign_filter:             users.campaign_filter,
+  created_at:                  users.created_at,
+  updated_at:                  users.updated_at,
+  deleted_at:                  users.deleted_at,
+  deleted_by:                  users.deleted_by,
+  stripe_status:               users.stripe_status,
+  stripe_renewal_date:         users.stripe_renewal_date,
+  email_subscribed:            users.email_subscribed,
+  // Excluded: password, verification_code, all amazon_advertising_* TEXT columns
+};
+
+// Export adds db_name so the controller can query tenant DBs for connection status.
+// db_name is never written to the CSV — it's internal-only.
+const exportInternalColumns = {
+  ...listColumns,
+  db_name: users.db_name,
+};
+
 export const userManagementRepository = {
   async findAll(opts: {
     page?: number;
@@ -65,9 +114,12 @@ export const userManagementRepository = {
       );
     }
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      // 'canceling' chip means "all cancelled variants" — include hard-canceled + legacy inactive
       if (opts.stripeStatus === 'canceling') {
+        // 'canceling' chip: all cancelled variants including legacy 'inactive'
         conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else if (opts.stripeStatus === 'expired') {
+        // 'expired' chip: plan lapsed due to non-payment (not explicitly canceled)
+        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
       } else {
         conditions.push(eq(users.stripe_status, opts.stripeStatus));
       }
@@ -87,11 +139,55 @@ export const userManagementRepository = {
     })();
 
     const [data, countRows] = await Promise.all([
-      db.select().from(users).where(where).orderBy(orderExpr).limit(size).offset(offset),
+      db.select(listColumns).from(users).where(where).orderBy(orderExpr).limit(size).offset(offset),
       db.select({ count: sql<number>`COUNT(*)` }).from(users).where(where),
     ]);
 
-    return { data, total: Number(countRows[0]?.count ?? 0) };
+    return { data: data as unknown as User[], total: Number(countRows[0]?.count ?? 0) };
+  },
+
+  async findAllForExport(opts: {
+    search?: string;
+    sortBy?: 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null;
+    sortOrder?: 'asc' | 'desc' | null;
+    stripeStatus?: string;
+    userType?: number;
+  }): Promise<User[]> {
+    const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
+    if (opts.userType !== undefined) {
+      conditions.push(eq(users.user_type, opts.userType));
+    }
+    if (opts.search) {
+      conditions.push(
+        or(
+          like(users.name,       `%${opts.search}%`),
+          like(users.email,      `%${opts.search}%`),
+          like(users.contact_no, `%${opts.search}%`),
+        )!,
+      );
+    }
+    if (opts.stripeStatus && opts.stripeStatus !== 'all') {
+      if (opts.stripeStatus === 'canceling') {
+        conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
+      } else if (opts.stripeStatus === 'expired') {
+        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
+      } else {
+        conditions.push(eq(users.stripe_status, opts.stripeStatus));
+      }
+    }
+    const where = and(...conditions);
+    const orderExpr = (() => {
+      if (opts.sortBy && opts.sortOrder) {
+        const d = opts.sortOrder === 'asc' ? asc : desc;
+        if (opts.sortBy === 'updated_at')      return d(users.updated_at);
+        if (opts.sortBy === 'pending_reports') return d(users.pending_reports);
+        if (opts.sortBy === 'stripe_status')   return d(users.stripe_status);
+        if (opts.sortBy === 'created_at')      return d(users.created_at);
+      }
+      return desc(users.updated_at);
+    })();
+    const data = await db.select(exportInternalColumns).from(users).where(where).orderBy(orderExpr);
+    return data as unknown as User[];
   },
 
   async findById(id: string | number): Promise<User | undefined> {
@@ -236,6 +332,27 @@ export const userManagementRepository = {
       .map(r => ({ agency_id: r.agency_id!, seller_id: r.seller_id! }));
   },
 
+  /** Fetch mappings only for the given agency IDs — much cheaper than getAllMappings() for paged lists. */
+  async getMappingsByAgencyIds(agencyIds: number[]): Promise<{ agency_id: number; seller_id: number }[]> {
+    if (agencyIds.length === 0) return [];
+    const rows = await db
+      .select({
+        agency_id: agencySellerMapping.agency_id,
+        seller_id: agencySellerMapping.seller_id,
+      })
+      .from(agencySellerMapping)
+      .where(
+        and(
+          inArray(agencySellerMapping.agency_id, agencyIds),
+          ne(agencySellerMapping.seller_id, 0),
+        ),
+      );
+    return rows.filter(
+      (r): r is { agency_id: number; seller_id: number } =>
+        r.agency_id != null && r.seller_id != null,
+    );
+  },
+
   /** Global member counts by stripe_status + agency count — always from the full DB (not filtered). */
   async getStatusCounts(): Promise<{
     total: number;
@@ -243,6 +360,7 @@ export const userManagementRepository = {
     trialing: number;
     canceling: number;
     canceled: number;
+    expired: number;
     agencies: number;
   }> {
     const [rows, agencyRows] = await Promise.all([
@@ -258,18 +376,19 @@ export const userManagementRepository = {
         .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
     ]);
 
-    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0;
+    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0, expired = 0;
     for (const row of rows) {
       const n = Number(row.count ?? 0);
       total += n;
       const s = (row.stripe_status ?? '').toLowerCase();
-      if (s === 'active')          active    += n;
-      else if (s === 'trialing')   trialing  += n;
-      else if (s === 'canceling')                    canceling += n;
-      else if (s === 'canceled' || s === 'inactive') canceled  += n;
+      if      (s === 'active')                                       active    += n;
+      else if (s === 'trialing')                                     trialing  += n;
+      else if (s === 'canceling')                                    canceling += n;
+      else if (s === 'canceled' || s === 'inactive')                 canceled  += n;
+      else if (s === 'past_due' || s === 'incomplete_expired' || s === 'unpaid') expired += n;
     }
     const agencies = Number(agencyRows[0]?.count ?? 0);
-    return { total, active, trialing, canceling, canceled, agencies };
+    return { total, active, trialing, canceling, canceled, expired, agencies };
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

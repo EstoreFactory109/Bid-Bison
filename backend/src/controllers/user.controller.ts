@@ -1,5 +1,9 @@
 import type { Request, Response } from 'express';
+import type { RowDataPacket } from 'mysql2/promise';
 import { userManagementService } from '../services/user-management.service.js';
+import { buildAdminUsersKey, getCached, setCached, invalidateAdminUsersList } from '../utils/cache.util.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { stripeClient } from '../lib/stripe.client.js';
 import {
   badRequest,
   conflict,
@@ -22,6 +26,14 @@ export const userController = {
       } = req.query as Record<string, string | undefined>;
       // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
       const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+
+      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage });
+      const cached = await getCached(cacheKey);
+      if (cached) {
+        res.status(200).json(cached);
+        return;
+      }
+
       const data = await userManagementService.listUsers({
         page:         page      ? Number(page)      : undefined,
         pageSize:     perPage   ? Number(perPage)   : undefined,
@@ -31,9 +43,120 @@ export const userController = {
         stripeStatus: plan_status,
         userType:     user_type ? Number(user_type) : undefined,
       });
+      void setCached(cacheKey, data);
       res.status(200).json(data);
     } catch {
       serverError(res, 'Something went wrong on get user list');
+    }
+  },
+
+  // GET /api/v1/user/export
+  async exportUsers(req: Request, res: Response): Promise<void> {
+    try {
+      const { search, sort_by, sort_order, plan_status, user_type } =
+        req.query as Record<string, string | undefined>;
+      const data = await userManagementService.exportUsers({
+        search,
+        sortBy:       sort_by,
+        sortOrder:    sort_order,
+        stripeStatus: plan_status,
+        userType:     user_type ? Number(user_type) : undefined,
+      });
+
+      // Fetch SP/Ads/Card connection status for all users in batches of 10
+      type ConnInfo = { sp: boolean; ads: boolean; card: boolean };
+      const connMap = new Map<number, ConnInfo>();
+
+      const fetchConn = async (u: (typeof data)[number]): Promise<void> => {
+        let card = false;
+        if ((u as any).stripe_id) {
+          try {
+            const customer = await stripeClient.getCustomer((u as any).stripe_id);
+            if (customer && !('deleted' in customer)) {
+              const c = customer as import('stripe').default.Customer;
+              card = !!(c.invoice_settings?.default_payment_method || c.default_source);
+            }
+          } catch { /* Stripe unavailable */ }
+        }
+        let sp = false, ads = false;
+        const dbName: string | null | undefined = (u as any).db_name;
+        if (dbName) {
+          try {
+            const pool = getTenantPool(dbName);
+            const [rows] = await pool.query<RowDataPacket[]>(
+              `SELECT credential_type FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`,
+            );
+            const types = new Set(rows.map((r) => String(r['credential_type'])));
+            sp  = types.has('SP-API');
+            ads = types.has('Advertising-API');
+          } catch { /* tenant DB unavailable */ }
+        }
+        connMap.set(u.id, { sp, ads, card });
+      };
+
+      const BATCH = 10;
+      for (let i = 0; i < data.length; i += BATCH) {
+        await Promise.all(data.slice(i, i + BATCH).map(fetchConn));
+      }
+
+      const userTypeLabel = (type: number): string => {
+        if (type === 2) return 'Agency';
+        if (type === 3) return 'Seller';
+        if (type === 4) return 'Organization';
+        return 'Admin';
+      };
+
+      const yesNo = (v: boolean) => v ? 'Yes' : 'No';
+      const escapeCell = (val: unknown): string =>
+        `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+      const PHONE_CODES: Record<string, string> = {
+        AF:'93',AU:'61',BD:'880',BR:'55',CA:'1',CN:'86',EG:'20',FR:'33',DE:'49',
+        IN:'91',ID:'62',IT:'39',JP:'81',MX:'52',NL:'31',NZ:'64',NG:'234',PK:'92',
+        PH:'63',PL:'48',RU:'7',SA:'966',SG:'65',ZA:'27',KR:'82',ES:'34',SE:'46',
+        TR:'90',AE:'971',GB:'44',US:'1',VN:'84',
+      };
+      const formatPhone = (no: string | null | undefined, cc: string | null | undefined): string => {
+        if (!no) return '';
+        if (!cc) return no;
+        const code = PHONE_CODES[String(cc).toUpperCase()];
+        if (!code) return no;
+        const prefix = `+${code}`;
+        return no.startsWith(prefix) ? no : `${prefix} ${no}`;
+      };
+
+      const headers = [
+        'Name', 'Email', 'Contact No', 'Company Name',
+        'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
+        'Pending Reports', 'Plan Status', 'Joining Date',
+      ];
+      const rows = data.map(u => {
+        const conn = connMap.get(u.id) ?? { sp: false, ads: false, card: false };
+        return [
+          u.name          ?? '',
+          u.email         ?? '',
+          formatPhone(u.contact_no, u.country_code),
+          u.company_name  ?? '',
+          userTypeLabel(u.user_type),
+          yesNo(conn.card),
+          yesNo(conn.sp),
+          yesNo(conn.ads),
+          String(u.pending_reports ?? 0),
+          u.stripe_status ?? '',
+          u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',
+        ];
+      });
+
+      const csv = [
+        headers.map(escapeCell).join(','),
+        ...rows.map(row => row.map(escapeCell).join(',')),
+      ].join('\r\n');
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="users.csv"');
+      res.status(200).send('﻿' + csv);
+    } catch {
+      serverError(res, 'Something went wrong on export users');
     }
   },
 
@@ -84,6 +207,7 @@ export const userController = {
         stripe_status: body.stripe_status,
       });
 
+      void invalidateAdminUsersList();
       res.status(200).json(user);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on add user';
@@ -115,6 +239,7 @@ export const userController = {
         ? (Number(body.email_subscribed) === 0 ? 0 : 1)
         : undefined;
       const user = await userManagementService.updateUser(id, { ...body, email_subscribed: emailSubscribed });
+      void invalidateAdminUsersList();
       res.status(200).json({ status: true, message: 'User updated successfully.', data: user });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
@@ -133,6 +258,7 @@ export const userController = {
     try {
       const { id } = req.params as { id: string };
       await userManagementService.deleteUser(id);
+      void invalidateAdminUsersList();
       res.status(200).json({ success: true, message: 'User Deleted.' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on delete user';

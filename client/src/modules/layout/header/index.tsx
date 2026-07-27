@@ -35,13 +35,18 @@ const Header = (props) => {
 
   useEffect(() => {
     GetSubUserList();
-    LoadAccountList();
   }, []);
 
-  // Re-load account list when sub-user switches (agency accounts)
+  // Re-load account list when the active user or sub-user changes.
+  // Depends on user_data (not just selected_sub_user) so that switching users
+  // from admin manage-user always re-fetches the new user's credentials — even
+  // when both old and new users have selected_sub_user = null.
   useEffect(() => {
     LoadAccountList();
-  }, [(contextValue as any)?.data?.selected_sub_user]);
+  }, [
+    (contextValue as any)?.data?.user_data,
+    (contextValue as any)?.data?.selected_sub_user,
+  ]);
 
   const LoadAccountList = async () => {
     const response = await MakeApiCall(`user-credentials`, `get`, null, true);
@@ -68,10 +73,14 @@ const Header = (props) => {
     setAccountList(parsed);
 
     if (parsed.length === 1) {
-      // Single account: always force-select it so stale localStorage never causes a no-data page
       const stored = JSON.stringify(parsed[0]!);
-      localStorage.setItem("selected_account", stored);
-      contextValue?.updateCommonGlobalVal({ selected_account: stored });
+      // Only update context (and trigger PageRouter remount) when the value actually changed.
+      // Firing unconditionally caused UserAccounts to unmount while GetUserList was in-flight,
+      // which dropped the API response and left the page empty until F5.
+      if (localStorage.getItem("selected_account") !== stored) {
+        localStorage.setItem("selected_account", stored);
+        contextValue?.updateCommonGlobalVal({ selected_account: stored });
+      }
     } else if (parsed.length > 1 && !localStorage.getItem("selected_account")) {
       // Multiple accounts: only auto-select if nothing is stored yet
       const stored = JSON.stringify(parsed[0]!);

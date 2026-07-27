@@ -1,7 +1,7 @@
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
-import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery } from '../types/advertising.types.js';
+import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 
 const CAMPAIGN_ORDER_COLS = new Set([
@@ -1096,7 +1096,7 @@ export const advertisingRepository = {
 
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, master_rule_id, rule_name, rule_type, campaign_list, asin_included, criteria,
-              filtered_by, bid_change_type, bid_value, bid_value_type, min_bid, max_bid,
+              negative_criteria, filtered_by, bid_change_type, bid_value, bid_value_type, min_bid, max_bid,
               max_afford_bid, move_from_negative_targeting, move_to_negative_targeting_type,
               move_to_negative_targeting_ids, time_periods, exclude_campaigns, frequency,
               budget_rule_type, budget_date_range, budget_recommended_events, recurrence,
@@ -1191,7 +1191,7 @@ export const advertisingRepository = {
     data: {
       master_rule_id: number; rule_name: string; rule_type: string; marketplace_id: string;
       marketplace_name?: string; rule_status: string; campaign_list?: string;
-      asin_included?: string; criteria?: string; filtered_by?: string;
+      asin_included?: string; criteria?: string; negative_criteria?: string; filtered_by?: string;
       bid_change_type?: string; bid_value?: number; bid_value_type?: string;
       min_bid?: number; max_bid?: number; max_afford_bid?: number;
       move_from_negative_targeting?: string; move_to_negative_targeting_type?: string;
@@ -1205,18 +1205,18 @@ export const advertisingRepository = {
     const [result] = await pool.query<ResultSetHeader>(
       `INSERT INTO rule_management
          (master_rule_id, rule_name, rule_type, marketplace_id, marketplace_name, rule_status,
-          campaign_list, asin_included, criteria, filtered_by, bid_change_type, bid_value,
+          campaign_list, asin_included, criteria, negative_criteria, filtered_by, bid_change_type, bid_value,
           bid_value_type, min_bid, max_bid, max_afford_bid, move_from_negative_targeting,
           move_to_negative_targeting_type, move_to_negative_targeting_ids, time_periods,
           exclude_campaigns, frequency, budget_rule_type, budget_date_range,
           budget_recommended_events, recurrence, performance_metric, increase_by_percentage,
           increased_budget_amount, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
       [
         data.master_rule_id, data.rule_name, data.rule_type, data.marketplace_id,
         data.marketplace_name ?? null, data.rule_status,
         data.campaign_list ?? null, data.asin_included ?? null,
-        data.criteria ?? null, data.filtered_by ?? null,
+        data.criteria ?? null, data.negative_criteria ?? null, data.filtered_by ?? null,
         data.bid_change_type ?? null, data.bid_value ?? null, data.bid_value_type ?? null,
         data.min_bid ?? null, data.max_bid ?? null, data.max_afford_bid ?? null,
         data.move_from_negative_targeting ?? null, data.move_to_negative_targeting_type ?? null,
@@ -1668,7 +1668,7 @@ export const advertisingRepository = {
 
   async listSearchTerms(
     dbName: string,
-    q: { marketplace_id: string; campaign_id?: string; keyword?: string; search_term?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
+    q: { marketplace_id: string; campaign_id?: string; keyword?: string; search_term?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string; metric_filter?: MetricFilter[] },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1688,14 +1688,26 @@ export const advertisingRepository = {
     const where = `WHERE ${conds.join(' AND ')}`;
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
+    // Server-side performance-threshold filter (e.g. orders >= 2 AND ACoS <= 30) so the DB
+    // returns only qualifying terms instead of the caller having to review thousands.
+    const { clause: having, params: havingParams } = buildHavingClause(q.metric_filter ?? [], 'sp');
+    // One row per term PER source campaign/ad group — harvesting promotes a term into the
+    // campaign/ad group where it actually performed.
+    const groupBy = 'GROUP BY search_term, campaign_id, ad_group_id';
 
+    // Count must reflect the WHERE + HAVING, over the same grouping.
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT search_term) AS total FROM sp_search_term_report ${where}`, params,
+      `SELECT COUNT(*) AS total FROM (
+         SELECT 1 FROM sp_search_term_report ${where} ${groupBy} ${having}
+       ) t`,
+      [...params, ...havingParams],
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT search_term, keyword, match_type, campaign_id, campaign_name, ad_group_id,
+      `SELECT search_term, campaign_id, ad_group_id,
+              MAX(keyword) AS keyword, MAX(match_type) AS match_type,
+              MAX(campaign_name) AS campaign_name, MAX(ad_group_name) AS ad_group_name,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
@@ -1705,8 +1717,8 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
        FROM sp_search_term_report ${where}
-       GROUP BY search_term ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+       ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+      [...params, ...havingParams, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };

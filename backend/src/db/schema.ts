@@ -64,7 +64,14 @@ export const users = mysqlTable('users', {
   first_click_at: bigint('first_click_at', { mode: 'number' }),
   // Unix seconds of the first click specifically on the "explore with sample data" link.
   sample_data_clicked_at: bigint('sample_data_clicked_at', { mode: 'number' }),
-});
+}, (t) => ({
+  // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
+  idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),
+  // Covers user_type filters and the agency-count query
+  idxDeletedType:    index('idx_users_deleted_type').on(t.deleted_at, t.user_type),
+  // Covers stripe_status filter and GROUP BY stripe_status stats query
+  idxDeletedStripe:  index('idx_users_deleted_stripe').on(t.deleted_at, t.stripe_status),
+}));
 
 /**
  * Audit trail behind the users.first_click_at / sample_data_clicked_at rollup flags.
@@ -116,4 +123,8 @@ export const agencySellerMapping = mysqlTable('agency_seller_mapping', {
   created_at: bigint('created_at', { mode: 'number' }),
   updated_at: bigint('updated_at', { mode: 'number' }),
   deleted_at: bigint('deleted_at', { mode: 'number' }),
-});
+}, (t) => ({
+  // Both indexes already exist on the live DB with these exact names
+  idxAgencyId: index('idx-agency_seller_mapping-agency_id').on(t.agency_id),
+  idxSellerId: index('idx-agency_seller_mapping-seller_id').on(t.seller_id),
+}));
