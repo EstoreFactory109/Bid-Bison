@@ -24,6 +24,68 @@ function trackUrl(userId: string | number, linkType: ClickLinkType, sourceEmail:
   return `${apiUrl}/api/v1/email-track/click?token=${generateClickToken(userId, linkType, sourceEmail)}`;
 }
 
+// ─── Deliverability helpers ───────────────────────────────────────────────────
+
+/** Convert HTML email to a clean plain-text fallback for multipart/alternative. */
+function htmlToText(html: string): string {
+  return html
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<\/h[1-6]>/gi, '\n\n')
+    .replace(/<\/tr>/gi, '\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<\/td>/gi, ' ')
+    // anchors: show label + URL (skip mailto and same-text hrefs)
+    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, inner) => {
+      const txt = inner.replace(/<[^>]+>/g, '').trim();
+      return href && !href.startsWith('mailto:') && href !== txt ? `${txt} ( ${href} )` : txt;
+    })
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ').replace(/&#160;/g, ' ')
+    .replace(/&mdash;/g, '—').replace(/&ndash;/g, '–').replace(/&rarr;/g, '→')
+    .replace(/&rsquo;/g, "'").replace(/&ldquo;/g, '"').replace(/&rdquo;/g, '"')
+    .replace(/&#8217;/g, "'").replace(/&#8230;/g, '...').replace(/&#8594;/g, '→')
+    .replace(/&#169;/g, '©').replace(/&#183;/g, '·')
+    .replace(/&#\d+;/g, '')   // strip remaining numeric entities (emoji etc.)
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ \n/g, '\n').replace(/\n /g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+interface MailOptions extends nodemailer.SendMailOptions {
+  /** When set, adds List-Unsubscribe + List-Unsubscribe-Post headers. */
+  listUnsubUrl?: string;
+}
+
+/**
+ * Thin wrapper around transporter.sendMail that:
+ *  1. Auto-generates a plain-text alternative from HTML when none is provided
+ *     (HTML-only messages score badly on spam filters).
+ *  2. Adds RFC 8058 List-Unsubscribe headers for user-facing emails,
+ *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
+ */
+async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
+  const { listUnsubUrl, ...base } = opts;
+
+  if (base.html && !base.text) {
+    base.text = htmlToText(String(base.html));
+  }
+
+  if (listUnsubUrl) {
+    base.headers = {
+      ...(base.headers as Record<string, string> | undefined ?? {}),
+      'List-Unsubscribe':      `<${listUnsubUrl}>, <mailto:${fromEmail}?subject=unsubscribe>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    };
+  }
+
+  return transporter.sendMail(base);
+}
+
 // Comma-separated list of emails that receive new-user notifications
 const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
   .split(',')
@@ -41,8 +103,8 @@ const transporter = nodemailer.createTransport({
 
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
   try {
-    const info = await transporter.sendMail({
-      from: fromEmail,
+    const info = await send({
+      from: `"Bid Bison" <${fromEmail}>`,
       to: email,
       subject: 'Your BidBison verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
@@ -239,7 +301,7 @@ function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedA
 export async function sendWelcomeEmail(email: string, name: string): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
       subject: `Welcome to Bid Bison, ${firstName}!`,
@@ -318,7 +380,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </body>
 </html>`;
     try {
-      const info = await transporter.sendMail({
+      const info = await send({
         from:    `"Bid Bison Support" <${fromEmail}>`,
         to:      NOTIFY_EMAILS,
         replyTo: fromUserEmail,
@@ -419,7 +481,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </body>
 </html>`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison Support" <${fromEmail}>`,
       to:      fromUserEmail,
       subject: `We received your message: ${subject}`,
@@ -530,7 +592,7 @@ export async function sendAccountConnectedNotification(
     timeStyle: 'short',
   }) + ' IST';
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
       subject: `[${credentialType}] ${name} connected ${marketplace} — Bid Bison`,
@@ -638,11 +700,12 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
     ${ctaButton('Go to Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `Welcome, ${firstName} — your Amazon accounts are connected!`,
-      html:    sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `Welcome, ${firstName} — your Amazon accounts are connected!`,
+      html:         sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] welcome-connected sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -676,11 +739,12 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
     ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
     ${demoBlock()}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `${firstName}, one step left — connect your Amazon accounts`,
-      html:    sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `${firstName}, one step left — connect your Amazon accounts`,
+      html:         sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] welcome-not-connected sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -719,11 +783,12 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
     ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a free setup call</a></p>`}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: copy.subject,
-      html:    sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      copy.subject,
+      html:         sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] followup-${num} sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -751,11 +816,12 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     ${ctaButton('Connect your account &#8594;', connectUrl)}
     <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#E8A020;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `You're in. One step left to see BidBison actually work`,
-      html:    sequenceBase('Connect Your Amazon Account', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `You're in. One step left to see BidBison actually work`,
+      html:         sequenceBase('Connect Your Amazon Account', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] connect-nudge (email1) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -795,11 +861,12 @@ export async function sendTrustObjectionEmail(
     ${ctaButton('Connect now &#8594;', connectUrl)}
     <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If something specific is holding you back, just reply and tell me. I read these.</p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `Quick question about connecting your account`,
-      html:    sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `Quick question about connecting your account`,
+      html:         sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] trust-objection (email2, ${variant}) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -819,11 +886,12 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
     ${ctaButton('Grab a 15-min slot &#8594;', bookUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">No pressure if not, just wanted the door open.</p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `Want to walk through it live instead?`,
-      html:    sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `Want to walk through it live instead?`,
+      html:         sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] live-call-offer (email3) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -844,11 +912,12 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
     ${ctaButton('Connect now &#8594;', connectUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If you want to tell me why you haven't yet, hit reply. Always looking to fix what's actually broken.</p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `Still want in? (closing this loop)`,
-      html:    sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `Still want in? (closing this loop)`,
+      html:         sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] final-nudge (email4) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -886,11 +955,12 @@ export async function sendConnectedInsightEmail(
     </table>
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;">Reply if anything looks off, I'll personally check it.</p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `Your account is connected. Here's what we found already`,
-      html:    sequenceBase('Your Account Is Connected', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `Your account is connected. Here's what we found already`,
+      html:         sequenceBase('Your Account Is Connected', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] connected-insight (email5) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -909,11 +979,12 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
     ${ctaButton('Log back in &#8594;', appUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If it's confusing, tell me where and I'll walk you through it directly.</p>`;
   try {
-    const info = await transporter.sendMail({
-      from:    `"Bid Bison" <${fromEmail}>`,
-      to:      email,
-      subject: `Did the numbers make sense?`,
-      html:    sequenceBase('Checking In', body, unsubscribeUrl(userId)),
+    const info = await send({
+      from:         `"Bid Bison" <${fromEmail}>`,
+      to:           email,
+      subject:      `Did the numbers make sense?`,
+      html:         sequenceBase('Checking In', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
     });
     console.log(`[mail] inactive-login (email6) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -1005,11 +1076,12 @@ export async function sendDataArrivedEmail(
     ${ctaButton('View Your Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
-      html:    sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
+      html:         sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] data-arrived sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -1045,11 +1117,12 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     ${ctaButton('Reconnect Amazon Accounts &#8594;', connectUrl)}
     ${demoBlock()}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `${firstName}, action needed — reconnect your Amazon account`,
-      html:    sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `${firstName}, action needed — reconnect your Amazon account`,
+      html:         sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] reconnect-required sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -1148,11 +1221,12 @@ export async function sendWeeklyPerformanceEmail(
     </table>`;
 
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `Your weekly Amazon advertising report — ${range}`,
-      html:    sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `Your weekly Amazon advertising report — ${range}`,
+      html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] weekly-performance sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -1256,11 +1330,12 @@ export async function sendWeeklyReportEmail(
     ${ctaButton('View Dashboard &#8594;', appUrl)}`;
 
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
-      html:    sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
+      html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
       attachments: [
         {
           filename:    `weekly-report-${new Date().toISOString().slice(0, 10)}.pdf`,
@@ -1366,11 +1441,12 @@ export async function sendRecommendationAlertEmail(
     </p>`;
 
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `[BidBison] ${subjectParts.join(' & ')} — action needed`,
-      html:    sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `[BidBison] ${subjectParts.join(' & ')} — action needed`,
+      html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} — ${info.messageId}`);
   } catch (err) {
@@ -1404,11 +1480,12 @@ export async function sendAlertEmail(
       Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a call with our team</a>
     </p>`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `[Alert] ${alertType} — action needed in your BidBison account`,
-      html:    sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `[Alert] ${alertType} — action needed in your BidBison account`,
+      html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] alert sent to ${email} type="${alertType}" — ${info.messageId}`);
   } catch (err) {
@@ -1445,11 +1522,12 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     ${ctaButton('Verify My Email &#8594;', signupUrl)}
     ${demoBlock()}`;
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject: `${firstName}, your Bid Bison account is waiting — verify your email to get started`,
-      html:    sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `${firstName}, your Bid Bison account is waiting — verify your email to get started`,
+      html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] otp-reminder sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -1469,7 +1547,7 @@ export async function sendNewUserNotification(name: string, email: string, phone
   }) + ' IST';
   const phoneText = phone && phone.trim() ? phone.trim() : 'Not provided';
   try {
-    const info = await transporter.sendMail({
+    const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
       subject: `New user joined Bid Bison — ${name} (${email})`,
@@ -1491,7 +1569,7 @@ export async function sendNextStepAdminNotification(
   note: string,
 ): Promise<void> {
   try {
-    await transporter.sendMail({
+    await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      adminEmail,
       subject: `User email sent — ${userName}`,
