@@ -118,6 +118,10 @@ export const userManagementService = {
     });
   },
 
+  async getCountryStats(): Promise<{ country_code: string; count: number }[]> {
+    return userManagementRepository.getCountryStats();
+  },
+
   async checkEmail(email: string): Promise<{ is_email: boolean; message: string }> {
     const user = await userManagementRepository.findByEmailNotDeleted(email);
     if (user) {

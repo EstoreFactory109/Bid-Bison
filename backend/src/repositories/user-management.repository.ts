@@ -1,4 +1,4 @@
-import { asc, desc, and, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -389,6 +389,29 @@ export const userManagementRepository = {
     }
     const agencies = Number(agencyRows[0]?.count ?? 0);
     return { total, active, trialing, canceling, canceled, expired, agencies };
+  },
+
+  async getCountryStats(): Promise<{ country_code: string; count: number }[]> {
+    const rows = await db
+      .select({
+        country_code: users.country_code,
+        count: sql<number>`COUNT(*)`,
+      })
+      .from(users)
+      .where(and(
+        isNull(users.deleted_at),
+        isNotNull(users.country_code),
+        sql`${users.country_code} != ''`,
+      ))
+      .groupBy(users.country_code)
+      .orderBy(desc(sql<number>`COUNT(*)`));
+
+    return rows
+      .map(r => ({
+        country_code: String(r.country_code ?? '').toUpperCase(),
+        count: Number(r.count ?? 0),
+      }))
+      .filter(r => r.country_code);
   },
 
   async addSellerMappings(agencyId: string | number, sellerIds: Array<string | number>): Promise<void> {

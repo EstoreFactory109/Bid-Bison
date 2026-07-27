@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ReactApexChart from "react-apexcharts";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import {
@@ -37,6 +38,23 @@ const PHONE_CODES: Record<string, string> = {
   PH:'63',PL:'48',RU:'7',SA:'966',SG:'65',ZA:'27',KR:'82',ES:'34',SE:'46',
   TR:'90',AE:'971',GB:'44',US:'1',VN:'84',
 };
+
+const COUNTRY_NAMES: Record<string, string> = {
+  AF:"Afghanistan",AU:"Australia",AE:"UAE",BD:"Bangladesh",BR:"Brazil",
+  CA:"Canada",CN:"China",DE:"Germany",EG:"Egypt",FJ:"Fiji",FR:"France",
+  GB:"United Kingdom",ID:"Indonesia",IN:"India",IT:"Italy",JP:"Japan",
+  KR:"South Korea",MX:"Mexico",NL:"Netherlands",NG:"Nigeria",NZ:"New Zealand",
+  PK:"Pakistan",PE:"Peru",PH:"Philippines",PL:"Poland",RU:"Russia",
+  SA:"Saudi Arabia",SG:"Singapore",SE:"Sweden",TR:"Turkey",US:"United States",
+  VN:"Vietnam",ZA:"South Africa",
+};
+
+const PIE_COLORS = [
+  "#5b8ff9","#f7a325","#5ad8a6","#ff6b6b","#9d81ec",
+  "#ff9d4d","#3cc8ff","#ff7eb2","#4caf50","#ff5722",
+  "#2196f3","#e91e63","#009688","#ff9800","#795548",
+  "#607d8b","#673ab7","#03a9f4","#8bc34a","#ffc107",
+];
 
 const formatContactNo = (contactNo: string | null | undefined, countryCode: string | null | undefined): string => {
   if (!contactNo) return "-";
@@ -102,6 +120,8 @@ const ManageUser = () => {
     expired: 0,
     agencies: 0,
   });
+  const [countryStats, setCountryStats] = useState<{ country_code: string; count: number }[]>([]);
+  const [countryLoading, setCountryLoading] = useState(true);
 
   // Search input (controlled — drives debounce timer)
   const [searchInput, setSearchInput] = useState(
@@ -283,6 +303,13 @@ const ManageUser = () => {
   useEffect(() => {
     GetCardCollection();
   }, [GetCardCollection]);
+
+  useEffect(() => {
+    MakeApiCall("user/country-stats", "get", null, true).then((res: any) => {
+      if (res?.status) setCountryStats(res?.data?.data ?? []);
+      setCountryLoading(false);
+    });
+  }, []);
 
   const ToggleCardCollection = async (next: boolean) => {
     setCardToggleLoading(true);
@@ -664,74 +691,145 @@ const ManageUser = () => {
       <Wrapper>
         <div className="container-fluid" id="kt_content_container">
           {/* ── Toolbar row ──────────────────────────────────────────── */}
-          <div className="row g-5 mb-5 manage-user-toolbar">
-            <div className="col-md-6">
-              <div className="position-relative">
-                <Input
-                  style={{ width: "280px" }}
-                  prefix={
-                    <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
-                  }
-                  className="form-control form-control-solid manage-user-search"
-                  placeholder="Search name, email, mobile…"
-                  size="large"
-                  value={searchInput}
-                  onChange={(e) =>
-                    setSearchInput((e.target.value || "").replace(/\s+/g, " "))
-                  }
-                  onPressEnter={(e) => {
-                    const entered = (
-                      (e.target as HTMLInputElement).value || ""
-                    ).trim();
-                    if (searchDebounceRef.current)
-                      clearTimeout(searchDebounceRef.current);
-                    setSearchInput(entered);
-                    const nextFilters: Filters = {
-                      ...filtersRef.current,
-                      page: 1,
-                      search: entered,
-                    };
-                    set_all_filters(nextFilters);
-                    throttledGetUserList(nextFilters);
-                    scrollToTop();
-                  }}
-                />
+          <div className="row g-5 mb-5 manage-user-toolbar align-items-stretch">
+            {/* Search + action buttons */}
+            <div className="col-md-6 col-xl-6">
+              <div className="d-flex flex-column gap-3 h-100">
+                <div className="position-relative">
+                  <Input
+                    style={{ width: "100%" }}
+                    prefix={
+                      <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
+                    }
+                    className="form-control form-control-solid manage-user-search"
+                    placeholder="Search name, email, mobile…"
+                    size="large"
+                    value={searchInput}
+                    onChange={(e) =>
+                      setSearchInput((e.target.value || "").replace(/\s+/g, " "))
+                    }
+                    onPressEnter={(e) => {
+                      const entered = (
+                        (e.target as HTMLInputElement).value || ""
+                      ).trim();
+                      if (searchDebounceRef.current)
+                        clearTimeout(searchDebounceRef.current);
+                      setSearchInput(entered);
+                      const nextFilters: Filters = {
+                        ...filtersRef.current,
+                        page: 1,
+                        search: entered,
+                      };
+                      set_all_filters(nextFilters);
+                      throttledGetUserList(nextFilters);
+                      scrollToTop();
+                    }}
+                  />
+                </div>
+                <div className="d-flex align-items-center gap-3 flex-wrap">
+                  <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
+                    <span
+                      className="btn fs-7 btn-light-primary fw-bold"
+                      onClick={handleExport}
+                      style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
+                    >
+                      {exportLoading ? 'Exporting...' : 'Export CSV'}
+                    </span>
+                  </Tooltip>
+                  <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
+                    <span className="d-flex align-items-center gap-2">
+                      <span className="fw-semibold fs-7 text-gray-700">
+                        Collect card at checkout
+                      </span>
+                      <Switch
+                        checked={collectCard ?? false}
+                        loading={cardToggleLoading || collectCard === null}
+                        disabled={collectCard === null}
+                        checkedChildren="On"
+                        unCheckedChildren="Off"
+                        onChange={ToggleCardCollection}
+                      />
+                    </span>
+                  </Tooltip>
+                  <span
+                    className="btn fs-7 btn-primary fw-bold"
+                    style={{ display: "none" }}
+                    onClick={() => setIsOpenUserModal(true)}
+                  >
+                    Add New User
+                  </span>
+                </div>
               </div>
             </div>
-            <div className="col-md-6 text-md-end">
-              <div className="d-flex justify-content-end align-items-center gap-3">
-                <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
-                  <span
-                    className="btn fs-7 btn-light-primary fw-bold"
-                    onClick={handleExport}
-                    style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
-                  >
-                    {exportLoading ? 'Exporting...' : 'Export CSV'}
-                  </span>
-                </Tooltip>
-                {/* Global Stripe checkout card-collection toggle */}
-                <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
-                  <span className="d-flex align-items-center gap-2">
-                    <span className="fw-semibold fs-7 text-gray-700">
-                      Collect card at checkout
-                    </span>
-                    <Switch
-                      checked={collectCard ?? false}
-                      loading={cardToggleLoading || collectCard === null}
-                      disabled={collectCard === null}
-                      checkedChildren="On"
-                      unCheckedChildren="Off"
-                      onChange={ToggleCardCollection}
-                    />
-                  </span>
-                </Tooltip>
-                <span
-                  className="btn fs-7 btn-primary fw-bold"
-                  style={{ display: "none" }}
-                  onClick={() => setIsOpenUserModal(true)}
-                >
-                  Add New User
-                </span>
+
+            {/* Users by Country pie chart */}
+            <div className="col-md-6 col-xl-6">
+              <div className="card h-100">
+                <div className="card-body py-3 px-3 d-flex flex-column">
+                  <div style={{ color: "var(--color-text-secondary)", letterSpacing: "0.06em", textTransform: "uppercase", fontSize: 11, fontWeight: 700, marginBottom: 8 }}>
+                    Users by Country
+                  </div>
+                  {countryLoading ? (
+                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 300 }}>
+                      <span style={{ color: "var(--color-text-muted)", fontSize: 12 }}>Loading…</span>
+                    </div>
+                  ) : !Array.isArray(countryStats) || countryStats.length === 0 ? (
+                    <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 300 }}>
+                      <span style={{ color: "var(--color-text-muted)", fontSize: 12 }}>No country data</span>
+                    </div>
+                  ) : (() => {
+                    const top = countryStats.slice(0, 15);
+                    const otherCount = countryStats.slice(15).reduce((s: number, r: { count: number }) => s + r.count, 0);
+                    const series = [...top.map((r: { count: number }) => r.count), ...(otherCount > 0 ? [otherCount] : [])];
+                    const labels = [
+                      ...top.map((r: { country_code: string }) => r.country_code),
+                      ...(otherCount > 0 ? ["Other"] : []),
+                    ];
+                    return (
+                      <div style={{ display: "flex", gap: 16, flex: 1, alignItems: "center" }}>
+                        {/* Pie — left */}
+                        <div style={{ width: "52%", flexShrink: 0 }}>
+                          <ReactApexChart
+                            type="pie"
+                            width="100%"
+                            height={320}
+                            series={series}
+                            options={{
+                              labels,
+                              colors: PIE_COLORS,
+                              chart: { background: "transparent", toolbar: { show: false } },
+                              dataLabels: { enabled: false },
+                              legend: { show: false },
+                              stroke: { width: 1, colors: ["var(--color-surface)"] },
+                              tooltip: {
+                                theme: "dark",
+                                y: {
+                                  formatter: (val: number) => `${val} users`,
+                                  title: { formatter: (name: string) => COUNTRY_NAMES[name] ?? name },
+                                },
+                              },
+                              theme: { mode: "dark" },
+                            }}
+                          />
+                        </div>
+                        {/* Country list — right */}
+                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 7, overflowY: "auto", maxHeight: 320 }}>
+                          {labels.map((code, i) => (
+                            <div key={code} style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                              <span style={{ width: 9, height: 9, borderRadius: "50%", background: PIE_COLORS[i % PIE_COLORS.length], flexShrink: 0 }} />
+                              <span style={{ fontSize: 12, color: "var(--color-text-secondary)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {COUNTRY_NAMES[code] ?? code}
+                              </span>
+                              <span style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text-primary)", flexShrink: 0 }}>
+                                {series[i]}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
             </div>
           </div>

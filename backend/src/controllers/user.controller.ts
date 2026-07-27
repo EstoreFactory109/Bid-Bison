@@ -13,6 +13,16 @@ import {
 } from '../utils/response.util.js';
 
 export const userController = {
+  // GET /api/v1/user/country-stats
+  async getCountryStats(_req: Request, res: Response): Promise<void> {
+    try {
+      const data = await userManagementService.getCountryStats();
+      res.json({ data });
+    } catch {
+      serverError(res, 'Failed to fetch country stats.');
+    }
+  },
+
   // GET /api/v1/user
   async listUsers(req: Request, res: Response): Promise<void> {
     try {
