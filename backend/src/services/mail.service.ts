@@ -816,12 +816,18 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     ${ctaButton('Connect your account &#8594;', connectUrl)}
     <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#E8A020;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
   try {
+    // Transactional, not marketing (spec Stage 1) — deliberately sent WITHOUT the
+    // List-Unsubscribe headers and unsubscribe banner that emails 2-4/6 carry.
+    // Those are RFC 8058 bulk-mail markers: they tell Gmail "this is a mailing
+    // list", which files the message under Promotions/Spam instead of Primary.
+    // The OTP email has neither and reliably reaches Primary. This message is a
+    // direct response to the user's own signup action, so it belongs in the same
+    // transactional class. The genuine marketing nudges keep their unsubscribe.
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
-      to:           email,
-      subject:      `You're in. One step left to see BidBison actually work`,
-      html:         sequenceBase('Connect Your Amazon Account', body, unsubscribeUrl(userId)),
-      listUnsubUrl: unsubscribeUrl(userId),
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `You're in. One step left to see BidBison actually work`,
+      html:    sequenceBase('Connect Your Amazon Account', body),
     });
     console.log(`[mail] connect-nudge (email1) sent to ${email} — ${info.messageId}`);
   } catch (err) {
@@ -955,12 +961,15 @@ export async function sendConnectedInsightEmail(
     </table>
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;">Reply if anything looks off, I'll personally check it.</p>`;
   try {
+    // Transactional, same class as Email 1: a direct confirmation of an action the
+    // user just took (connecting their account), carrying their own account data.
+    // Sent without List-Unsubscribe headers / unsubscribe banner so it reaches the
+    // Primary inbox — this is the aha-moment email, so placement matters most here.
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
-      to:           email,
-      subject:      `Your account is connected. Here's what we found already`,
-      html:         sequenceBase('Your Account Is Connected', body, unsubscribeUrl(userId)),
-      listUnsubUrl: unsubscribeUrl(userId),
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: `Your account is connected. Here's what we found already`,
+      html:    sequenceBase('Your Account Is Connected', body),
     });
     console.log(`[mail] connected-insight (email5) sent to ${email} — ${info.messageId}`);
   } catch (err) {
