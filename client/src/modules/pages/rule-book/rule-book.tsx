@@ -80,7 +80,8 @@ const RuleBook = () => {
     if (isAllowed) {
       GetAllDropdownValue();
       if (contextValue?.data?.user_type == 2) {
-        setLoading(false);
+        // Agency: show broadcast rule templates (marketplace_id omitted = all rules)
+        GetRuleManagementList(all_filters);
       } else {
         GetMarketplace();
       }
@@ -877,6 +878,7 @@ const RuleBook = () => {
               set_rule_details({});
               setIsOpenRuleBookModal(false);
             }}
+            isAgencyBroadcast={contextValue?.data?.user_type == 2}
             campaign_list={allCampaignList}
             adGroupList={adGroupList}
             keywordList={keywordList}
@@ -889,9 +891,9 @@ const RuleBook = () => {
               GetCampaignList(selected_marketplace, adType)
             }
             onSuccess={() => {
-              setLoading(true);
               set_rule_details({});
               setIsOpenRuleBookModal(false);
+              setLoading(true);
               GetRuleManagementList(all_filters);
             }}
           />

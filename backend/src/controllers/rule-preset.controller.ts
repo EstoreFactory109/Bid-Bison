@@ -61,14 +61,11 @@ export const rulePresetController = {
   },
 
   // GET /api/v1/rule-presets/active?marketplace_id=...
+  // marketplace_id is optional; pass 'ALL' (or omit) to get strategies across all marketplaces.
   async listActive(req: Request, res: Response): Promise<void> {
     try {
       const { marketplace_id } = req.query as { marketplace_id?: string };
-      if (!marketplace_id) {
-        res.status(400).json({ success: false, message: 'marketplace_id is required' });
-        return;
-      }
-      const data = await rulePresetService.listActiveStrategies(req.user!.id, marketplace_id);
+      const data = await rulePresetService.listActiveStrategies(req.user!.id, marketplace_id ?? 'ALL');
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';

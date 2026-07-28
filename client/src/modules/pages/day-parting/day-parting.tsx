@@ -20,6 +20,7 @@ import ActionLogModal from "./lib/action-log-modal";
 
 const Dayparting = () => {
   const contextValue = useContext(GlobalContext);
+  const isAgency = contextValue?.data?.user_type == 2;
   const [isOpenDaypartingConfig, setIsOpenDaypartingConfig] = useState(false);
   const [loading, setLoading] = useState(true);
   const [list, setList] = useState([]);
@@ -59,8 +60,8 @@ const Dayparting = () => {
       return; // Do not call any API on this page
     }
     if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        // Agency in own context — no tenant DB, show empty state
+      if (isAgency) {
+        // Agency — show broadcast configuration UI (no tenant DB campaigns needed)
         setLoading(false);
       } else {
         GetMarketplace();
@@ -342,11 +343,13 @@ const Dayparting = () => {
                     setUpdateData={setUpdateData}
                     onSuccess={() => {
                       setIsOpenDaypartingConfig(false);
-                      setLoading(true);
-                      GetDaypartingList(all_filters);
+                      if (!isAgency) {
+                        setLoading(true);
+                        GetDaypartingList(all_filters);
+                      }
                     }}
                     selected_marketplace={selected_marketplace}
-                    // allCampaign={allCampaign}
+                    isAgencyBroadcast={isAgency}
                   />
                 ) : loading ? (
                   <NoDataTable columns={columns} type="loading" />

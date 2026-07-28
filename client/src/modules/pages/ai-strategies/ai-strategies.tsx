@@ -78,7 +78,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     if (contextValue?.data?.user_type == 2) {
       GetPresets();
       GetBroadcastMarketplaces();
-      setStrategiesLoading(false);
+      GetStrategies('ALL'); // load broadcast templates from agency's own DB
       return;
     }
 
@@ -194,8 +194,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     setSetupOpen(true);
   };
 
+  const refreshStrategies = () => {
+    if (isAgency) GetStrategies('ALL');
+    else if (selectedMarketplace) GetStrategies(selectedMarketplace);
+  };
+
   const onSetupSuccess = () => {
-    GetStrategies(selectedMarketplace);
+    refreshStrategies();
   };
 
   const setStatus = async (id, rule_status) => {
@@ -207,7 +212,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     );
     if (response?.status) {
       DisplayNotification("success", "Success", response?.message);
-      GetStrategies(selectedMarketplace);
+      refreshStrategies();
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -217,7 +222,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     const response = await MakeApiCall(`rule-presets/${id}`, "delete", null, true);
     if (response?.status) {
       DisplayNotification("success", "Success", response?.message);
-      GetStrategies(selectedMarketplace);
+      refreshStrategies();
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
@@ -415,8 +420,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
         </div>
 
-        {/* Active strategies — hidden in agency broadcast mode */}
-        {!isAgency && <div className="col-xxl-12">
+        {/* Active strategies */}
+        <div className="col-xxl-12">
           <div className="card">
             <div className="card-header border-0">
               <div className="card-title fw-bold fs-4">Your strategies</div>
@@ -445,7 +450,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               />
             </div>
           </div>
-        </div>}
+        </div>
 
         {/* Strategy cards — grouped by ad type */}
         <div className="col-xxl-12">
@@ -526,7 +531,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         <AgencyBroadcastModal
           show={broadcastOpen}
           onHide={() => { setBroadcastOpen(false); setBroadcastPreset(null); }}
-          onSuccess={() => {}}
+          onSuccess={() => { refreshStrategies(); }}
           preset={broadcastPreset}
           marketplaceOptions={broadcastMarkets}
         />

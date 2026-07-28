@@ -98,6 +98,7 @@ const DaypartingConfiguration = (props) => {
     onSuccess,
     // allCampaign,
     selected_marketplace,
+    isAgencyBroadcast = false,
   } = props;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -196,20 +197,19 @@ const DaypartingConfiguration = (props) => {
       GetDayPartingConfig(updateData?.id);
     } else {
       setLoading(false);
-
-      GetAllCampaign(selected_marketplace, selectedCampaignType);
+      if (!isAgencyBroadcast) {
+        GetAllCampaign(selected_marketplace, selectedCampaignType);
+      }
       setNextStepLoading({
         ad_group_loading: false,
         keyword_type_loading: false,
         keyword_loading: false,
       });
-      // setSelectedCampaign(response?.data);
     }
-    // GetAllCampaign(selected_marketplace);
   }, []);
 
   useEffect(() => {
-    if (selected_marketplace && selectedCampaignType) {
+    if (selected_marketplace && selectedCampaignType && !isAgencyBroadcast) {
       setAllCampaign([]);
       GetAllCampaign(selected_marketplace, selectedCampaignType);
     }
@@ -581,7 +581,34 @@ const DaypartingConfiguration = (props) => {
   };
 
   const saveChanges = () => {
+    if (!profileName?.trim()) {
+      DisplayNotification("error", "Error", "Please enter a profile name.");
+      return;
+    }
     setSaving(true);
+
+    // Agency broadcast — POST to broadcast endpoint, skip campaign selection entirely
+    if (isAgencyBroadcast) {
+      const campType = (Array.isArray(selectedCampaignType) ? selectedCampaignType[0] : selectedCampaignType) || "SPONSORED_PRODUCTS";
+      const daysArr = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      const jsonData = daysArr.flatMap((d) =>
+        dataSource.map((ds) => ({
+          day_name: getDay(d),
+          time_value: getTime(ds?.time),
+          cell_value: ds?.[d],
+        }))
+      );
+      const broadcastPayload = {
+        name: profileName,
+        campaign_type: campType,
+        marketplace_id: "ALL",
+        days_data: Object.fromEntries(days.map((d) => [d, 1])),
+        timing_data: Object.fromEntries(hours.map((h) => [h, 1])),
+        dayparting_configuration: jsonData,
+      };
+      SaveDayPartingData("agency/broadcast/day-parting", "post", broadcastPayload);
+      return;
+    }
 
     const getCampaignList = selectedCampaign?.map((sc) => {
       const ad_group_filter = selected_ad_group_list?.filter(
@@ -914,30 +941,30 @@ const DaypartingConfiguration = (props) => {
                 placeholder="Select Campaign Type"
                 showSearch
                 options={[
-                  {
-                    label: "Sponsored Product",
-                    value: "SPONSORED_PRODUCTS",
-                  },
-                  {
-                    label: "Sponsored Display",
-                    value: "SPONSORED_DISPLAY",
-                  },
+                  { label: "Sponsored Product", value: "SPONSORED_PRODUCTS" },
+                  { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
                   { label: "Sponsored Brand", value: "SPONSORED_BRANDS" },
                   { label: "Sponsored TV", value: "SPONSORED_TV" },
                 ]}
-                mode="multiple"
-                maxTagCount={"responsive"}
-                value={selectedCampaignType}
+                mode={isAgencyBroadcast ? undefined : "multiple"}
+                maxTagCount={isAgencyBroadcast ? undefined : "responsive"}
+                value={isAgencyBroadcast
+                  ? (Array.isArray(selectedCampaignType) ? selectedCampaignType[0] : selectedCampaignType)
+                  : selectedCampaignType}
                 onChange={(e) => {
-                  setSelectedCampaignType(e);
-                  clearDropDownVal("campaign_type");
-                  GetAllCampaign(selected_marketplace, e);
+                  if (isAgencyBroadcast) {
+                    setSelectedCampaignType([e as string]);
+                  } else {
+                    setSelectedCampaignType(e);
+                    clearDropDownVal("campaign_type");
+                    GetAllCampaign(selected_marketplace, e);
+                  }
                 }}
               />
             </div>
           </div>
         </div>
-        <div className="col-12 mt-5">
+        {!isAgencyBroadcast && <div className="col-12 mt-5">
           <div className="d-flex justify-content-start align-items-center flex-wrap ">
             {selectedCampaignType && allCampaign?.length > 0 ? (
               <div className="position-relative">
@@ -1263,7 +1290,7 @@ const DaypartingConfiguration = (props) => {
               />
             </div> */}
           </div>
-        </div>
+        </div>}
       </div>
       {/* ── Rule Builder ─────────────────────────────────────────────── */}
       {flag !== "view" && (() => {

@@ -31,7 +31,10 @@ export const agencyBroadcastController = {
         bid_ceiling,
       } = req.body as Record<string, unknown>;
 
-      if (!preset_key || !marketplace_id || !campaign_type || target_acos == null) {
+      const normalizedCampaignType = Array.isArray(campaign_type)
+        ? (campaign_type as unknown[]).map(String).filter(Boolean)
+        : campaign_type != null ? [String(campaign_type)] : [];
+      if (!preset_key || !marketplace_id || normalizedCampaignType.length === 0 || target_acos == null) {
         badRequest(res, 'preset_key, marketplace_id, campaign_type, and target_acos are required');
         return;
       }
@@ -40,7 +43,7 @@ export const agencyBroadcastController = {
         preset_key:       String(preset_key),
         marketplace_id:   String(marketplace_id),
         marketplace_name: marketplace_name != null ? String(marketplace_name) : undefined,
-        campaign_type:    String(campaign_type),
+        campaign_type:    normalizedCampaignType,
         target_acos:      Number(target_acos),
         break_even:       break_even != null ? Number(break_even) : undefined,
         bid_floor:        bid_floor  != null ? Number(bid_floor)  : undefined,
@@ -58,10 +61,11 @@ export const agencyBroadcastController = {
   async broadcastRule(req: Request, res: Response): Promise<void> {
     try {
       const agencyId = req.user!.id;
+      await agencyBroadcastService.assertAgency(agencyId);
 
       const body = req.body as Record<string, unknown>;
-      if (!body['name'] || !body['marketplace_id'] || !body['rule_type'] || !body['campaign_type']) {
-        badRequest(res, 'name, marketplace_id, rule_type, and campaign_type are required');
+      if (!body['name'] || !body['rule_type'] || !body['campaign_type']) {
+        badRequest(res, 'name, rule_type, and campaign_type are required');
         return;
       }
       if (!Array.isArray(body['sub_rules']) || (body['sub_rules'] as unknown[]).length === 0) {
@@ -69,7 +73,9 @@ export const agencyBroadcastController = {
         return;
       }
 
-      const summary = await agencyBroadcastService.broadcastRule(agencyId, body as any);
+      // Agency broadcast always applies to ALL marketplaces — ignore any incoming value
+      const payload = { ...body, marketplace_id: 'ALL' };
+      const summary = await agencyBroadcastService.broadcastRule(agencyId, payload as any);
       res.status(200).json({ status: true, data: summary });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';

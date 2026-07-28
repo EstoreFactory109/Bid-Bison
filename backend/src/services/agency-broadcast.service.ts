@@ -1,4 +1,5 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { userRepository } from '../repositories/user.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { advertisingService } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -147,7 +148,7 @@ const agencyBroadcastService = {
       preset_key: string;
       marketplace_id: string; // 'ALL' = every marketplace the client has
       marketplace_name?: string;
-      campaign_type: string;
+      campaign_type: string | string[];
       target_acos: number;
       break_even?: number;
       bid_floor?: number;
@@ -156,6 +157,7 @@ const agencyBroadcastService = {
   ): Promise<BroadcastSummary> {
     const clients = await this.getClients(agencyId);
     const applyToAll = input.marketplace_id === 'ALL';
+    const campaignTypes = Array.isArray(input.campaign_type) ? input.campaign_type : [input.campaign_type];
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
 
@@ -170,28 +172,30 @@ const agencyBroadcastService = {
           let anyApplied = false;
 
           for (const mktId of marketplaceIds) {
-            const campaigns = await this.getCampaigns(client.db_name, mktId, input.campaign_type);
-            if (campaigns.length === 0) continue;
+            for (const campType of campaignTypes) {
+              const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
+              if (campaigns.length === 0) continue;
 
-            const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId) : input.bid_floor;
-            const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId) : input.bid_ceiling;
-            const mktName    = MARKETPLACE_NAMES[mktId] ?? mktId;
+              const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId) : input.bid_floor;
+              const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId) : input.bid_ceiling;
+              const mktName    = MARKETPLACE_NAMES[mktId] ?? mktId;
 
-            await rulePresetService.bulkApplyPreset(String(client.id), {
-              preset_key:       input.preset_key,
-              marketplace_id:   mktId,
-              marketplace_name: applyToAll ? mktName : (input.marketplace_name ?? mktName),
-              campaigns,
-              target_acos:      input.target_acos,
-              break_even:       input.break_even,
-              bid_floor:        bidFloor,
-              bid_ceiling:      bidCeiling,
-              activate:         true,
-              run_now:          false,
-            });
+              await rulePresetService.bulkApplyPreset(String(client.id), {
+                preset_key:       input.preset_key,
+                marketplace_id:   mktId,
+                marketplace_name: applyToAll ? mktName : (input.marketplace_name ?? mktName),
+                campaigns,
+                target_acos:      input.target_acos,
+                break_even:       input.break_even,
+                bid_floor:        bidFloor,
+                bid_ceiling:      bidCeiling,
+                activate:         true,
+                run_now:          false,
+              });
 
-            totalCampaigns += campaigns.length;
-            anyApplied = true;
+              totalCampaigns += campaigns.length;
+              anyApplied = true;
+            }
           }
 
           if (anyApplied) {
@@ -213,45 +217,97 @@ const agencyBroadcastService = {
         }
       }),
     );
+
+    // Best-effort: write a template record to the agency's own DB for visibility
+    try {
+      const agencyUser = await userRepository.findById(agencyId);
+      if (agencyUser?.db_name) {
+        const pool = getTenantPool(agencyUser.db_name);
+        for (const campType of campaignTypes) {
+          const meta = {
+            ai_strategy: true,
+            preset_key: input.preset_key,
+            ad_type: campType,
+            target_acos: input.target_acos,
+            break_even: input.break_even ?? null,
+            bid_floor: input.bid_floor ?? 0.2,
+            bid_ceiling: input.bid_ceiling ?? 2.5,
+          };
+          const name = `${input.preset_key} · Broadcast (${campType})`.slice(0, 100);
+          // Dedup: soft-delete existing broadcast template with same name
+          await pool.execute(
+            `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
+             WHERE name = ? AND marketplace_id = 'ALL' AND rule_mode = 'AI_STRATEGY' AND deleted_at IS NULL`,
+            [name],
+          );
+          await pool.execute(
+            `INSERT INTO master_rule_data
+               (name, description, rule_type, rule_status, rule_mode, marketplace_id, marketplace_name,
+                campaign_list, asin_included, schedule_type, created_at, updated_at)
+             VALUES (?, ?, 'bid', 'ACTIVE', 'AI_STRATEGY', 'ALL', 'All Marketplaces',
+                     '{}', '[]', 'daily', NOW(), NOW())`,
+            [name, JSON.stringify(meta)],
+          );
+        }
+      }
+    } catch {
+      // best-effort — don't fail the broadcast
+    }
 
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
 
   async broadcastRule(
     agencyId: string,
-    input: Omit<MasterRuleInput, 'campaign_list'> & { campaign_type: string },
+    input: Omit<MasterRuleInput, 'campaign_list'> & { campaign_type: string | string[] },
   ): Promise<BroadcastSummary> {
     const clients = await this.getClients(agencyId);
-    const applyToAll = input.marketplace_id === 'ALL';
+    // Always apply to ALL marketplaces — agency broadcast is global by design
+    const marketplaceMode = 'ALL';
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
+
+    // Normalise campaign_type to an array so we can loop over ad types
+    const campaignTypes = Array.isArray(input.campaign_type)
+      ? input.campaign_type
+      : [input.campaign_type];
 
     await Promise.allSettled(
       clients.map(async (client) => {
         try {
-          const marketplaceIds = applyToAll
-            ? await this.getClientMarketplaceIds(client.db_name)
-            : [input.marketplace_id];
+          const marketplaceIds = await this.getClientMarketplaceIds(client.db_name);
 
           let totalCampaigns = 0;
           let anyApplied = false;
 
           for (const mktId of marketplaceIds) {
-            const campaigns = await this.getCampaigns(client.db_name, mktId, input.campaign_type);
-            if (campaigns.length === 0) continue;
+            for (const campType of campaignTypes) {
+              const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
+              if (campaigns.length === 0) continue;
 
-            const campaign_list = Object.fromEntries(
-              campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
-            );
-            const { campaign_type: _ct, ...ruleInput } = input;
-            await advertisingService.createRule(String(client.id), {
-              ...ruleInput,
-              marketplace_id: mktId,
-              campaign_list,
-            });
+              // Dedup: soft-delete any existing rule with the same name for this client/marketplace/adType
+              const clientPool = getTenantPool(client.db_name);
+              await clientPool.execute(
+                `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
+                 WHERE name = ? AND marketplace_id = ? AND advertising_type = ?
+                   AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
+                [input.name, mktId, campType],
+              );
 
-            totalCampaigns += campaigns.length;
-            anyApplied = true;
+              const campaign_list = Object.fromEntries(
+                campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
+              );
+              const { campaign_type: _ct, ...ruleInput } = input;
+              await advertisingService.createRule(String(client.id), {
+                ...ruleInput,
+                advertising_type: campType as MasterRuleInput['advertising_type'],
+                marketplace_id: mktId,
+                campaign_list,
+              });
+
+              totalCampaigns += campaigns.length;
+              anyApplied = true;
+            }
           }
 
           if (anyApplied) {
@@ -273,6 +329,32 @@ const agencyBroadcastService = {
         }
       }),
     );
+
+    // Best-effort: write broadcast template records to agency's own DB for visibility
+    try {
+      const agencyUser = await userRepository.findById(agencyId);
+      if (agencyUser?.db_name) {
+        const { campaign_type: _ct, ...ruleInput } = input;
+        const agencyPool = getTenantPool(agencyUser.db_name);
+        for (const campType of campaignTypes) {
+          // Dedup: soft-delete existing template with same name+adType in agency DB
+          await agencyPool.execute(
+            `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
+             WHERE name = ? AND advertising_type = ? AND marketplace_id = 'ALL'
+               AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
+            [input.name, campType],
+          );
+          await advertisingService.createRule(agencyId, {
+            ...ruleInput,
+            advertising_type: campType as MasterRuleInput['advertising_type'],
+            marketplace_id: 'ALL',
+            campaign_list: {},
+          });
+        }
+      }
+    } catch {
+      // best-effort — don't fail the broadcast
+    }
 
     return { applied, failed, no_campaigns, total: clients.length, results };
   },

@@ -41,6 +41,7 @@ function AddRuleBookModal(props) {
   const {
     show,
     onHide,
+    isAgencyBroadcast = false,
     campaign_list: campaign_list_raw,
     adGroupList,
     keywordList,
@@ -90,10 +91,12 @@ function AddRuleBookModal(props) {
     },
     exclude_campaigns: [],
   };
+  const ALL_AD_TYPES = ["SPONSORED_PRODUCTS", "SPONSORED_BRANDS", "SPONSORED_DISPLAY"];
   const [details, setDetails] = useState({
     marketplace_id: selectedMarketplace,
     name: "",
-    advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD — SB/SD are bid-only
+    advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD — single for normal users
+    advertising_types: isAgencyBroadcast ? ALL_AD_TYPES : [] as string[], // multi-select for agency broadcast
     rule_type: null as string | null, // bid | search_term | budget
     rule_mode: null, // auto-run, manual
     schedule_type: null,
@@ -103,6 +106,10 @@ function AddRuleBookModal(props) {
     rule_status: "ACTIVE",
     // campaign_list: [],
   });
+  // For agency broadcast: any non-SP type selected → bid-only mode
+  const hasNonSp = isAgencyBroadcast
+    ? details.advertising_types.some((t) => t !== "SPONSORED_PRODUCTS")
+    : details.advertising_type !== "SPONSORED_PRODUCTS";
 
   const [basicInfo, setBasicInfo] = useState([defaultData]);
   useEffect(() => {
@@ -131,6 +138,7 @@ function AddRuleBookModal(props) {
         schedule_day_name: rule_details?.schedule_day_name,
         schedule_week_days: rule_details?.schedule_week_days,
         rule_status: rule_details?.rule_status,
+        advertising_types: isAgencyBroadcast ? ALL_AD_TYPES : ([] as string[]),
         // campaign_list: JSON.parse(rule_details?.campaign_list),
       };
       setDetails({
@@ -411,6 +419,27 @@ function AddRuleBookModal(props) {
   };
   const CreateRuleAction = async (data) => {
     setSending(true);
+
+    if (isAgencyBroadcast) {
+      const broadcastPayload = {
+        ...data,
+        campaign_type: details.advertising_types,
+        marketplace_id: "ALL",
+      };
+      const response = await MakeApiCall("agency/broadcast/rule", "post", broadcastPayload, true);
+      if (response?.status) {
+        const summary = (response?.data as any)?.data ?? response?.data;
+        const msg = `Broadcast complete — ${summary?.applied ?? 0} clients updated, ${summary?.failed ?? 0} failed, ${summary?.no_campaigns ?? 0} had no campaigns.`;
+        DisplayNotification("success", "Broadcast Successful", msg);
+        onSuccess();
+        onHide();
+      } else {
+        setSending(false);
+        DisplayNotification("error", "Error", response?.message);
+      }
+      return;
+    }
+
     const method = rule_details?.id ? "put" : "post";
     const path = rule_details?.id
       ? `rule-management/update-rule/${rule_details?.id}`
@@ -470,7 +499,7 @@ function AddRuleBookModal(props) {
       for (const bi of basicInfo) {
         if (!bi?.rule_name) return showError("Please enter sub rule name");
         if (!bi?.rule_type) return showError(`Please enter sub rule type`);
-        if (!bi?.filtered_by?.campaign_list?.length)
+        if (!isAgencyBroadcast && !bi?.filtered_by?.campaign_list?.length)
           return showError(
             `Please select campaign of sub rule - ${bi?.rule_name}`
           );
@@ -606,7 +635,7 @@ function AddRuleBookModal(props) {
     <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
       <Modal.Header closeButton>
         <Modal.Title>
-          {rule_details?.id ? "Edit Rule Book" : "Add Rule Book"}
+          {isAgencyBroadcast ? "Broadcast Rule to All Clients" : rule_details?.id ? "Edit Rule Book" : "Add Rule Book"}
         </Modal.Title>
       </Modal.Header>
       <Modal.Body>
@@ -686,51 +715,69 @@ function AddRuleBookModal(props) {
                 <label className="fw-bolder mb-1 text-primary">
                   Ad Type <span className="text-danger">*</span>
                 </label>
-                <Select
-                  style={{ width: "100%" }}
-                  placeholder="Select Ad Type"
-                  size="large"
-                  options={[
-                    { label: "Sponsored Products", value: "SPONSORED_PRODUCTS" },
-                    { label: "Sponsored Brands", value: "SPONSORED_BRANDS" },
-                    { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
-                  ]}
-                  value={details?.advertising_type}
-                  onChange={(e) => {
-                    // SB/SD support bid rules only this release → force rule_type to "bid".
-                    const isSpsd = e !== "SPONSORED_PRODUCTS";
-                    setDetails({
-                      ...details,
-                      advertising_type: e,
-                      rule_type: isSpsd ? "bid" : details?.rule_type,
-                    });
-                    // Switching to SB/SD: reset each sub-rule's scope to the ad type's only valid
-                    // target (SB→keywords, SD→targets) and clear any now-invalid action/selection
-                    // so a stale Campaigns/Portfolios scope or budget/label action can't survive
-                    // (which the backend would otherwise reject on save).
-                    if (isSpsd) {
-                      const scope =
-                        e === "SPONSORED_BRANDS" ? "keywords" : "targets";
-                      setBasicInfo((prev) =>
-                        prev.map((s) => ({
-                          ...s,
-                          rule_type: scope,
-                          bid_change_type: null,
-                          bid_value: "",
-                          filtered_by: {
-                            ...(s.filtered_by || {}),
-                            campaign_list: [],
-                            portfolio_list: [],
-                            adgroup_list: [],
-                          },
-                        }))
-                      );
-                    }
-                    // Refetch campaigns/ad groups/keywords for the selected ad type.
-                    onAdTypeChange && onAdTypeChange(e);
-                  }}
-                  getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
-                />
+                {isAgencyBroadcast ? (
+                  <Select
+                    mode="multiple"
+                    maxTagCount="responsive"
+                    style={{ width: "100%" }}
+                    placeholder="Select Ad Types"
+                    size="large"
+                    options={[
+                      { label: "Sponsored Products", value: "SPONSORED_PRODUCTS" },
+                      { label: "Sponsored Brands", value: "SPONSORED_BRANDS" },
+                      { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
+                    ]}
+                    value={details.advertising_types}
+                    onChange={(e) => {
+                      const nonSp = e.some((t) => t !== "SPONSORED_PRODUCTS");
+                      setDetails({
+                        ...details,
+                        advertising_types: e,
+                        rule_type: nonSp ? "bid" : details.rule_type,
+                      });
+                    }}
+                    getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
+                  />
+                ) : (
+                  <Select
+                    style={{ width: "100%" }}
+                    placeholder="Select Ad Type"
+                    size="large"
+                    options={[
+                      { label: "Sponsored Products", value: "SPONSORED_PRODUCTS" },
+                      { label: "Sponsored Brands", value: "SPONSORED_BRANDS" },
+                      { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
+                    ]}
+                    value={details?.advertising_type}
+                    onChange={(e) => {
+                      const isSpsd = e !== "SPONSORED_PRODUCTS";
+                      setDetails({
+                        ...details,
+                        advertising_type: e,
+                        rule_type: isSpsd ? "bid" : details?.rule_type,
+                      });
+                      if (isSpsd) {
+                        const scope = e === "SPONSORED_BRANDS" ? "keywords" : "targets";
+                        setBasicInfo((prev) =>
+                          prev.map((s) => ({
+                            ...s,
+                            rule_type: scope,
+                            bid_change_type: null,
+                            bid_value: "",
+                            filtered_by: {
+                              ...(s.filtered_by || {}),
+                              campaign_list: [],
+                              portfolio_list: [],
+                              adgroup_list: [],
+                            },
+                          }))
+                        );
+                      }
+                      onAdTypeChange && onAdTypeChange(e);
+                    }}
+                    getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
+                  />
+                )}
               </div>
             </div>
             <div className="col-12 col-md-4">
@@ -742,10 +789,10 @@ function AddRuleBookModal(props) {
                   style={{ width: "100%" }}
                   placeholder="Select Rule Type"
                   size="large"
-                  disabled={details?.advertising_type !== "SPONSORED_PRODUCTS"}
+                  disabled={hasNonSp}
                   options={
-                    details?.advertising_type !== "SPONSORED_PRODUCTS"
-                      ? [{ label: "Bid", value: "bid" }] // SB/SD: bid-only this release
+                    hasNonSp
+                      ? [{ label: "Bid", value: "bid" }]
                       : [
                           { label: "Bid", value: "bid" },
                           { label: "Search Term (Beta)", value: "search_term" },
@@ -916,8 +963,12 @@ function AddRuleBookModal(props) {
             <div className="col-12">
               <Alert
                 style={{ fontWeight: "bold" }}
-                message="This rule will be applied only to campaigns that are currently enabled."
-                type="warning"
+                message={
+                  isAgencyBroadcast
+                    ? "This rule will be broadcast to all clients under your agency, across all their campaigns and marketplaces."
+                    : "This rule will be applied only to campaigns that are currently enabled."
+                }
+                type={isAgencyBroadcast ? "info" : "warning"}
               />
             </div>
           </div>
@@ -938,7 +989,7 @@ function AddRuleBookModal(props) {
                         <span
                           onClick={() => {
                             if (basicInfo?.length < 11) {
-                              if (d?.filtered_by?.campaign_list?.length === 0) {
+                              if (!isAgencyBroadcast && d?.filtered_by?.campaign_list?.length === 0) {
                                 message.destroy();
                                 DisplayNotification(
                                   "error",
@@ -1027,10 +1078,14 @@ function AddRuleBookModal(props) {
                           placeholder="Select Targeting Type"
                           size="large"
                           options={
-                            // SB/SD are bid-only this release: SB targets keywords, SD targets
-                            // products/targets. SP keeps the full set. ("Ad Groups" stays removed —
-                            // the engine has no ad-group applier.)
-                            details?.advertising_type === "SPONSORED_BRANDS"
+                            isAgencyBroadcast
+                              ? [
+                                  { label: "Keywords", value: "keywords" },
+                                  { label: "Targets", value: "targets" },
+                                  { label: "Campaigns", value: "campaigns" },
+                                  { label: "Portfolios", value: "portfolios" },
+                                ]
+                              : details?.advertising_type === "SPONSORED_BRANDS"
                               ? [{ label: "Keywords", value: "keywords" }]
                               : details?.advertising_type === "SPONSORED_DISPLAY"
                               ? [{ label: "Targets", value: "targets" }]
@@ -1089,6 +1144,7 @@ function AddRuleBookModal(props) {
                         />
                       </div>
                     </div>
+                    {!isAgencyBroadcast && (
                     <div className="col-4 d-flex align-items-end">
                       <button
                         className="btn btn-primary btn-sm"
@@ -1100,6 +1156,7 @@ function AddRuleBookModal(props) {
                         Filters <i className="ki-outline ki-filter fs-2 ms-1"></i>
                       </button>
                     </div>
+                    )}
 
                     {/* {d?.rule_type === "ad_groups" && (
                       <div className="col-4">
@@ -1147,7 +1204,7 @@ function AddRuleBookModal(props) {
 
                   <div className="separator separator-dashed my-4" />
                   {/* ----------------------------------------------------------------------------------------------------------------------------------------------- Filter by  */}
-                  {isOpenRuleFilter && (
+                  {!isAgencyBroadcast && isOpenRuleFilter && (
                     <div className="row border border-gray-300 border-dashed rounded px-0 mx-0 py-5 authFadeInBottomRuleFilter">
                       <div className="col-12 mb-5">
                         <label className="fs-4 fw-semibold">Filter</label>
@@ -2377,9 +2434,8 @@ function AddRuleBookModal(props) {
                                     ? ruleCampaignDD
                                     : d?.rule_type === "portfolios"
                                     ? rulePortfolioDD
-                                    : details?.advertising_type !== "SPONSORED_PRODUCTS"
-                                    ? // SB/SD are bid-only this release — hide pause/enable.
-                                      ruleKeywordDD.filter(
+                                    : hasNonSp
+                                    ? ruleKeywordDD.filter(
                                         (o) =>
                                           o.value !== "paused" &&
                                           o.value !== "enabled"
@@ -2734,7 +2790,7 @@ function AddRuleBookModal(props) {
                     </Collapse>
                     </>
                     )}
-                    <Collapse
+                    {!isAgencyBroadcast && <Collapse
                       activeKey={[CollapseKey]}
                       accordion={true}
                       onChange={(key) => {
@@ -2813,7 +2869,7 @@ function AddRuleBookModal(props) {
                           </div>
                         </>
                       </Panel>
-                    </Collapse>
+                    </Collapse>}
                   </div>
                 </div>
               );
@@ -2855,7 +2911,7 @@ function AddRuleBookModal(props) {
               <span className="spinner-border spinner-border-sm align-middle ms-2" />
             </span>
           ) : (
-            <span className="indicator-label">Save Rule</span>
+            <span className="indicator-label">{isAgencyBroadcast ? "Broadcast to All Clients" : "Save Rule"}</span>
           )}
         </button>
       </Modal.Footer>

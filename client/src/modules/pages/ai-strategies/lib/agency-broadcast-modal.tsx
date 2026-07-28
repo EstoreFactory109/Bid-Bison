@@ -50,7 +50,7 @@ const AgencyBroadcastModal = (props) => {
   } = props;
 
   const [marketplaceId, setMarketplaceId]   = useState<string | null>(null);
-  const [campaignType, setCampaignType]     = useState("SPONSORED_PRODUCTS");
+  const [campaignType, setCampaignType]     = useState<string[]>(["SPONSORED_PRODUCTS"]);
   const [targetAcos, setTargetAcos]         = useState<number | null>(null);
   const [breakEven, setBreakEven]           = useState<number | null>(null);
   const [bidFloor, setBidFloor]             = useState<number>(0.2);
@@ -69,7 +69,7 @@ const AgencyBroadcastModal = (props) => {
       const firstMkt = "ALL";
       const mktCurrency = { symbol: "$", code: "USD", isInteger: false };
       setMarketplaceId(firstMkt);
-      setCampaignType(preset?.ad_type || "SPONSORED_PRODUCTS");
+      setCampaignType(preset?.ad_type ? [preset.ad_type] : ["SPONSORED_PRODUCTS"]);
       setTargetAcos(null);
       setBreakEven(null);
       setBidFloor(mktCurrency.isInteger ? 20 : (preset?.default_bid_floor ?? 0.2));
@@ -81,6 +81,10 @@ const AgencyBroadcastModal = (props) => {
   const submit = async () => {
     if (!marketplaceId) {
       DisplayNotification("error", "Error", "Please select a marketplace.");
+      return;
+    }
+    if (!campaignType || campaignType.length === 0) {
+      DisplayNotification("error", "Error", "Please select at least one campaign type.");
       return;
     }
     if (!targetAcos || Number(targetAcos) <= 0) {
@@ -188,6 +192,8 @@ const AgencyBroadcastModal = (props) => {
               <Select
                 className="w-100"
                 size="large"
+                mode="multiple"
+                maxTagCount="responsive"
                 options={CAMPAIGN_TYPE_OPTIONS}
                 value={campaignType}
                 onChange={setCampaignType}

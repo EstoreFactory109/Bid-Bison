@@ -304,12 +304,14 @@ export const rulePresetService = {
     };
   },
 
-  /** List the active/inactive AI strategies for a marketplace (preset masters only). */
-  async listActiveStrategies(userId: string, marketplaceId: string) {
+  /** List the active/inactive AI strategies for a marketplace (preset masters only).
+   * Pass marketplaceId='ALL' or omit to return strategies across all marketplaces. */
+  async listActiveStrategies(userId: string, marketplaceId?: string) {
     const { dbName } = await requireDb(userId);
+    const mktFilter = marketplaceId && marketplaceId !== 'ALL' ? marketplaceId : undefined;
     const rows = await advertisingRepository.listMasterRules(
       dbName,
-      { marketplace_id: marketplaceId, rule_mode: STRATEGY_RULE_MODE },
+      { marketplace_id: mktFilter, rule_mode: STRATEGY_RULE_MODE },
       500,
       0,
     );
