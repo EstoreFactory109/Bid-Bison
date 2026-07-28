@@ -1,0 +1,631 @@
+# Bid-Bison — Codebase Reference
+
+## Project Overview
+
+Bid-Bison is a SaaS Amazon Advertising intelligence platform. It automates bid optimization, rule evaluation, campaign analytics, report syncing, and lifecycle email sequences for Amazon Sellers and Agencies.
+
+**Active application — 3 components only:**
+- `backend/` — Node.js/Express/TypeScript REST API
+- `client/` — React SPA (Vite + TypeScript)
+- `ts_pipeline/` — TypeScript report-sync daemon (no HTTP server, pure background worker)
+
+**IGNORE ENTIRELY:**
+- `server/` — legacy PHP/Yii2 app, not used anywhere in the active application
+- `scripts/` — legacy Python Lambda scripts, not used anywhere in the active application
+
+---
+
+## Root Level
+
+| File / Dir | Purpose |
+|---|---|
+| `docker-compose.yml` | Dev compose: client, backend, nginx, redis, MySQL, ts-pipeline |
+| `docker-compose.prod.yml` | Production compose variant |
+| `nginx/` | Nginx config for API reverse proxy |
+| `caddy/` | Caddy server config (alternative to nginx) |
+| `deploy/` | EC2/Docker deployment scripts |
+| `CICD.md` | CI/CD documentation |
+| `DEPLOY_EC2_DOCKER.md` | EC2 deployment guide |
+| `SETUP-GUIDE.md` | Local setup guide |
+
+---
+
+## 1. Backend
+
+**Root:** `backend/`
+**Runtime:** Node.js ESM, TypeScript via `tsx` in dev and `tsc` for prod build.
+**Package manager:** `pnpm@10.10.0`
+**Key deps:** express 5, drizzle-orm, mysql2, bullmq 5, ioredis, jsonwebtoken, zod, bcrypt, nodemailer, stripe, multer, pdfmake, xlsx, helmet
+
+**Scripts:**
+```
+dev    → tsx watch src/server.ts
+build  → tsc
+start  → node dist/server.js
+db:*   → drizzle-kit commands
+```
+
+### 1.1 Entry Point — `backend/src/server.ts`
+
+- Validates required env vars at startup (`JWT_SECRET`, `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `REDIS_HOST`); exits if any missing.
+- Registers all BullMQ workers by side-effect imports.
+- Starts `app.listen(PORT)`, then on first request fires:
+  - `mainDbMigrationService.syncSchema()` — idempotent main-DB schema sync
+  - `schedulerService.start()` — schedules all recurring BullMQ jobs for active users
+  - `credentialConstraintService.enforceForAllTenants()` — backfills credential constraints
+  - `schemaIndexBackfillService.ensureForAllTenants()` and `aiStrategyReportBackfillService.ensureForAllTenants()`
+- Graceful shutdown: drains in-flight requests, force-exits after 10s on SIGTERM/SIGINT.
+
+### 1.2 App Setup — `backend/src/app/app.ts`
+
+Express middleware stack (order matters):
+
+1. `helmet()` — security headers (CSP disabled; API-only)
+2. `trust proxy 1` — correct IP behind Nginx
+3. CORS — allows `https://members.bidbison.com`, `https://api.bidbison.com`, `CORS_ALLOWED_ORIGINS` env, localhost in dev
+4. **Stripe raw body parser** — `POST /stripe/webhook` and `POST /api/v1/subscription/webhook` registered BEFORE `express.json()`
+5. `express.json({ limit: '16mb' })` + `express.urlencoded`
+6. `correlationMiddleware` — attaches `X-Correlation-ID` header
+7. `apiLimiter` — 300 req/min per IP on `/api/v1`
+8. All route groups mounted at `/api/v1`
+9. `errorMiddleware` — global 4-arg error handler (registered last)
+
+`agencyGuard = [authMiddleware, agencyStatusMiddleware]` is applied to all data routes (advertising, rules, AI, reports, targeting, day-parting, report-export, agency-broadcast).
+
+### 1.3 Configuration — `backend/src/config/`
+
+| File | Purpose |
+|---|---|
+| `db.ts` | mysql2 pool for main DB (`esf`). Exports `pool` (raw) and `db` (drizzle ORM). Pool size from `DB_POOL_LIMIT` (default 10, max 100). TINYINT(1) auto-cast to boolean. |
+| `jwt.config.ts` | JWT config: secret from `JWT_SECRET`, issuer `bidbison`, audience `bidbison-app`, jwtId `bidbison-jwt`, 7-day expiry. Hard-fails in production if secret missing. |
+| `rule-presets.ts` | "AI Strategies" preset catalog — pre-built bid strategies (Scale Winners, Harvest Keywords, Liquidate, etc.) that expand into master rule + ordered sub-rules. Conditions use multiples of target ACoS. |
+
+### 1.4 Main Database Schema — `backend/src/db/schema.ts`
+
+Drizzle ORM table definitions for the shared (`esf`) main database:
+
+**`users`** — core user accounts:
+- `id`, `stripe_id`, `parent` (agency FK), `name`, `seller_name`
+- `user_type`: 1=SUPER_ADMIN, 2=AGENCY, 3=SELLER, 4=ORGANIZATION
+- `email`, `password` (bcrypt), `photo`
+- `db_name` — tenant DB name (e.g. `esf_db_a1b2c3d4e5_john_smith`)
+- `migration_status`: 0=pending, 1=done, 2=failed
+- `status`, `user_status`
+- Amazon credentials: `amazon_advertising_client_id/secret/return_url/response/access_token/refresh_token/access_token_expiry/token_type`
+- `stripe_status`: trialing/active/canceling/canceled/past_due/inactive
+- `stripe_renewal_date` (Unix seconds)
+- `email_subscribed`: 1=subscribed, 0=unsubscribed
+- `country_code` — ISO country code derived from phone number
+- Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
+
+**`emailClickEvents`** — lifecycle email CTA click audit trail:
+- `id`, `user_id`, `link_type` (connect/sample_data/call_booking), `source_email` (email1..email4), `clicked_at`, `created_at`
+
+**`subscriptionPlans`** — Stripe plan mirror:
+- `id`, `name`, `stripe_price_id`, `stripe_product_id`, `price_monthly`, `price_yearly`, `billing_interval`, `trial_period_days`, `features` (JSON), `max_users`, `max_projects`, `is_active`
+
+**`agencySellerMapping`** — agency↔seller many-to-many:
+- `id`, `agency_id`, `seller_id`, `status`, `created_at`, `updated_at`, `deleted_at`
+
+### 1.5 Middleware — `backend/src/middleware/`
+
+| File | Purpose |
+|---|---|
+| `auth.middleware.ts` | Verifies `Authorization: Bearer <JWT>`. Sets `req.user = { id, email }`. Sets `req.impersonated = true` for tokens with `imp` claim (admin "Switch Account"). Returns 401 on missing/invalid token. |
+| `admin.middleware.ts` | Runs after authMiddleware. Loads user from DB, returns 403 if `user_type !== 1`. |
+| `agency-status.middleware.ts` | Runs after authMiddleware. Calls `agencyAccessService.resolveAccessStateById`. Returns `403 AGENCY_INACTIVE` if user's agency is suspended. Bypassed for impersonated sessions. Fails open on DB errors. |
+| `error.middleware.ts` | 4-arg global error handler (registered last). Hides 5xx details in prod. |
+| `rate-limit.middleware.ts` | Three limiters: `authLimiter` (10 req/15 min), `apiLimiter` (300 req/min), `exportLimiter` (20 req/5 min). |
+| `validate.middleware.ts` | Zod-based request validation factory. Validates body/query/params. Returns `400 { success: false, errors }`. Exports: `PaginationSchema`, `MarketplaceParamSchema`, `DateRangeSchema`, `IdParamSchema`. |
+
+### 1.6 Controllers — `backend/src/controllers/`
+
+| File | Handles |
+|---|---|
+| `auth.controller.ts` | signup, sendOtp, verifyOtp, login, forgotPassword, resetPassword, userToken, filterData, checkMigrationStatusById, getCountries |
+| `advertising.controller.ts` | Campaigns, portfolios, ad groups, dashboard analytics, rules, report listings, product ads, bid suggestions, campaign creation |
+| `user.controller.ts` | User CRUD (list, create, update, delete), agency management, export, country-stats pie chart |
+| `user-setting.controller.ts` | Amazon credentials (SP-API, Advertising-API) — generate tokens, save profiles, delete |
+| `subscription.controller.ts` | Plans, checkout, billing portal, status, usage, capabilities, cancel, reactivate, change plan, invoices, webhooks |
+| `admin.controller.ts` | Queue health, failed jobs, job replay, queue pause/resume/drain, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle |
+| `ai.controller.ts` | Campaign health scoring, recommendations, anomaly detection, simulation, structural insights, optimization history, trend prediction |
+| `agency-broadcast.controller.ts` | Broadcast AI strategy / rule / day-parting config to all agency clients |
+| `marketplace.controller.ts` | Get marketplaces by credential / by region |
+| `system-log.controller.ts` | Application and system event logs |
+| `rule-preset.controller.ts` | AI strategy preset CRUD |
+| `email-preference.controller.ts` | Unsubscribe via token |
+| `email-track.controller.ts` | Click-tracking redirect for lifecycle email CTAs |
+
+### 1.7 Services — `backend/src/services/`
+
+| File | Purpose |
+|---|---|
+| `auth.service.ts` | Signup (OTP flow), login, JWT generation, password reset. On signup completion: provisions tenant DB, registers BullMQ jobs, starts launch trial. `toPublic()` sanitizer. |
+| `db-provisioner.service.ts` | Creates per-user MySQL DB (`esf_db_<10hex>_<slug>`), updates `users.db_name`, enqueues `user-db-migration` BullMQ job. DB name safety: `^[a-z0-9_]+$` enforced. |
+| `user-db-migration.service.ts` | Applies all tenant-DB table migrations from `migration/user_migrations/`. Also handles main-DB schema sync, credential constraints, index backfills. Idempotent. |
+| `scheduler.service.ts` | At startup: fetches all active users, schedules all BullMQ recurring jobs with deterministic jitter (userId+marketplaceId hash → 0-59 min spread). |
+| `mail.service.ts` | All email via nodemailer + AWS SES SMTP. Auto-generates plain-text from HTML. Adds RFC 8058 List-Unsubscribe headers for marketing emails. Sends: OTP, welcome, lifecycle emails 1-6, data-arrived, reconnect-required, weekly-performance, alerts. OTP/connected emails use `"Bid Bison" <${fromEmail}>` display name. |
+| `subscription.service.ts` | Stripe integration: checkout, billing portal, status/details/cancel/reactivate/change, launch trial (no-card offer), webhook handling, usage metering. `mapUserStripeStatus()` maps raw Stripe status to internal values. `provisionManagedProPlan()` — agency-created clients get synthetic active subscription (no Stripe, synthetic IDs `managed_pro_<userId>`). |
+| `advertising.service.ts` | Core campaign/keyword/targeting data queries from tenant DB. Also `getRuleDropDownData()` — returns STATIC hardcoded list of rule attributes and operators. |
+| `agency-access.service.ts` | Resolves access state (active/inactive) for a user based on their or their agency's `stripe_status`. |
+| `agency-broadcast.service.ts` | Applies AI strategy / rule / day-parting config across all clients in `agency_seller_mapping`. |
+| `ai-optimization.service.ts` | Campaign health scoring, recommendations, anomaly detection, simulation. |
+| `user-management.service.ts` | Admin user management (list, create, update, soft-delete, agency↔seller mappings, country stats). |
+| `user-setting.service.ts` | Amazon credential management (SP-API OAuth exchange, Advertising-API OAuth, profile selection, storage in tenant DB). |
+| `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and daily via `seederQueue`. |
+| `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. |
+| `report-export.service.ts` | Generates downloadable PDF/Excel reports from tenant DB data. |
+| `structural-insight.service.ts` | Computes live structural insight for Email 5 (connected-insight email). |
+| `system-log.service.ts` | Reads/queries application and system event logs. |
+| `weekly-report-pdf.service.ts` | Generates weekly performance report PDFs. |
+| `marketplace.service.ts` | Marketplace lookup utilities. |
+
+### 1.8 Routes — `backend/src/routes/`
+
+All routes prefixed `/api/v1` (health routes at root `/`).
+
+| File | Key Endpoints |
+|---|---|
+| `auth.routes.ts` | `POST /sign-up`, `POST /send-otp`, `POST /verify-otp`, `POST /login`, `POST /forgot-password`, `PUT /reset-password`, `POST /check-migration-status`, `GET /countries`, `POST /user-token` |
+| `user.routes.ts` | `GET /user/country-stats` (before `GET /user/:id` to avoid route shadowing), `GET /user/export`, `GET /user/`, `POST /user/`, `POST /user/:id`, `DELETE /user/:id`, plus agency routes and self-service profile routes |
+| `advertising.routes.ts` | `/advertising/*` — campaigns, portfolios, ad groups, dashboard KPIs/trends, search terms, keywords, product ads, campaign management, placements, bid suggestions |
+| `rule.routes.ts` | `/rule-management/*` — list, get, create, update, delete, toggle, run, get-logs, get-target-list, get-budget-events, **`GET /rule-management/get-create-rule-dd-values`** (static attribute/operator list for rule form) |
+| `rule-preset.routes.ts` | AI strategy preset CRUD |
+| `recommendation.routes.ts` | `/recommendations/*` |
+| `ai.routes.ts` | `/ai/campaigns/health`, `/ai/recommendations`, `/ai/anomalies`, `/ai/simulate`, `/ai/insights`, `/ai/history`, `/ai/trends/:campaignId/:metric` |
+| `subscription.routes.ts` | `/subscription/plans` (public), checkout, billing-portal, status, usage, capabilities, cancel, reactivate, details, upcoming-invoice, change-plan, invoices, update-payment-method, add-plan, webhook |
+| `user-setting.routes.ts` | `/user-credentials`, credential generate/update/delete endpoints |
+| `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle |
+| `agency-broadcast.routes.ts` | `GET /agency/broadcast/marketplaces`, `POST /agency/broadcast/ai-strategy`, `POST /agency/broadcast/rule`, `POST /agency/broadcast/day-parting` |
+| `email-preference.routes.ts` | `GET /unsubscribe?token=` (public, registered before auth) |
+| `email-track.routes.ts` | `GET /email-track/click?token=` (public click-tracking redirect) |
+| `report.routes.ts` | `/report/product-list`, `/advertisement-report-type` |
+| `targeting.routes.ts` | Targeting data endpoints |
+| `day-parting.routes.ts` | Day-parting configuration and execution |
+| `report-export.routes.ts` | Report download endpoints (export rate-limited: 20/5 min) |
+| `onboarding.routes.ts` | `GET /onboarding/status` — SP-API + Advertising-API connection state |
+| `marketplace.routes.ts` | Marketplace lookup by credential / by region |
+| `system-log.routes.ts` | Log query endpoints |
+| `support.routes.ts` | `POST /support` — send support email |
+| `health.routes.ts` | `GET /health`, `/health/queues`, `/health/workers`, `/health/tenants`, `/health/integrations`, `/health/liveness`, `/health/readiness` |
+
+### 1.9 Repositories — `backend/src/repositories/`
+
+| File | Queries |
+|---|---|
+| `user.repository.ts` | Main-DB `users`: findById, findByEmail, findActiveWithDb, upsertPendingSignup, verifyUserEmail, saveUserDb, updateMigrationStatus, setVerificationCode, etc. |
+| `user-management.repository.ts` | Admin user queries: list with filters/pagination, softDelete (sets `status=0, deleted_at=now`), `getCountryStats()` (GROUP BY `COALESCE(NULLIF(country_code,''),'Unknown')`), agency mappings |
+| `advertising.repository.ts` | Tenant-DB advertising table queries |
+| `subscription.repository.ts` | Main-DB `subscription_plans` and `users.stripe_*`. Also manages tenant-DB `user_subscriptions` table via `ensureTenantTables()`. |
+| `app-settings.repository.ts` | `app_settings` table: `payment_collection` toggle for no-card launch offer (`setStripeCollectCard()`). |
+| `email-click-event.repository.ts` | Main-DB `email_click_events` |
+| `event-seeder.repository.ts` | Tenant-DB `system_event_processes` / `user_data_scheduler` |
+| `system-log.repository.ts` | Tenant-DB log tables |
+| `user-setting.repository.ts` | Tenant-DB `user_credentials` |
+
+### 1.10 Lib — `backend/src/lib/`
+
+| File | Purpose |
+|---|---|
+| `tenant-db.ts` | `getTenantPool(dbName)` — creates/caches per-tenant mysql2 pool (default 5 conns, max 50). `evictTenantPool(dbName)` destroys stale pool. Validates db names: `^[a-z0-9_]+$` only. |
+| `queue.ts` | All BullMQ queue instances + `QUEUE_NAMES` constants. 13 named queues (see section 5.5). |
+| `amazon-advertising.client.ts` | `AmazonAdvertisingClient` — wraps Amazon Advertising API. LWA token refresh (including 403 force-refresh), chunked bulk updates (100/batch), SP/SB/SD/TV CRUD, keyword/target bid updates, portfolio management, bid suggestions. Regions: na/eu/fe. |
+| `stripe.client.ts` | `StripeClient` — Stripe SDK wrapper. Customers, checkout, subscriptions, billing portal, invoices, prices, products, webhook verification, `createTrialSubscription`. API version `2026-04-22.dahlia`. |
+| `stripe-plans.ts` | `getFormattedPlans()` — builds plan list from Stripe with 10-min cache, fallback to DB. `ensureDbPlans()` — mirrors env-defined plans into `subscription_plans`. Two plans: Pro (14-day trial) and Management (no trial). |
+| `ai-provider.ts` | `AiProvider` — Anthropic Claude API (`claude-haiku-4-5-20251001` default, override via `AI_MODEL`). Uses `ANTHROPIC_API_KEY`. Disabled gracefully if key absent. |
+| `redis.ts` (`queues/redis.ts`) | Singleton IORedis with 5s-capped reconnect, throttled error logging (1 log/30s). `REDIS_TLS` env (default true). |
+
+### 1.11 Utils — `backend/src/utils/`
+
+Key utility files:
+- `logger.ts` — chalk-colored structured logger, `LOG_LEVEL` env
+- `amazon-oauth.ts` — LWA OAuth code exchange, advertising profile listing, region detection
+- `marketplace.data.ts` — `MARKETPLACE_LIST`: 22 Amazon marketplaces with IDs, regions, currency codes
+- `rule-engine.util.ts` — `evaluateRule`, `computeNewBid`, `computeNewBudget`, `computeNewPortfolioBudget`
+- `condition-evaluator.util.ts` — evaluates rule conditions (ACoS, ROAS, clicks, etc.)
+- `plan-access.util.ts` — `normalizePlanName()` (→ basic/pro/enterprise), `getPlanModules`, plan limits
+- `unsubscribe-token.util.ts` — HMAC-signed unsubscribe token generation/verification
+- `click-track-token.util.ts` — HMAC-signed click-tracking token. `ClickLinkType`: connect/sample_data/call_booking
+- `job-id.util.ts` — `makeDailyJobId`, `makeMarketplaceJobId` for deterministic BullMQ job IDs
+- `auth-token.ts` — JWT generation/verification
+- `hash.ts` — bcrypt password helpers
+- `otp.ts` — OTP generation, 600s TTL
+
+### 1.12 Constants — `backend/src/constants/`
+
+**`user-types.ts`:**
+```
+ROLE_SUPER_ADMIN = 1
+ROLE_USER        = 2  (Agency)
+ROLE_SELLER      = 3
+ROLE_ORGANIZATION = 4
+```
+String aliases: `user`/`agency` → 2, `seller` → 3, `organization` → 4.
+Exports `isAgencyUserType()` (type === 2) and `isSellerOrOrganization()`.
+
+### 1.13 Workers — `backend/src/workers/`
+
+Each is a BullMQ `Worker`, registered by side-effect import in `server.ts`:
+
+| File | Queue | What it does |
+|---|---|---|
+| `token-refresh.worker.ts` | `token-refresh` | Hourly LWA access token refresh for each tenant credential |
+| `recommendation.worker.ts` | `recommendation-generation` | Generates bid/keyword recommendations |
+| `rule-evaluation.worker.ts` | `rule-evaluation` | Evaluates all active rules: fetches entities, computes 30-day KPI aggregates, runs AND conditions, computes new bid/budget, deduplicates, calls Amazon API in 100-item batches, logs to `adv_applied_rule_logs` |
+| `report-sync.worker.ts` | `report-sync` | Reads raw report data from tenant DB report tables and normalizes for rule evaluation |
+| `campaign-sync.worker.ts` | `campaign-sync` | Syncs campaign list from Amazon Ads API into tenant DB `all_campaign_list` |
+| `targeting-sync.worker.ts` | `targeting-sync` | Syncs targeting data from Amazon Ads API into tenant DB |
+| `order-sync.worker.ts` | `order-sync` | Syncs order data from SP-API into tenant DB |
+| `bid-sync.worker.ts` | `bid-sync` | Syncs current live bids (SP/SB/SD) into `all_targeting_list` for rule engine |
+| `dayparting-execution.worker.ts` | `dayparting-execution` | Enables/pauses campaigns based on time-of-day day-parting config |
+| `keyword-harvesting.worker.ts` | `keyword-harvesting` | Harvests new keywords from search term reports, adds to campaigns |
+| `campaign-execution.worker.ts` | `campaign-execution` | Executes campaign creation/modification queued from the UI |
+| `event-seeder.worker.ts` | `event-seeder` | Daily 01:00 AM job: seeds `system_event_processes` from `user_data_scheduler` |
+| `email-sequence.worker.ts` | `email-sequence` | All lifecycle and alert email dispatch (emails 1-6, data-arrived, reconnect, weekly, alerts) |
+| `first-analysis-email.worker.ts` | `first-analysis-email` | Periodic sweep: sends "first analysis ready" email once new user's data settles |
+| `user-db-migration.worker.ts` | `user-db-migration` | Runs full tenant DB schema migration for newly provisioned databases |
+
+### 1.14 Migrations — `backend/src/migration/`
+
+No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts` Drizzle table definitions and applies `CREATE TABLE IF NOT EXISTS` + `ADD COLUMN IF NOT EXISTS` to every tenant DB. Fully idempotent.
+
+**Key tenant DB tables (in `user_migrations/`):**
+
+- **Advertising reports:** `sp/sb/sd/st_targeting_report`, `sp/sb/sd/st_campaigns_report`, `sp/sb_keywords_report`, `sp/sb_search_term_report`, `sp/sb_campaign_placement_report`, `sp/sb/sd_purchased_product_report`, `sp_advertised_product_report`, `sb/sd_gross_and_invalids`, plus `_v2` variants
+- **Core lists:** `all_campaign_list`, `all_search_term_list`, `all_targeting_list`, `campaigns_list`, `sb_campaigns_list`, `campaign_portfolios`
+- **Advertising assets:** `advertising_campaigns`, `advertising_campaign_ad_groups`, `advertising_keyword_targeting`, `advertising_negative_keywords`, `advertising_product_targeting`, `advertising_negative_product_targeting`, `advertising_product_ads`, `advertising_brand_ads`
+- **Rules/automation:** `master_rule_data`, `rule_management`, `adv_applied_rule_logs`, `adv_rule_execution_logs`
+- **Day-parting:** `adv_day_parting`, `day_parting_campaign`, `day_parting_configuration`, `day_parting_data`, `day_parting_history_logs`
+- **SP-API/product data:** `fba_sales_and_traffic_report`, `fba_fulfilled_inventory`, `order_report_data`, `product_report_data`, `product_offer_data`, `merchants_listings_fyp_report`, `archived_inventory`, `stranded_inventory_data`, `brands`
+- **Recommendations:** `recommendation_alerts_history`, `recommendation_alert_state`
+- **Credentials/scheduler:** `user_credentials`, `user_data_scheduler`, `system_event_processes`, `user_system_event_log`
+- **Finance:** `payment_billing_notifications`, `finance_data`, `stripe_subscriptions` (legacy, not used by runtime)
+- **Logs:** `ad_group_update_log`, `campaign_update_log`, `keyword_update_log`
+
+### 1.15 Environment Variables
+
+**Required (server exits if missing):** `JWT_SECRET`, `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `REDIS_HOST`
+
+| Variable | Purpose |
+|---|---|
+| `PORT` | Server port (default 3000) |
+| `JWT_SECRET` | JWT signing secret |
+| `DB_HOST/PORT/USER/PASSWORD/NAME` | Main MySQL credentials |
+| `DB_POOL_LIMIT` | Main DB pool size (default 10) |
+| `TENANT_DB_POOL_LIMIT` | Per-tenant pool size (default 5, max 50) |
+| `REDIS_HOST/PORT/PASSWORD/DB/TLS` | Redis connection |
+| `SMTP_HOST/PORT/USER_NAME/PASSWORD` | AWS SES SMTP |
+| `SUPPORT_EMAIL` | From address for emails |
+| `APP_URL` | Frontend URL (default `https://members.bidbison.com/dashboard`) |
+| `API_URL` | Backend URL (default `https://api.bidbison.com`) |
+| `LWA_APPLICATION_ID/CLIENT_ID/CLIENT_SECRET/RETURN_URL/ARN` | Amazon SP-API LWA credentials |
+| `ADVERTISING_CLIENT_ID/CLIENT_SECRET/RETURN_URL` | Amazon Advertising API credentials |
+| `AWS_ACCESS_KEY/SECRET_KEY` | AWS credentials for SP-API role assumption |
+| `STRIPE_SECRET_KEY/PUBLISHABLE_KEY/WEBHOOK_SECRET/ENDPOINT_URL` | Stripe |
+| `STRIPE_PRO_PRICE_ID/PRODUCT_ID` | Pro plan (14-day trial) |
+| `STRIPE_MANAGEMENT_PRICE_ID/PRODUCT_ID` | Management plan (no trial) |
+| `ANTHROPIC_API_KEY` | Claude AI (optional; AI features disabled if absent) |
+| `AI_MODEL` | Override Claude model (default `claude-haiku-4-5-20251001`) |
+| `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
+| `NODE_ENV` | `production` enables strict mode |
+| `LOG_LEVEL` | Logger level (default `info`) |
+
+---
+
+## 2. Client
+
+**Root:** `client/`
+**Framework:** React 18 + Vite 5 + TypeScript
+**UI:** Ant Design 5
+**Styling:** Tailwind CSS 3 + styled-components
+**Charts:** ApexCharts (`react-apexcharts`), Highcharts
+**Package manager:** `pnpm@10.10.0`
+
+### 2.1 Entry Points
+
+- `src/main.tsx` — renders `<ErrorBoundary><App /></ErrorBoundary>` into `#root`
+- `src/App.tsx` — wraps `<ThemeProvider>` → `<ConfigProvider antd theme>` → `<AntdApp>` → `<NotificationInit>` → `<GlobalCommonContextProvider>` → `<AppRoutes>`
+
+### 2.2 Routing — `src/app-routes.tsx`
+
+Public routes (no auth):
+- `/sign-in`, `/sign-up`, `/account-setup`, `/forgot-password`, `/reset-password`, `/callback-ads`
+
+All other routes (`/` and `*`) → `<PageIndex>` (auth guard + app shell)
+
+### 2.3 Auth Guard — `src/modules/pages/index.tsx`
+
+- Checks `hasAuthToken()` → redirects to `/sign-in` if missing
+- Checks `migration_status` (0 or 2) → redirects to `/account-setup`
+- Checks `agency_state === "inactive"` → renders `<AgencyInactive>` lockout screen
+- Renders: `<Sidebar>` + `<Header>` + `<PageRouter>` + `<Footer>`
+- Default landing: admin (type=1) → `/manage-user`, agency (type=2) → `/user-accounts`, seller/org → `/dashboard`
+
+### 2.4 Route Tables — `src/router/`
+
+Route table selected at runtime by `localStorage.getItem("user_type")`:
+
+**Admin routes (`manage-user.tsx`, user_type=1):**
+- `/manage-user` → ManageUser
+- `/manage-agencies` → ManageAgencies
+
+**Agency routes (`agency-route.tsx`, user_type=2):**
+- `/user-accounts`, `/setting`, `/profile`, `/support`, `/book-a-call`, `/subscription-plan`
+- `/callbacksp`, `/callbackads` (OAuth callbacks)
+- `/automation/rule-book`, `/automation/day-parting`
+
+**Seller/Org routes (`user-route.tsx`, user_type=3 or 4):**
+- `/dashboard`, `/campaign`, `/portfolio`, `/product-ads-list`, `/product-list`, `/ad-groups`
+- `/keyword-report`, `/keyword-search-terms-report`, `/product-audience-targeting`, `/product-target-search-term`
+- `/product-details`, `/recommendation-alerts`, `/add-amazon-account`
+- `/setting`, `/subscription-plan`, `/support`, `/profile`, `/book-a-call`
+- `/callbackads`, `/callbacksp`
+- `/application-logs/central-log`, `/application-logs/system-error-log`
+- `/ai-strategies`, `/automation/rule-book`, `/automation/day-parting`
+- `/keyword-management/keyword-targeting`, `/advertisement-report`, `/placement`
+
+### 2.5 Page Components — `src/modules/pages/`
+
+| Directory | Content |
+|---|---|
+| `auth/` | Login, SignUp, AccountSetup (post-signup Amazon connection wizard) |
+| `reset-password/` | ForgotPassword, ResetPassword |
+| `dashboard/` | Main dashboard with campaign analytics KPIs |
+| `campaign-management/` | Campaign listing, CRUD, bulk actions |
+| `campaign-analytics-details/` | Ad group detail, product ads detail |
+| `portfolio/` | Portfolio listing and management |
+| `product-analytics/` | Product-level analytics |
+| `targeting-report/` | Keyword report, keyword search terms, product-audience targeting, product-target search term |
+| `keyword-management/keyword-targeting/` | Keyword targeting management |
+| `advertisement-report/` | Advertisement report view |
+| `placement/` | Placement report |
+| `ai-strategies/` | AI strategy presets UI |
+| `rule-management/` | Custom rule CRUD |
+| `rule-book/` | Rule book view — `rule-book.tsx` is main page, `lib/add-rule.tsx` is the modal |
+| `day-parting/` | Day-parting schedule configuration |
+| `master-table/` | Recommendation alerts, product details |
+| `setting/` | Profile, credentials, subscription, support (all tabs). Includes `lib/subscription-success.tsx`, `lib/cancel-payment.tsx` |
+| `onboarding/` | SP-API + Advertising-API connection wizard |
+| `add-amazon-account/` | Add new Amazon account flow |
+| `sample-preview/` | Sample data preview for unconnected users |
+| `user-accounts/` | Agency client management list |
+| `admin/manage-user/` | Admin user management with "Users by Country" pie chart |
+| `admin/manage-agencies/` | Admin agency management |
+| `application-logs/` | Central log, system error log |
+| `book-a-call/` | Demo booking page |
+| `agency-inactive/` | Lockout screen for suspended agency accounts |
+| `client-invitation/` | OAuth callback handler for ad credential linking |
+
+### 2.6 Core — `src/core/`
+
+**`api/httpClient.ts`** — Axios instance with base URL from `VITE_API_URL`.
+- Request interceptor: injects `Authorization: Bearer <token>` from cookie
+- Response interceptor: 401 → `clearSession()` + redirect `/sign-in`; 403 AGENCY_INACTIVE → sets `user_data.agency_state = "inactive"` in localStorage + dispatches `agency-inactive` custom event
+
+**`api/endpointConfig.ts`** — `API_BASE_URL = VITE_API_URL || "https://api.bidbison.com/api/v1/"`
+
+**`auth/tokenStorage.ts`** — Auth tokens stored in **cookies** (not localStorage).
+- `getAuthToken()` — returns sub-user token for agency (type=2), main token for others, with fallback
+- `clearSession()` — removes all auth cookies, clears localStorage, clears sessionStorage onboarding cache
+
+**`storage/storageKeys.ts`** — All `STORAGE_KEYS` constants: `user_type`, `token`, `token_type`, `sub_user_token`, `temp_user_token`, `user_data`, `isAdmin`, `primary_marketplace`, `admin_data`, `selected_sub_user`, `sub_user_list`
+
+### 2.7 API Layer — `src/apis/make-api-call.ts`
+
+`MakeApiCall(url, method, data, withBearer, isFormData)` — compatibility shim, delegates to `httpClient.request`.
+
+**Response shape from `MakeApiCall`:**
+- Success: `{ status: true, data: <full response body>, message: string }`
+- Failure: `{ status: false, message: string }`
+
+The backend controller sends `res.json({ data })` → Axios gets `{ data }` as the response body → `MakeApiCall` wraps it as `{ status: true, data: { data } }`. So in the frontend: `response.data.data` = the actual array/object. **New code should use `httpClient` directly.**
+
+### 2.8 Global Context — `src/commonContext.tsx`
+
+`GlobalContext` provides:
+- `data.user_data` — JSON string of logged-in user's public data
+- `data.user_type` — "1" admin / "2" agency / "3" seller / "4" org
+- `data.isAdmin` — "1" when admin
+- `data.primary_marketplace` — default marketplace ID
+- `data.admin_data` — admin session data
+- `data.selected_sub_user` — agency switch-to-client state
+- `data.selected_account` — selected advertising account (profile_id, account_name, credential_type, marketplace_id)
+- `updateCommonGlobalVal()` — partial update
+- `user_list` / `updateCommonUserListVal()` — client list for agency users
+
+### 2.9 Shared Utilities — `src/config/index.tsx`
+
+- `ENDPOINT` — API base URL
+- `DateFormat = "MMM DD, YYYY"`, `DefaultPerPage = 10`
+- `getArrayPayload(value)` — normalizes various API response shapes to arrays
+- `getUserId()` — reads from `user_data` in localStorage
+
+### 2.10 Rule Book — Important Notes
+
+`src/modules/pages/rule-book/rule-book.tsx` loads dropdown data for the rule creation form. **The `isAllowed` check reads `stripe_status` from localStorage `user_data`** — if user is not trialing/active/canceling, ALL API calls including `GetAllDropdownValue()` are skipped and the form will show "No data" everywhere.
+
+`GetAllDropdownValue()` calls `GET rule-management/get-create-rule-dd-values` which returns a **static hardcoded list** of attributes and operators — no DB query. Must be called for all user types (agency and non-agency) so the Attribute/Operator dropdowns populate.
+
+---
+
+## 3. ts_pipeline
+
+**Root:** `ts_pipeline/`
+**Purpose:** Standalone TypeScript daemon. No HTTP server. Replaces legacy Python Lambda functions. Polls tenant DBs for pending report events, requests and downloads Amazon reports, saves parsed data to tenant DB tables, syncs product images.
+
+**Entry: `src/index.ts`** — Three cron jobs (overlap-prevention guards):
+- **Requester** (`*/10 * * * *` or `REQUESTER_CRON_SCHEDULE`) → `runReportRequester()`
+- **Downloader** (`*/5 * * * *` or `DOWNLOADER_CRON_SCHEDULE`) → `runReportDownloader()`
+- **Image Syncer** (`0 */4 * * *` or `IMAGE_SYNCER_CRON_SCHEDULE`) → `runImageSyncer()`
+
+On startup: resets events stuck IN_PROGRESS from previous container crash.
+
+### `src/crons/`
+
+- **`reportRequester.ts`** — Fetches users with pending events, connects to each tenant DB, resets stuck IN_PROGRESS events (>30 min watchdog), iterates pending `system_event_processes` rows, calls Amazon SP-API or Advertising API to create report requests, saves `report_id` back. Concurrency: `REQUESTER_WORKERS` (default 10).
+- **`reportDownloader.ts`** — Polls events with `report_id`, checks if report is ready, downloads and parses, saves into tenant DB tables via savers.
+- **`imageSyncer.ts`** — Syncs product images from Amazon Catalog API.
+
+### `src/api/`
+
+- `spApi.ts` — SP-API calls (report creation, download, STS role assumption via `aws4`)
+- `advApi.ts` — Advertising API calls (report creation, download). `buildAdvReportBody()` constructs request body by campaign/report type.
+- `lwaAuth.ts` — LWA token refresh
+
+### `src/savers/`
+
+- `spApiSaver.ts` — Parses SP-API reports, upserts into tenant DB tables (`fba_sales_and_traffic_report`, `order_report_data`, `product_report_data`, etc.)
+- `advSaver.ts` — Parses Advertising reports, upserts into advertising report tables
+
+### `src/db/`
+
+- `masterDb.ts` — Pool for main (`esf`) database
+- `userDb.ts` — `connectUserDb(host, user, pass, dbName)` — connects to individual tenant DB
+- `queries.ts` — All SQL: `getUsersWithPendingReports`, `getPhase1Events`, `saveReportId`, `setEventFailed`, `resetStuckEvents`, `getSpCredentials`, `getAdvCredentials`, etc.
+
+---
+
+## 4. Key Architectural Patterns
+
+### 4.1 Multi-Tenant Architecture
+
+Every user gets their own MySQL database named `esf_db_<10hex>_<slug>` (e.g. `esf_db_a1b2c3d4e5_john_smith`), stored in `users.db_name`.
+
+- **Provisioning:** `dbProvisionerService.provisionUserDb()` runs `CREATE DATABASE IF NOT EXISTS` at signup, then enqueues `user-db-migration` BullMQ job for full schema apply.
+- **Connection pools:** `getTenantPool(dbName)` in `backend/src/lib/tenant-db.ts` — Map-based cache, default 5 conns/pool. Evict bad pools with `evictTenantPool()`.
+- **DB name safety:** `assertSafeDbName()` enforces `^[a-z0-9_]+$` — never use raw user input in DB names.
+- **Migrations:** Idempotent `CREATE TABLE IF NOT EXISTS` + `ADD COLUMN IF NOT EXISTS` from Drizzle table defs. No manual SQL files.
+- **Main DB** (`esf` / `DB_NAME`): holds `users`, `email_click_events`, `subscription_plans`, `agency_seller_mapping` only.
+- **Never dropped:** There is no `DROP DATABASE` in the codebase. Deleting a user only soft-deletes (`status=0, deleted_at=now`) the `users` row. The tenant DB persists and must be manually dropped if full cleanup is needed.
+
+### 4.2 Authentication
+
+- **JWT tokens:** 7-day expiry, signed with `JWT_SECRET`, issuer `bidbison`, audience `bidbison-app`.
+- **Backend:** `authMiddleware` verifies Bearer token, sets `req.user = { id, email }`. `imp` claim = admin impersonation (`req.impersonated = true`).
+- **Frontend:** Tokens in **cookies**, not localStorage. Agency users (type=2) use `sub_user_token` cookie when switched to a client; all others use main `token` cookie.
+- **Auto-logout:** 401 response → `clearSession()` + redirect `/sign-in`.
+- **Amazon token refresh:** `token-refresh.worker.ts` runs hourly to refresh LWA tokens before expiry.
+- **Admin impersonation:** `POST /user-token` with target user ID → JWT with `imp: true`. Bypasses agency-status check.
+
+### 4.3 User Types
+
+| Code | Constant | Description |
+|---|---|---|
+| 1 | ROLE_SUPER_ADMIN | Full admin. Sees `/manage-user`, `/manage-agencies`. Can impersonate any user. Bypasses agency check. |
+| 2 | ROLE_USER (Agency) | Agency account. Manages multiple seller clients. Home `/user-accounts`. Can broadcast rules/strategies. Access gated by `stripe_status` (inactive = locked). |
+| 3 | ROLE_SELLER | Individual Amazon seller. Full product app. Has own tenant DB. |
+| 4 | ROLE_ORGANIZATION | Same as seller, organizational account. |
+
+### 4.4 Subscription / Plan System
+
+Two Stripe plans (driven by env vars):
+- **Pro** (`STRIPE_PRO_PRICE_ID`): 14-day free trial
+- **Management** (`STRIPE_MANAGEMENT_PRICE_ID`): no trial
+
+**`users.stripe_status` values:**
+- `trialing` — in trial
+- `active` — paid and current
+- `canceling` — active but set to cancel at period end
+- `canceled` — ended
+- `past_due` — payment failed
+- `inactive` — manually set by admin for agency accounts
+
+**Launch offer (no-card trial):** When `app_settings.payment_collection = false` (toggled via admin panel), new signups auto-get 90-day Stripe trial with no payment method required. Controlled by `startLaunchTrialIfEnabled()` in `subscription.service.ts`.
+
+**Agency client plan:** `provisionManagedProPlan()` — agency-created clients get a synthetic active subscription (no real Stripe transaction). Writes `stripe_status = 'active'` directly, creates `user_subscriptions` row with synthetic IDs (`managed_pro_<userId>`).
+
+**Plan tiers** (`plan-access.util.ts`):
+- `basic`: 3 users, 0 automation runs/day
+- `pro`: 10 users, 100 automation runs/day
+- `enterprise`: unlimited
+
+**The frontend gate** (in rule-book, and similar pages): reads `stripe_status` from localStorage `user_data`. Must be trialing/active/canceling to call any API.
+
+**Tenant subscription table:** `user_subscriptions` (per-tenant DB, created by `ensureTenantTables()`). The `stripe_subscriptions` table in tenant DBs is a legacy migration artifact — not used at runtime.
+
+### 4.5 BullMQ Job Queues
+
+All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`, `makeMarketplaceJobId`) prevent duplicate scheduling.
+
+| Queue name | Retry | Backoff | Typical schedule |
+|---|---|---|---|
+| `token-refresh` | 3 | 10s exp | Hourly per user/marketplace |
+| `recommendation-generation` | 3 | 15s exp | Daily |
+| `rule-evaluation` | 3 | 15s exp | Daily |
+| `report-sync` | 5 | 30s exp | Daily |
+| `campaign-sync` | 3 | 20s exp | Daily |
+| `targeting-sync` | 2 | 15s exp | Daily |
+| `order-sync` | 2 | 15s exp | Daily |
+| `dayparting-execution` | 2 | 15s exp | Hourly |
+| `keyword-harvesting` | 2 | 30s exp | Daily |
+| `campaign-execution` | 2 | 60s fixed | On demand |
+| `event-seeder` | 2 | 60s fixed | Daily 01:00 |
+| `bid-sync` | 2 | 30s exp | Daily |
+| `first-analysis-email` | 2 | 60s fixed | Periodic sweep |
+| `email-sequence` | 3 | 60s exp | Event-driven |
+| `user-db-migration` | 5 | 5s exp | On signup |
+
+### 4.6 Email System
+
+- **Transport:** nodemailer via AWS SES SMTP
+- **All sending** via `mail.service.ts` — auto-generates plain-text alternatives from HTML, adds RFC 8058 `List-Unsubscribe` headers for marketing emails
+- **From address:** `"Bid Bison" <${fromEmail}>` display name on all emails
+- **Lifecycle sequence (6 emails, via `email-sequence.worker.ts`):**
+  1. Email 1 (immediate on signup): Connect nudge — transactional, no unsubscribe header
+  2. Email 2 (24h, not connected): Trust objection — variant by whether user clicked sample data
+  3. Email 3 (48-72h, showed engagement): Live call offer
+  4. Email 4 (5-7 days, zero engagement): Final nudge
+  5. Email 5 (on connect): Connected insight with live campaign data — transactional, no unsubscribe
+  6. Email 6 (3-5 days post-connect, no login): Inactive login nudge
+- **Unsubscribe:** HMAC-signed token → `GET /api/v1/unsubscribe?token=` sets `users.email_subscribed = 0`
+- **Click tracking:** HMAC-signed token wraps CTA links → `GET /api/v1/email-track/click?token=` records to `email_click_events`, updates `users.first_click_at`/`sample_data_clicked_at`, redirects to destination
+
+### 4.7 Amazon API Integration
+
+**SP-API (Seller Central):**
+- OAuth callback URL: `https://members.bidbison.com/callbacksp` (frontend `/callbacksp` route)
+- Credentials stored in tenant DB `user_credentials` (credential_type = `SP-API`)
+- AWS STS role assumption (`LWA_ARN`) for API calls
+- Used by: `ts_pipeline` (report requests/downloads), `user-setting.service.ts` (credential setup)
+
+**Advertising API:**
+- OAuth callback URL: `https://members.bidbison.com/callbackads` (frontend `/callbackads` route)
+- Credentials per profile per marketplace in tenant DB `user_credentials` (credential_type = `Advertising-API`)
+- `AmazonAdvertisingClient` handles token refresh, regions (na/eu/fe), SP v3/SB v4/SD v2/TV APIs, 100-item bulk chunked updates, 403 force-refresh
+- Used by: all BullMQ workers (rule evaluation, bid sync, campaign sync, targeting sync, keyword harvesting), user-setting service
+
+**Report pipeline (`ts_pipeline`):**
+1. `user_data_scheduler` (tenant DB) defines which reports to fetch
+2. `event-seeder.worker.ts` creates `system_event_processes` rows daily
+3. `ts_pipeline reportRequester` polls pending events, calls Amazon to create report request, saves `report_id`
+4. `ts_pipeline reportDownloader` polls IN_PROGRESS events, downloads completed reports, saves parsed data to tenant DB tables
+5. Data is now available for rule evaluation, dashboard, and analytics
+
+### 4.8 Agency Broadcast
+
+`POST /api/v1/agency/broadcast/*` — applies a rule, AI strategy, or day-parting config to all agency clients simultaneously. `agency-broadcast.service.ts` iterates `agency_seller_mapping`, applies config to each client's tenant DB. Returns per-client success/failure summary.
+
+### 4.9 Admin Features (user_type=1 only)
+
+Protected by `adminMiddleware`. Key capabilities:
+- Queue health dashboard, failed job inspection, job replay, queue pause/resume/drain
+- Manual sync triggers per user/marketplace
+- Tenant DB health checks
+- System metrics + circuit breaker status
+- Worker status monitoring
+- Payment collection toggle (no-card launch offer on/off)
+- User connection status, agency client listing
+- "Switch Account" impersonation (JWT with `imp: true`)
+- User CRUD with tenant DB provisioning
+
+---
+
+## 5. Code Style Rules
+
+- **Flat structure** — use `controllers/`, `services/`, `repositories/`, `routes/` directly. Never create `modules/<name>/` hierarchy.
+- **Never touch** `server/` or `scripts/` — legacy only, not part of the active application.
+- **Only work in** `backend/`, `client/`, `ts_pipeline/`.
+- **MakeApiCall response format:** backend sends `res.json({ data })` → frontend gets `response.data.data`. Never double-wrap with `{ status: true, data: { data } }` in controllers.
+- **Routes with specific sub-paths** (like `/country-stats`, `/export`) must be registered BEFORE `/:id` to avoid Express treating them as param values.
+- **Tenant DB names** are validated with `assertSafeDbName()` before any raw SQL — never skip this.
+- **No `DROP DATABASE`** exists in the codebase — user deletion is always soft-delete only.
