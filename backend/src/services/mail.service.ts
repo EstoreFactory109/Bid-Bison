@@ -136,7 +136,7 @@ function welcomeEmailHtml(name: string): string {
         <tr>
           <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
             <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
-            <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Amazon Advertising Intelligence</div>
+            <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
 
@@ -632,7 +632,7 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
         <tr>
           <td style="background-color:#0F1923;padding:28px 40px;border-radius:12px 12px 0 0;text-align:center;">
             <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
-            <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Amazon Advertising Intelligence</div>
+            <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
         ${unsubBanner}
@@ -668,9 +668,9 @@ function demoBlock(userId?: string | number, sourceEmail?: string): string {
     : demoCalUrl;
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:28px;">
   <tr><td style="padding:20px 24px;">
-    <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Schedule a Free Demo</div>
-    <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of BidBison? Book a 30-minute call with our team.</p>
-    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a Demo Call</a>
+    <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Book a 30-minute call</div>
+    <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of BidBison? Our team is available for a quick call.</p>
+    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Schedule a Call</a>
   </td></tr>
 </table>`;
 }
@@ -762,14 +762,14 @@ const FOLLOWUP_COPY: Record<1 | 2 | 3, { subject: string; headline: string; body
     body: `Connecting takes less than 5 minutes. Once you link Seller Central and Advertising API, BidBison starts pulling in your campaign performance, sales, and inventory data automatically.`,
   },
   2: {
-    subject: `Quick reminder — your BidBison dashboard is waiting`,
+    subject: `Your BidBison dashboard is ready — pick up where you left off`,
     headline: `Your competitors aren't waiting`,
     body: `Sellers who use automated bid rules and daily performance tracking cut wasted spend by an average of 30%. Your dashboard is ready — it just needs your Amazon accounts to bring it to life.`,
   },
   3: {
     subject: `Last nudge from us — need help connecting?`,
     headline: `Need a hand getting set up?`,
-    body: `If you hit any roadblocks connecting your Amazon accounts, our team is happy to walk you through it live. Book a free 30-minute setup call and we'll get you sorted in one session.`,
+    body: `If you hit any roadblocks connecting your Amazon accounts, our team is happy to walk you through it live. Book a 30-minute setup call and we'll get you sorted in one session.`,
   },
 };
 
@@ -781,7 +781,7 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">${copy.headline}</h1>
     <p style="margin:0 0 28px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${copy.body}</p>
     ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
-    ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a free setup call</a></p>`}`;
+    ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a setup call</a></p>`}`;
   try {
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
@@ -1129,7 +1129,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject:      `${firstName}, action needed — reconnect your Amazon account`,
+      subject:      `${firstName}, reconnect your Amazon account`,
       html:         sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
@@ -1224,7 +1224,7 @@ export async function sendWeeklyPerformanceEmail(
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:24px;">
       <tr><td style="padding:18px 24px;">
         <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Want to improve these numbers?</div>
-        <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Book a free 30-minute support call with our team to optimize your campaigns, reduce wasted spend, and boost your ROAS.</p>
+        <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Our team is available for a 30-minute call to walk through your campaigns, reduce wasted spend, and improve your ROAS.</p>
         <a href="${bookCallUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a 30-Min Support Call &#8594;</a>
       </td></tr>
     </table>`;
@@ -1453,7 +1453,7 @@ export async function sendRecommendationAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject:      `[BidBison] ${subjectParts.join(' & ')} — action needed`,
+      subject:      `${subjectParts.join(' & ')} in your account`,
       html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
@@ -1482,7 +1482,7 @@ export async function sendAlertEmail(
         </td></tr>
       </table>
     </td></tr></table>
-    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">Action Required, ${firstName}</h1>
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">Heads up, ${firstName}</h1>
     <p style="margin:0 0 28px;font-size:15px;color:#475569;line-height:1.7;white-space:pre-wrap;">${escapedMsg}</p>
     ${ctaButton('View Dashboard &#8594;', appUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
@@ -1492,7 +1492,7 @@ export async function sendAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject:      `[Alert] ${alertType} — action needed in your BidBison account`,
+      subject:      `${alertType} — review needed in your account`,
       html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
@@ -1534,7 +1534,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject:      `${firstName}, your Bid Bison account is waiting — verify your email to get started`,
+      subject:      `${firstName}, complete your Bid Bison signup`,
       html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
