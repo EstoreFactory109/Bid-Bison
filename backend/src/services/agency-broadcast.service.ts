@@ -241,42 +241,6 @@ const agencyBroadcastService = {
       }),
     );
 
-    // Best-effort: write a template record to the agency's own DB for visibility
-    try {
-      const agencyUser = await userRepository.findById(agencyId);
-      if (agencyUser?.db_name) {
-        const pool = getTenantPool(agencyUser.db_name);
-        for (const campType of campaignTypes) {
-          const meta = {
-            ai_strategy: true,
-            preset_key: input.preset_key,
-            ad_type: campType,
-            target_acos: input.target_acos,
-            break_even: input.break_even ?? null,
-            bid_floor: input.bid_floor ?? 0.2,
-            bid_ceiling: input.bid_ceiling ?? 2.5,
-          };
-          const name = `${input.preset_key} · Broadcast (${campType})`.slice(0, 100);
-          // Dedup: soft-delete existing broadcast template with same name
-          await pool.execute(
-            `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
-             WHERE name = ? AND marketplace_id = 'ALL' AND rule_mode = 'AI_STRATEGY' AND deleted_at IS NULL`,
-            [name],
-          );
-          await pool.execute(
-            `INSERT INTO master_rule_data
-               (name, description, rule_type, rule_status, rule_mode, marketplace_id, marketplace_name,
-                campaign_list, asin_included, schedule_type, created_at, updated_at)
-             VALUES (?, ?, 'bid', 'ACTIVE', 'AI_STRATEGY', 'ALL', 'All Marketplaces',
-                     '{}', '[]', 'daily', UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
-            [name, JSON.stringify(meta)],
-          );
-        }
-      }
-    } catch {
-      // best-effort — don't fail the broadcast
-    }
-
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
 
