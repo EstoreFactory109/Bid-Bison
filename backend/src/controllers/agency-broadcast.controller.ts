@@ -100,6 +100,18 @@ export const agencyBroadcastController = {
     }
   },
 
+  // GET /api/v1/agency/broadcast/applied-strategies
+  async getAppliedStrategies(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const data = await agencyBroadcastService.getAppliedStrategies(agencyId);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+
   // POST /api/v1/agency/broadcast/day-parting
   async broadcastDayParting(req: Request, res: Response): Promise<void> {
     try {

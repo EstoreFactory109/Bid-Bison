@@ -83,7 +83,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     if (contextValue?.data?.user_type == 2) {
       GetPresets();
       GetBroadcastMarketplaces();
-      GetStrategies('ALL'); // load broadcast templates from agency's own DB
+      GetAgencyStrategies();
       return;
     }
 
@@ -185,6 +185,18 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     setStrategiesLoading(false);
   };
 
+  const GetAgencyStrategies = async () => {
+    setStrategiesLoading(true);
+    setStrategiesPage(1);
+    const response: any = await MakeApiCall("agency/broadcast/applied-strategies", "get", null, true);
+    if (response?.status) {
+      setStrategies(response?.data?.data || []);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+    setStrategiesLoading(false);
+  };
+
   const openSetup = async (preset) => {
     if (!selectedMarketplace) {
       DisplayNotification("error", "Error", "Please select a marketplace first.");
@@ -200,7 +212,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   };
 
   const refreshStrategies = () => {
-    if (isAgency) GetStrategies('ALL');
+    if (isAgency) GetAgencyStrategies();
     else if (selectedMarketplace) GetStrategies(selectedMarketplace);
   };
 
@@ -413,6 +425,63 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     },
   ];
 
+  // Column set for agency "Your strategies" table — shows broadcast-applied strategies across all clients.
+  // Actions (pause/delete) are intentionally omitted because the rows live in client DBs, not the agency DB.
+  const agencyStrategyColumns = [
+    {
+      title: "Strategy",
+      dataIndex: "name",
+      render: (t) => <div className="fw-semibold">{t || "-"}</div>,
+    },
+    {
+      title: "Status",
+      dataIndex: "rule_status",
+      render: (t) =>
+        t === "ACTIVE" ? <Tag color="green">Active</Tag> : <Tag color="default">Paused</Tag>,
+    },
+    {
+      title: "Target ACoS",
+      dataIndex: "target_acos",
+      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
+    },
+    {
+      title: "Break-even",
+      dataIndex: "break_even",
+      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
+    },
+    {
+      title: "Bid Floor (USD)",
+      dataIndex: "bid_floor",
+      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+    },
+    {
+      title: "Bid Ceiling (USD)",
+      dataIndex: "bid_ceiling",
+      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+    },
+    {
+      title: "Total Campaigns",
+      dataIndex: "campaign_count",
+      render: (t) => (t === null || t === undefined ? "-" : `${t}`),
+    },
+    {
+      title: "Clients",
+      dataIndex: "client_count",
+      render: (count, r) => (
+        <Tooltip title="View per-client status">
+          <span
+            style={{ cursor: "pointer" }}
+            className="d-flex align-items-center gap-1"
+            onClick={() => openClientsModal(r)}
+          >
+            <i className="fas fa-users text-info fs-5" />
+            <span className="fs-7">{count}</span>
+          </span>
+        </Tooltip>
+      ),
+    },
+  ];
+
   const AD_TYPE_LABELS = {
     SPONSORED_PRODUCTS: "Sponsored Products",
     SPONSORED_BRANDS: "Sponsored Brands",
@@ -485,9 +554,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             </div>
             <div className="card-body py-2">
               <Table
-                rowKey={(r) => r?.id}
+                rowKey={(r) => r?.id ?? r?.preset_key}
                 loading={strategiesLoading}
-                columns={strategyColumns}
+                columns={isAgency ? agencyStrategyColumns : strategyColumns}
                 dataSource={strategies}
                 pagination={{
                   current: strategiesPage,
@@ -501,8 +570,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                   },
                 }}
                 locale={{
-                  emptyText:
-                    "No AI Strategies yet. Pick a goal above to set one up.",
+                  emptyText: isAgency
+                    ? "No strategies broadcast yet. Use 'Apply to All Clients' on a preset below."
+                    : "No AI Strategies yet. Pick a goal above to set one up.",
                 }}
               />
             </div>

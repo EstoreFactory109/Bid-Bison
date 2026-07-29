@@ -4,6 +4,7 @@ import { advertisingService } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
+import { getPresetByKey } from '../config/rule-presets.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
 // Approximate exchange rates from USD (refreshed periodically in code — no live API needed)
@@ -204,7 +205,7 @@ const agencyBroadcastService = {
               const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId) : input.bid_ceiling;
               const mktName    = getMarketplaceName(mktId);
 
-              await rulePresetService.bulkApplyPreset(String(client.id), {
+              const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
                 preset_key:       input.preset_key,
                 marketplace_id:   mktId,
                 marketplace_name: applyToAll ? mktName : (input.marketplace_name ?? mktName),
@@ -216,6 +217,24 @@ const agencyBroadcastService = {
                 activate:         true,
                 run_now:          false,
               });
+
+              // Stamp each created strategy row with the agency ID so we can identify
+              // agency-broadcast strategies independently of per-user-created ones.
+              if (applyResult?.ids?.length) {
+                try {
+                  const clientPool = getTenantPool(client.db_name);
+                  const placeholders = applyResult.ids.map(() => '?').join(', ');
+                  await clientPool.execute(
+                    `UPDATE master_rule_data
+                       SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
+                     WHERE id IN (${placeholders})
+                       AND JSON_VALID(description) = 1`,
+                    [Number(agencyId), ...applyResult.ids],
+                  );
+                } catch {
+                  // non-critical — broadcast still succeeded
+                }
+              }
 
               totalCampaigns += campaigns.length;
               anyApplied = true;
@@ -386,6 +405,102 @@ const agencyBroadcastService = {
         .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
         .map((r) => r.value),
     };
+  },
+
+  /** Returns one entry per preset_key that this agency has broadcast to any client.
+   * Aggregates campaign_count and client_count across all client tenant DBs. */
+  async getAppliedStrategies(agencyId: string): Promise<Array<{
+    id: number;
+    preset_key: string;
+    name: string;
+    rule_status: string;
+    target_acos: number | null;
+    break_even: number | null;
+    bid_floor: number | null;
+    bid_ceiling: number | null;
+    description: string;
+    campaign_count: number;
+    client_count: number;
+  }>> {
+    await this.assertAgency(agencyId);
+    const clients = await this.getClients(agencyId);
+
+    const byPreset = new Map<string, {
+      id: number;
+      preset_key: string;
+      target_acos: number | null;
+      break_even: number | null;
+      bid_floor: number | null;
+      bid_ceiling: number | null;
+      description: string;
+      campaign_count: number;
+      client_set: Set<number>;
+      active_count: number;
+    }>();
+
+    await Promise.allSettled(
+      clients.map(async (client) => {
+        try {
+          const pool = getTenantPool(client.db_name);
+          const [rows] = await pool.execute<any[]>(
+            `SELECT id, rule_status, description, campaign_list
+             FROM master_rule_data
+             WHERE rule_mode = 'AI_STRATEGY'
+               AND deleted_at IS NULL
+               AND JSON_VALID(description) = 1
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+            [Number(agencyId)],
+          );
+
+          for (const row of rows as Array<{ id: number; rule_status: string; description: string; campaign_list: string }>) {
+            let meta: Record<string, unknown> = {};
+            try { meta = JSON.parse(row.description) as Record<string, unknown>; } catch { /* ok */ }
+
+            const presetKey = String(meta['preset_key'] ?? '');
+            if (!presetKey) continue;
+
+            let campaignCount = 0;
+            try {
+              const cl = JSON.parse(String(row.campaign_list ?? '{}')) as Record<string, unknown>;
+              campaignCount = Object.keys(cl).length;
+            } catch { /* ok */ }
+
+            if (!byPreset.has(presetKey)) {
+              byPreset.set(presetKey, {
+                id: row.id,
+                preset_key: presetKey,
+                target_acos: (meta['target_acos'] as number | null) ?? null,
+                break_even: (meta['break_even'] as number | null) ?? null,
+                bid_floor: (meta['bid_floor'] as number | null) ?? null,
+                bid_ceiling: (meta['bid_ceiling'] as number | null) ?? null,
+                description: row.description,
+                campaign_count: 0,
+                client_set: new Set<number>(),
+                active_count: 0,
+              });
+            }
+
+            const entry = byPreset.get(presetKey)!;
+            entry.campaign_count += campaignCount;
+            entry.client_set.add(client.id);
+            if (row.rule_status === 'ACTIVE') entry.active_count++;
+          }
+        } catch {
+          // skip clients with connection issues
+        }
+      }),
+    );
+
+    return Array.from(byPreset.values()).map((e) => {
+      const preset = getPresetByKey(e.preset_key);
+      const { client_set, active_count, ...rest } = e;
+      return {
+        ...rest,
+        name: preset?.name ?? e.preset_key,
+        rule_status: active_count > 0 ? 'ACTIVE' : 'INACTIVE',
+        client_count: client_set.size,
+      };
+    });
   },
 
   async broadcastDayParting(
