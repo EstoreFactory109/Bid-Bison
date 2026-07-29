@@ -289,7 +289,7 @@ const AgencyBroadcastModal = (props) => {
                 step={currency.isInteger ? 5 : 0.05}
                 precision={currency.isInteger ? 0 : 2}
                 value={bidCeiling}
-                onChange={(v) => setBidCeiling(v ?? (currency.isInteger ? 250 : 2.5))}
+                onChange={(v) => setBidCeiling(v)}
               />
             </div>
           </div>

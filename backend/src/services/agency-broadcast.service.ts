@@ -1,5 +1,4 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
-import { userRepository } from '../repositories/user.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { advertisingService } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -16,7 +15,9 @@ const USD_EXCHANGE_RATES: Record<string, number> = {
 };
 
 function getMarketplaceName(marketplaceId: string): string {
-  return getMarketplaceById(marketplaceId)?.sales_channel ?? marketplaceId;
+  const m = getMarketplaceById(marketplaceId);
+  if (!m) return marketplaceId;
+  return `${m.name} (${m.sales_channel})`;
 }
 
 function getMarketplaceCurrency(marketplaceId: string): string {

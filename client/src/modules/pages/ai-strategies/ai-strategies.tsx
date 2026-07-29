@@ -284,15 +284,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Strategy",
       dataIndex: "name",
-      render: (t, r) => (
-        <div>
-          <div className="fw-semibold">{t || "-"}</div>
-          {r?.marketplace_id === "ALL" && (
-            <div>
-              <Tag color="blue" style={{ fontSize: 10, marginTop: 2 }}>Broadcast</Tag>
-            </div>
-          )}
-        </div>
+      render: (t) => (
+        <div className="fw-semibold">{t || "-"}</div>
       ),
     },
     {
@@ -329,9 +322,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       title: "Campaigns",
       dataIndex: "campaign_list",
       render: (cl, r) => {
-        if (r?.marketplace_id === "ALL") {
-          return <span className="text-muted fs-7">All clients</span>;
-        }
         try {
           const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
           const names = Object.values(obj || {}) as string[];
