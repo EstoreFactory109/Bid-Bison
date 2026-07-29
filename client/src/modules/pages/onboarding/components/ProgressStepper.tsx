@@ -2,7 +2,6 @@ import React from 'react';
 
 const STEPS = [
   { label: 'Marketplace' },
-  { label: 'Permissions' },
   { label: 'Seller' },
   { label: 'Ads Account' },
   { label: 'Ad Profiles' },

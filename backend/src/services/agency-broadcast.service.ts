@@ -321,32 +321,6 @@ const agencyBroadcastService = {
       }),
     );
 
-    // Best-effort: write broadcast template records to agency's own DB for visibility
-    try {
-      const agencyUser = await userRepository.findById(agencyId);
-      if (agencyUser?.db_name) {
-        const { campaign_type: _ct, ...ruleInput } = input;
-        const agencyPool = getTenantPool(agencyUser.db_name);
-        for (const campType of campaignTypes) {
-          // Dedup: soft-delete existing template with same name in agency DB
-          await agencyPool.execute(
-            `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
-             WHERE name = ? AND marketplace_id = 'ALL'
-               AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
-            [input.name],
-          );
-          await advertisingService.createRule(agencyId, {
-            ...ruleInput,
-            advertising_type: campType as MasterRuleInput['advertising_type'],
-            marketplace_id: 'ALL',
-            campaign_list: {},
-          });
-        }
-      }
-    } catch {
-      // best-effort — don't fail the broadcast
-    }
-
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
 

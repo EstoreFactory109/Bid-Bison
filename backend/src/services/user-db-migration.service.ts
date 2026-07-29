@@ -118,9 +118,16 @@ async function applyTable(connection: PoolConnection, table: DrizzleTable): Prom
 
   for (const column of columns) {
     if (existingColumns.has(column.name)) continue;
-    await connection.query(
-      `ALTER TABLE ${quoteIdentifier(tableName)} ADD COLUMN ${buildColumnDefinition(column)}`
-    );
+    try {
+      await connection.query(
+        `ALTER TABLE ${quoteIdentifier(tableName)} ADD COLUMN ${buildColumnDefinition(column)}`
+      );
+    } catch (err: unknown) {
+      // Log but continue — one bad column must never block the rest from being added.
+      // Duplicate-column errors can fire when two server instances race at startup.
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(`applyTable(${tableName}): skipped column ${column.name}: ${msg}`);
+    }
   }
 
   const [existingIndexesRows] = await connection.query(`SHOW INDEX FROM ${quoteIdentifier(tableName)}`);

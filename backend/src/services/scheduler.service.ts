@@ -400,7 +400,10 @@ async function reconcileRuleScheduling(users: UserWithMarketplaces[]): Promise<v
     try {
       const pool = getTenantPool(user.db_name);
       const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS c FROM master_rule_data WHERE rule_status = 'ACTIVE' AND deleted_at IS NULL`,
+        // Exclude marketplace_id='ALL' rows — those are agency broadcast templates,
+        // not real rules tied to a specific marketplace credential.
+        `SELECT COUNT(*) AS c FROM master_rule_data
+         WHERE rule_status = 'ACTIVE' AND deleted_at IS NULL AND marketplace_id != 'ALL'`,
       ).catch(() => [[{ c: 0 }] as unknown as RowDataPacket[], null]);
       const n = Number((rows as RowDataPacket[])[0]?.['c'] ?? 0);
       if (n > 0) {

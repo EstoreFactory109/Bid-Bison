@@ -34,80 +34,79 @@ if (missingEnv.length) {
 
 const PORT = Number(process.env['PORT'] ?? '3000');
 
-const server = app.listen(PORT, () => {
-  logger.info(`Server running on http://localhost:${PORT}`);
-  // Sync main-DB schema (new/missing columns + tables) before anything else touches
-  // it. Non-blocking and idempotent (CREATE TABLE IF NOT EXISTS / ADD COLUMN IF missing).
-  mainDbMigrationService.syncSchema().catch((err: Error) => {
-    logger.error(`Main-DB schema sync failed: ${err.message}`);
-  });
-  // Start scheduler after server is listening so DB is ready
-  schedulerService.start().catch((err: Error) => {
-    logger.error(`Scheduler failed to start: ${err.message}`);
-  });
-  // Backfill the one-account-per-marketplace DB constraint on existing tenants.
-  // Non-blocking and idempotent — never prevents the server from serving traffic.
-  credentialConstraintService.enforceForAllTenants().catch((err: Error) => {
-    logger.error(`Credential-constraint backfill failed: ${err.message}`);
-  });
-  // Backfill new advertising/product indexes on existing tenants so the
-  // product-ads listing query is fast. Non-blocking and idempotent.
-  // Chained after the schema backfill (not concurrent) to avoid a burst of
-  // simultaneous tenant-DB connections at startup.
-  schemaIndexBackfillService.ensureForAllTenants()
-    .catch((err: Error) => {
-      logger.error(`Schema-index backfill failed: ${err.message}`);
-    })
-    .finally(() => {
-      // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing
-      // tenants so the SB/SD AI-strategy rule engines have data to read. Idempotent.
-      // Retry once on total failure, then re-run daily so a failed/partial pass self-heals
-      // instead of leaving sb/sd_targeting_report empty until the next deploy.
-      const runBackfill = async (): Promise<void> => {
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          try { await aiStrategyReportBackfillService.ensureForAllTenants(); return; }
-          catch (err) {
-            logger.error(`AI-strategy report backfill attempt ${attempt}/2 failed: ${(err as Error).message}`);
-          }
-        }
-      };
-      void runBackfill();
-      // Daily self-heal (idempotent: insertDefaultSchedulerConfigs dedupes existing rows).
-      setInterval(() => { void runBackfill(); }, 24 * 60 * 60 * 1000).unref();
+// Sync main-DB schema BEFORE the server starts accepting requests so no query
+// can race against a missing column. The per-column try-catch in applyTable means
+// a single failure doesn't block the rest of the columns from being added.
+mainDbMigrationService.syncSchema()
+  .then(() => logger.info('Main-DB schema sync complete'))
+  .catch((err: Error) => logger.error(`Main-DB schema sync failed: ${err.message}`))
+  .finally(() => {
+    const server = app.listen(PORT, () => {
+      logger.info(`Server running on http://localhost:${PORT}`);
+      // Start scheduler after server is listening so DB is ready
+      schedulerService.start().catch((err: Error) => {
+        logger.error(`Scheduler failed to start: ${err.message}`);
+      });
+      // Backfill the one-account-per-marketplace DB constraint on existing tenants.
+      // Non-blocking and idempotent — never prevents the server from serving traffic.
+      credentialConstraintService.enforceForAllTenants().catch((err: Error) => {
+        logger.error(`Credential-constraint backfill failed: ${err.message}`);
+      });
+      // Backfill new advertising/product indexes on existing tenants so the
+      // product-ads listing query is fast. Non-blocking and idempotent.
+      // Chained after the schema backfill (not concurrent) to avoid a burst of
+      // simultaneous tenant-DB connections at startup.
+      schemaIndexBackfillService.ensureForAllTenants()
+        .catch((err: Error) => {
+          logger.error(`Schema-index backfill failed: ${err.message}`);
+        })
+        .finally(() => {
+          // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing
+          // tenants so the SB/SD AI-strategy rule engines have data to read. Idempotent.
+          // Retry once on total failure, then re-run daily so a failed/partial pass self-heals
+          // instead of leaving sb/sd_targeting_report empty until the next deploy.
+          const runBackfill = async (): Promise<void> => {
+            for (let attempt = 1; attempt <= 2; attempt++) {
+              try { await aiStrategyReportBackfillService.ensureForAllTenants(); return; }
+              catch (err) {
+                logger.error(`AI-strategy report backfill attempt ${attempt}/2 failed: ${(err as Error).message}`);
+              }
+            }
+          };
+          void runBackfill();
+          // Daily self-heal (idempotent: insertDefaultSchedulerConfigs dedupes existing rows).
+          setInterval(() => { void runBackfill(); }, 24 * 60 * 60 * 1000).unref();
+        });
     });
-});
 
-server.on('error', (err: NodeJS.ErrnoException) => {
-  if (err.code === 'EADDRINUSE') {
-    logger.error(`Port ${PORT} is already in use. Set a different PORT in .env`);
-  } else {
-    logger.error(`Server error: ${err.message}`);
-  }
-  process.exit(1);
-});
+      server.on('error', (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE') {
+          logger.error(`Port ${PORT} is already in use. Set a different PORT in .env`);
+        } else {
+          logger.error(`Server error: ${err.message}`);
+        }
+        process.exit(1);
+      });
 
-// ── Graceful shutdown ─────────────────────────────────────────────────────────
-// On SIGTERM (Docker stop / Kubernetes pod eviction) or SIGINT (Ctrl-C) we stop
-// accepting new connections, let in-flight requests drain (up to 10 s), then exit.
-// BullMQ workers finish their current job before the process exits because Node
-// does not call process.exit() until the event loop empties.
-function gracefulShutdown(signal: string): void {
-  logger.info(`${signal} received — gracefully shutting down...`);
-  server.close((err) => {
-    if (err) {
-      logger.error(`Error during shutdown: ${err.message}`);
-      process.exit(1);
-    }
-    logger.info('HTTP server closed. Exiting.');
-    process.exit(0);
+      // ── Graceful shutdown ───────────────────────────────────────────────────
+      // On SIGTERM (Docker stop / Kubernetes pod eviction) or SIGINT (Ctrl-C) we
+      // stop accepting new connections, let in-flight requests drain (up to 10 s).
+      function gracefulShutdown(signal: string): void {
+        logger.info(`${signal} received — gracefully shutting down...`);
+        server.close((err) => {
+          if (err) {
+            logger.error(`Error during shutdown: ${err.message}`);
+            process.exit(1);
+          }
+          logger.info('HTTP server closed. Exiting.');
+          process.exit(0);
+        });
+        setTimeout(() => {
+          logger.error('Graceful shutdown timed out — forcing exit');
+          process.exit(1);
+        }, 10_000).unref();
+      }
+
+      process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+      process.on('SIGINT',  () => gracefulShutdown('SIGINT'));
   });
-
-  // Force-exit after 10 s if draining takes too long
-  setTimeout(() => {
-    logger.error('Graceful shutdown timed out — forcing exit');
-    process.exit(1);
-  }, 10_000).unref();
-}
-
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT',  () => gracefulShutdown('SIGINT'));

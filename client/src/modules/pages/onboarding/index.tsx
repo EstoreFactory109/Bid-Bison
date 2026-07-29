@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from 'antd';
 import ProgressStepper from './components/ProgressStepper';
 import MarketplaceStep from './steps/MarketplaceStep';
-import PermissionsStep from './steps/PermissionsStep';
 import SellerStep from './steps/SellerStep';
 import AdsStep from './steps/AdsStep';
 import ProfilesStep from './steps/ProfilesStep';
@@ -16,10 +15,6 @@ const STEP_META = [
   {
     title: 'Select Your Marketplace',
     desc: 'Choose the Amazon marketplace where you sell. This same marketplace will be used for both your Seller and Advertising accounts.',
-  },
-  {
-    title: 'Required Permissions',
-    desc: 'BidBison needs the following permissions to optimize your campaigns and sync your data. Please review and acknowledge each item.',
   },
   {
     title: 'Connect Seller Account',
@@ -38,8 +33,6 @@ const STEP_META = [
     desc: 'Your accounts are connected. BidBison will start syncing your data — the first sync typically takes a few hours.',
   },
 ];
-
-const DEFAULT_PERMS = { products: true, orders: true, advertising: true, reports: true };
 
 const clearOnboardingKeys = () => {
   [
@@ -69,18 +62,16 @@ export default function OnboardingUser() {
     return id && name ? { id, name } : null;
   });
 
-  const [permissions, setPermissions] = useState(DEFAULT_PERMS);
-
   // Determine correct step on mount: check return-from-OAuth flags, then DB status
   useEffect(() => {
     const init = async () => {
       if (localStorage.getItem('onboarding_ads_connected')) {
-        setStep(5);
+        setStep(4);
         setStatusChecked(true);
         return;
       }
       if (localStorage.getItem('onboarding_sp_connected')) {
-        setStep(4);
+        setStep(3);
         setStatusChecked(true);
         return;
       }
@@ -90,7 +81,7 @@ export default function OnboardingUser() {
         if (backendOk) {
           const spConnected = res?.data?.data?.spConnected;
           if (spConnected) {
-            setStep(4);
+            setStep(3);
           } else {
             setStep(parseInt(localStorage.getItem('onboarding_current_step') || '1'));
           }
@@ -153,14 +144,11 @@ export default function OnboardingUser() {
     navigate('/dashboard');
   };
 
-  const allPermsChecked = Object.values(permissions).every(Boolean);
-
   // Whether the "Continue" button is enabled for each step
   const canContinue = (() => {
     if (step === 1) return !!marketplace;
-    if (step === 2) return allPermsChecked;
-    if (step === 3) return !!localStorage.getItem('onboarding_sp_connected');
-    if (step === 4) return !!localStorage.getItem('onboarding_ads_connected');
+    if (step === 2) return !!localStorage.getItem('onboarding_sp_connected');
+    if (step === 3) return !!localStorage.getItem('onboarding_ads_connected');
     return true;
   })();
 
@@ -227,7 +215,7 @@ export default function OnboardingUser() {
           <p className="onb-tagline">
             Complete the setup below to start optimizing your campaigns with BidBison.
           </p>
-          {step <= 2 && (
+          {step <= 1 && (
             <button
               type="button"
               className="onb-explore-link"
@@ -255,12 +243,6 @@ export default function OnboardingUser() {
             />
           )}
           {step === 2 && (
-            <PermissionsStep
-              checked={permissions}
-              onChange={(key, val) => setPermissions((p) => ({ ...p, [key]: val }))}
-            />
-          )}
-          {step === 3 && (
             <SellerStep
               cred={cred}
               marketplaceId={marketplace?.id ?? ''}
@@ -268,7 +250,7 @@ export default function OnboardingUser() {
               connected={!!localStorage.getItem('onboarding_sp_connected')}
             />
           )}
-          {step === 4 && (
+          {step === 3 && (
             <AdsStep
               cred={cred}
               marketplaceId={marketplace?.id ?? ''}
@@ -276,29 +258,29 @@ export default function OnboardingUser() {
               connected={!!localStorage.getItem('onboarding_ads_connected')}
             />
           )}
-          {step === 5 && (
+          {step === 4 && (
             <ProfilesStep
               marketplaceId={marketplace?.id ?? ''}
               marketplaceName={marketplace?.name ?? ''}
-              onComplete={() => saveStep(6)}
+              onComplete={() => saveStep(5)}
             />
           )}
-          {step === 6 && (
+          {step === 5 && (
             <CompleteStep marketplaceName={marketplace?.name ?? ''} marketplaceId={marketplace?.id ?? ''} />
           )}
         </div>
 
-        {/* ── Footer — hidden on step 5 (ProfilesStep manages its own buttons) ── */}
+        {/* ── Footer — hidden on step 4 (ProfilesStep manages its own buttons) ── */}
         {/* Onboarding is forward-only: no Back button so users can't revisit
             completed steps and re-trigger account connections. */}
-        {step !== 5 && (
+        {step !== 4 && (
           <div className="onb-footer">
             <div />
             <div className="onb-footer-right">
-              {step < 6 && (
-                <span className="onb-step-counter">Step {step} of 6</span>
+              {step < 5 && (
+                <span className="onb-step-counter">Step {step} of 5</span>
               )}
-              {step === 6 ? (
+              {step === 5 ? (
                 <Button
                   type="primary"
                   size="large"
