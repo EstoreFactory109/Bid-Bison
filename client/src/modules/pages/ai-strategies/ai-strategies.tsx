@@ -11,7 +11,8 @@ import {
 import SetupStrategyModal from "./lib/setup-strategy-modal";
 import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
-import ViewRule from "../rule-book/lib/view-rule";
+import ViewStrategyModal from "./lib/view-strategy-modal";
+import StrategyClientsModal from "./lib/strategy-clients-modal";
 
 /**
  * AI Strategies page.
@@ -54,9 +55,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [selectedActionLog, setSelectedActionLog] = useState(null);
 
-  const [viewRuleOpen, setViewRuleOpen] = useState(false);
-  const [viewRuleData, setViewRuleData] = useState(null);
-  const [viewRuleLoading, setViewRuleLoading] = useState(false);
+  const [viewStrategyOpen, setViewStrategyOpen]     = useState(false);
+  const [viewStrategyData, setViewStrategyData]     = useState(null);
+  const [viewStrategyLoading, setViewStrategyLoading] = useState(false);
+
+  const [clientsModalOpen, setClientsModalOpen]     = useState(false);
+  const [clientsPresetKey, setClientsPresetKey]     = useState<string | null>(null);
+  const [clientsPresetName, setClientsPresetName]   = useState<string>("");
 
   useEffect(() => {
     const userDataRaw = localStorage.getItem("user_data");
@@ -199,6 +204,15 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     else if (selectedMarketplace) GetStrategies(selectedMarketplace);
   };
 
+  useEffect(() => {
+    if (!allowApi) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshStrategies();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [allowApi, isAgency, selectedMarketplace]);
+
   const onSetupSuccess = () => {
     refreshStrategies();
   };
@@ -229,25 +243,58 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   };
 
   const openStrategyView = async (id) => {
-    setViewRuleLoading(true);
-    setViewRuleOpen(true);
+    setViewStrategyLoading(true);
+    setViewStrategyOpen(true);
     const response = await MakeApiCall(`rule-management/get-rule/${id}`, "get", null, true);
     if (response?.status) {
       const raw = response?.data as any;
       const d = raw?.data ?? raw;
-      setViewRuleData({
+      setViewStrategyData({
         ...(d?.master_rule ?? d),
         sub_rule_list: d?.sub_rules ?? d?.sub_rule_list ?? [],
       });
     } else {
       DisplayNotification("error", "Error", response?.message);
-      setViewRuleOpen(false);
+      setViewStrategyOpen(false);
     }
-    setViewRuleLoading(false);
+    setViewStrategyLoading(false);
+  };
+
+  const openClientsModal = (r: any) => {
+    // Derive preset_key from the description meta or fall back to the name
+    let presetKey = r?.preset_key ?? null;
+    if (!presetKey && r?.description) {
+      try {
+        const meta = typeof r.description === "string"
+          ? JSON.parse(r.description)
+          : r.description;
+        presetKey = meta?.preset_key ?? null;
+      } catch { /* ignore */ }
+    }
+    if (!presetKey) {
+      DisplayNotification("error", "Error", "Unable to determine preset key for this strategy.");
+      return;
+    }
+    setClientsPresetKey(presetKey);
+    setClientsPresetName(r?.name ?? "");
+    setClientsModalOpen(true);
   };
 
   const strategyColumns = [
-    { title: "Strategy", dataIndex: "name", render: (t) => t || "-" },
+    {
+      title: "Strategy",
+      dataIndex: "name",
+      render: (t, r) => (
+        <div>
+          <div className="fw-semibold">{t || "-"}</div>
+          {r?.marketplace_id === "ALL" && (
+            <div>
+              <Tag color="blue" style={{ fontSize: 10, marginTop: 2 }}>Broadcast</Tag>
+            </div>
+          )}
+        </div>
+      ),
+    },
     {
       title: "Status",
       dataIndex: "rule_status",
@@ -269,36 +316,41 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
     },
     {
-      title: "Campaign",
+      title: "Bid Floor",
+      dataIndex: "bid_floor",
+      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+    },
+    {
+      title: "Bid Ceiling",
+      dataIndex: "bid_ceiling",
+      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+    },
+    {
+      title: "Campaigns",
       dataIndex: "campaign_list",
       render: (cl, r) => {
+        if (r?.marketplace_id === "ALL") {
+          return <span className="text-muted fs-7">All clients</span>;
+        }
         try {
           const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
           const names = Object.values(obj || {}) as string[];
           if (!names.length) return "-";
           return (
-            <span>
-              {String(names[0])}
-              {names.length > 1 && (
-                <Tooltip title={`${names.length} campaigns targeted`}>
-                  <span
-                    style={{ color: "#888", cursor: "pointer", marginLeft: 4 }}
-                    onClick={() => openStrategyView(r?.id)}
-                  >
-                    +{names.length - 1} more…
-                  </span>
-                </Tooltip>
-              )}
-            </span>
+            <Tooltip title={names.join(", ")}>
+              <span style={{ cursor: "default" }}>
+                {names.length} campaign{names.length !== 1 ? "s" : ""}
+              </span>
+            </Tooltip>
           );
-        } catch (e) {
+        } catch {
           return "-";
         }
       },
     },
     {
       title: "View",
-      width: 60,
+      width: 56,
       render: (_t, r) => (
         <Tooltip title="View strategy details">
           <span style={{ cursor: "pointer" }} onClick={() => openStrategyView(r?.id)}>
@@ -307,9 +359,24 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         </Tooltip>
       ),
     },
+    ...(isAgency
+      ? [
+          {
+            title: "Clients",
+            width: 70,
+            render: (_t, r) => (
+              <Tooltip title="View per-client status">
+                <span style={{ cursor: "pointer" }} onClick={() => openClientsModal(r)}>
+                  <i className="fas fa-users text-info fs-3" />
+                </span>
+              </Tooltip>
+            ),
+          },
+        ]
+      : []),
     {
       title: "Logs",
-      width: 80,
+      width: 60,
       render: (_t, r) => (
         <Tooltip title="View automation log">
           <span
@@ -549,10 +616,18 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         />
       )}
 
-      <ViewRule
-        show={viewRuleOpen}
-        onHide={() => { setViewRuleOpen(false); setViewRuleData(null); }}
-        data={viewRuleLoading ? null : viewRuleData}
+      <ViewStrategyModal
+        show={viewStrategyOpen}
+        onHide={() => { setViewStrategyOpen(false); setViewStrategyData(null); }}
+        data={viewStrategyData}
+        loading={viewStrategyLoading}
+      />
+
+      <StrategyClientsModal
+        show={clientsModalOpen}
+        onHide={() => { setClientsModalOpen(false); setClientsPresetKey(null); }}
+        presetKey={clientsPresetKey}
+        presetName={clientsPresetName}
       />
     </>
   );

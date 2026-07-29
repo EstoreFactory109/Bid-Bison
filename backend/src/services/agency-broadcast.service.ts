@@ -4,48 +4,38 @@ import { rulePresetService } from './rule-preset.service.js';
 import { advertisingService } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
-
-// Common Amazon marketplace IDs → human-readable names
-const MARKETPLACE_NAMES: Record<string, string> = {
-  ATVPDKIKX0DC: 'Amazon.com (US)',
-  A2EUQ1WTGCTBG2: 'Amazon.ca (CA)',
-  A1AM78C64UM0Y8: 'Amazon.com.mx (MX)',
-  A1F83G8C2ARO7P: 'Amazon.co.uk (UK)',
-  A1PA6795UKMFR9: 'Amazon.de (DE)',
-  A13V1IB3VIYZZH: 'Amazon.fr (FR)',
-  APJ6JRA9NG5V4: 'Amazon.it (IT)',
-  A1RKKUPIHCS9HS: 'Amazon.es (ES)',
-  A1VC38T7YXB528: 'Amazon.co.jp (JP)',
-  A21TJRUUN4KGV: 'Amazon.in (IN)',
-  A39IBJ37TRP1C6: 'Amazon.com.au (AU)',
-};
-
-const MARKETPLACE_TO_CURRENCY: Record<string, string> = {
-  ATVPDKIKX0DC:  'USD',
-  A2EUQ1WTGCTBG2:'CAD',
-  A1AM78C64UM0Y8:'MXN',
-  A1F83G8C2ARO7P:'GBP',
-  A1PA6795UKMFR9:'EUR',
-  A13V1IB3VIYZZH:'EUR',
-  APJ6JRA9NG5V4: 'EUR',
-  A1RKKUPIHCS9HS:'EUR',
-  A1VC38T7YXB528:'JPY',
-  A21TJRUUN4KGV: 'INR',
-  A39IBJ37TRP1C6:'AUD',
-};
 
 // Approximate exchange rates from USD (refreshed periodically in code — no live API needed)
 const USD_EXCHANGE_RATES: Record<string, number> = {
   USD: 1.00, GBP: 0.79, EUR: 0.92, CAD: 1.36,
   MXN: 17.15, JPY: 149.50, INR: 83.20, AUD: 1.53,
+  BRL: 5.00,  AED: 3.67,  SEK: 10.50, PLN: 4.00,
+  SAR: 3.75,  TRY: 32.00, SGD: 1.34,
 };
 
+function getMarketplaceName(marketplaceId: string): string {
+  return getMarketplaceById(marketplaceId)?.sales_channel ?? marketplaceId;
+}
+
+function getMarketplaceCurrency(marketplaceId: string): string {
+  return getMarketplaceById(marketplaceId)?.currency_code ?? 'USD';
+}
+
 function convertBidFromUsd(amountUsd: number, marketplaceId: string): number {
-  const currency = MARKETPLACE_TO_CURRENCY[marketplaceId] ?? 'USD';
+  const currency = getMarketplaceCurrency(marketplaceId);
   const rate = USD_EXCHANGE_RATES[currency] ?? 1;
   const converted = amountUsd * rate;
   return currency === 'JPY' ? Math.round(converted) : Math.round(converted * 100) / 100;
+}
+
+function convertSubRuleBids(subRules: any[], marketplaceId: string): any[] {
+  return subRules.map((sr) => ({
+    ...sr,
+    min_bid: sr.min_bid != null ? convertBidFromUsd(Number(sr.min_bid), marketplaceId) : sr.min_bid,
+    max_bid: sr.max_bid != null ? convertBidFromUsd(Number(sr.max_bid), marketplaceId) : sr.max_bid,
+  }));
 }
 
 interface BroadcastClientResult {
@@ -102,7 +92,14 @@ const agencyBroadcastService = {
       const pool = getTenantPool(dbName);
       const [rows] = await pool.execute<any[]>(
         `SELECT DISTINCT marketplace_id FROM all_campaign_list
-         WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL`,
+           WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL AND marketplace_id != ''
+         UNION
+         SELECT DISTINCT marketplace_id FROM user_credentials
+           WHERE credential_type = 'Advertising-API' AND deleted_at IS NULL
+             AND marketplace_id IS NOT NULL AND marketplace_id != ''
+         UNION
+         SELECT DISTINCT marketplace_id FROM user_data_scheduler
+           WHERE marketplace_id IS NOT NULL AND marketplace_id != ''`,
       );
       return (rows as Array<{ marketplace_id: string }>).map((r) => r.marketplace_id).filter(Boolean);
     } catch {
@@ -120,12 +117,17 @@ const agencyBroadcastService = {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
             `SELECT DISTINCT marketplace_id FROM all_campaign_list
-             WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL`,
+               WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL AND marketplace_id != ''
+             UNION
+             SELECT DISTINCT marketplace_id FROM user_credentials
+               WHERE credential_type = 'Advertising-API' AND deleted_at IS NULL
+                 AND marketplace_id IS NOT NULL AND marketplace_id != ''
+             UNION
+             SELECT DISTINCT marketplace_id FROM user_data_scheduler
+               WHERE marketplace_id IS NOT NULL AND marketplace_id != ''`,
           );
           for (const row of rows as Array<{ marketplace_id: string }>) {
-            if (row.marketplace_id) {
-              counts.set(row.marketplace_id, (counts.get(row.marketplace_id) ?? 0) + 1);
-            }
+            if (row.marketplace_id) counts.set(row.marketplace_id, (counts.get(row.marketplace_id) ?? 0) + 1);
           }
         } catch {
           // skip clients with no DB or connection issues
@@ -136,7 +138,7 @@ const agencyBroadcastService = {
     return Array.from(counts.entries())
       .map(([marketplace_id, client_count]) => ({
         marketplace_id,
-        marketplace_name: MARKETPLACE_NAMES[marketplace_id] ?? marketplace_id,
+        marketplace_name: getMarketplaceName(marketplace_id),
         client_count,
       }))
       .sort((a, b) => b.client_count - a.client_count);
@@ -176,9 +178,30 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
+              // Dedup: soft-delete any existing AI strategy for this preset+marketplace in client DB.
+              // CASE WHEN JSON_VALID guards against non-JSON descriptions (old rows, empty strings)
+              // which would cause JSON_EXTRACT to throw. Try-catch ensures this never blocks the apply.
+              try {
+                const clientPool = getTenantPool(client.db_name);
+                await clientPool.execute(
+                  `UPDATE master_rule_data
+                     SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
+                   WHERE marketplace_id = ?
+                     AND rule_mode = 'AI_STRATEGY'
+                     AND deleted_at IS NULL
+                     AND CASE WHEN JSON_VALID(description) = 1
+                               THEN JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key'))
+                               ELSE NULL
+                          END = ?`,
+                  [mktId, input.preset_key],
+                );
+              } catch {
+                // best-effort — non-JSON descriptions in old rows; proceed with apply
+              }
+
               const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId) : input.bid_floor;
               const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId) : input.bid_ceiling;
-              const mktName    = MARKETPLACE_NAMES[mktId] ?? mktId;
+              const mktName    = getMarketplaceName(mktId);
 
               await rulePresetService.bulkApplyPreset(String(client.id), {
                 preset_key:       input.preset_key,
@@ -236,7 +259,7 @@ const agencyBroadcastService = {
           const name = `${input.preset_key} · Broadcast (${campType})`.slice(0, 100);
           // Dedup: soft-delete existing broadcast template with same name
           await pool.execute(
-            `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
+            `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
              WHERE name = ? AND marketplace_id = 'ALL' AND rule_mode = 'AI_STRATEGY' AND deleted_at IS NULL`,
             [name],
           );
@@ -245,7 +268,7 @@ const agencyBroadcastService = {
                (name, description, rule_type, rule_status, rule_mode, marketplace_id, marketplace_name,
                 campaign_list, asin_included, schedule_type, created_at, updated_at)
              VALUES (?, ?, 'bid', 'ACTIVE', 'AI_STRATEGY', 'ALL', 'All Marketplaces',
-                     '{}', '[]', 'daily', NOW(), NOW())`,
+                     '{}', '[]', 'daily', UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
             [name, JSON.stringify(meta)],
           );
         }
@@ -285,21 +308,25 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
-              // Dedup: soft-delete any existing rule with the same name for this client/marketplace/adType
+              // Dedup: soft-delete any existing rule with the same name for this client/marketplace
               const clientPool = getTenantPool(client.db_name);
               await clientPool.execute(
-                `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
-                 WHERE name = ? AND marketplace_id = ? AND advertising_type = ?
+                `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
+                 WHERE name = ? AND marketplace_id = ?
                    AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
-                [input.name, mktId, campType],
+                [input.name, mktId],
               );
 
               const campaign_list = Object.fromEntries(
                 campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
               );
               const { campaign_type: _ct, ...ruleInput } = input;
+              const convertedSubRules = Array.isArray(ruleInput.sub_rules)
+                ? convertSubRuleBids(ruleInput.sub_rules, mktId)
+                : ruleInput.sub_rules;
               await advertisingService.createRule(String(client.id), {
                 ...ruleInput,
+                sub_rules: convertedSubRules,
                 advertising_type: campType as MasterRuleInput['advertising_type'],
                 marketplace_id: mktId,
                 campaign_list,
@@ -337,12 +364,12 @@ const agencyBroadcastService = {
         const { campaign_type: _ct, ...ruleInput } = input;
         const agencyPool = getTenantPool(agencyUser.db_name);
         for (const campType of campaignTypes) {
-          // Dedup: soft-delete existing template with same name+adType in agency DB
+          // Dedup: soft-delete existing template with same name in agency DB
           await agencyPool.execute(
-            `UPDATE master_rule_data SET deleted_at = NOW(), updated_at = NOW()
-             WHERE name = ? AND advertising_type = ? AND marketplace_id = 'ALL'
+            `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
+             WHERE name = ? AND marketplace_id = 'ALL'
                AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
-            [input.name, campType],
+            [input.name],
           );
           await advertisingService.createRule(agencyId, {
             ...ruleInput,
@@ -357,6 +384,69 @@ const agencyBroadcastService = {
     }
 
     return { applied, failed, no_campaigns, total: clients.length, results };
+  },
+
+  async getAiStrategyClientDetails(agencyId: string, presetKey: string) {
+    await this.assertAgency(agencyId);
+    const clients = await this.getClients(agencyId);
+
+    const settled = await Promise.allSettled(
+      clients.map(async (client) => {
+        try {
+          const pool = getTenantPool(client.db_name);
+          const [rows] = await pool.execute<any[]>(
+            `SELECT id, name, rule_status, marketplace_id, marketplace_name, campaign_list
+             FROM master_rule_data
+             WHERE rule_mode = 'AI_STRATEGY'
+               AND deleted_at IS NULL
+               AND CASE WHEN JSON_VALID(description) = 1
+                         THEN JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key'))
+                         ELSE NULL
+                    END = ?
+             ORDER BY id DESC`,
+            [presetKey],
+          );
+
+          const strategies = (rows as any[]).map((r) => {
+            let campaigns: Record<string, string> = {};
+            try { campaigns = JSON.parse(r.campaign_list); } catch { /* empty */ }
+            return {
+              id: r.id,
+              name: r.name,
+              rule_status: r.rule_status as string,
+              marketplace_id: r.marketplace_id as string,
+              marketplace_name: (r.marketplace_name as string) || getMarketplaceName(r.marketplace_id ?? ''),
+              campaign_count: Object.keys(campaigns).length,
+            };
+          });
+
+          return {
+            clientId: client.id,
+            clientName: client.name,
+            email: client.email,
+            status: strategies.length > 0 ? ('applied' as const) : ('not_applied' as const),
+            strategies,
+            error: null as string | null,
+          };
+        } catch (err) {
+          return {
+            clientId: client.id,
+            clientName: client.name,
+            email: client.email,
+            status: 'error' as const,
+            strategies: [] as any[],
+            error: err instanceof Error ? err.message : 'Unknown error',
+          };
+        }
+      }),
+    );
+
+    return {
+      preset_key: presetKey,
+      clients: settled
+        .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
+        .map((r) => r.value),
+    };
   },
 
   async broadcastDayParting(

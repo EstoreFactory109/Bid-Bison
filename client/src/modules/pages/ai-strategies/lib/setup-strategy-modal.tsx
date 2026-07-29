@@ -252,7 +252,6 @@ const SetupStrategyModal = (props) => {
           <InputNumber
             className="w-100"
             size="large"
-            min={0.05}
             step={0.05}
             value={bidCeiling}
             onChange={(v) => setBidCeiling(v)}

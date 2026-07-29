@@ -10,18 +10,40 @@ const CAMPAIGN_TYPE_OPTIONS = [
 ];
 
 const MARKETPLACE_CURRENCY: Record<string, { symbol: string; code: string; isInteger?: boolean }> = {
-  ATVPDKIKX0DC:  { symbol: "$",   code: "USD" },
+  ATVPDKIKX0DER: { symbol: "$",   code: "USD" },
   A2EUQ1WTGCTBG2:{ symbol: "C$",  code: "CAD" },
+  A2Q3Y263D00KWC:{ symbol: "R$",  code: "BRL" },
   A1AM78C64UM0Y8:{ symbol: "MX$", code: "MXN" },
   A1F83G8C2ARO7P:{ symbol: "£",   code: "GBP" },
   A1PA6795UKMFR9:{ symbol: "€",   code: "EUR" },
   A13V1IB3VIYZZH:{ symbol: "€",   code: "EUR" },
   APJ6JRA9NG5V4: { symbol: "€",   code: "EUR" },
   A1RKKUPIHCS9HS:{ symbol: "€",   code: "EUR" },
-  A1VC38T7YXB528:{ symbol: "¥",   code: "JPY", isInteger: true },
+  AMEN7PMS3EDWL: { symbol: "€",   code: "EUR" },
+  A1805IZSGTT6HS:{ symbol: "€",   code: "EUR" },
+  A2NODRKZP88ZB9:{ symbol: "kr",  code: "SEK" },
+  A1C3SOZRARQ6R3:{ symbol: "zł",  code: "PLN" },
+  A33AVAJ2PDY3EV:{ symbol: "₺",   code: "TRY" },
+  A17E79C6D8DWNP:{ symbol: "﷼",   code: "SAR" },
+  A2VIGQ35RCS4UG:{ symbol: "د.إ", code: "AED" },
   A21TJRUUN4KGV: { symbol: "₹",   code: "INR" },
+  A19VAU5U5O7RUS:{ symbol: "S$",  code: "SGD" },
   A39IBJ37TRP1C6:{ symbol: "A$",  code: "AUD" },
+  A1VC38T7YXB528:{ symbol: "¥",   code: "JPY", isInteger: true },
 };
+
+const USD_RATES: Record<string, number> = {
+  USD: 1,    GBP: 0.79,  EUR: 0.92,  CAD: 1.36,
+  MXN: 17.15, JPY: 149.50, INR: 83.20, AUD: 1.53,
+  BRL: 5.00,  AED: 3.67,  SEK: 10.50, PLN: 4.00,
+  SAR: 3.75,  TRY: 32.00, SGD: 1.34,
+};
+
+function convertFromUsd(amountUsd: number, currencyCode: string): number {
+  const rate = USD_RATES[currencyCode] ?? 1;
+  const converted = amountUsd * rate;
+  return currencyCode === "JPY" ? Math.round(converted) : Math.round(converted * 100) / 100;
+}
 
 interface BroadcastResult {
   clientId: number;
@@ -65,15 +87,13 @@ const AgencyBroadcastModal = (props) => {
 
   useEffect(() => {
     if (show && preset) {
-      // Default to "All Marketplaces"
-      const firstMkt = "ALL";
-      const mktCurrency = { symbol: "$", code: "USD", isInteger: false };
-      setMarketplaceId(firstMkt);
+      // Default to "All Marketplaces" — bids shown in USD (server converts per client)
+      setMarketplaceId("ALL");
       setCampaignType(preset?.ad_type ? [preset.ad_type] : ["SPONSORED_PRODUCTS"]);
       setTargetAcos(null);
       setBreakEven(null);
-      setBidFloor(mktCurrency.isInteger ? 20 : (preset?.default_bid_floor ?? 0.2));
-      setBidCeiling(mktCurrency.isInteger ? 250 : (preset?.default_bid_ceiling ?? 2.5));
+      setBidFloor(preset?.default_bid_floor ?? 0.2);
+      setBidCeiling(preset?.default_bid_ceiling ?? 2.5);
       setSummary(null);
     }
   }, [show, preset, marketplaceOptions]);
@@ -182,8 +202,13 @@ const AgencyBroadcastModal = (props) => {
                     ? { symbol: "$", code: "USD", isInteger: false }
                     : (MARKETPLACE_CURRENCY[mid ?? ""] ?? { symbol: "$", code: "USD", isInteger: false });
                   setMarketplaceId(mid);
-                  setBidFloor(mktCurrency.isInteger ? 20 : (preset?.default_bid_floor ?? 0.2));
-                  setBidCeiling(mktCurrency.isInteger ? 250 : (preset?.default_bid_ceiling ?? 2.5));
+                  if (mktCurrency.isInteger) {
+                    setBidFloor(20);
+                    setBidCeiling(250);
+                  } else {
+                    setBidFloor(convertFromUsd(preset?.default_bid_floor ?? 0.2, mktCurrency.code));
+                    setBidCeiling(convertFromUsd(preset?.default_bid_ceiling ?? 2.5, mktCurrency.code));
+                  }
                 }}
               />
             </div>
@@ -261,7 +286,6 @@ const AgencyBroadcastModal = (props) => {
                 className="w-100"
                 size="large"
                 addonBefore={currency.symbol}
-                min={currency.isInteger ? 2 : 0.05}
                 step={currency.isInteger ? 5 : 0.05}
                 precision={currency.isInteger ? 0 : 2}
                 value={bidCeiling}
@@ -297,24 +321,36 @@ const AgencyBroadcastModal = (props) => {
             {summary.results.map((r) => (
               <div
                 key={r.clientId}
-                className="d-flex align-items-center justify-content-between py-2 border-bottom"
+                className="py-2 border-bottom"
               >
-                <div>
-                  <div className="fw-semibold fs-7">{r.clientName}</div>
-                  <div className="text-muted fs-8">{r.email}</div>
+                <div className="d-flex align-items-center justify-content-between">
+                  <div>
+                    <div className="fw-semibold fs-7">{r.clientName}</div>
+                    <div className="text-muted fs-8">{r.email}</div>
+                  </div>
+                  <div className="d-flex align-items-center gap-2">
+                    {r.status === "applied" && (
+                      <>
+                        <span className="text-muted fs-8">{r.campaigns} campaigns</span>
+                        <Tag color="success">Applied</Tag>
+                      </>
+                    )}
+                    {r.status === "no_campaigns" && <Tag color="default">No campaigns</Tag>}
+                    {r.status === "failed" && <Tag color="error">Failed</Tag>}
+                  </div>
                 </div>
-                <div className="d-flex align-items-center gap-2">
-                  {r.status === "applied" && (
-                    <>
-                      <span className="text-muted fs-8">{r.campaigns} campaigns</span>
-                      <Tag color="success">Applied</Tag>
-                    </>
-                  )}
-                  {r.status === "no_campaigns" && <Tag color="default">No campaigns</Tag>}
-                  {r.status === "failed" && (
-                    <Tag color="error" title={r.error}>Failed</Tag>
-                  )}
-                </div>
+                {r.status === "failed" && r.error && (
+                  <div
+                    className="mt-1 px-2 py-1 rounded fs-8"
+                    style={{
+                      background: "rgba(255,77,79,0.08)",
+                      border: "1px solid rgba(255,77,79,0.25)",
+                      color: "#ff4d4f",
+                    }}
+                  >
+                    {r.error}
+                  </div>
+                )}
               </div>
             ))}
           </div>

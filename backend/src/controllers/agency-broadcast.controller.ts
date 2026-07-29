@@ -83,6 +83,23 @@ export const agencyBroadcastController = {
     }
   },
 
+  // GET /api/v1/agency/broadcast/ai-strategy/client-details?preset_key=xxx
+  async getAiStrategyClientDetails(req: Request, res: Response): Promise<void> {
+    try {
+      const agencyId = req.user!.id;
+      const presetKey = String(req.query['preset_key'] ?? '').trim();
+      if (!presetKey) {
+        badRequest(res, 'preset_key is required');
+        return;
+      }
+      const data = await agencyBroadcastService.getAiStrategyClientDetails(agencyId, presetKey);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      serverError(res, msg);
+    }
+  },
+
   // POST /api/v1/agency/broadcast/day-parting
   async broadcastDayParting(req: Request, res: Response): Promise<void> {
     try {
