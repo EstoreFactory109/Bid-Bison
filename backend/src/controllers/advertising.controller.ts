@@ -1037,6 +1037,26 @@ export const advertisingController = {
     }
   },
 
+  async getNewCampaignProductList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as Record<string, string>;
+      if (!q['marketplace_id']) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getNewCampaignProductList(req.user!.id, {
+        marketplace_id: q['marketplace_id'],
+        page: q['page'],
+        'per-page': q['per-page'],
+        search_key: q['search_key'],
+      });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getNewCampaignTargetingList(req: Request, res: Response): Promise<void> {
+    res.status(200).json({ success: true, message: 'Data Found.', records: [], pagination: { totalCount: 0, page: 1, page_size: 10, page_count: 1 } });
+  },
+
   async getAdGroupListForCreation(req: Request, res: Response): Promise<void> {
     try {
       const body = req.body as AdGroupListRequest;

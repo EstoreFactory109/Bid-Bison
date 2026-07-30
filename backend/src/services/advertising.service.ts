@@ -2491,6 +2491,15 @@ export const advertisingService = {
     return client.getBrandsList(params);
   },
 
+  async getNewCampaignProductList(userId: string, q: { marketplace_id: string; page?: string | number; 'per-page'?: string | number; search_key?: string }) {
+    const { dbName } = await requireDb(userId);
+    const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? 10);
+    const { rows, total } = await advertisingRepository.listCampaignCreationProducts(
+      dbName, { marketplace_id: q.marketplace_id, search_key: q.search_key }, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
   async getAdGroupListForCreation(userId: string, body: AdGroupListRequest) {
     const { dbName } = await requireDb(userId);
     const campaignIds = (body.campaign_list ?? [])

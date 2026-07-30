@@ -191,6 +191,12 @@ router.delete("/advertising/day-parting/:id", authMiddleware, (req, res) =>
 );
 
 // ── Wave 9: Campaign Creation Helpers ─────────────────────────────────────────
+router.get("/advertising/new-campaign-creation/product-list", authMiddleware, (req, res) =>
+  advertisingController.getNewCampaignProductList(req, res),
+);
+router.get("/advertising/new-campaign-creation/targeting-list", authMiddleware, (req, res) =>
+  advertisingController.getNewCampaignTargetingList(req, res),
+);
 router.post("/advertising/new-campaign-creation/keyword-targeting-suggestions", authMiddleware, (req, res) =>
   advertisingController.getKeywordTargetingSuggestions(req, res),
 );

@@ -2591,6 +2591,37 @@ export const advertisingRepository = {
     return rows as RowDataPacket[];
   },
 
+  async listCampaignCreationProducts(
+    dbName: string,
+    q: { marketplace_id: string; search_key?: string },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplace_id];
+    if (q.search_key) {
+      conds.push('(item_name LIKE ? OR asin1 LIKE ?)');
+      params.push(`%${q.search_key}%`, `%${q.search_key}%`);
+    }
+    const where = `WHERE ${conds.join(' AND ')}`;
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM (SELECT 1 FROM product_report_data ${where} GROUP BY asin1) g`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT asin1, MAX(seller_sku) AS seller_sku, MAX(item_name) AS item_name,
+              COALESCE(NULLIF(MAX(image_url), ''), '') AS image_url, MAX(price) AS price
+       FROM product_report_data ${where}
+       GROUP BY asin1
+       ORDER BY MAX(item_name) ASC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return { rows: rows as RowDataPacket[], total };
+  },
+
   // ── Wave 9: Day-Parting configuration (legacy tables) ────────────────────
 
   async getDaypartingConfiguration(
