@@ -422,7 +422,6 @@ const agencyBroadcastService = {
     campaign_count: number;
     client_count: number;
   }>> {
-    await this.assertAgency(agencyId);
     const clients = await this.getClients(agencyId);
 
     const byPreset = new Map<string, {
