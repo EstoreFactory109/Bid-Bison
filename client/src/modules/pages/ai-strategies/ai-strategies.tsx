@@ -1,6 +1,7 @@
 import { Button, Popconfirm, Select, Table, Tag, Tooltip } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
+import { httpClient } from "../../../core/api/httpClient";
 import { GlobalContext } from "../../../commonContext";
 import {
   DisplayNotification,
@@ -254,6 +255,29 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     }
   };
 
+  const deleteAgencyStrategy = async (preset_key: string) => {
+    // Force the agency's own main token — never a stale sub_user_token cookie.
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await httpClient.delete(
+        `agency/broadcast/ai-strategy?preset_key=${encodeURIComponent(preset_key)}`
+      );
+      const d = response?.data?.data ?? {};
+      const { deleted, failed, total } = d;
+      DisplayNotification(
+        failed > 0 ? "warning" : "success",
+        "Strategy Deleted",
+        `Removed from ${deleted}/${total} clients${failed > 0 ? ` (${failed} failed)` : ""}.`
+      );
+      GetAgencyStrategies();
+    } catch {
+      DisplayNotification("error", "Error", "Failed to delete strategy.");
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+    }
+  };
+
   const openStrategyView = async (id) => {
     setViewStrategyLoading(true);
     setViewStrategyOpen(true);
@@ -478,6 +502,20 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             <span className="fs-7">{count}</span>
           </span>
         </Tooltip>
+      ),
+    },
+    {
+      title: "Action",
+      render: (_, r) => (
+        <Popconfirm
+          title="Delete this strategy from all clients?"
+          description="This will permanently remove the strategy from every client account under your agency."
+          okText="Delete"
+          okButtonProps={{ danger: true }}
+          onConfirm={() => deleteAgencyStrategy(r?.preset_key)}
+        >
+          <Button size="small" danger>Delete</Button>
+        </Popconfirm>
       ),
     },
   ];

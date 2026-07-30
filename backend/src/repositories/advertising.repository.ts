@@ -1168,12 +1168,8 @@ export const advertisingRepository = {
 
   async deleteMasterRule(dbName: string, id: number): Promise<void> {
     const pool = getTenantPool(dbName);
-    await pool.query(
-      `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE id = ?`, [id],
-    );
-    await pool.query(
-      `UPDATE rule_management SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ?`, [id],
-    );
+    await pool.query(`DELETE FROM rule_management WHERE master_rule_id = ?`, [id]);
+    await pool.query(`DELETE FROM master_rule_data WHERE id = ?`, [id]);
   },
 
   async updateRuleStatus(dbName: string, id: number, status: string): Promise<void> {
@@ -1233,10 +1229,7 @@ export const advertisingRepository = {
 
   async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
     const pool = getTenantPool(dbName);
-    await pool.query(
-      `UPDATE rule_management SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ?`,
-      [masterId],
-    );
+    await pool.query(`DELETE FROM rule_management WHERE master_rule_id = ?`, [masterId]);
   },
 
   async updateSubRulesCampaignList(dbName: string, masterId: number, campaignListJson: string): Promise<void> {

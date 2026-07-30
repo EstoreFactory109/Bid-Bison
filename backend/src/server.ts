@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
@@ -60,6 +60,10 @@ mainDbMigrationService.syncSchema()
         .catch((err: Error) => {
           logger.error(`Schema-index backfill failed: ${err.message}`);
         })
+        .then(() => negativeCriteriaBackfillService.ensureForAllTenants()
+          .then(() => logger.info('negative_criteria backfill complete'))
+          .catch((err: Error) => logger.error(`negative_criteria backfill failed: ${err.message}`))
+        )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing
           // tenants so the SB/SD AI-strategy rule engines have data to read. Idempotent.

@@ -350,7 +350,7 @@ export const rulePresetService = {
     return { id: masterRuleId, rule_status: status, message: `Strategy ${status === 'ACTIVE' ? 'activated' : 'paused'}.` };
   },
 
-  /** Delete a strategy (soft delete; reuses the existing repository method). */
+  /** Hard-delete a strategy and all its sub-rules from the DB. */
   async deleteStrategy(userId: string, masterRuleId: number) {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, masterRuleId);

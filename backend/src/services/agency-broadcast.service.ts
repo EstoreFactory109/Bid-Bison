@@ -5,6 +5,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { getPresetByKey } from '../config/rule-presets.js';
+import { logger } from '../utils/logger.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
 // Approximate exchange rates from USD (refreshed periodically in code — no live API needed)
@@ -180,17 +181,26 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
-              // Dedup: soft-delete any existing AI strategy for this preset+marketplace in client DB.
-              // CASE WHEN JSON_VALID guards against non-JSON descriptions (old rows, empty strings)
-              // which would cause JSON_EXTRACT to throw. Try-catch ensures this never blocks the apply.
+              // Dedup: hard-delete any existing AI strategy for this preset+marketplace in client DB.
+              // CASE WHEN JSON_VALID guards against non-JSON descriptions (old rows, empty strings).
+              // Try-catch ensures this never blocks the apply.
               try {
                 const clientPool = getTenantPool(client.db_name);
                 await clientPool.execute(
-                  `UPDATE master_rule_data
-                     SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
+                  `DELETE rm FROM rule_management rm
+                     INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+                   WHERE mrd.marketplace_id = ?
+                     AND mrd.rule_mode = 'AI_STRATEGY'
+                     AND CASE WHEN JSON_VALID(mrd.description) = 1
+                               THEN JSON_UNQUOTE(JSON_EXTRACT(mrd.description, '$.preset_key'))
+                               ELSE NULL
+                          END = ?`,
+                  [mktId, input.preset_key],
+                );
+                await clientPool.execute(
+                  `DELETE FROM master_rule_data
                    WHERE marketplace_id = ?
                      AND rule_mode = 'AI_STRATEGY'
-                     AND deleted_at IS NULL
                      AND CASE WHEN JSON_VALID(description) = 1
                                THEN JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key'))
                                ELSE NULL
@@ -198,7 +208,7 @@ const agencyBroadcastService = {
                   [mktId, input.preset_key],
                 );
               } catch {
-                // best-effort — non-JSON descriptions in old rows; proceed with apply
+                // best-effort — proceed with apply
               }
 
               const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId) : input.bid_floor;
@@ -292,12 +302,16 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
-              // Dedup: soft-delete any existing rule with the same name for this client/marketplace
+              // Dedup: hard-delete any existing rule with the same name for this client/marketplace
               const clientPool = getTenantPool(client.db_name);
               await clientPool.execute(
-                `UPDATE master_rule_data SET deleted_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP()
-                 WHERE name = ? AND marketplace_id = ?
-                   AND rule_mode != 'AI_STRATEGY' AND deleted_at IS NULL`,
+                `DELETE rm FROM rule_management rm
+                   INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+                 WHERE mrd.name = ? AND mrd.marketplace_id = ? AND mrd.rule_mode != 'AI_STRATEGY'`,
+                [input.name, mktId],
+              );
+              await clientPool.execute(
+                `DELETE FROM master_rule_data WHERE name = ? AND marketplace_id = ? AND rule_mode != 'AI_STRATEGY'`,
                 [input.name, mktId],
               );
 
@@ -566,6 +580,50 @@ const agencyBroadcastService = {
     );
 
     return { applied, failed, no_campaigns, total: clients.length, results };
+  },
+
+  /** Hard-delete an AI strategy (by preset_key) from every client DB under this agency.
+   *  Only deletes rows stamped with this agency's broadcast_by_agency_id — never touches
+   *  strategies the client independently applied themselves. */
+  async deleteAgencyStrategy(agencyId: string, presetKey: string): Promise<{ deleted: number; failed: number; total: number }> {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+    let deleted = 0;
+    let failed = 0;
+
+    await Promise.all(
+      clients.map(async (client) => {
+        if (!client.db_name) return;
+        try {
+          const clientPool = getTenantPool(client.db_name);
+          // Delete sub-rules for matching master rows first
+          await clientPool.execute(
+            `DELETE rm FROM rule_management rm
+               INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+             WHERE mrd.rule_mode = 'AI_STRATEGY'
+               AND JSON_VALID(mrd.description) = 1
+               AND JSON_UNQUOTE(JSON_EXTRACT(mrd.description, '$.preset_key')) = ?
+               AND JSON_EXTRACT(mrd.description, '$.broadcast_by_agency_id') = ?`,
+            [presetKey, agencyIdNum],
+          );
+          // Then delete master rows
+          await clientPool.execute(
+            `DELETE FROM master_rule_data
+             WHERE rule_mode = 'AI_STRATEGY'
+               AND JSON_VALID(description) = 1
+               AND JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key')) = ?
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+            [presetKey, agencyIdNum],
+          );
+          deleted += 1;
+        } catch (err) {
+          logger.warn(`deleteAgencyStrategy: failed for client ${client.db_name} — ${(err as Error).message}`);
+          failed += 1;
+        }
+      }),
+    );
+
+    return { deleted, failed, total: clients.length };
   },
 };
 

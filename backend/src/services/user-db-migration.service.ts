@@ -368,6 +368,50 @@ export const schemaIndexBackfillService = {
   },
 };
 
+/**
+ * Adds the `negative_criteria` column to `rule_management` on every tenant DB
+ * that was provisioned before the July 24 2026 keyword-harvesting feature landed.
+ * Idempotent (checks INFORMATION_SCHEMA before issuing ALTER TABLE).
+ * Non-blocking, non-fatal — a failure on one tenant never blocks startup.
+ */
+export const negativeCriteriaBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    let skipped = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        const [rows] = await connection.query(
+          `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE()
+             AND TABLE_NAME = 'rule_management'
+             AND COLUMN_NAME = 'negative_criteria'`
+        );
+        if ((rows as unknown[]).length === 0) {
+          await connection.query(
+            `ALTER TABLE \`rule_management\` ADD COLUMN \`negative_criteria\` TEXT NULL`
+          );
+          applied += 1;
+        } else {
+          skipped += 1;
+        }
+      } catch (err) {
+        logger.warn(`negativeCriteriaBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
+        connection.release();
+      }
+    }
+    logger.info(`negativeCriteriaBackfill: column added to ${applied} tenants (${skipped} already had it)`);
+  },
+};
+
 export const mainDbMigrationService = {
   async syncSchema(): Promise<void> {
     const connection = await pool.getConnection();
