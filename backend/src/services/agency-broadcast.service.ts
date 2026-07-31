@@ -598,6 +598,221 @@ const agencyBroadcastService = {
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
 
+  /** Returns one entry per rule name this agency has broadcast, aggregated across all client DBs. */
+  async getAppliedRules(agencyId: string): Promise<Array<{
+    name: string;
+    rule_type: string;
+    rule_status: string;
+    client_count: number;
+    marketplace_count: number;
+    campaign_count: number;
+  }>> {
+    const clients = await this.getClients(agencyId);
+
+    const byName = new Map<string, {
+      rule_type: string;
+      client_set: Set<number>;
+      marketplace_set: Set<string>;
+      campaign_count: number;
+      active_count: number;
+    }>();
+
+    await Promise.allSettled(
+      clients.map(async (client) => {
+        try {
+          const pool = getTenantPool(client.db_name);
+          const [rows] = await pool.execute<any[]>(
+            `SELECT name, rule_type, rule_status, marketplace_id, campaign_list
+             FROM master_rule_data
+             WHERE rule_mode != 'AI_STRATEGY'
+               AND deleted_at IS NULL
+               AND JSON_VALID(description) = 1
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+            [Number(agencyId)],
+          );
+          for (const row of rows as Array<{ name: string; rule_type: string; rule_status: string; marketplace_id: string; campaign_list: string }>) {
+            if (!row.name) continue;
+            let campaignCount = 0;
+            try { campaignCount = Object.keys(JSON.parse(String(row.campaign_list ?? '{}'))).length; } catch { /* ok */ }
+            if (!byName.has(row.name)) {
+              byName.set(row.name, { rule_type: row.rule_type || 'bid', client_set: new Set<number>(), marketplace_set: new Set<string>(), campaign_count: 0, active_count: 0 });
+            }
+            const entry = byName.get(row.name)!;
+            entry.client_set.add(client.id);
+            if (row.marketplace_id) entry.marketplace_set.add(row.marketplace_id);
+            entry.campaign_count += campaignCount;
+            if (row.rule_status === 'ACTIVE') entry.active_count++;
+          }
+        } catch { /* skip clients with connection issues */ }
+      }),
+    );
+
+    return Array.from(byName.entries()).map(([name, e]) => ({
+      name,
+      rule_type: e.rule_type,
+      rule_status: e.active_count > 0 ? 'ACTIVE' : 'INACTIVE',
+      client_count: e.client_set.size,
+      marketplace_count: e.marketplace_set.size,
+      campaign_count: e.campaign_count,
+    }));
+  },
+
+  /** Fetch full master_rule + sub_rules for a broadcast rule from the first available client DB. */
+  async getRuleDetails(agencyId: string, ruleName: string) {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+
+    for (const client of clients) {
+      if (!client.db_name) continue;
+      try {
+        const pool = getTenantPool(client.db_name);
+        const [masterRows] = await pool.execute<any[]>(
+          `SELECT * FROM master_rule_data
+           WHERE name = ?
+             AND rule_mode != 'AI_STRATEGY'
+             AND deleted_at IS NULL
+             AND JSON_VALID(description) = 1
+             AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?
+           LIMIT 1`,
+          [ruleName, agencyIdNum],
+        );
+        if (!masterRows.length) continue;
+        const master = masterRows[0] as Record<string, unknown>;
+        const [subRows] = await pool.execute<any[]>(
+          `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
+          [master['id']],
+        );
+        return { master_rule: master, sub_rules: subRows as any[] };
+      } catch {
+        // try next client
+      }
+    }
+    return null;
+  },
+
+  /** Per-client status for a broadcast rule by name. */
+  async getRuleClientDetails(agencyId: string, ruleName: string) {
+    const clients = await this.getClients(agencyId);
+    const settled = await Promise.allSettled(
+      clients.map(async (client) => {
+        try {
+          const pool = getTenantPool(client.db_name);
+          const [rows] = await pool.execute<any[]>(
+            `SELECT id, rule_status, marketplace_id, marketplace_name, campaign_list
+             FROM master_rule_data
+             WHERE name = ?
+               AND rule_mode != 'AI_STRATEGY'
+               AND deleted_at IS NULL
+               AND JSON_VALID(description) = 1
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?
+             ORDER BY id DESC`,
+            [ruleName, Number(agencyId)],
+          );
+          const rules = (rows as any[]).map((r) => {
+            let campaigns: Record<string, string> = {};
+            try { campaigns = JSON.parse(r.campaign_list); } catch { /* empty */ }
+            return {
+              id: r.id as number,
+              rule_status: r.rule_status as string,
+              marketplace_id: r.marketplace_id as string,
+              marketplace_name: (r.marketplace_name as string) || getMarketplaceName(r.marketplace_id ?? ''),
+              campaign_count: Object.keys(campaigns).length,
+            };
+          });
+          return {
+            clientId: client.id, clientName: client.name, email: client.email,
+            status: rules.length > 0 ? ('applied' as const) : ('not_applied' as const),
+            rules,
+            error: null as string | null,
+          };
+        } catch (err) {
+          return {
+            clientId: client.id, clientName: client.name, email: client.email,
+            status: 'error' as const,
+            rules: [] as any[],
+            error: err instanceof Error ? err.message : 'Unknown error',
+          };
+        }
+      }),
+    );
+    return {
+      rule_name: ruleName,
+      clients: settled.filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled').map((r) => r.value),
+    };
+  },
+
+  /** Set rule_status on every instance of a broadcast rule across all client DBs. */
+  async updateAgencyRuleStatus(
+    agencyId: string,
+    ruleName: string,
+    status: 'ACTIVE' | 'INACTIVE',
+  ): Promise<{ updated: number; failed: number; total: number }> {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+    let updated = 0, failed = 0;
+
+    await Promise.all(
+      clients.map(async (client) => {
+        if (!client.db_name) return;
+        try {
+          const clientPool = getTenantPool(client.db_name);
+          await clientPool.execute(
+            `UPDATE master_rule_data
+               SET rule_status = ?
+             WHERE name = ?
+               AND rule_mode != 'AI_STRATEGY'
+               AND JSON_VALID(description) = 1
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+            [status, ruleName, agencyIdNum],
+          );
+          updated += 1;
+        } catch (err) {
+          logger.warn(`updateAgencyRuleStatus: failed for client ${client.db_name} — ${(err as Error).message}`);
+          failed += 1;
+        }
+      }),
+    );
+
+    return { updated, failed, total: clients.length };
+  },
+
+  /** Hard-delete a broadcast rule (by name) from every client DB under this agency. */
+  async deleteAgencyRule(agencyId: string, ruleName: string): Promise<{ deleted: number; failed: number; total: number }> {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+    let deleted = 0, failed = 0;
+    await Promise.all(
+      clients.map(async (client) => {
+        if (!client.db_name) return;
+        try {
+          const clientPool = getTenantPool(client.db_name);
+          await clientPool.execute(
+            `DELETE rm FROM rule_management rm
+               INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+             WHERE mrd.name = ?
+               AND mrd.rule_mode != 'AI_STRATEGY'
+               AND JSON_VALID(mrd.description) = 1
+               AND JSON_EXTRACT(mrd.description, '$.broadcast_by_agency_id') = ?`,
+            [ruleName, agencyIdNum],
+          );
+          await clientPool.execute(
+            `DELETE FROM master_rule_data
+             WHERE name = ?
+               AND rule_mode != 'AI_STRATEGY'
+               AND JSON_VALID(description) = 1
+               AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+            [ruleName, agencyIdNum],
+          );
+          deleted += 1;
+        } catch (err) {
+          logger.warn(`deleteAgencyRule: failed for client ${client.db_name} — ${(err as Error).message}`);
+          failed += 1;
+        }
+      }),
+    );
+    return { deleted, failed, total: clients.length };
+  },
+
   /** Hard-delete an AI strategy (by preset_key) from every client DB under this agency.
    *  Only deletes rows stamped with this agency's broadcast_by_agency_id — never touches
    *  strategies the client independently applied themselves. */

@@ -15,6 +15,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import AddRuleBookModal from "./lib/add-rule";
+import RuleClientsModal from "./lib/rule-clients-modal";
 import CampaignModal from "./lib/campaign-modal";
 import DateWiseActionlogModal from "./lib/date-wise-actionlog-modal";
 import ActionLogModal from "./lib/action-log-modal";
@@ -30,6 +31,7 @@ type TabKey = (typeof TABS)[number]["key"];
 const RuleBook = () => {
   const [activeTab, setActiveTab] = useState<TabKey>("ai-strategies");
   const contextValue = useContext(GlobalContext);
+  const isAgency = contextValue?.data?.user_type == 2;
 
   const [dropdownList, setDropdownList] = useState({});
   const [dropdownLoading, setDropdownLoading] = useState(true);
@@ -61,9 +63,13 @@ const RuleBook = () => {
   const [keywordList, setKeywordList] = useState([]);
   const [allowApi, setAllowApi] = useState(false);
   const [runningRuleId, setRunningRuleId] = useState(null);
+  const [selectedRuleForClients, setSelectedRuleForClients] = useState<string | null>(null);
+  const [showRuleClientsModal, setShowRuleClientsModal] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("token_type", "");
+    if (!isAgency) {
+      localStorage.setItem("token_type", "");
+    }
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
@@ -75,13 +81,12 @@ const RuleBook = () => {
     setAllowApi(isAllowed);
     if (!isAllowed) {
       setLoading(false);
-      return; // Do not call any API on this page
+      return;
     }
     if (isAllowed) {
       GetAllDropdownValue();
-      if (contextValue?.data?.user_type == 2) {
-        // Agency: show broadcast rule templates (marketplace_id omitted = all rules)
-        GetRuleManagementList(all_filters);
+      if (isAgency) {
+        GetAgencyBroadcastRules();
       } else {
         GetMarketplace();
       }
@@ -151,6 +156,26 @@ const RuleBook = () => {
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const GetAgencyBroadcastRules = async () => {
+    setLoading(true);
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall("agency/broadcast/applied-rules", "get", null, true);
+      if (response?.status) {
+        const d = response?.data as any;
+        const list = Array.isArray(d?.data) ? d.data : Array.isArray(d) ? d : [];
+        setRuleList(list);
+        setTotalPage(list.length);
+      } else {
+        DisplayNotification("error", "Error", response?.message);
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+      setLoading(false);
     }
   };
 
@@ -292,6 +317,96 @@ const RuleBook = () => {
       GetRuleManagementList(all_filters);
     } else {
       DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  const UpdateAgencyRuleStatus = async (ruleName: string, newStatus: "ACTIVE" | "INACTIVE") => {
+    setUpdatingRuleStatus(true);
+    // optimistic update for immediate visual feedback
+    setRuleList((prev: any[]) =>
+      prev.map((r) => r.name === ruleName ? { ...r, rule_status: newStatus } : r)
+    );
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall(
+        `agency/broadcast/rule/status?name=${encodeURIComponent(ruleName)}&status=${newStatus}`,
+        "PUT",
+        null,
+        true
+      );
+      if (response?.status) {
+        // silent server refresh to confirm state — no toast, no loading spinner
+        const refreshResp: any = await MakeApiCall("agency/broadcast/applied-rules", "get", null, true);
+        if (refreshResp?.status) {
+          const d = refreshResp?.data as any;
+          const list = Array.isArray(d?.data) ? d.data : Array.isArray(d) ? d : [];
+          setRuleList(list);
+        }
+      } else {
+        // revert optimistic update on failure
+        setRuleList((prev: any[]) =>
+          prev.map((r) =>
+            r.name === ruleName
+              ? { ...r, rule_status: newStatus === "ACTIVE" ? "INACTIVE" : "ACTIVE" }
+              : r
+          )
+        );
+        DisplayNotification("error", "Error", response?.message);
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+      setUpdatingRuleStatus(false);
+    }
+  };
+
+  const GetAgencyRuleDetails = async (ruleName: string) => {
+    message.destroy();
+    message.loading("Loading...", 0);
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall(
+        `agency/broadcast/rule/details?name=${encodeURIComponent(ruleName)}`,
+        "get",
+        null,
+        true
+      );
+      message.destroy();
+      if (response?.status) {
+        const raw = response?.data as any;
+        const d = raw?.data ?? raw;
+        set_rule_details({
+          ...(d?.master_rule ?? {}),
+          sub_rule_list: d?.sub_rules ?? [],
+        });
+        setIsOpenViewRuleModal(true);
+      } else {
+        DisplayNotification("error", "Error", response?.message || "Could not load rule details.");
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+    }
+  };
+
+  const DeleteAgencyRuleFromAll = async (ruleName: string) => {
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall(
+        `agency/broadcast/rule?name=${encodeURIComponent(ruleName)}`,
+        "DELETE",
+        null,
+        true
+      );
+      if (response?.status) {
+        DisplayNotification("success", "Deleted", `Rule "${ruleName}" removed from all clients.`);
+        GetAgencyBroadcastRules();
+      } else {
+        DisplayNotification("error", "Error", response?.message);
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
     }
   };
 
@@ -635,26 +750,105 @@ const RuleBook = () => {
     },
   ];
 
+  const agencyColumns = [
+    {
+      title: "#",
+      width: 80,
+      fixed: "left",
+      render: (_, __, i) => (all_filters?.page - 1) * all_filters?.["per-page"] + 1 + i,
+    },
+    {
+      title: "Rule Name",
+      width: 220,
+      render: (text) => (
+        <span className="fw-bolder text-gray-900">{text?.name || "-"}</span>
+      ),
+    },
+    {
+      title: "Clients",
+      width: 120,
+      render: (text) => (
+        <button
+          type="button"
+          className="btn btn-sm btn-light-primary d-inline-flex align-items-center"
+          onClick={() => {
+            setSelectedRuleForClients(text?.name);
+            setShowRuleClientsModal(true);
+          }}
+        >
+          <i className="ki-outline ki-people fs-5 me-1" />
+          {text?.client_count ?? 0}
+        </button>
+      ),
+    },
+    {
+      title: "Status",
+      width: 120,
+      render: (text) => {
+        if (text?.rule_mode === "manual") {
+          return <span className="badge badge-secondary">Manual</span>;
+        }
+        return (
+          <Switch
+            disabled={updatingRuleStatus}
+            checked={text?.rule_status === "ACTIVE"}
+            onChange={(checked) =>
+              UpdateAgencyRuleStatus(text?.name, checked ? "ACTIVE" : "INACTIVE")
+            }
+          />
+        );
+      },
+    },
+    {
+      title: "Action",
+      width: 140,
+      render: (text) => (
+        <>
+          <span
+            className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2"
+            title="View rule details"
+            onClick={() => GetAgencyRuleDetails(text?.name)}
+          >
+            <i className="ki-outline ki-eye fs-2 text-primary" />
+          </span>
+          <Popconfirm
+            title="Delete from All Clients"
+            description={`Remove rule "${text?.name}" from all ${text?.client_count ?? 0} client(s)? This cannot be undone.`}
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            cancelText="Cancel"
+            onConfirm={() => DeleteAgencyRuleFromAll(text?.name)}
+          >
+            <span
+              className="btn btn-icon bg-light btn-active-color-danger btn-sm"
+              title="Delete from all clients"
+            >
+              <i className="ki-outline ki-trash fs-2 text-danger" />
+            </span>
+          </Popconfirm>
+        </>
+      ),
+    },
+  ];
+
   const onPageNo = (e) => {
     set_all_filters({ ...all_filters, page: e });
     setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-    };
-    GetRuleManagementList(apiObj);
+    if (isAgency) {
+      GetAgencyBroadcastRules();
+    } else {
+      GetRuleManagementList({ ...all_filters, page: e, "per-page": all_filters?.["per-page"] });
+    }
   };
 
   const onPerPage = (e) => {
     set_all_filters({ ...all_filters, page: 1, "per-page": e });
     setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-    };
-    GetRuleManagementList(apiObj);
+    if (isAgency) {
+      GetAgencyBroadcastRules();
+    } else {
+      GetRuleManagementList({ ...all_filters, page: 1, "per-page": e });
+    }
   };
 
   const GetAdGroupList = async (campaign_list, marketplace_id) => {
@@ -773,6 +967,7 @@ const RuleBook = () => {
                         });
                       }}
                       onPressEnter={(e) => {
+                        if (isAgency) return;
                         const apiObj = {
                           ...all_filters,
                           page: 1,
@@ -786,6 +981,7 @@ const RuleBook = () => {
                   </div>
                 </div>
                 <div className="card-toolbar">
+                  {!isAgency && (
                   <div className="position-relative me-2">
                     <Select
                       className="w-200px"
@@ -798,6 +994,7 @@ const RuleBook = () => {
                       style={{ pointerEvents: 'none' }}
                     />
                   </div>
+                  )}
                   <button
                     className="btn  fs-7 btn-primary fw-bold"
                     onClick={() => {
@@ -812,14 +1009,17 @@ const RuleBook = () => {
               <div className="card-body py-2 main-box">
                 <div className="alert alert-warning py-2 px-4 mb-3 fs-7" style={{ borderRadius: 6 }}>
                   <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
-                  This list shows only your <strong>manually created rules</strong>. AI Strategy rules (applied from presets) are managed under the <strong>AI Strategies</strong> tab.
+                  {isAgency
+                    ? <>This list shows rules you have <strong>broadcast to your clients</strong>. Click <strong>Clients</strong> to see per-client status. AI Strategy rules are managed under the <strong>AI Strategies</strong> tab.</>
+                    : <>This list shows only your <strong>manually created rules</strong>. AI Strategy rules (applied from presets) are managed under the <strong>AI Strategies</strong> tab.</>
+                  }
                 </div>
                 <div className="table-responsive">
                   {loading ? (
-                    <NoDataTable columns={columns} type="loading" />
+                    <NoDataTable columns={isAgency ? agencyColumns : columns} type="loading" />
                   ) : ruleList?.length > 0 ? (
                     <EsfTable
-                      columns={columns}
+                      columns={isAgency ? agencyColumns : columns}
                       sticky={{
                         offsetHeader: "10px",
                       }}
@@ -829,13 +1029,13 @@ const RuleBook = () => {
                       }}
                       fixed={true}
                       dataSource={ruleList}
-                      rowKey="key"
+                      rowKey={(record: any) => record.id != null ? String(record.id) : (record.name ?? 'row')}
                       loading={loading}
                       pagination={false}
                     />
                   ) : (
                     <>
-                      <NoDataTable columns={columns} type="no-data" />
+                      <NoDataTable columns={isAgency ? agencyColumns : columns} type="no-data" />
                     </>
                   )}
                 </div>
@@ -894,7 +1094,22 @@ const RuleBook = () => {
               set_rule_details({});
               setIsOpenRuleBookModal(false);
               setLoading(true);
-              GetRuleManagementList(all_filters);
+              if (isAgency) {
+                GetAgencyBroadcastRules();
+              } else {
+                GetRuleManagementList(all_filters);
+              }
+            }}
+          />
+        )}
+
+        {showRuleClientsModal && (
+          <RuleClientsModal
+            show={showRuleClientsModal}
+            ruleName={selectedRuleForClients}
+            onHide={() => {
+              setShowRuleClientsModal(false);
+              setSelectedRuleForClients(null);
             }}
           />
         )}

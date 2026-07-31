@@ -129,6 +129,67 @@ export const agencyBroadcastController = {
     }
   },
 
+  // GET /api/v1/agency/broadcast/applied-rules
+  async getAppliedRules(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await agencyBroadcastService.getAppliedRules(req.user!.id);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+    }
+  },
+
+  // GET /api/v1/agency/broadcast/rule/details?name=xxx
+  async getRuleDetails(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleName = String(req.query['name'] ?? '').trim();
+      if (!ruleName) { badRequest(res, 'name is required'); return; }
+      const data = await agencyBroadcastService.getRuleDetails(req.user!.id, ruleName);
+      if (!data) { res.status(404).json({ status: false, message: 'Rule not found in any client' }); return; }
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+    }
+  },
+
+  // GET /api/v1/agency/broadcast/rule/client-details?name=xxx
+  async getRuleClientDetails(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleName = String(req.query['name'] ?? '').trim();
+      if (!ruleName) { badRequest(res, 'name is required'); return; }
+      const data = await agencyBroadcastService.getRuleClientDetails(req.user!.id, ruleName);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+    }
+  },
+
+  // PUT /api/v1/agency/broadcast/rule/status?name=xxx&status=ACTIVE|INACTIVE
+  async updateAgencyRuleStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleName = String(req.query['name'] ?? '').trim();
+      const status = String(req.query['status'] ?? '').trim().toUpperCase();
+      if (!ruleName) { badRequest(res, 'name is required'); return; }
+      if (status !== 'ACTIVE' && status !== 'INACTIVE') { badRequest(res, 'status must be ACTIVE or INACTIVE'); return; }
+      const data = await agencyBroadcastService.updateAgencyRuleStatus(req.user!.id, ruleName, status as 'ACTIVE' | 'INACTIVE');
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+    }
+  },
+
+  // DELETE /api/v1/agency/broadcast/rule?name=xxx
+  async deleteAgencyRule(req: Request, res: Response): Promise<void> {
+    try {
+      const ruleName = String(req.query['name'] ?? '').trim();
+      if (!ruleName) { badRequest(res, 'name is required'); return; }
+      const data = await agencyBroadcastService.deleteAgencyRule(req.user!.id, ruleName);
+      res.status(200).json({ status: true, data });
+    } catch (err) {
+      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+    }
+  },
+
   // POST /api/v1/agency/broadcast/day-parting
   async broadcastDayParting(req: Request, res: Response): Promise<void> {
     try {
