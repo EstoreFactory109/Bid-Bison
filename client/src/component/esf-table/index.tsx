@@ -91,9 +91,7 @@ const EsfTable = (props) => {
     >
       <Table
         fixed={fixed}
-        dataSource={dataSource?.map((d, i) => {
-          return { ...d, key: i };
-        })}
+        dataSource={(Array.isArray(dataSource) ? dataSource : []).map((d, i) => ({ ...d, key: i }))}
         rowKey={rowKey}
         loading={loading}
         pagination={pagination}

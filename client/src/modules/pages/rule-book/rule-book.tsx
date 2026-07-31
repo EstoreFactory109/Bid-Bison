@@ -146,7 +146,7 @@ const RuleBook = () => {
     if (response?.status) {
       const d = response?.data as any;
       setLoading(false);
-      setRuleList(d?.records || []);
+      setRuleList(Array.isArray(d?.records) ? d.records : []);
       setTotalPage(d?.pagination?.totalCount);
     } else {
       setLoading(false);

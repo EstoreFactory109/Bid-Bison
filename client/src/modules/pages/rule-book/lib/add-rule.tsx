@@ -2901,7 +2901,10 @@ function AddRuleBookModal(props) {
             console.log(data, isValid, "data-----T");
             if (isValid) {
               setSending(true);
-              CreateRuleAction(data);
+              CreateRuleAction(data).catch((err) => {
+                setSending(false);
+                DisplayNotification("error", "Error", err?.message || "Something went wrong");
+              });
             }
           }}
         >
