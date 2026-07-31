@@ -680,7 +680,7 @@ const agencyBroadcastService = {
         const master = masterRows[0] as Record<string, unknown>;
         const [subRows] = await pool.execute<any[]>(
           `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
-          [master['id']],
+          [master['id'] as number],
         );
         return { master_rule: master, sub_rules: subRows as any[] };
       } catch {
