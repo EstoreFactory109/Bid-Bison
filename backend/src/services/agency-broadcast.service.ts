@@ -322,13 +322,29 @@ const agencyBroadcastService = {
               const convertedSubRules = Array.isArray(ruleInput.sub_rules)
                 ? convertSubRuleBids(ruleInput.sub_rules, mktId)
                 : ruleInput.sub_rules;
-              await advertisingService.createRule(String(client.id), {
+              const ruleResult = await advertisingService.createRule(String(client.id), {
                 ...ruleInput,
                 sub_rules: convertedSubRules,
                 advertising_type: campType as MasterRuleInput['advertising_type'],
                 marketplace_id: mktId,
                 campaign_list,
               });
+              if (ruleResult?.id) {
+                try {
+                  const clientPool = getTenantPool(client.db_name);
+                  await clientPool.execute(
+                    `UPDATE master_rule_data
+                       SET description = JSON_SET(
+                         CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
+                         '$.broadcast_by_agency_id', ?
+                       )
+                     WHERE id = ?`,
+                    [Number(agencyId), ruleResult.id],
+                  );
+                } catch {
+                  // non-critical
+                }
+              }
 
               totalCampaigns += campaigns.length;
               anyApplied = true;

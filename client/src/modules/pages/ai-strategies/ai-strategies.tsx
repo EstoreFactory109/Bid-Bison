@@ -105,16 +105,22 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   };
 
   const GetBroadcastMarketplaces = async () => {
-    const response: any = await MakeApiCall("agency/broadcast/marketplaces", "get", null, true);
-    if (response?.status) {
-      const list = (response?.data?.data || []) as Array<{ marketplace_id: string; marketplace_name: string; client_count: number }>;
-      setBroadcastMarkets(
-        list.map((m) => ({
-          label: `${m.marketplace_name || m.marketplace_id} (${m.client_count} client${m.client_count !== 1 ? 's' : ''})`,
-          value: m.marketplace_id,
-          name:  m.marketplace_name || m.marketplace_id,
-        }))
-      );
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall("agency/broadcast/marketplaces", "get", null, true);
+      if (response?.status) {
+        const list = (response?.data?.data || []) as Array<{ marketplace_id: string; marketplace_name: string; client_count: number }>;
+        setBroadcastMarkets(
+          list.map((m) => ({
+            label: `${m.marketplace_name || m.marketplace_id} (${m.client_count} client${m.client_count !== 1 ? 's' : ''})`,
+            value: m.marketplace_id,
+            name:  m.marketplace_name || m.marketplace_id,
+          }))
+        );
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
     }
   };
 
@@ -189,13 +195,19 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const GetAgencyStrategies = async () => {
     setStrategiesLoading(true);
     setStrategiesPage(1);
-    const response: any = await MakeApiCall("agency/broadcast/applied-strategies", "get", null, true);
-    if (response?.status) {
-      setStrategies(response?.data?.data || []);
-    } else {
-      DisplayNotification("error", "Error", response?.message);
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall("agency/broadcast/applied-strategies", "get", null, true);
+      if (response?.status) {
+        setStrategies(response?.data?.data || []);
+      } else {
+        DisplayNotification("error", "Error", response?.message);
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+      setStrategiesLoading(false);
     }
-    setStrategiesLoading(false);
   };
 
   const openSetup = async (preset) => {

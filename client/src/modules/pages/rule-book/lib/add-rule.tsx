@@ -426,16 +426,22 @@ function AddRuleBookModal(props) {
         campaign_type: details.advertising_types,
         marketplace_id: "ALL",
       };
-      const response = await MakeApiCall("agency/broadcast/rule", "post", broadcastPayload, true);
-      if (response?.status) {
-        const summary = (response?.data as any)?.data ?? response?.data;
-        const msg = `Broadcast complete — ${summary?.applied ?? 0} clients updated, ${summary?.failed ?? 0} failed, ${summary?.no_campaigns ?? 0} had no campaigns.`;
-        DisplayNotification("success", "Broadcast Successful", msg);
-        onSuccess();
-        onHide();
-      } else {
-        setSending(false);
-        DisplayNotification("error", "Error", response?.message);
+      const prevTokenType = localStorage.getItem("token_type");
+      localStorage.setItem("token_type", "main_token");
+      try {
+        const response = await MakeApiCall("agency/broadcast/rule", "post", broadcastPayload, true);
+        if (response?.status) {
+          const summary = (response?.data as any)?.data ?? response?.data;
+          const msg = `Broadcast complete — ${summary?.applied ?? 0} clients updated, ${summary?.failed ?? 0} failed, ${summary?.no_campaigns ?? 0} had no campaigns.`;
+          DisplayNotification("success", "Broadcast Successful", msg);
+          onSuccess();
+          onHide();
+        } else {
+          setSending(false);
+          DisplayNotification("error", "Error", response?.message);
+        }
+      } finally {
+        localStorage.setItem("token_type", prevTokenType ?? "");
       }
       return;
     }

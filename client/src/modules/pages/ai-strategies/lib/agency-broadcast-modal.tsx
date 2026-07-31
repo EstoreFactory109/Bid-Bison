@@ -135,24 +135,29 @@ const AgencyBroadcastModal = (props) => {
       bid_ceiling:      Number(bidCeiling),
     };
 
-    const response: any = await MakeApiCall("agency/broadcast/ai-strategy", "post", body, true);
-    setSubmitting(false);
-
-    if (response?.status) {
-      const data: BroadcastSummary = response?.data?.data ?? response?.data;
-      setSummary(data);
-      if (data.applied > 0) {
-        DisplayNotification(
-          "success",
-          "Broadcast Complete",
-          `Applied to ${data.applied} of ${data.total} client${data.total !== 1 ? "s" : ""}.`
-        );
-        onSuccess && onSuccess();
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall("agency/broadcast/ai-strategy", "post", body, true);
+      if (response?.status) {
+        const data: BroadcastSummary = response?.data?.data ?? response?.data;
+        setSummary(data);
+        if (data.applied > 0) {
+          DisplayNotification(
+            "success",
+            "Broadcast Complete",
+            `Applied to ${data.applied} of ${data.total} client${data.total !== 1 ? "s" : ""}.`
+          );
+          onSuccess && onSuccess();
+        } else {
+          DisplayNotification("warning", "No clients updated", "No clients had matching campaigns in this marketplace.");
+        }
       } else {
-        DisplayNotification("warning", "No clients updated", "No clients had matching campaigns in this marketplace.");
+        DisplayNotification("error", "Error", response?.message || "Broadcast failed.");
       }
-    } else {
-      DisplayNotification("error", "Error", response?.message || "Broadcast failed.");
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+      setSubmitting(false);
     }
   };
 

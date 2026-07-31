@@ -78,19 +78,25 @@ const StrategyClientsModal = ({
 
   const fetchDetails = async () => {
     setLoading(true);
-    const response: any = await MakeApiCall(
-      `agency/broadcast/ai-strategy/client-details?preset_key=${encodeURIComponent(presetKey!)}`,
-      "get",
-      null,
-      true
-    );
-    if (response?.status) {
-      const d = response?.data?.data ?? response?.data;
-      setClients(d?.clients ?? []);
-    } else {
-      DisplayNotification("error", "Error", response?.message || "Failed to load client details.");
+    const prevTokenType = localStorage.getItem("token_type");
+    localStorage.setItem("token_type", "main_token");
+    try {
+      const response: any = await MakeApiCall(
+        `agency/broadcast/ai-strategy/client-details?preset_key=${encodeURIComponent(presetKey!)}`,
+        "get",
+        null,
+        true
+      );
+      if (response?.status) {
+        const d = response?.data?.data ?? response?.data;
+        setClients(d?.clients ?? []);
+      } else {
+        DisplayNotification("error", "Error", response?.message || "Failed to load client details.");
+      }
+    } finally {
+      localStorage.setItem("token_type", prevTokenType ?? "");
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const applied    = clients.filter((c) => c.status === "applied").length;
