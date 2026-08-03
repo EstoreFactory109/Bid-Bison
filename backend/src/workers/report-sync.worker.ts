@@ -97,26 +97,34 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
     ).catch((err: Error) => logger.warn(`report-sync: failed to mark IN_PROGRESS eventId=${data.eventId}: ${err.message}`));
   }
 
-  // Fetch raw report rows for the given date, marketplace, and optional profile.
+  // Count the raw report rows for the given date, marketplace, and optional profile.
   // profile_id filter lets admin trigger re-process data for one specific ad account.
   const profileFilter = data.profile_id ? ' AND profile_id = ?' : '';
   const queryParams: unknown[] = [data.marketplaceId, effectiveDate];
   if (data.profile_id) queryParams.push(data.profile_id);
 
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT * FROM ${table} WHERE marketplace_id = ? AND report_date = ?${profileFilter}`,
+  // MEMORY: this was `SELECT *`, which buffered the entire report-day into the heap and then
+  // mapped it into a second full-sized array whose only use was `.length` in the log line
+  // below. At concurrency 4 across multiple tenants that was ~2x the report-day per job, with
+  // no upper bound. COUNT(*) over the identical predicate yields the same integer with
+  // constant heap. The row data itself has never been consumed by anything — see the
+  // "source table already authoritative" note below.
+  // normaliseRow()/COLUMN_MAP/NormalisedReportRow are intentionally left in place for now and
+  // are removed in a follow-up PR once this change is verified in production.
+  const [countRows] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(*) AS row_count FROM ${table} WHERE marketplace_id = ? AND report_date = ?${profileFilter}`,
     queryParams,
   ).catch((err: Error) => {
     logger.warn(`report-sync: failed to fetch rows for ${data.adType} userId=${data.userId}: ${err.message}`);
     return [[] as RowDataPacket[], null] as const;
   });
 
-  const normalised: NormalisedReportRow[] = (rows as RowDataPacket[]).map(
-    (r) => normaliseRow(r, data.adType, effectiveDate),
-  );
+  // Unchanged failure semantics: a failed query warns and yields 0 rows, and the job still
+  // completes (marking the event DONE) rather than throwing.
+  const rowCount = Number((countRows as RowDataPacket[])[0]?.['row_count'] ?? 0);
 
   logger.info(
-    `report-sync: ${data.adType} ${effectiveDate} → ${normalised.length} rows ` +
+    `report-sync: ${data.adType} ${effectiveDate} → ${rowCount} rows ` +
     `userId=${data.userId} marketplace=${data.marketplaceId}` +
     (data.profile_id ? ` profile=${data.profile_id}` : ''),
   );
