@@ -64,17 +64,16 @@ export const reportExportService = {
 
     if (!rows.length) return null;
 
-    // Strip internal columns
-    const cleaned = rows.map(row => {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(row)) {
-        if (!EXCLUDE_COLS.has(k)) out[k] = v;
-      }
-      return out;
-    });
+    // Strip internal columns in place — avoids allocating a second full-size array of new
+    // objects purely to drop a handful of known keys. delete() removes a key from a plain
+    // object's enumeration order without reordering the keys that remain, so column order
+    // in the exported sheet is unchanged.
+    for (const row of rows) {
+      for (const col of EXCLUDE_COLS) delete (row as Record<string, unknown>)[col];
+    }
 
     const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(cleaned);
+    const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(wb, ws, 'Report');
     return XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
   },
