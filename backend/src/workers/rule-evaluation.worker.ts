@@ -132,19 +132,31 @@ const GIVE_UP_AFTER_FAILED_DAYS = 3;
  * Compares the `date` column (stored 'YYYY-MM-DD', same as today()) — NOT
  * DATE(created_at): created_at is epoch MILLISECONDS, which DATE() cannot parse, so the
  * old guard matched nothing and every run re-applied/re-logged the same entities.
+ *
+ * `scopeIds` narrows the log scan to the campaign/portfolio IDs this sub-rule's caller
+ * is already operating over. Every caller only ever calls `.has()` with an entity ID
+ * drawn from a candidate list already filtered to this exact same ID list, and every
+ * written log row carries its owning campaign/portfolio ID (COALESCE(keyword_id,
+ * campaign_id) picks the keyword/target ID as entity_id, but campaign_id is still always
+ * populated on the row) — so narrowing here only drops rows that could never be looked
+ * up anyway. MEMORY: previously scanned every entity this rule_id has EVER touched across
+ * its entire history, marketplace-wide, even though every caller already knows the exact
+ * scope. All 7 call sites guarantee scopeIds is non-empty before calling this function.
  */
 async function entitiesToSkip(
   pool: Pool,
   ruleId: number,
   marketplaceId: string,
+  scopeIds: string[],
 ): Promise<Set<string>> {
   const td = today();
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT COALESCE(keyword_id, campaign_id) AS entity_id,
             DATE_FORMAT(date, '%Y-%m-%d') AS d, status
      FROM adv_applied_rule_logs
-     WHERE rule_id = ? AND marketplace_id = ? AND date >= DATE_SUB(?, INTERVAL 30 DAY)`,
-    [ruleId, marketplaceId, td],
+     WHERE rule_id = ? AND marketplace_id = ? AND date >= DATE_SUB(?, INTERVAL 30 DAY)
+       AND campaign_id IN (${scopeIds.map(() => '?').join(',')})`,
+    [ruleId, marketplaceId, td, ...scopeIds],
   ).catch((err) => {
     // A failure here empties the skip set (dedup fails OPEN), so in live mode the same
     // entities get re-applied and re-logged. Surface it instead of masquerading as "nothing
@@ -426,7 +438,7 @@ async function executeBidRule(
     return;
   }
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
@@ -556,7 +568,7 @@ async function executeBudgetRule(
   const campaigns = campRows as RowDataPacket[];
   if (!campaigns.length) return;
 
-  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td      = today();
   let matched   = 0;
 
@@ -705,7 +717,7 @@ async function executePortfolioBudgetRule(
   const portById = new Map<string, RowDataPacket>();
   for (const r of portRows as RowDataPacket[]) portById.set(String(r['portfolio_id']), r);
 
-  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, portfolioIds);
   const td = today();
   let matched = 0;
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
@@ -830,7 +842,7 @@ async function executeStateRule(
   const keywords = kwRows as RowDataPacket[];
   if (!keywords.length) { logger.info(`rule-eval: state rule=${ruleId} found 0 ${fromState} entities`); return; }
 
-  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
@@ -904,7 +916,7 @@ async function executeCampaignStateRule(
 
   const campaigns = campRows as RowDataPacket[];
   if (!campaigns.length) return;
-  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td = today();
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   let matched = 0, ok = 0;
@@ -1020,16 +1032,22 @@ async function executeSbBidRule(
   // Current bids from all_targeting_list (kept fresh by bid-sync worker).
   // sb_targeting_report.keyword_bid is not populated by Amazon's report API,
   // so we look up actual live bids here instead.
+  // MEMORY: scoped to this sub-rule's campaigns (already known from the fetch above) instead
+  // of the whole marketplace — every lookup below only ever queries a keyword_id drawn from
+  // `keywords`, which is itself already filtered to the same campaignIds.
   const [bidRows] = await pool.query<RowDataPacket[]>(
     `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
-     WHERE marketplace_id = ? AND keyword_bid > 0 GROUP BY keyword_id`,
-    [data.marketplaceId],
+     WHERE marketplace_id = ? AND keyword_bid > 0
+       AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+     GROUP BY keyword_id`,
+    [data.marketplaceId, ...campaignIds],
   ).catch(() => [[] as RowDataPacket[], null]);
-  const bidByKeyword = new Map<string, number>(
-    (bidRows as RowDataPacket[]).map(r => [String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0)]),
-  );
+  const bidByKeyword = new Map<string, number>();
+  for (const r of bidRows as RowDataPacket[]) {
+    bidByKeyword.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
+  }
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedNoBid = 0;
@@ -1131,26 +1149,34 @@ async function executeSdBidRule(
   if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   // vCPM campaigns to skip (never run click/ACoS rules on vCPM — "silent damage" guard).
+  // MEMORY: scoped to this sub-rule's campaigns — vcpmCampaigns is only ever consulted for
+  // campaign_id values drawn from `targets` below, itself already filtered to campaignIds.
   const [costRows] = await pool.query<RowDataPacket[]>(
     `SELECT campaign_id, MAX(cost_type) AS cost_type FROM sd_campaigns_report
-     WHERE marketplace_id = ? GROUP BY campaign_id`,
-    [data.marketplaceId],
+     WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+     GROUP BY campaign_id`,
+    [data.marketplaceId, ...campaignIds],
   ).catch(() => [[] as RowDataPacket[], null]);
-  const vcpmCampaigns = new Set(
-    (costRows as RowDataPacket[])
-      .filter(r => String(r['cost_type'] ?? '').toLowerCase() === 'vcpm')
-      .map(r => String(r['campaign_id'] ?? '')),
-  );
+  const vcpmCampaigns = new Set<string>();
+  for (const r of costRows as RowDataPacket[]) {
+    if (String(r['cost_type'] ?? '').toLowerCase() === 'vcpm') {
+      vcpmCampaigns.add(String(r['campaign_id'] ?? ''));
+    }
+  }
 
   // Current SD target bids (the report has none) — keyed by target/keyword id.
+  // MEMORY: scoped to this sub-rule's campaigns — same reasoning as the SB bid map above.
   const [bidRows] = await pool.query<RowDataPacket[]>(
     `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
-     WHERE marketplace_id = ? AND keyword_bid > 0 GROUP BY keyword_id`,
-    [data.marketplaceId],
+     WHERE marketplace_id = ? AND keyword_bid > 0
+       AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+     GROUP BY keyword_id`,
+    [data.marketplaceId, ...campaignIds],
   ).catch(() => [[] as RowDataPacket[], null]);
-  const bidByTarget = new Map<string, number>(
-    (bidRows as RowDataPacket[]).map(r => [String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0)]),
-  );
+  const bidByTarget = new Map<string, number>();
+  for (const r of bidRows as RowDataPacket[]) {
+    bidByTarget.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
+  }
 
   const conds: string[] = [
     't.marketplace_id = ?',
@@ -1194,7 +1220,7 @@ async function executeSdBidRule(
   const targets = tgtRows as RowDataPacket[];
   if (!targets.length) return;
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0;
