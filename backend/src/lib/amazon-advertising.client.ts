@@ -28,6 +28,15 @@ const AD_API_BASE: Record<string, string> = {
 // so it can never trip that validation regardless of ad type.
 const BULK_UPDATE_CHUNK = 100;
 
+// Safety caps for the listAll*() pagination loops below — mirrors the MAX_PAGES guard
+// already used in campaign-sync.worker.ts. These bound an already-broken pagination
+// signal (e.g. Amazon ignoring startIndex/nextToken) to a finite loop instead of an
+// unbounded one; set far above any realistic account size so a correctly-terminating
+// account is never truncated.
+const SP_KEYWORDS_MAX_PAGES = 1000; // 500/page → up to 500,000 keywords
+const SB_KEYWORDS_MAX_PAGES = 1000; // 100/page → up to 100,000 keywords
+const SD_TARGETS_MAX_PAGES  = 1000; // 100/page → up to 100,000 targets
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -764,6 +773,7 @@ export class AmazonAdvertisingClient {
   async listAllSpKeywords(): Promise<{ keywordId: string; bid: number }[]> {
     const all: { keywordId: string; bid: number }[] = [];
     let nextToken: string | undefined;
+    let page = 0;
 
     do {
       const body: Record<string, unknown> = { count: 500 };
@@ -781,7 +791,15 @@ export class AmazonAdvertisingClient {
         }
       }
       nextToken = resp.nextToken;
-    } while (nextToken);
+      page++;
+    } while (nextToken && page < SP_KEYWORDS_MAX_PAGES);
+
+    if (nextToken) {
+      logger.warn(
+        `ad-client: listAllSpKeywords hit MAX_PAGES=${SP_KEYWORDS_MAX_PAGES} with more pages ` +
+        `remaining (nextToken still present) — returning ${all.length} keywords, possibly truncated`,
+      );
+    }
 
     return all;
   }
@@ -790,8 +808,9 @@ export class AmazonAdvertisingClient {
     const all: { keywordId: string; bid: number }[] = [];
     const PAGE = 100;
     let startIndex = 0;
+    let pageNum = 0;
 
-    while (true) {
+    while (pageNum < SB_KEYWORDS_MAX_PAGES) {
       // SB moved off the /v2 namespace: the correct endpoint is GET /sb/keywords with the
       // sbkeyword.v3 vendor media type. (/v2/sb/keywords returns 404; plain Accept returns 406.)
       const resp = await this.get<Array<{ keywordId?: string; bid?: number; state?: string }>>(
@@ -805,8 +824,16 @@ export class AmazonAdvertisingClient {
           all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
         }
       }
+      pageNum++;
       if (page.length < PAGE) break;
       startIndex += PAGE;
+    }
+
+    if (pageNum >= SB_KEYWORDS_MAX_PAGES) {
+      logger.warn(
+        `ad-client: listAllSbKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES} — ` +
+        `returning ${all.length} keywords, possibly truncated`,
+      );
     }
 
     return all;
@@ -825,8 +852,9 @@ export class AmazonAdvertisingClient {
     const all: { targetId: string; bid: number }[] = [];
     const PAGE = 100;
     let startIndex = 0;
+    let pageNum = 0;
 
-    while (true) {
+    while (pageNum < SD_TARGETS_MAX_PAGES) {
       const resp = await this.get<Array<{ targetId?: string; bid?: number; state?: string }>>(
         `/sd/targets?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
       );
@@ -836,8 +864,16 @@ export class AmazonAdvertisingClient {
           all.push({ targetId: String(tg.targetId), bid: Number(tg.bid) });
         }
       }
+      pageNum++;
       if (page.length < PAGE) break;
       startIndex += PAGE;
+    }
+
+    if (pageNum >= SD_TARGETS_MAX_PAGES) {
+      logger.warn(
+        `ad-client: listAllSdTargets hit MAX_PAGES=${SD_TARGETS_MAX_PAGES} — ` +
+        `returning ${all.length} targets, possibly truncated`,
+      );
     }
 
     return all;
