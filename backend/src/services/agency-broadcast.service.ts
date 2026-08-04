@@ -8,6 +8,37 @@ import { getPresetByKey } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
+// Caps how many client tenant-DB operations run simultaneously per broadcast call. Without
+// this, `clients.map(...)` fired straight into Promise.all/allSettled opened one new tenant
+// connection pool (5 connections each) and ran one query chain per client, all at once — for
+// an agency with N clients that's up to 5×N simultaneous MySQL connection attempts and N
+// result sets resident together, with N unbounded (getSellerIdsForAgency has no LIMIT).
+// Every per-client callback in this file already catches its own errors internally and never
+// rejects, so bounding concurrency here changes nothing about which clients succeed or fail —
+// only how many run at once. Results are returned in input order (not completion order),
+// which is a *stronger* guarantee than before: nothing here previously guaranteed any order.
+const BROADCAST_CONCURRENCY = 5;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      const i = nextIndex++;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i], i);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
+}
+
 // Approximate exchange rates from USD (refreshed periodically in code — no live API needed)
 const USD_EXCHANGE_RATES: Record<string, number> = {
   USD: 1.00, GBP: 0.79, EUR: 0.92, CAD: 1.36,
@@ -114,29 +145,27 @@ const agencyBroadcastService = {
     const clients = await this.getClients(agencyId);
     const counts = new Map<string, number>();
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
-        try {
-          const pool = getTenantPool(client.db_name);
-          const [rows] = await pool.execute<any[]>(
-            `SELECT DISTINCT marketplace_id FROM all_campaign_list
-               WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL AND marketplace_id != ''
-             UNION
-             SELECT DISTINCT marketplace_id FROM user_credentials
-               WHERE credential_type = 'Advertising-API' AND deleted_at IS NULL
-                 AND marketplace_id IS NOT NULL AND marketplace_id != ''
-             UNION
-             SELECT DISTINCT marketplace_id FROM user_data_scheduler
-               WHERE marketplace_id IS NOT NULL AND marketplace_id != ''`,
-          );
-          for (const row of rows as Array<{ marketplace_id: string }>) {
-            if (row.marketplace_id) counts.set(row.marketplace_id, (counts.get(row.marketplace_id) ?? 0) + 1);
-          }
-        } catch {
-          // skip clients with no DB or connection issues
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
+      try {
+        const pool = getTenantPool(client.db_name);
+        const [rows] = await pool.execute<any[]>(
+          `SELECT DISTINCT marketplace_id FROM all_campaign_list
+             WHERE UPPER(state) = 'ENABLED' AND marketplace_id IS NOT NULL AND marketplace_id != ''
+           UNION
+           SELECT DISTINCT marketplace_id FROM user_credentials
+             WHERE credential_type = 'Advertising-API' AND deleted_at IS NULL
+               AND marketplace_id IS NOT NULL AND marketplace_id != ''
+           UNION
+           SELECT DISTINCT marketplace_id FROM user_data_scheduler
+             WHERE marketplace_id IS NOT NULL AND marketplace_id != ''`,
+        );
+        for (const row of rows as Array<{ marketplace_id: string }>) {
+          if (row.marketplace_id) counts.set(row.marketplace_id, (counts.get(row.marketplace_id) ?? 0) + 1);
         }
-      }),
-    );
+      } catch {
+        // skip clients with no DB or connection issues
+      }
+    });
 
     return Array.from(counts.entries())
       .map(([marketplace_id, client_count]) => ({
@@ -166,8 +195,7 @@ const agencyBroadcastService = {
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const marketplaceIds = applyToAll
             ? await this.getClientMarketplaceIds(client.db_name)
@@ -268,8 +296,7 @@ const agencyBroadcastService = {
             error: err instanceof Error ? err.message : 'Unknown error',
           });
         }
-      }),
-    );
+    });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
@@ -289,8 +316,7 @@ const agencyBroadcastService = {
       ? input.campaign_type
       : [input.campaign_type];
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const marketplaceIds = await this.getClientMarketplaceIds(client.db_name);
 
@@ -368,8 +394,7 @@ const agencyBroadcastService = {
             error: err instanceof Error ? err.message : 'Unknown error',
           });
         }
-      }),
-    );
+    });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
@@ -378,8 +403,10 @@ const agencyBroadcastService = {
     await this.assertAgency(agencyId);
     const clients = await this.getClients(agencyId);
 
-    const settled = await Promise.allSettled(
-      clients.map(async (client) => {
+    // Every branch below always returns a value (never throws past this callback), so
+    // mapWithConcurrency's result array already contains exactly what the old
+    // `.filter(fulfilled).map(value)` step was selecting — 100% of entries, every time.
+    const results = await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
@@ -426,14 +453,11 @@ const agencyBroadcastService = {
             error: err instanceof Error ? err.message : 'Unknown error',
           };
         }
-      }),
-    );
+    });
 
     return {
       preset_key: presetKey,
-      clients: settled
-        .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
-        .map((r) => r.value),
+      clients: results,
     };
   },
 
@@ -467,8 +491,7 @@ const agencyBroadcastService = {
       active_count: number;
     }>();
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
@@ -517,8 +540,7 @@ const agencyBroadcastService = {
         } catch {
           // skip clients with connection issues
         }
-      }),
-    );
+    });
 
     return Array.from(byPreset.values()).map((e) => {
       const preset = getPresetByKey(e.preset_key);
@@ -548,8 +570,7 @@ const agencyBroadcastService = {
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const marketplaceIds = applyToAll
             ? await this.getClientMarketplaceIds(client.db_name)
@@ -592,8 +613,7 @@ const agencyBroadcastService = {
             error: err instanceof Error ? err.message : 'Unknown error',
           });
         }
-      }),
-    );
+    });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
   },
@@ -617,8 +637,7 @@ const agencyBroadcastService = {
       active_count: number;
     }>();
 
-    await Promise.allSettled(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
@@ -644,8 +663,7 @@ const agencyBroadcastService = {
             if (row.rule_status === 'ACTIVE') entry.active_count++;
           }
         } catch { /* skip clients with connection issues */ }
-      }),
-    );
+    });
 
     return Array.from(byName.entries()).map(([name, e]) => ({
       name,
@@ -693,8 +711,10 @@ const agencyBroadcastService = {
   /** Per-client status for a broadcast rule by name. */
   async getRuleClientDetails(agencyId: string, ruleName: string) {
     const clients = await this.getClients(agencyId);
-    const settled = await Promise.allSettled(
-      clients.map(async (client) => {
+    // Every branch below always returns a value (never throws past this callback), so
+    // mapWithConcurrency's result array already contains exactly what the old
+    // `.filter(fulfilled).map(value)` step was selecting — 100% of entries, every time.
+    const results = await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
@@ -733,11 +753,10 @@ const agencyBroadcastService = {
             error: err instanceof Error ? err.message : 'Unknown error',
           };
         }
-      }),
-    );
+    });
     return {
       rule_name: ruleName,
-      clients: settled.filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled').map((r) => r.value),
+      clients: results,
     };
   },
 
@@ -751,8 +770,7 @@ const agencyBroadcastService = {
     const agencyIdNum = Number(agencyId);
     let updated = 0, failed = 0;
 
-    await Promise.all(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         if (!client.db_name) return;
         try {
           const clientPool = getTenantPool(client.db_name);
@@ -770,8 +788,7 @@ const agencyBroadcastService = {
           logger.warn(`updateAgencyRuleStatus: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
-      }),
-    );
+    });
 
     return { updated, failed, total: clients.length };
   },
@@ -781,8 +798,7 @@ const agencyBroadcastService = {
     const clients = await this.getClients(agencyId);
     const agencyIdNum = Number(agencyId);
     let deleted = 0, failed = 0;
-    await Promise.all(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         if (!client.db_name) return;
         try {
           const clientPool = getTenantPool(client.db_name);
@@ -808,8 +824,7 @@ const agencyBroadcastService = {
           logger.warn(`deleteAgencyRule: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
-      }),
-    );
+    });
     return { deleted, failed, total: clients.length };
   },
 
@@ -822,8 +837,7 @@ const agencyBroadcastService = {
     let deleted = 0;
     let failed = 0;
 
-    await Promise.all(
-      clients.map(async (client) => {
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         if (!client.db_name) return;
         try {
           const clientPool = getTenantPool(client.db_name);
@@ -851,8 +865,7 @@ const agencyBroadcastService = {
           logger.warn(`deleteAgencyStrategy: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
-      }),
-    );
+    });
 
     return { deleted, failed, total: clients.length };
   },
