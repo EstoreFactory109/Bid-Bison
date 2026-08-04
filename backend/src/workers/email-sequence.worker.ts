@@ -88,7 +88,7 @@ async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetri
     const [campRows] = await pool.query<RowDataPacket[]>(`
       SELECT COUNT(DISTINCT campaign_id) AS cnt
         FROM all_campaign_list
-       WHERE UPPER(campaign_status) = 'ENABLED'
+       WHERE UPPER(state) = 'ENABLED'
     `);
 
     const ad   = (adRows as RowDataPacket[])[0] ?? {};
@@ -106,7 +106,8 @@ async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetri
       impressions:      Number(ad['impressions'])  || 0,
       enabledCampaigns: Number(camp['cnt'])        || 0,
     };
-  } catch {
+  } catch (err) {
+    logger.warn(`email-worker: fetchDataArrivedMetrics failed for ${dbName}: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
 }
