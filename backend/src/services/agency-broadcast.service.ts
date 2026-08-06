@@ -136,7 +136,10 @@ const agencyBroadcastService = {
            WHERE marketplace_id IS NOT NULL AND marketplace_id != ''`,
       );
       return (rows as Array<{ marketplace_id: string }>).map((r) => r.marketplace_id).filter(Boolean);
-    } catch {
+    } catch (err) {
+      logger.warn(`getClientMarketplaceIds: failed for db ${dbName}`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
       return [];
     }
   },
@@ -162,8 +165,10 @@ const agencyBroadcastService = {
         for (const row of rows as Array<{ marketplace_id: string }>) {
           if (row.marketplace_id) counts.set(row.marketplace_id, (counts.get(row.marketplace_id) ?? 0) + 1);
         }
-      } catch {
-        // skip clients with no DB or connection issues
+      } catch (err) {
+        logger.warn(`getClientMarketplaces: skipped client ${client.id} (${client.db_name})`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     });
 
@@ -282,20 +287,34 @@ const agencyBroadcastService = {
           if (anyApplied) {
             applied++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'applied', campaigns: totalCampaigns });
+            logger.info(`broadcastAiStrategy: applied for client ${client.id} (${client.name})`, {
+              preset_key: input.preset_key, campaigns: totalCampaigns,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
+            logger.info(`broadcastAiStrategy: no matching campaigns for client ${client.id} (${client.name})`, {
+              preset_key: input.preset_key, campaign_type: campaignTypes,
+            });
           }
         } catch (err) {
           failed++;
+          const message = err instanceof Error ? err.message : 'Unknown error';
           results.push({
             clientId: client.id,
             clientName: client.name,
             email: client.email,
             status: 'failed',
-            error: err instanceof Error ? err.message : 'Unknown error',
+            error: message,
+          });
+          logger.error(`broadcastAiStrategy: failed for client ${client.id} (${client.name})`, {
+            preset_key: input.preset_key, error: message,
           });
         }
+    });
+
+    logger.info(`broadcastAiStrategy: summary for agency ${agencyId}`, {
+      preset_key: input.preset_key, applied, no_campaigns, failed, total: clients.length,
     });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
@@ -380,20 +399,34 @@ const agencyBroadcastService = {
           if (anyApplied) {
             applied++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'applied', campaigns: totalCampaigns });
+            logger.info(`broadcastRule: applied "${input.name}" for client ${client.id} (${client.name})`, {
+              campaigns: totalCampaigns, campaign_type: campaignTypes,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
+            logger.info(`broadcastRule: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`, {
+              campaign_type: campaignTypes,
+            });
           }
         } catch (err) {
           failed++;
+          const message = err instanceof Error ? err.message : 'Unknown error';
           results.push({
             clientId: client.id,
             clientName: client.name,
             email: client.email,
             status: 'failed',
-            error: err instanceof Error ? err.message : 'Unknown error',
+            error: message,
+          });
+          logger.error(`broadcastRule: failed to apply "${input.name}" for client ${client.id} (${client.name})`, {
+            campaign_type: campaignTypes, error: message,
           });
         }
+    });
+
+    logger.info(`broadcastRule: summary for agency ${agencyId}`, {
+      rule_name: input.name, applied, no_campaigns, failed, total: clients.length,
     });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
@@ -444,13 +477,17 @@ const agencyBroadcastService = {
             error: null as string | null,
           };
         } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unknown error';
+          logger.warn(`getAiStrategyClientDetails: failed to read client ${client.id} (${client.db_name})`, {
+            preset_key: presetKey, error: message,
+          });
           return {
             clientId: client.id,
             clientName: client.name,
             email: client.email,
             status: 'error' as const,
             strategies: [] as any[],
-            error: err instanceof Error ? err.message : 'Unknown error',
+            error: message,
           };
         }
     });
@@ -537,8 +574,10 @@ const agencyBroadcastService = {
             entry.client_set.add(client.id);
             if (row.rule_status === 'ACTIVE') entry.active_count++;
           }
-        } catch {
-          // skip clients with connection issues
+        } catch (err) {
+          logger.warn(`getAppliedStrategies: skipped client ${client.id} (${client.db_name})`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
     });
 
@@ -599,20 +638,32 @@ const agencyBroadcastService = {
           if (anyApplied) {
             applied++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'applied', campaigns: totalCampaigns });
+            logger.info(`broadcastDayParting: applied "${input.name}" for client ${client.id} (${client.name})`, {
+              campaigns: totalCampaigns,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
+            logger.info(`broadcastDayParting: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`);
           }
         } catch (err) {
           failed++;
+          const message = err instanceof Error ? err.message : 'Unknown error';
           results.push({
             clientId: client.id,
             clientName: client.name,
             email: client.email,
             status: 'failed',
-            error: err instanceof Error ? err.message : 'Unknown error',
+            error: message,
+          });
+          logger.error(`broadcastDayParting: failed to apply "${input.name}" for client ${client.id} (${client.name})`, {
+            error: message,
           });
         }
+    });
+
+    logger.info(`broadcastDayParting: summary for agency ${agencyId}`, {
+      name: input.name, applied, no_campaigns, failed, total: clients.length,
     });
 
     return { applied, failed, no_campaigns, total: clients.length, results };
@@ -662,7 +713,11 @@ const agencyBroadcastService = {
             entry.campaign_count += campaignCount;
             if (row.rule_status === 'ACTIVE') entry.active_count++;
           }
-        } catch { /* skip clients with connection issues */ }
+        } catch (err) {
+          logger.warn(`getAppliedRules: skipped client ${client.id} (${client.db_name})`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
     });
 
     return Array.from(byName.entries()).map(([name, e]) => ({
@@ -701,8 +756,10 @@ const agencyBroadcastService = {
           [master['id'] as number],
         );
         return { master_rule: master, sub_rules: subRows as any[] };
-      } catch {
-        // try next client
+      } catch (err) {
+        logger.warn(`getRuleDetails: failed reading client ${client.id} (${client.db_name}), trying next`, {
+          rule_name: ruleName, error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     return null;
@@ -746,11 +803,15 @@ const agencyBroadcastService = {
             error: null as string | null,
           };
         } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unknown error';
+          logger.warn(`getRuleClientDetails: failed to read client ${client.id} (${client.db_name})`, {
+            rule_name: ruleName, error: message,
+          });
           return {
             clientId: client.id, clientName: client.name, email: client.email,
             status: 'error' as const,
             rules: [] as any[],
-            error: err instanceof Error ? err.message : 'Unknown error',
+            error: message,
           };
         }
     });
@@ -784,10 +845,15 @@ const agencyBroadcastService = {
             [status, ruleName, agencyIdNum],
           );
           updated += 1;
+          logger.info(`updateAgencyRuleStatus: set "${ruleName}" to ${status} for client ${client.id} (${client.db_name})`);
         } catch (err) {
           logger.warn(`updateAgencyRuleStatus: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
+    });
+
+    logger.info(`updateAgencyRuleStatus: summary for agency ${agencyId}`, {
+      rule_name: ruleName, status, updated, failed, total: clients.length,
     });
 
     return { updated, failed, total: clients.length };
@@ -820,10 +886,14 @@ const agencyBroadcastService = {
             [ruleName, agencyIdNum],
           );
           deleted += 1;
+          logger.info(`deleteAgencyRule: deleted "${ruleName}" from client ${client.id} (${client.db_name})`);
         } catch (err) {
           logger.warn(`deleteAgencyRule: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
+    });
+    logger.info(`deleteAgencyRule: summary for agency ${agencyId}`, {
+      rule_name: ruleName, deleted, failed, total: clients.length,
     });
     return { deleted, failed, total: clients.length };
   },
@@ -861,10 +931,15 @@ const agencyBroadcastService = {
             [presetKey, agencyIdNum],
           );
           deleted += 1;
+          logger.info(`deleteAgencyStrategy: deleted "${presetKey}" from client ${client.id} (${client.db_name})`);
         } catch (err) {
           logger.warn(`deleteAgencyStrategy: failed for client ${client.db_name} — ${(err as Error).message}`);
           failed += 1;
         }
+    });
+
+    logger.info(`deleteAgencyStrategy: summary for agency ${agencyId}`, {
+      preset_key: presetKey, deleted, failed, total: clients.length,
     });
 
     return { deleted, failed, total: clients.length };
