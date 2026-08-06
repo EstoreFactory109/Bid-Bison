@@ -234,14 +234,15 @@ export class AmazonAdvertisingClient {
       const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
       const retryHdrs = { ...hdrs, Authorization: `Bearer ${freshToken}` };
       const retry = await fetch(url.toString(), { method: 'POST', headers: retryHdrs, body: JSON.stringify(body) });
-      if (!retry.ok) {
+      // v3 create endpoints return 207 Multi-Status on partial success — that is still "ok"
+      if (!retry.ok && retry.status !== 207) {
         const text = await retry.text();
         throw new Error(`Amazon Ads API ${retry.status}: ${text}`);
       }
       return retry.json() as Promise<T>;
     }
 
-    if (!resp.ok) {
+    if (!resp.ok && resp.status !== 207) {
       const text = await resp.text();
       throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
     }
@@ -429,26 +430,71 @@ export class AmazonAdvertisingClient {
 
   // ── Keyword mutation ────────────────────────────────────────────────────────
 
+  /**
+   * Normalize a v3 CREATE response into an array aligned to the REQUEST order.
+   *
+   * v3 returns `{ <wrapper>: { success: [{index, ...}], error: [{index, errors:[...]}] } }`.
+   * Callers match results to their input by position, so we place each entry at its reported
+   * `index` rather than concatenating success-then-error (which would misalign them).
+   * An unparseable shape is reported as a failure, never a silent success.
+   */
+  private normalizeCreateResponse(raw: unknown, wrapperKey: string, count: number): AdApiUpdateResponse[] {
+    // Legacy/flat array response — already index-aligned.
+    if (Array.isArray(raw)) return raw as AdApiUpdateResponse[];
+
+    const wrapper = (raw as any)?.[wrapperKey];
+    const out: AdApiUpdateResponse[] = new Array(count).fill(null).map(() => ({
+      code: 'UNKNOWN_RESPONSE',
+      details: 'Amazon returned an unrecognized response; creation could not be confirmed.',
+    } as AdApiUpdateResponse));
+    if (!wrapper) return out;
+
+    for (const s of wrapper.success ?? []) {
+      const i = Number(s?.index ?? -1);
+      const entry = { code: 'SUCCESS', keywordId: s?.keywordId ?? s?.adGroupId } as AdApiUpdateResponse;
+      if (i >= 0 && i < count) out[i] = entry; else out.push(entry);
+    }
+    for (const e of wrapper.error ?? []) {
+      const i = Number(e?.index ?? -1);
+      // v3 nests per-item problems in errors[]; fall back to top-level code/details.
+      const first = Array.isArray(e?.errors) ? e.errors[0] : null;
+      const code = first?.errorType ?? e?.code ?? 'ERROR';
+      const details = first?.message ?? e?.details ?? e?.description ?? undefined;
+      const entry = { code, details } as AdApiUpdateResponse;
+      if (i >= 0 && i < count) out[i] = entry; else out.push(entry);
+    }
+    return out;
+  }
+
   async createKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    // SP v3 — replaces deprecated POST /v2/sp/keywords (now 404 "Method Not Found")
     const body = keywords.map(k => ({
-      campaignId:  k.campaign_id,
-      adGroupId:   k.ad_group_id,
+      campaignId:  String(k.campaign_id),
+      adGroupId:   String(k.ad_group_id),
       keywordText: k.keyword_text,
       matchType:   k.match_type,
       bid:         k.bid ?? 0.02,
       state:       k.state ?? 'ENABLED',
     }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/keywords', body);
+    const raw = await this.post<unknown>(
+      '/sp/keywords', { keywords: body }, 'application/vnd.spKeyword.v3+json',
+    );
+    return this.normalizeCreateResponse(raw, 'keywords', body.length);
   }
 
   async createNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    // SP v3 — replaces deprecated POST /v2/sp/negativeKeywords
     const body = negKeywords.map(k => ({
-      campaignId:  k.campaign_id,
-      adGroupId:   k.ad_group_id,
+      campaignId:  String(k.campaign_id),
+      adGroupId:   String(k.ad_group_id),
       keywordText: k.keyword_text,
       matchType:   k.match_type ?? 'NEGATIVE_EXACT',
+      state:       'ENABLED',
     }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/negativeKeywords', body);
+    const raw = await this.post<unknown>(
+      '/sp/negativeKeywords', { negativeKeywords: body }, 'application/vnd.spNegativeKeyword.v3+json',
+    );
+    return this.normalizeCreateResponse(raw, 'negativeKeywords', body.length);
   }
 
   async createProductAds(

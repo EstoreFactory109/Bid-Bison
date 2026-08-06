@@ -1717,6 +1717,31 @@ export const advertisingRepository = {
     return { rows: rows as RowDataPacket[], total };
   },
 
+  // Map campaign_id -> targeting_settings ('AUTO' | 'MANUAL') for a set of campaigns.
+  // Used to flag auto-sourced search terms (which cannot be harvested into their source
+  // ad group). Separate lookup (not a JOIN) so it never inflates the search-term SUM metrics.
+  async getCampaignTargetingMap(
+    dbName: string,
+    marketplaceId: string,
+    campaignIds: string[],
+  ): Promise<Record<string, string>> {
+    if (!campaignIds.length) return {};
+    const pool = getTenantPool(dbName);
+    const ph = campaignIds.map(() => '?').join(',');
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, MAX(targeting_settings) AS targeting_settings
+       FROM all_campaign_list
+       WHERE marketplace_id = ? AND campaign_id IN (${ph})
+       GROUP BY campaign_id`,
+      [marketplaceId, ...campaignIds],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const map: Record<string, string> = {};
+    for (const r of rows as RowDataPacket[]) {
+      if (r['campaign_id'] != null) map[String(r['campaign_id'])] = String(r['targeting_settings'] ?? '');
+    }
+    return map;
+  },
+
   // ── Wave 8: Product Targeting ──────────────────────────────────────────────
 
   async listProductTargeting(

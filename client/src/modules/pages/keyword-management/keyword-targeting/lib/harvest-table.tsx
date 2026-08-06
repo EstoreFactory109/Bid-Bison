@@ -129,6 +129,10 @@ const HarvestTable = (props) => {
   // ── Row mapping (backend returns one flat row per search term) ──
   const toRow = (rec) => {
     const cpc = Number(rec?.CPC ?? 0);
+    // Auto ad groups can't hold manual keywords — so for auto-sourced terms DON'T default the
+    // target to the source; the user must pick a manual campaign/ad group. Manual-sourced
+    // terms default to their own campaign/ad group (valid, one-click).
+    const isAutoSourced = String(rec?.source_targeting_type ?? "").toUpperCase() === "AUTO";
     return {
       uid: `${rec?.campaign_id}::${rec?.ad_group_id}::${rec?.search_term}`,
       search_term: rec?.search_term,
@@ -136,6 +140,8 @@ const HarvestTable = (props) => {
       source_campaign_name: rec?.campaign_name,
       source_ad_group_id: rec?.ad_group_id,
       source_ad_group_name: rec?.ad_group_name,
+      source_targeting_type: rec?.source_targeting_type || null,
+      is_auto_sourced: isAutoSourced,
       campaign_type: rec?.campaign_type || "SPONSORED_PRODUCTS",
       impressions: Number(rec?.impressions ?? 0),
       clicks: Number(rec?.clicks ?? 0),
@@ -145,8 +151,8 @@ const HarvestTable = (props) => {
       acos: Number(rec?.ACoS ?? 0),
       cpc,
       ctr: Number(rec?.CTR ?? 0),
-      target_campaign_id: rec?.campaign_id,
-      target_ad_group_id: rec?.ad_group_id,
+      target_campaign_id: isAutoSourced ? undefined : rec?.campaign_id,
+      target_ad_group_id: isAutoSourced ? undefined : rec?.ad_group_id,
       match_type: DEFAULT_MATCH,
       bid: Math.max(Math.round(cpc * 100) / 100, 0.02),
     };
@@ -241,12 +247,16 @@ const HarvestTable = (props) => {
   const updateRow = (uid, patch) =>
     setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, ...patch } : r)));
 
+  // Target-campaign options = MANUAL campaigns only. Keywords can't be harvested into an auto
+  // ad group, so auto campaigns must never appear as a target. autoCampaignList is already
+  // filtered to MANUAL by the backend; we only merge in a row's own source campaign when it is
+  // NOT auto-sourced (so a manual source not on the fetched page still resolves its label).
   const campaignOptions = useMemo(() => {
     const map = new Map<string, any>();
     for (const c of autoCampaignList || [])
       if (c?.campaign_id) map.set(String(c.campaign_id), { label: c.campaign_name, value: c.campaign_id });
     for (const r of rows)
-      if (r?.source_campaign_id && !map.has(String(r.source_campaign_id)))
+      if (r?.source_campaign_id && !r.is_auto_sourced && !map.has(String(r.source_campaign_id)))
         map.set(String(r.source_campaign_id), { label: r.source_campaign_name, value: r.source_campaign_id });
     return Array.from(map.values());
   }, [autoCampaignList, rows]);
@@ -288,33 +298,62 @@ const HarvestTable = (props) => {
     r?.target_campaign_id && r?.target_ad_group_id && r?.match_type &&
     (isNegative || (r?.bid != null && r?.bid !== "" && Number(r?.bid) > 0));
 
+  // Interpret the backend mutation summary (Part A): Amazon returns per-item codes inside a
+  // 200, so a "success" HTTP response can still contain rejected keywords. Returns the set of
+  // keyword_texts that actually succeeded + a human summary of failures.
+  const readResult = (response) => {
+    const summary = (response?.data as any)?.data ?? {};
+    const actions: any[] = Array.isArray(summary?.actions) ? summary.actions : [];
+    const failedByText = new Map<string, string>();
+    for (const a of actions) if (a?.status === "failed") failedByText.set(String(a?.entity_id), a?.error || "rejected");
+    const failedCount = Number(summary?.failed_count ?? failedByText.size);
+    const firstError = actions.find((a) => a?.status === "failed")?.error;
+    return { failedByText, failedCount, firstError };
+  };
+
   const saveSingle = async (row) => {
     if (!rowReady(row)) return;
     setSavingKeys((p) => new Set(p).add(row.uid));
     const response = await postKeywords([buildItem(row)]);
     setSavingKeys((p) => { const n = new Set(p); n.delete(row.uid); return n; });
-    if (response?.status) {
+    if (!response?.status) { DisplayNotification("error", "Error", response?.message); return; }
+    const { failedByText, firstError } = readResult(response);
+    if (failedByText.has(String(row.search_term))) {
+      DisplayNotification("error", "Not created", `Amazon rejected "${row.search_term}": ${failedByText.get(String(row.search_term))}`);
+    } else {
       setSavedKeys((p) => new Set(p).add(row.uid));
-      DisplayNotification("success", "Success", response?.message);
-    } else DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("success", "Success", `${isNegative ? "Added" : "Harvested"} "${row.search_term}"`);
+    }
+  };
+
+  // Report a bulk/all result: mark succeeded rows saved, surface failures + skips honestly.
+  const reportBulk = (response, attempted, skipped) => {
+    if (!response?.status) { DisplayNotification("error", "Error", response?.message); return; }
+    const { failedByText, failedCount, firstError } = readResult(response);
+    const succeeded = attempted.filter((r) => !failedByText.has(String(r.search_term)));
+    if (succeeded.length) setSavedKeys((p) => { const n = new Set(p); succeeded.forEach((r) => n.add(r.uid)); return n; });
+    const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded.length}`];
+    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
+    if (skipped > 0) parts.push(`${skipped} skipped (auto-sourced — pick a manual campaign)`);
+    DisplayNotification(failedCount > 0 ? "warning" : "success", failedCount > 0 ? "Partially applied" : "Success", parts.join(" · "));
   };
 
   const saveBulk = async () => {
-    const ready = rows.filter((r) => selectedRowKeys.includes(r.uid) && !savedKeys.has(r.uid) && rowReady(r));
-    if (!ready.length) { DisplayNotification("error", "Error", "Selected rows are missing a target ad group."); return; }
+    const selected = rows.filter((r) => selectedRowKeys.includes(r.uid) && !savedKeys.has(r.uid));
+    const ready = selected.filter(rowReady);
+    const skipped = selected.length - ready.length;
+    if (!ready.length) { DisplayNotification("error", "Error", "Selected rows need a manual target campaign + ad group."); return; }
     setBulkSaving(true);
     const items = ready.map((r) => buildItem(r, { match_type: bulkMatchType, ...(isNegative ? {} : { bid: Number(bulkBid ?? r.bid) }) }));
     const response = await postKeywords(items);
     setBulkSaving(false);
-    if (response?.status) {
-      setSavedKeys((p) => { const n = new Set(p); ready.forEach((r) => n.add(r.uid)); return n; });
-      setSelectedRowKeys([]);
-      DisplayNotification("success", "Success", response?.message || `${ready.length} added`);
-    } else DisplayNotification("error", "Error", response?.message);
+    reportBulk(response, ready, skipped);
+    setSelectedRowKeys([]);
   };
 
   // Fetch the entire matching set (capped) and act on all of it with smart defaults — the
-  // core "don't review each of thousands" action.
+  // core "don't review each of thousands" action. Auto-sourced terms (no valid manual target)
+  // are skipped and reported, never sent to an invalid target.
   const saveAllMatching = async () => {
     setAllSaving(true);
     const response = await MakeApiCall(
@@ -325,20 +364,29 @@ const HarvestTable = (props) => {
     );
     if (!response?.status) { setAllSaving(false); DisplayNotification("error", "Error", response?.message); return; }
     const records = Array.isArray((response?.data as any)?.records) ? (response?.data as any).records : [];
-    const items = records.map(toRow).map((r) => buildItem(r));
-    if (!items.length) { setAllSaving(false); DisplayNotification("info", "Nothing to do", "No matching terms."); return; }
+    const mapped = records.map(toRow);
+    const ready = mapped.filter(rowReady);
+    const skipped = mapped.length - ready.length;
+    if (!ready.length) {
+      setAllSaving(false);
+      DisplayNotification("info", "Nothing harvested", skipped > 0
+        ? `All ${skipped} matching terms are auto-sourced — open each and pick a manual campaign.`
+        : "No matching terms.");
+      return;
+    }
+    const items = ready.map((r) => buildItem(r));
     const res = await postKeywords(items);
     setAllSaving(false);
-    if (res?.status) {
-      const capped = total > HARVEST_ALL_CAP;
-      DisplayNotification(
-        "success",
-        "Success",
-        `${isNegative ? "Added" : "Harvested"} ${items.length} term(s)` +
-          (capped ? ` (first ${HARVEST_ALL_CAP} of ${total} — refine the filter to do the rest)` : "")
-      );
-      fetchList({ page: 1 });
-    } else DisplayNotification("error", "Error", res?.message);
+    const { failedByText, failedCount, firstError } = readResult(res);
+    if (!res?.status) { DisplayNotification("error", "Error", res?.message); return; }
+    const succeeded = ready.length - (failedCount || 0);
+    const capped = total > HARVEST_ALL_CAP;
+    const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded}`];
+    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
+    if (skipped > 0) parts.push(`${skipped} skipped (auto-sourced)`);
+    if (capped) parts.push(`first ${HARVEST_ALL_CAP} of ${total} — refine the filter for the rest`);
+    DisplayNotification(failedCount > 0 ? "warning" : "success", failedCount > 0 ? "Partially applied" : "Success", parts.join(" · "));
+    fetchList({ page: 1 });
   };
 
   const applyPreset = () => fetchList({ page: 1, metric_filter: PRESET_FILTER });
@@ -383,16 +431,24 @@ const HarvestTable = (props) => {
       key: "target_campaign",
       width: 240,
       render: (_, r) => (
-        <Select
-          size="small" style={{ width: "100%" }} showSearch placeholder="Campaign"
-          disabled={savedKeys.has(r.uid)}
-          filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
-          value={r.target_campaign_id} options={campaignOptions}
-          onChange={(val) => {
-            updateRow(r.uid, { target_campaign_id: val, target_ad_group_id: undefined });
-            GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
-          }}
-        />
+        <div>
+          <Select
+            size="small" style={{ width: "100%" }} showSearch placeholder="Select manual campaign"
+            disabled={savedKeys.has(r.uid)}
+            status={r.is_auto_sourced && !r.target_campaign_id ? "warning" : undefined}
+            filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
+            value={r.target_campaign_id} options={campaignOptions}
+            onChange={(val) => {
+              updateRow(r.uid, { target_campaign_id: val, target_ad_group_id: undefined });
+              GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
+            }}
+          />
+          {r.is_auto_sourced && !r.target_campaign_id ? (
+            <div className="fs-9 text-warning mt-1">
+              Auto-sourced — pick a manual campaign to harvest into
+            </div>
+          ) : null}
+        </div>
       ),
     },
     {

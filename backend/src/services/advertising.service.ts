@@ -1973,6 +1973,14 @@ export const advertisingService = {
       dbName, { ...q, start_date, end_date, metric_filter }, limit, offset,
     );
 
+    // Look up each source campaign's targeting type (AUTO/MANUAL) so the UI can require a
+    // manual target for auto-sourced terms (auto ad groups can't hold keywords). Separate
+    // query — never a JOIN — so the metric SUMs above are untouched.
+    const distinctCampaignIds = [...new Set(rows.map((r) => String(r['campaign_id'] ?? '')).filter(Boolean))];
+    const targetingMap = await advertisingRepository.getCampaignTargetingMap(
+      dbName, q.marketplace_id, distinctCampaignIds,
+    );
+
     // One flat row per search term (per source campaign/ad group) — the harvesting table
     // renders these directly and defaults a harvest to the term's own campaign/ad group.
     const records = rows.map((r) => ({
@@ -1982,6 +1990,7 @@ export const advertisingService = {
       campaign_id: r['campaign_id'],
       campaign_name: r['campaign_name'],
       campaign_type: 'SPONSORED_PRODUCTS',
+      source_targeting_type: targetingMap[String(r['campaign_id'] ?? '')] || null, // 'AUTO' | 'MANUAL' | null
       ad_group_id: r['ad_group_id'],
       ad_group_name: r['ad_group_name'],
       impressions: r['impressions'],
@@ -2020,6 +2029,14 @@ export const advertisingService = {
             { ...body.keywords[i]!, api_result: results[i] ?? null },
             mode,
           );
+          // Amazon returns HTTP 200 with per-item result codes — a rejected keyword is NOT an
+          // exception, so we must inspect the code (mirrors keyword-harvesting.worker.ts).
+          const r = results[i];
+          if (r && r.code && String(r.code).toUpperCase() !== 'SUCCESS') {
+            event.status = 'failed';
+            const detail = r.details ?? (r as unknown as { description?: string }).description;
+            event.error = `${r.code}${detail ? ': ' + detail : ''}`;
+          }
           history.actions.push(event);
         }
       } catch (err) {
@@ -2063,6 +2080,13 @@ export const advertisingService = {
             { ...body.negative_keywords[i]!, api_result: results[i] ?? null },
             mode,
           );
+          // Per-item result codes come back inside a 200 — inspect them explicitly.
+          const r = results[i];
+          if (r && r.code && String(r.code).toUpperCase() !== 'SUCCESS') {
+            event.status = 'failed';
+            const detail = r.details ?? (r as unknown as { description?: string }).description;
+            event.error = `${r.code}${detail ? ': ' + detail : ''}`;
+          }
           history.actions.push(event);
         }
       } catch (err) {
