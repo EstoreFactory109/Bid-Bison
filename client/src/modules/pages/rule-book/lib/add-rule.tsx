@@ -577,7 +577,10 @@ function AddRuleBookModal(props) {
           return showError(
             `Please select date range of sub rule - ${bi?.rule_name}`
           );
-        if (type === "lookback_period" && (!days || !delay_days))
+        if (
+          type === "lookback_period" &&
+          (!days || delay_days === null || delay_days === undefined)
+        )
           return showError(
             `Please select lookback period of sub rule - ${bi?.rule_name}`
           );
@@ -2740,19 +2743,22 @@ function AddRuleBookModal(props) {
                                                   );
                                                 }}
                                                 value={
-                                                  d?.time_periods?.delay_days ||
+                                                  d?.time_periods?.delay_days ??
                                                   null
                                                 }
                                                 style={{ width: "200px" }}
                                                 placeholder="Select"
-                                                options={Array(90)
-                                                  .fill(null)
-                                                  .map((d, i) => {
-                                                    return {
-                                                      label: i + 1,
-                                                      value: i + 1,
-                                                    };
-                                                  })}
+                                                options={[
+                                                  { label: "0 (no delay)", value: 0 },
+                                                  ...Array(90)
+                                                    .fill(null)
+                                                    .map((d, i) => {
+                                                      return {
+                                                        label: i + 1,
+                                                        value: i + 1,
+                                                      };
+                                                    }),
+                                                ]}
                                                 getPopupContainer={(
                                                   triggerNode
                                                 ) => triggerNode.parentNode as HTMLElement}
