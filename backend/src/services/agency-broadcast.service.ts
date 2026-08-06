@@ -1,6 +1,6 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
-import { advertisingService, parseSubRule } from './advertising.service.js';
+import { advertisingService, parseSubRule, SBSD_ALLOWED_ACTIONS } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
@@ -72,6 +72,72 @@ function convertSubRuleBids(subRules: any[], marketplaceId: string): any[] {
     min_bid: sr.min_bid != null ? convertBidFromUsd(Number(sr.min_bid), marketplaceId) : sr.min_bid,
     max_bid: sr.max_bid != null ? convertBidFromUsd(Number(sr.max_bid), marketplaceId) : sr.max_bid,
   }));
+}
+
+/**
+ * A broadcast rule shares ONE sub_rules array across every ad type the agency selects, but
+ * Sponsored Brands only supports keyword-scoped bid actions and Sponsored Display only
+ * supports target-scoped bid actions (Amazon's own API constraint — see
+ * advertising.service.ts's assertAdTypeSupported, which this mirrors exactly). Broadcasting
+ * the same sub-rule to every selected ad type without checking this is what caused "Sponsored
+ * Display rules can target products/targets only" to fail an entire client even when only one
+ * ad type's worth of sub-rules was actually incompatible.
+ *
+ * Sponsored Products has no restriction, so every sub-rule is compatible with it. For SB/SD,
+ * a sub-rule is only compatible if its bid_change_type is a supported bid action AND its scope
+ * (rule_type) — explicit or defaulted, same default assertAdTypeSupported uses — matches what
+ * that ad type requires. Filtering here (before createRule is ever called) means a rule that
+ * mixes keyword-scoped and target-scoped sub-rules for a multi-ad-type broadcast now routes
+ * each sub-rule to only the ad type(s) it's valid for, instead of crashing the whole ad type.
+ */
+function isSubRuleCompatibleWithAdType(
+  sub: { rule_type?: string | null; bid_change_type?: string | null },
+  adType: string,
+): boolean {
+  if (adType === 'SPONSORED_PRODUCTS') return true;
+  const wantScope = adType === 'SPONSORED_BRANDS' ? 'keywords' : 'targets';
+  const action = String(sub.bid_change_type ?? '');
+  if (!SBSD_ALLOWED_ACTIONS.has(action)) return false;
+  const scope = String(sub.rule_type ?? wantScope);
+  return scope === wantScope;
+}
+
+/**
+ * Deletes only the existing master_rule_data row(s) for this (name, marketplace) that belong
+ * to this SPECIFIC ad type, before a fresh one is created for it.
+ *
+ * The dedup delete used to match on just (name, marketplace_id), with no ad-type filter at
+ * all. A multi-ad-type broadcast processes SP, then SB, then SD for the SAME marketplace in
+ * one loop — each one's "dedup" delete was silently wiping out whichever ad type's row had
+ * just been created by the PREVIOUS iteration (since it matched the same name+marketplace),
+ * before the rule-evaluation worker ever got a chance to see it. Net effect: only the last ad
+ * type processed for a given marketplace actually survived and ran — the others were created
+ * then immediately deleted, so their "applied" status was misleading.
+ *
+ * Ad type isn't its own column — it's derived the same way parseStrategyAdType reads it
+ * everywhere else (SB/SD stamp `{ad_type}` in `description`; anything else defaults to SP) —
+ * so matching is done in JS against parseStrategyAdType's output per row, not attempted as a
+ * JSON path expression in SQL, to guarantee it can never drift from the one true definition.
+ */
+async function deleteStaleRuleForAdType(
+  clientPool: ReturnType<typeof getTenantPool>,
+  name: string,
+  marketplaceId: string,
+  adType: string,
+): Promise<void> {
+  const [existingRows] = await clientPool.execute<any[]>(
+    `SELECT id, description FROM master_rule_data
+     WHERE name = ? AND marketplace_id = ? AND rule_mode != 'AI_STRATEGY'`,
+    [name, marketplaceId],
+  );
+  const staleIds = (existingRows as Array<{ id: number; description: string | null }>)
+    .filter((r) => parseStrategyAdType(r.description) === adType)
+    .map((r) => r.id);
+  if (staleIds.length === 0) return;
+
+  const placeholders = staleIds.map(() => '?').join(', ');
+  await clientPool.execute(`DELETE FROM rule_management WHERE master_rule_id IN (${placeholders})`, staleIds);
+  await clientPool.execute(`DELETE FROM master_rule_data WHERE id IN (${placeholders})`, staleIds);
 }
 
 /** Parses a raw DB column that should be a JSON array — tolerates it already being an array,
@@ -427,29 +493,34 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
-              // Dedup: hard-delete any existing rule with the same name for this client/marketplace
-              const clientPool = getTenantPool(client.db_name);
-              await clientPool.execute(
-                `DELETE rm FROM rule_management rm
-                   INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
-                 WHERE mrd.name = ? AND mrd.marketplace_id = ? AND mrd.rule_mode != 'AI_STRATEGY'`,
-                [input.name, mktId],
-              );
-              await clientPool.execute(
-                `DELETE FROM master_rule_data WHERE name = ? AND marketplace_id = ? AND rule_mode != 'AI_STRATEGY'`,
-                [input.name, mktId],
-              );
-
-              const campaign_list = Object.fromEntries(
-                campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
-              );
               const { campaign_type: _ct, ...ruleInput } = input;
               const convertedSubRules = Array.isArray(ruleInput.sub_rules)
                 ? convertSubRuleBids(ruleInput.sub_rules, mktId)
                 : ruleInput.sub_rules;
+
+              // A multi-ad-type broadcast shares one sub_rules array across every selected ad
+              // type, but SB only accepts keyword-scoped bid actions and SD only accepts
+              // target-scoped ones. Route each ad type only the sub-rules valid for it instead
+              // of sending the whole array and letting createRule reject the entire ad type.
+              const compatibleSubRules = Array.isArray(convertedSubRules)
+                ? convertedSubRules.filter((sr) => isSubRuleCompatibleWithAdType(sr, campType))
+                : convertedSubRules;
+              if (Array.isArray(compatibleSubRules) && compatibleSubRules.length === 0) {
+                logger.info(`broadcastRule: no sub-rules compatible with ${campType} for "${input.name}" — client ${client.id} (${client.name}), marketplace ${mktId}`);
+                continue;
+              }
+
+              // Dedup: hard-delete only this ad type's existing row for this name/marketplace —
+              // never another ad type's row (see deleteStaleRuleForAdType for why that matters).
+              const clientPool = getTenantPool(client.db_name);
+              await deleteStaleRuleForAdType(clientPool, input.name, mktId, campType);
+
+              const campaign_list = Object.fromEntries(
+                campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
+              );
               const ruleResult = await advertisingService.createRule(String(client.id), {
                 ...ruleInput,
-                sub_rules: convertedSubRules,
+                sub_rules: compatibleSubRules,
                 advertising_type: campType as MasterRuleInput['advertising_type'],
                 marketplace_id: mktId,
                 campaign_list,
@@ -916,10 +987,23 @@ const agencyBroadcastService = {
 
         const variants = masterRows as Record<string, unknown>[];
         const representative = variants[0]!;
-        const [subRows] = await pool.execute<any[]>(
-          `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
-          [representative['id'] as number],
-        );
+
+        // Each ad-type variant only stores the sub-rules compatible with it (SB: keyword-scoped
+        // only, SD: target-scoped only, SP: everything — see isSubRuleCompatibleWithAdType), so
+        // reading only the representative's own rule_management rows would silently drop
+        // whichever sub-rules live under a DIFFERENT variant. Union across every variant instead,
+        // deduped by rule_name (a sub-rule's identity), to reconstruct the full original set.
+        const subRuleMap = new Map<string, Record<string, unknown>>();
+        for (const variant of variants) {
+          const [subRows] = await pool.execute<any[]>(
+            `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
+            [variant['id'] as number],
+          );
+          for (const row of subRows as Record<string, unknown>[]) {
+            const key = String(row['rule_name'] ?? row['id']);
+            if (!subRuleMap.has(key)) subRuleMap.set(key, row);
+          }
+        }
 
         const ad_type_variants = variants.map((v) => {
           let campaignCount = 0;
@@ -931,7 +1015,7 @@ const agencyBroadcastService = {
           };
         });
 
-        return { master_rule: representative, sub_rules: subRows as any[], ad_type_variants };
+        return { master_rule: representative, sub_rules: Array.from(subRuleMap.values()), ad_type_variants };
       } catch (err) {
         logger.warn(`getRuleDetails: failed reading client ${client.id} (${client.db_name}), trying next`, {
           rule_name: ruleName, error: err instanceof Error ? err.message : String(err),
@@ -961,7 +1045,7 @@ const agencyBroadcastService = {
         try {
           const pool = getTenantPool(client.db_name);
           const [rows] = await pool.execute<any[]>(
-            `SELECT id, rule_status, marketplace_id, marketplace_name, campaign_list
+            `SELECT id, rule_status, marketplace_id, marketplace_name, campaign_list, description
              FROM master_rule_data
              WHERE name = ?
                AND rule_mode != 'AI_STRATEGY'
@@ -980,6 +1064,7 @@ const agencyBroadcastService = {
               marketplace_id: r.marketplace_id as string,
               marketplace_name: (r.marketplace_name as string) || getMarketplaceName(r.marketplace_id ?? ''),
               campaign_count: Object.keys(campaigns).length,
+              advertising_type: parseStrategyAdType(r.description as string | null),
             };
           });
 
@@ -1171,14 +1256,28 @@ const agencyBroadcastService = {
 
         const variants = masterRows as Record<string, unknown>[];
         const representative = variants[0]!;
-        const [subRows] = await pool.execute<any[]>(
-          `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
-          [representative['id'] as number],
-        );
+
+        // Same reason as getRuleDetails: each ad-type variant only stores its own compatible
+        // subset of sub-rules, so replaying just the representative's rule_management rows
+        // would silently drop whichever sub-rules live under a different variant (e.g. an
+        // SD-only target-scoped sub-rule would never reach the new client if the representative
+        // happened to be the SB row). Union across every variant, deduped by rule_name.
+        const subRuleMap = new Map<string, ReturnType<typeof parseSubRule>>();
+        for (const variant of variants) {
+          const [subRows] = await pool.execute<any[]>(
+            `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
+            [variant['id'] as number],
+          );
+          for (const raw of subRows as Record<string, unknown>[]) {
+            const parsed = parseSubRule(raw);
+            const key = String(raw['rule_name'] ?? raw['id']);
+            if (!subRuleMap.has(key)) subRuleMap.set(key, parsed);
+          }
+        }
 
         return {
           master: representative,
-          subRules: (subRows as Record<string, unknown>[]).map(parseSubRule),
+          subRules: Array.from(subRuleMap.values()),
           adTypes: variants.map((v) => parseStrategyAdType(v['description'] as string | null)),
         };
       } catch {
@@ -1214,22 +1313,22 @@ const agencyBroadcastService = {
           const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
           if (campaigns.length === 0) continue;
 
+          const convertedSubRules = convertSubRuleBids(definition.subRules, mktId);
+
+          // Same routing as broadcastRule: this rule's sub_rules were originally shared across
+          // every ad type it was broadcast with, but SB/SD each only accept a subset of scopes.
+          const compatibleSubRules = convertedSubRules.filter((sr) => isSubRuleCompatibleWithAdType(sr, campType));
+          if (compatibleSubRules.length === 0) {
+            logger.info(`applyRuleToClient: no sub-rules compatible with ${campType} for "${ruleName}" — client ${client.id} (${client.name}), marketplace ${mktId}`);
+            continue;
+          }
+
           const clientPool = getTenantPool(client.db_name);
-          await clientPool.execute(
-            `DELETE rm FROM rule_management rm
-               INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
-             WHERE mrd.name = ? AND mrd.marketplace_id = ? AND mrd.rule_mode != 'AI_STRATEGY'`,
-            [ruleName, mktId],
-          );
-          await clientPool.execute(
-            `DELETE FROM master_rule_data WHERE name = ? AND marketplace_id = ? AND rule_mode != 'AI_STRATEGY'`,
-            [ruleName, mktId],
-          );
+          await deleteStaleRuleForAdType(clientPool, ruleName, mktId, campType);
 
           const campaign_list = Object.fromEntries(
             campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
           );
-          const convertedSubRules = convertSubRuleBids(definition.subRules, mktId);
 
           const ruleResult = await advertisingService.createRule(String(client.id), {
             name: ruleName,
@@ -1245,7 +1344,7 @@ const agencyBroadcastService = {
             marketplace_id: mktId,
             marketplace_name: getMarketplaceName(mktId),
             campaign_list,
-            sub_rules: convertedSubRules,
+            sub_rules: compatibleSubRules,
           });
 
           if (ruleResult?.id) {

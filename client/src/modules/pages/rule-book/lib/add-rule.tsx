@@ -830,11 +830,12 @@ function AddRuleBookModal(props) {
                   getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
                 {isAgencyBroadcast && (
-                  <div className="text-muted fs-8 mt-1">
-                    Tip: you can select multiple campaign types (Sponsored Products,
-                    Brands, Display) at once in Ad Type above. Search Term and Budget
-                    rule types are only available when Sponsored Products is the only
-                    type selected.
+                  <div className="alert alert-warning py-2 px-4 mt-2 mb-0 fs-8" style={{ borderRadius: 6 }}>
+                    <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+                    You can select <strong>multiple campaign types</strong> (Sponsored
+                    Products, Brands, Display) at once in Ad Type above. Search Term and
+                    Budget rule types are only available when Sponsored Products is the
+                    only type selected.
                   </div>
                 )}
               </div>
@@ -1174,6 +1175,17 @@ function AddRuleBookModal(props) {
                             triggerNode.parentNode as HTMLElement
                           }
                         />
+                        {isAgencyBroadcast && (
+                          <div className="alert alert-warning py-2 px-4 mt-2 mb-0 fs-8" style={{ borderRadius: 6 }}>
+                            <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+                            This sub-rule's scope decides which selected campaign types it
+                            runs on — <strong>Keywords</strong> also applies to Sponsored
+                            Brands, <strong>Targets</strong> also applies to Sponsored
+                            Display, and <strong>Campaigns/Portfolios</strong> apply to
+                            Sponsored Products only. It's automatically skipped for any
+                            selected type it doesn't match.
+                          </div>
+                        )}
                       </div>
                     </div>
                     {!isAgencyBroadcast && (

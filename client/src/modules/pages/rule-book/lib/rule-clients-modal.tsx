@@ -9,6 +9,7 @@ interface ClientRule {
   marketplace_id: string;
   marketplace_name: string;
   campaign_count: number;
+  advertising_type: string;
 }
 
 interface ClientDetail {
@@ -150,6 +151,20 @@ const RuleClientsModal = ({ show, onHide, ruleName }: Props) => {
                         }}
                       >
                         <div>
+                          <Tag
+                            color={
+                              r.advertising_type === "SPONSORED_PRODUCTS"
+                                ? "gold"
+                                : r.advertising_type === "SPONSORED_DISPLAY"
+                                ? "green"
+                                : r.advertising_type === "SPONSORED_BRANDS"
+                                ? "geekblue"
+                                : "purple"
+                            }
+                            style={{ fontSize: 11, marginRight: 6 }}
+                          >
+                            {r.advertising_type?.replaceAll("_", " ")}
+                          </Tag>
                           <span className="text-muted me-2">{r.marketplace_name}</span>
                           <span>
                             {r.campaign_count} campaign{r.campaign_count !== 1 ? "s" : ""}

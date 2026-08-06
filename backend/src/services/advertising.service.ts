@@ -117,7 +117,9 @@ function buildRuleDescription(body: Partial<MasterRuleInput>): string | undefine
 // SB/SD custom rules are BID-only this release (SB → keywords, SD → targets). Reject anything
 // else at write time so a pause/enable, budget, or wrong-scope SB/SD rule can never be stored
 // (which the worker would otherwise skip or misroute).
-const SBSD_ALLOWED_ACTIONS = new Set([
+// Exported so agency-broadcast.service.ts can pre-filter a multi-ad-type broadcast's sub_rules
+// down to only the ones valid for each ad type, using the exact same compatibility rule.
+export const SBSD_ALLOWED_ACTIONS = new Set([
   'decrease_bids_percent', 'decrease_bids_value', 'increase_bids_percent', 'increase_bids_value',
   'set_bids', 'INCREASE', 'DECREASE', 'SET_TO', 'do_nothing',
 ]);
