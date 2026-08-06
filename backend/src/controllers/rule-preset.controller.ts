@@ -5,6 +5,7 @@
 
 import type { Request, Response } from 'express';
 import { rulePresetService, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
+import { logger } from '../utils/logger.js';
 
 export const rulePresetController = {
   // GET /api/v1/rule-presets
@@ -35,10 +36,17 @@ export const rulePresetController = {
         target_acos: Number(body.target_acos),
         break_even: body.break_even !== undefined ? Number(body.break_even) : undefined,
       });
+      logger.info(`applyPreset: applied for user ${req.user!.id}`, {
+        preset_key: body.preset_key, marketplace_id: body.marketplace_id, campaign_id: body.campaign_id,
+      });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
+      const b = req.body as Partial<ApplyPresetInput>;
+      logger.error(`applyPreset: failed for user ${req.user!.id}`, {
+        preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, campaign_id: b?.campaign_id, error: msg,
+      });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -84,10 +92,12 @@ export const rulePresetController = {
         return;
       }
       const data = await rulePresetService.setStrategyStatus(req.user!.id, masterRuleId, normalized);
+      logger.info(`setStatus: applied for user ${req.user!.id}`, { rule_id: masterRuleId, rule_status: normalized });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`setStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -101,10 +111,12 @@ export const rulePresetController = {
         return;
       }
       const data = await rulePresetService.deleteStrategy(req.user!.id, masterRuleId);
+      logger.info(`deleteStrategy: applied for user ${req.user!.id}`, { rule_id: masterRuleId });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`deleteStrategy: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -126,9 +138,16 @@ export const rulePresetController = {
         target_acos: Number(body.target_acos),
         break_even: body.break_even !== undefined ? Number(body.break_even) : undefined,
       });
+      logger.info(`bulkApplyPreset: applied for user ${req.user!.id}`, {
+        preset_key: body.preset_key, marketplace_id: body.marketplace_id, campaigns: body.campaigns.length,
+      });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const b = req.body as Partial<BulkApplyPresetInput>;
+      logger.error(`bulkApplyPreset: failed for user ${req.user!.id}`, {
+        preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, error: msg,
+      });
       res.status(500).json({ success: false, message: msg });
     }
   },

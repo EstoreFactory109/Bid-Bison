@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { advertisingService } from '../services/advertising.service.js';
+import { logger } from '../utils/logger.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery, AdGroupListQuery,
   DashboardQuery, CampaignsAnalyticsQuery, CampaignsListQuery,
@@ -331,9 +332,16 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.createRule(req.user!.id, body);
+      logger.info(`createRule: applied for user ${req.user!.id}`, {
+        rule_id: data.id, name: body.name, rule_type: body.rule_type, marketplace_id: body.marketplace_id,
+      });
       res.status(201).json({ success: true, message: 'Rule created successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const b = req.body as Partial<MasterRuleInput>;
+      logger.error(`createRule: failed for user ${req.user!.id}`, {
+        name: b?.name, rule_type: b?.rule_type, marketplace_id: b?.marketplace_id, error: msg,
+      });
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -344,10 +352,12 @@ export const advertisingController = {
       const ruleId = Number(req.params['id']);
       if (!ruleId) { res.status(400).json({ success: false, message: 'Rule id is required' }); return; }
       const data = await advertisingService.updateRule(req.user!.id, ruleId, req.body as Partial<MasterRuleInput>);
+      logger.info(`updateRule: applied for user ${req.user!.id}`, { rule_id: ruleId });
       res.status(200).json({ success: true, message: 'Rule updated successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`updateRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -358,10 +368,12 @@ export const advertisingController = {
       const ruleId = Number(req.params['id']);
       if (!ruleId) { res.status(400).json({ success: false, message: 'Rule id is required' }); return; }
       const data = await advertisingService.deleteRule(req.user!.id, ruleId);
+      logger.info(`deleteRule: applied for user ${req.user!.id}`, { rule_id: ruleId });
       res.status(200).json({ success: true, message: 'Rule deleted successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`deleteRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -376,9 +388,13 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.addCampaignsToRule(req.user!.id, ruleId, campaigns);
+      logger.info(`addCampaignsToRule: applied for user ${req.user!.id}`, {
+        rule_id: ruleId, campaigns_added: Object.keys(campaigns).length,
+      });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
+      logger.error(`addCampaignsToRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(msg.includes('not found') ? 404 : 500).json({ success: false, message: msg });
     }
   },
@@ -393,10 +409,12 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateRuleStatus(req.user!.id, ruleId, rule_status);
+      logger.info(`updateRuleStatus: applied for user ${req.user!.id}`, { rule_id: ruleId, rule_status });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`updateRuleStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -413,10 +431,12 @@ export const advertisingController = {
       const { mode } = req.body as { mode?: string };
       const execMode = mode === 'live' ? 'live' : 'dry_run';
       const data = await advertisingService.runRuleNow(req.user!.id, ruleId, execMode);
+      logger.info(`runRule: triggered for user ${req.user!.id}`, { rule_id: ruleId, mode: execMode });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
+      logger.error(`runRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
   },
