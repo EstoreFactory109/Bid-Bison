@@ -128,3 +128,30 @@ export const agencySellerMapping = mysqlTable('agency_seller_mapping', {
   idxAgencyId: index('idx-agency_seller_mapping-agency_id').on(t.agency_id),
   idxSellerId: index('idx-agency_seller_mapping-seller_id').on(t.seller_id),
 }));
+
+/**
+ * Last-known outcome of applying one agency broadcast (rule / AI strategy / day-parting)
+ * to one client. Written every time `agency-broadcast.service.ts` computes a per-client
+ * outcome, so the "why wasn't this applied" view can show the exact original error for a
+ * genuine failure (a live campaign-availability probe covers the far more common
+ * no-matching-campaigns case without needing this table at all).
+ * One row per (agency_id, broadcast_type, broadcast_key, client_id) — old rows for that
+ * tuple are deleted before the new one is inserted, so only the latest outcome survives.
+ */
+export const agencyBroadcastStatus = mysqlTable('agency_broadcast_status', {
+  id:             int('id').primaryKey().autoincrement(),
+  agency_id:      int('agency_id').notNull(),
+  // 'rule' | 'ai_strategy' | 'day_parting'
+  broadcast_type: varchar('broadcast_type', { length: 20 }).notNull(),
+  // rule name, AI strategy preset_key, or day-parting name
+  broadcast_key:  varchar('broadcast_key', { length: 255 }).notNull(),
+  client_id:      int('client_id').notNull(),
+  // 'applied' | 'no_campaigns' | 'failed'
+  status:         varchar('status', { length: 20 }).notNull(),
+  error_message:  text('error_message'),
+  campaigns:      int('campaigns'),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => ({
+  idxLookup: index('idx-agency_broadcast_status-lookup').on(t.agency_id, t.broadcast_type, t.broadcast_key, t.client_id),
+  idxClient: index('idx-agency_broadcast_status-client_id').on(t.client_id),
+}));

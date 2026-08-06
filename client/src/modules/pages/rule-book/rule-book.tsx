@@ -360,7 +360,7 @@ const RuleBook = () => {
     }
   };
 
-  const GetAgencyRuleDetails = async (ruleName: string) => {
+  const GetAgencyRuleDetails = async (ruleName: string, type: "view" | "edit" = "view") => {
     message.destroy();
     message.loading("Loading...", 0);
     const prevTokenType = localStorage.getItem("token_type");
@@ -379,8 +379,13 @@ const RuleBook = () => {
         set_rule_details({
           ...(d?.master_rule ?? {}),
           sub_rule_list: d?.sub_rules ?? [],
+          ad_type_variants: d?.ad_type_variants ?? [],
         });
-        setIsOpenViewRuleModal(true);
+        if (type === "edit") {
+          setIsOpenRuleBookModal(true);
+        } else {
+          setIsOpenViewRuleModal(true);
+        }
       } else {
         DisplayNotification("error", "Error", response?.message || "Could not load rule details.");
       }
@@ -805,9 +810,16 @@ const RuleBook = () => {
       render: (text) => (
         <>
           <span
+            className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
+            title="Edit rule — changes re-broadcast to every client that has it"
+            onClick={() => GetAgencyRuleDetails(text?.name, "edit")}
+          >
+            <i className="ki-outline ki-pencil fs-2 text-success" />
+          </span>
+          <span
             className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2"
             title="View rule details"
-            onClick={() => GetAgencyRuleDetails(text?.name)}
+            onClick={() => GetAgencyRuleDetails(text?.name, "view")}
           >
             <i className="ki-outline ki-eye fs-2 text-primary" />
           </span>

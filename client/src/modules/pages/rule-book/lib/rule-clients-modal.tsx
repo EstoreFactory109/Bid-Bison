@@ -18,6 +18,7 @@ interface ClientDetail {
   status: "applied" | "not_applied" | "error";
   rules: ClientRule[];
   error: string | null;
+  reason: string | null;
 }
 
 interface Props {
@@ -125,7 +126,11 @@ const RuleClientsModal = ({ show, onHide, ruleName }: Props) => {
                       <div className="text-muted fs-8">{client.email}</div>
                     </div>
                     {client.status === "applied" && <Tag color="success">Applied</Tag>}
-                    {client.status === "not_applied" && <Tag color="default">Not applied</Tag>}
+                    {client.status === "not_applied" && (
+                      <Tooltip title={client.reason || "Rule has not been broadcast to this client yet."}>
+                        <Tag color="warning" style={{ cursor: "help" }}>Not applied</Tag>
+                      </Tooltip>
+                    )}
                     {client.status === "error" && (
                       <Tooltip title={client.error || "Unknown error"}>
                         <Tag color="error" style={{ cursor: "help" }}>Error</Tag>
@@ -160,8 +165,15 @@ const RuleClientsModal = ({ show, onHide, ruleName }: Props) => {
                     ))}
 
                   {client.status === "not_applied" && (
-                    <div className="mt-1 text-muted fs-8">
-                      Rule has not been broadcast to this client yet.
+                    <div
+                      className="mt-2 p-2 rounded fs-8"
+                      style={{
+                        background: "rgba(250,173,20,0.08)",
+                        border: "1px solid rgba(250,173,20,0.25)",
+                        color: "var(--color-text-secondary, #b8860b)",
+                      }}
+                    >
+                      {client.reason || "Rule has not been broadcast to this client yet."}
                     </div>
                   )}
 

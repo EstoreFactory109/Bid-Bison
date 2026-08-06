@@ -178,6 +178,108 @@ export default function (props) {
               <Flex className="">
                 <Flex style={{ width: "250px" }}>
                   <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Rule Type
+                  </Text>
+                </Flex>
+                <Text
+                  strong
+                  style={{
+                    fontSize: "15px",
+                    textTransform: "capitalize",
+                    color: "#a1a1a1",
+                  }}
+                >
+                  {data?.rule_type?.replaceAll("_", " ") || "-"}
+                </Text>
+              </Flex>
+
+              <Divider className="my-2" />
+              <Flex className="" align="center">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Campaign Type{Array.isArray(data?.ad_type_variants) && data.ad_type_variants.length > 1 ? "s" : ""}
+                  </Text>
+                </Flex>
+                <Flex wrap="wrap" gap={6}>
+                  {Array.isArray(data?.ad_type_variants) && data.ad_type_variants.length > 0 ? (
+                    data.ad_type_variants.map((v) => (
+                      <Tag
+                        key={v?.advertising_type}
+                        color={
+                          v?.advertising_type === "SPONSORED_PRODUCTS"
+                            ? "gold"
+                            : v?.advertising_type === "SPONSORED_DISPLAY"
+                            ? "green"
+                            : v?.advertising_type === "SPONSORED_BRANDS"
+                            ? "geekblue"
+                            : "purple"
+                        }
+                        bordered={false}
+                      >
+                        {v?.advertising_type?.replaceAll("_", " ")} ({v?.campaign_count ?? 0} campaign
+                        {v?.campaign_count === 1 ? "" : "s"})
+                      </Tag>
+                    ))
+                  ) : (
+                    <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
+                      {(() => {
+                        try {
+                          return (
+                            JSON.parse(data?.description || "{}")?.ad_type?.replaceAll("_", " ") ||
+                            "Sponsored Products"
+                          );
+                        } catch {
+                          return "Sponsored Products";
+                        }
+                      })()}
+                    </Text>
+                  )}
+                </Flex>
+              </Flex>
+
+              <Divider className="my-2" />
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Rule Mode
+                  </Text>
+                </Flex>
+                <Text
+                  strong
+                  style={{
+                    fontSize: "15px",
+                    textTransform: "capitalize",
+                    color: "#a1a1a1",
+                  }}
+                >
+                  {data?.rule_mode === "auto-run" ? "Auto Run" : data?.rule_mode || "-"}
+                </Text>
+              </Flex>
+
+              <Divider className="my-2" />
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Marketplace
+                  </Text>
+                </Flex>
+                <Text
+                  strong
+                  style={{
+                    fontSize: "15px",
+                    color: "#a1a1a1",
+                  }}
+                >
+                  {Array.isArray(data?.ad_type_variants)
+                    ? "All marketplaces (agency broadcast rule)"
+                    : data?.marketplace_name || "-"}
+                </Text>
+              </Flex>
+
+              <Divider className="my-2" />
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
                     Schedule Type
                   </Text>
                 </Flex>

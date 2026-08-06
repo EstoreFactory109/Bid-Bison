@@ -3,9 +3,10 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
-import { users, subscriptionPlans, agencySellerMapping, emailClickEvents } from '../db/schema.js';
+import { users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
+import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -412,6 +413,45 @@ export const negativeCriteriaBackfillService = {
   },
 };
 
+/**
+ * Adds the `broadcast_by_agency_id` column to `day_parting_data` on every tenant DB that
+ * was provisioned before agency-broadcast day-parting tracking landed. Without this, only
+ * brand-new tenants (migrated after this change) get the column — every existing tenant
+ * would throw "Unknown column" the moment agency-broadcast.service.ts reads or writes it
+ * (getAppliedDaypartings, getDaypartingDefinitionForReplay, the broadcast/apply stamp
+ * UPDATEs). Those call sites all catch/log rather than throw past themselves, so a
+ * pre-backfill tenant degrades to "no day-parting configs tracked yet" instead of crashing
+ * — but the feature is a no-op for that tenant until this runs.
+ * Reuses applyTable (same idempotent CREATE/ADD-COLUMN-IF-NOT-EXISTS logic as any other
+ * migration file), scoped to just this one table so it doesn't re-run the entire migration
+ * set against every tenant. Non-blocking, non-fatal — a failure on one tenant never blocks
+ * startup or any other tenant's backfill.
+ */
+export const dayPartingBroadcastMarkerBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        await applyTable(connection, dayPartingData as unknown as DrizzleTable);
+        applied += 1;
+      } catch (err) {
+        logger.warn(`dayPartingBroadcastMarkerBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
+        connection.release();
+      }
+    }
+    logger.info(`dayPartingBroadcastMarkerBackfill: ensured for ${applied}/${tenants.length} tenants`);
+  },
+};
+
 export const mainDbMigrationService = {
   async syncSchema(): Promise<void> {
     const connection = await pool.getConnection();
@@ -421,6 +461,7 @@ export const mainDbMigrationService = {
         subscriptionPlans as unknown as DrizzleTable,
         agencySellerMapping as unknown as DrizzleTable,
         emailClickEvents as unknown as DrizzleTable,
+        agencyBroadcastStatus as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

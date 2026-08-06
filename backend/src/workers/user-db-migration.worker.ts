@@ -2,8 +2,29 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationService } from '../services/user-db-migration.service.js';
+import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { agencyBroadcastService } from '../services/agency-broadcast.service.js';
 import type { UserDbMigrationJobData } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
+
+/**
+ * If this newly migrated user is a client of an agency, replay that agency's existing
+ * broadcast rules/AI-strategies/day-parting configs onto them. A brand-new client has no
+ * campaigns yet, so this typically just records `no_campaigns` — the real effect happens
+ * once campaign-sync.worker.ts detects their first successful sync and re-triggers this.
+ * Best-effort and never allowed to affect migration-status bookkeeping above.
+ */
+async function autoApplyAgencyRulesIfClient(userId: string): Promise<void> {
+  try {
+    const agencyIds = await userManagementRepository.getAgencyIdsForSeller(userId);
+    for (const agencyId of agencyIds) {
+      const summary = await agencyBroadcastService.applyAgencyRulesToClient(String(agencyId), Number(userId));
+      logger.info(`autoApplyAgencyRulesIfClient: agency ${agencyId} -> new client ${userId}`, summary);
+    }
+  } catch (err) {
+    logger.warn(`autoApplyAgencyRulesIfClient: failed for userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 let lastWorkerError = '';
 
@@ -32,6 +53,7 @@ const userDbMigrationWorker = new Worker<UserDbMigrationJobData>(
 
 userDbMigrationWorker.on('completed', (job) => {
   logger.info(`User DB migration completed for userId=${job.data.userId}`);
+  void autoApplyAgencyRulesIfClient(job.data.userId);
 });
 
 userDbMigrationWorker.on('failed', (job, err) => {

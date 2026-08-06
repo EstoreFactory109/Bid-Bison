@@ -159,7 +159,9 @@ function assertValidCriteria(criteria: unknown, ruleName?: string): void {
   }
 }
 
-function parseSubRule(r: Record<string, unknown>) {
+// Exported so agency-broadcast.service.ts can reconstruct a valid SubRuleInput from stored
+// rule_management rows when replaying an agency's existing rules onto a newly added client.
+export function parseSubRule(r: Record<string, unknown>) {
   return {
     ...r,
     campaign_list:                 safeJsonParse(r['campaign_list'], {}),

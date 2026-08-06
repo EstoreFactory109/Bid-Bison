@@ -1,11 +1,13 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
-import { advertisingService } from './advertising.service.js';
+import { advertisingService, parseSubRule } from './advertising.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { getPresetByKey } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
+import { parseStrategyAdType } from '../utils/ad-type.util.js';
+import { agencyBroadcastStatusRepository, type BroadcastType } from '../repositories/agency-broadcast-status.repository.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
 // Caps how many client tenant-DB operations run simultaneously per broadcast call. Without
@@ -70,6 +72,31 @@ function convertSubRuleBids(subRules: any[], marketplaceId: string): any[] {
     min_bid: sr.min_bid != null ? convertBidFromUsd(Number(sr.min_bid), marketplaceId) : sr.min_bid,
     max_bid: sr.max_bid != null ? convertBidFromUsd(Number(sr.max_bid), marketplaceId) : sr.max_bid,
   }));
+}
+
+/** Parses a raw DB column that should be a JSON array — tolerates it already being an array,
+ * a JSON string, or missing/invalid (→ []). Used when replaying a stored master_rule_data row. */
+function safeJsonArray(v: unknown): any[] {
+  if (Array.isArray(v)) return v;
+  if (typeof v !== 'string') return [];
+  try {
+    const parsed = JSON.parse(v);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Same as safeJsonArray but for a JSON object column (days_data/timing_data). */
+function safeJsonObject(v: unknown): Record<string, unknown> {
+  if (v && typeof v === 'object') return v as Record<string, unknown>;
+  if (typeof v !== 'string') return {};
+  try {
+    const parsed = JSON.parse(v);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 interface BroadcastClientResult {
@@ -142,6 +169,47 @@ const agencyBroadcastService = {
       });
       return [];
     }
+  },
+
+  /**
+   * Explains why a broadcast (rule / AI strategy / day-parting) never landed on one client.
+   * Live-probes the client's current campaigns first — no enabled campaigns of the relevant
+   * ad type(s) is by far the most common reason, and needs no history at all. Only when the
+   * client DOES have matching campaigns (so campaign availability isn't the explanation) does
+   * this fall back to the exact error last recorded in agency_broadcast_status.
+   */
+  async explainNotApplied(
+    agencyId: number,
+    broadcastType: BroadcastType,
+    broadcastKey: string,
+    clientId: number,
+    dbName: string,
+    adTypes: string[],
+  ): Promise<string> {
+    let hasCampaigns = false;
+    try {
+      const marketplaceIds = await this.getClientMarketplaceIds(dbName);
+      outer:
+      for (const mktId of marketplaceIds) {
+        for (const campType of adTypes) {
+          const campaigns = await this.getCampaigns(dbName, mktId, campType);
+          if (campaigns.length > 0) { hasCampaigns = true; break outer; }
+        }
+      }
+    } catch {
+      // Probe itself failed (e.g. tenant DB unreachable) — fall through to the stored outcome.
+    }
+
+    if (!hasCampaigns) {
+      const typeLabel = adTypes.map((t) => t.replaceAll('_', ' ').toLowerCase()).join(', ');
+      return `No enabled ${typeLabel} campaigns were found for this client.`;
+    }
+
+    const stored = await agencyBroadcastStatusRepository.getOutcome({
+      agencyId, broadcastType, broadcastKey, clientId,
+    }).catch(() => null);
+    if (stored?.status === 'failed' && stored.error_message) return stored.error_message;
+    return 'This client has matching campaigns, but the broadcast has not completed yet — try re-broadcasting.';
   },
 
   async getClientMarketplaces(agencyId: string): Promise<Array<{ marketplace_id: string; marketplace_name: string; client_count: number }>> {
@@ -290,11 +358,19 @@ const agencyBroadcastService = {
             logger.info(`broadcastAiStrategy: applied for client ${client.id} (${client.name})`, {
               preset_key: input.preset_key, campaigns: totalCampaigns,
             });
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'ai_strategy', broadcastKey: input.preset_key,
+              clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
             logger.info(`broadcastAiStrategy: no matching campaigns for client ${client.id} (${client.name})`, {
               preset_key: input.preset_key, campaign_type: campaignTypes,
+            });
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'ai_strategy', broadcastKey: input.preset_key,
+              clientId: client.id, status: 'no_campaigns', campaigns: 0,
             });
           }
         } catch (err) {
@@ -309,6 +385,10 @@ const agencyBroadcastService = {
           });
           logger.error(`broadcastAiStrategy: failed for client ${client.id} (${client.name})`, {
             preset_key: input.preset_key, error: message,
+          });
+          await agencyBroadcastStatusRepository.recordOutcome({
+            agencyId: Number(agencyId), broadcastType: 'ai_strategy', broadcastKey: input.preset_key,
+            clientId: client.id, status: 'failed', errorMessage: message,
           });
         }
     });
@@ -402,11 +482,19 @@ const agencyBroadcastService = {
             logger.info(`broadcastRule: applied "${input.name}" for client ${client.id} (${client.name})`, {
               campaigns: totalCampaigns, campaign_type: campaignTypes,
             });
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'rule', broadcastKey: input.name,
+              clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
             logger.info(`broadcastRule: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`, {
               campaign_type: campaignTypes,
+            });
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'rule', broadcastKey: input.name,
+              clientId: client.id, status: 'no_campaigns', campaigns: 0,
             });
           }
         } catch (err) {
@@ -421,6 +509,10 @@ const agencyBroadcastService = {
           });
           logger.error(`broadcastRule: failed to apply "${input.name}" for client ${client.id} (${client.name})`, {
             campaign_type: campaignTypes, error: message,
+          });
+          await agencyBroadcastStatusRepository.recordOutcome({
+            agencyId: Number(agencyId), broadcastType: 'rule', broadcastKey: input.name,
+            clientId: client.id, status: 'failed', errorMessage: message,
           });
         }
     });
@@ -622,7 +714,7 @@ const agencyBroadcastService = {
             const campaigns = await this.getCampaigns(client.db_name, mktId, input.campaign_type);
             if (campaigns.length === 0) continue;
 
-            await advertisingService.createDayparting(String(client.id), {
+            const daypartingResult = await advertisingService.createDayparting(String(client.id), {
               ...input,
               marketplace_id: mktId,
               campaign_list: campaigns.map((c) => ({
@@ -630,6 +722,18 @@ const agencyBroadcastService = {
                 campaign_name: c.campaign_name,
               })),
             });
+
+            if (daypartingResult?.id) {
+              try {
+                const clientPool = getTenantPool(client.db_name);
+                await clientPool.execute(
+                  `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
+                  [Number(agencyId), daypartingResult.id],
+                );
+              } catch {
+                // non-critical — broadcast still succeeded
+              }
+            }
 
             totalCampaigns += campaigns.length;
             anyApplied = true;
@@ -641,10 +745,18 @@ const agencyBroadcastService = {
             logger.info(`broadcastDayParting: applied "${input.name}" for client ${client.id} (${client.name})`, {
               campaigns: totalCampaigns,
             });
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'day_parting', broadcastKey: input.name,
+              clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+            });
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
             logger.info(`broadcastDayParting: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`);
+            await agencyBroadcastStatusRepository.recordOutcome({
+              agencyId: Number(agencyId), broadcastType: 'day_parting', broadcastKey: input.name,
+              clientId: client.id, status: 'no_campaigns', campaigns: 0,
+            });
           }
         } catch (err) {
           failed++;
@@ -658,6 +770,10 @@ const agencyBroadcastService = {
           });
           logger.error(`broadcastDayParting: failed to apply "${input.name}" for client ${client.id} (${client.name})`, {
             error: message,
+          });
+          await agencyBroadcastStatusRepository.recordOutcome({
+            agencyId: Number(agencyId), broadcastType: 'day_parting', broadcastKey: input.name,
+            clientId: client.id, status: 'failed', errorMessage: message,
           });
         }
     });
@@ -730,7 +846,54 @@ const agencyBroadcastService = {
     }));
   },
 
-  /** Fetch full master_rule + sub_rules for a broadcast rule from the first available client DB. */
+  /** Returns one entry per day-parting config name this agency has broadcast, aggregated across all client DBs. */
+  async getAppliedDaypartings(agencyId: string): Promise<Array<{
+    name: string;
+    campaign_type: string;
+    client_count: number;
+  }>> {
+    const clients = await this.getClients(agencyId);
+    const byName = new Map<string, { campaign_type: string; client_set: Set<number> }>();
+
+    await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
+        try {
+          const pool = getTenantPool(client.db_name);
+          const [rows] = await pool.execute<any[]>(
+            `SELECT name, campaign_type FROM day_parting_data WHERE broadcast_by_agency_id = ?`,
+            [Number(agencyId)],
+          );
+          for (const row of rows as Array<{ name: string; campaign_type: string }>) {
+            if (!row.name) continue;
+            if (!byName.has(row.name)) {
+              byName.set(row.name, { campaign_type: row.campaign_type || 'SPONSORED_PRODUCTS', client_set: new Set<number>() });
+            }
+            byName.get(row.name)!.client_set.add(client.id);
+          }
+        } catch (err) {
+          logger.warn(`getAppliedDaypartings: skipped client ${client.id} (${client.db_name})`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+    });
+
+    return Array.from(byName.entries()).map(([name, e]) => ({
+      name,
+      campaign_type: e.campaign_type,
+      client_count: e.client_set.size,
+    }));
+  },
+
+  /**
+   * Fetch full master_rule + sub_rules for a broadcast rule from the first available client DB.
+   *
+   * A rule broadcast with multiple ad types selected (e.g. SP + SB) creates one separate
+   * `master_rule_data` row per ad type (see broadcastRule below) — all sharing the same
+   * `name` and the same sub_rules definition, differing only in ad type + campaign scope.
+   * `ad_type_variants` surfaces every one of those rows (ad type + campaign count) so the
+   * View/Edit UI never silently hides a variant. `master_rule`/`sub_rules` stay as a single
+   * representative variant (the first found) since the schedule/criteria/action are identical
+   * across variants by construction.
+   */
   async getRuleDetails(agencyId: string, ruleName: string) {
     const clients = await this.getClients(agencyId);
     const agencyIdNum = Number(agencyId);
@@ -746,16 +909,29 @@ const agencyBroadcastService = {
              AND deleted_at IS NULL
              AND JSON_VALID(description) = 1
              AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?
-           LIMIT 1`,
+           ORDER BY id ASC`,
           [ruleName, agencyIdNum],
         );
         if (!masterRows.length) continue;
-        const master = masterRows[0] as Record<string, unknown>;
+
+        const variants = masterRows as Record<string, unknown>[];
+        const representative = variants[0]!;
         const [subRows] = await pool.execute<any[]>(
           `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
-          [master['id'] as number],
+          [representative['id'] as number],
         );
-        return { master_rule: master, sub_rules: subRows as any[] };
+
+        const ad_type_variants = variants.map((v) => {
+          let campaignCount = 0;
+          try { campaignCount = Object.keys(JSON.parse(String(v['campaign_list'] ?? '{}'))).length; } catch { /* ok */ }
+          return {
+            advertising_type: parseStrategyAdType(v['description'] as string | null),
+            master_rule_id: v['id'] as number,
+            campaign_count: campaignCount,
+          };
+        });
+
+        return { master_rule: representative, sub_rules: subRows as any[], ad_type_variants };
       } catch (err) {
         logger.warn(`getRuleDetails: failed reading client ${client.id} (${client.db_name}), trying next`, {
           rule_name: ruleName, error: err instanceof Error ? err.message : String(err),
@@ -768,6 +944,16 @@ const agencyBroadcastService = {
   /** Per-client status for a broadcast rule by name. */
   async getRuleClientDetails(agencyId: string, ruleName: string) {
     const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+
+    // Fetch once (not per client): which ad types this rule targets, so a "not applied"
+    // client can be live-probed for matching campaigns — the dominant reason a broadcast
+    // rule never lands on a given client, and one that doesn't need the status table at all.
+    const ruleDetails = await this.getRuleDetails(agencyId, ruleName).catch(() => null);
+    const ruleAdTypes = ruleDetails?.ad_type_variants?.length
+      ? ruleDetails.ad_type_variants.map((v) => v.advertising_type)
+      : ['SPONSORED_PRODUCTS'];
+
     // Every branch below always returns a value (never throws past this callback), so
     // mapWithConcurrency's result array already contains exactly what the old
     // `.filter(fulfilled).map(value)` step was selecting — 100% of entries, every time.
@@ -783,7 +969,7 @@ const agencyBroadcastService = {
                AND JSON_VALID(description) = 1
                AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?
              ORDER BY id DESC`,
-            [ruleName, Number(agencyId)],
+            [ruleName, agencyIdNum],
           );
           const rules = (rows as any[]).map((r) => {
             let campaigns: Record<string, string> = {};
@@ -796,11 +982,18 @@ const agencyBroadcastService = {
               campaign_count: Object.keys(campaigns).length,
             };
           });
+
+          if (rules.length > 0) {
+            return {
+              clientId: client.id, clientName: client.name, email: client.email,
+              status: 'applied' as const, rules, error: null as string | null, reason: null as string | null,
+            };
+          }
+
+          const reason = await this.explainNotApplied(agencyIdNum, 'rule', ruleName, client.id, client.db_name, ruleAdTypes);
           return {
             clientId: client.id, clientName: client.name, email: client.email,
-            status: rules.length > 0 ? ('applied' as const) : ('not_applied' as const),
-            rules,
-            error: null as string | null,
+            status: 'not_applied' as const, rules: [] as any[], error: null as string | null, reason,
           };
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
@@ -812,6 +1005,7 @@ const agencyBroadcastService = {
             status: 'error' as const,
             rules: [] as any[],
             error: message,
+            reason: null as string | null,
           };
         }
     });
@@ -943,6 +1137,404 @@ const agencyBroadcastService = {
     });
 
     return { deleted, failed, total: clients.length };
+  },
+
+  // ── Auto-apply existing broadcasts to a newly added client ──────────────────────────────
+
+  /**
+   * Like getRuleDetails, but with sub_rules JSON-parsed (via parseSubRule) so they can be fed
+   * straight into advertisingService.createRule when replaying the rule onto a new client.
+   */
+  async getRuleDefinitionForReplay(agencyId: string, ruleName: string): Promise<{
+    master: Record<string, unknown>;
+    subRules: Array<ReturnType<typeof parseSubRule>>;
+    adTypes: string[];
+  } | null> {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+
+    for (const client of clients) {
+      if (!client.db_name) continue;
+      try {
+        const pool = getTenantPool(client.db_name);
+        const [masterRows] = await pool.execute<any[]>(
+          `SELECT * FROM master_rule_data
+           WHERE name = ?
+             AND rule_mode != 'AI_STRATEGY'
+             AND deleted_at IS NULL
+             AND JSON_VALID(description) = 1
+             AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?
+           ORDER BY id ASC`,
+          [ruleName, agencyIdNum],
+        );
+        if (!masterRows.length) continue;
+
+        const variants = masterRows as Record<string, unknown>[];
+        const representative = variants[0]!;
+        const [subRows] = await pool.execute<any[]>(
+          `SELECT * FROM rule_management WHERE master_rule_id = ? ORDER BY id ASC`,
+          [representative['id'] as number],
+        );
+
+        return {
+          master: representative,
+          subRules: (subRows as Record<string, unknown>[]).map(parseSubRule),
+          adTypes: variants.map((v) => parseStrategyAdType(v['description'] as string | null)),
+        };
+      } catch {
+        // try next client
+      }
+    }
+    return null;
+  },
+
+  /**
+   * Applies one already-broadcast rule (from getRuleDefinitionForReplay) to ONE client.
+   * Mirrors broadcastRule's per-client apply logic exactly, just scoped to a single client
+   * instead of looping over every client under the agency — used to replay an agency's
+   * existing rules onto a client that was added after those rules were originally broadcast.
+   */
+  async applyRuleToClient(
+    agencyId: string,
+    client: { id: number; name: string; email: string; db_name: string },
+    ruleName: string,
+    definition: { master: Record<string, unknown>; subRules: Array<ReturnType<typeof parseSubRule>>; adTypes: string[] },
+  ): Promise<boolean> {
+    const agencyIdNum = Number(agencyId);
+    const master = definition.master;
+    const campaignTypes = definition.adTypes.length ? definition.adTypes : ['SPONSORED_PRODUCTS'];
+
+    try {
+      const marketplaceIds = await this.getClientMarketplaceIds(client.db_name);
+      let totalCampaigns = 0;
+      let anyApplied = false;
+
+      for (const mktId of marketplaceIds) {
+        for (const campType of campaignTypes) {
+          const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
+          if (campaigns.length === 0) continue;
+
+          const clientPool = getTenantPool(client.db_name);
+          await clientPool.execute(
+            `DELETE rm FROM rule_management rm
+               INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+             WHERE mrd.name = ? AND mrd.marketplace_id = ? AND mrd.rule_mode != 'AI_STRATEGY'`,
+            [ruleName, mktId],
+          );
+          await clientPool.execute(
+            `DELETE FROM master_rule_data WHERE name = ? AND marketplace_id = ? AND rule_mode != 'AI_STRATEGY'`,
+            [ruleName, mktId],
+          );
+
+          const campaign_list = Object.fromEntries(
+            campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
+          );
+          const convertedSubRules = convertSubRuleBids(definition.subRules, mktId);
+
+          const ruleResult = await advertisingService.createRule(String(client.id), {
+            name: ruleName,
+            rule_type: master['rule_type'] as MasterRuleInput['rule_type'],
+            rule_status: (master['rule_status'] as MasterRuleInput['rule_status']) ?? 'ACTIVE',
+            rule_mode: master['rule_mode'] as string | undefined,
+            schedule_type: master['schedule_type'] as MasterRuleInput['schedule_type'],
+            schedule_day: master['schedule_day'] as number | undefined,
+            schedule_day_name: master['schedule_day_name'] as string | undefined,
+            schedule_week_days: safeJsonArray(master['schedule_week_days']),
+            asin_included: safeJsonArray(master['asin_included']),
+            advertising_type: campType as MasterRuleInput['advertising_type'],
+            marketplace_id: mktId,
+            marketplace_name: getMarketplaceName(mktId),
+            campaign_list,
+            sub_rules: convertedSubRules,
+          });
+
+          if (ruleResult?.id) {
+            try {
+              const p2 = getTenantPool(client.db_name);
+              await p2.execute(
+                `UPDATE master_rule_data
+                   SET description = JSON_SET(
+                     CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
+                     '$.broadcast_by_agency_id', ?
+                   )
+                 WHERE id = ?`,
+                [agencyIdNum, ruleResult.id],
+              );
+            } catch {
+              // non-critical
+            }
+          }
+
+          totalCampaigns += campaigns.length;
+          anyApplied = true;
+        }
+      }
+
+      if (anyApplied) {
+        logger.info(`applyAgencyRulesToClient: rule "${ruleName}" applied for new client ${client.id} (${client.name})`, {
+          campaigns: totalCampaigns,
+        });
+        await agencyBroadcastStatusRepository.recordOutcome({
+          agencyId: agencyIdNum, broadcastType: 'rule', broadcastKey: ruleName,
+          clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+        });
+        return true;
+      }
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'rule', broadcastKey: ruleName,
+        clientId: client.id, status: 'no_campaigns', campaigns: 0,
+      });
+      return false;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      logger.error(`applyAgencyRulesToClient: rule "${ruleName}" failed for new client ${client.id} (${client.name})`, {
+        error: message,
+      });
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'rule', broadcastKey: ruleName,
+        clientId: client.id, status: 'failed', errorMessage: message,
+      });
+      return false;
+    }
+  },
+
+  /** Applies one already-broadcast AI strategy preset to ONE client. Mirrors broadcastAiStrategy's
+   * per-client apply logic, scoped to a single client. */
+  async applyStrategyToClient(
+    agencyId: string,
+    client: { id: number; name: string; email: string; db_name: string },
+    strategy: { preset_key: string; target_acos: number | null; break_even: number | null; bid_floor: number | null; bid_ceiling: number | null },
+  ): Promise<boolean> {
+    const agencyIdNum = Number(agencyId);
+    const preset = getPresetByKey(strategy.preset_key);
+    const campaignType = preset?.adType ?? 'SPONSORED_PRODUCTS';
+
+    try {
+      const marketplaceIds = await this.getClientMarketplaceIds(client.db_name);
+      let totalCampaigns = 0;
+      let anyApplied = false;
+
+      for (const mktId of marketplaceIds) {
+        const campaigns = await this.getCampaigns(client.db_name, mktId, campaignType);
+        if (campaigns.length === 0) continue;
+
+        const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId);
+        const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId);
+
+        const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
+          preset_key:       strategy.preset_key,
+          marketplace_id:   mktId,
+          marketplace_name: getMarketplaceName(mktId),
+          campaigns,
+          target_acos:      strategy.target_acos ?? 30,
+          break_even:       strategy.break_even ?? undefined,
+          bid_floor:        bidFloor,
+          bid_ceiling:      bidCeiling,
+          activate:         true,
+          run_now:          false,
+        });
+
+        if (applyResult?.ids?.length) {
+          try {
+            const clientPool = getTenantPool(client.db_name);
+            const placeholders = applyResult.ids.map(() => '?').join(', ');
+            await clientPool.execute(
+              `UPDATE master_rule_data
+                 SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
+               WHERE id IN (${placeholders})
+                 AND JSON_VALID(description) = 1`,
+              [agencyIdNum, ...applyResult.ids],
+            );
+          } catch {
+            // non-critical
+          }
+        }
+
+        totalCampaigns += campaigns.length;
+        anyApplied = true;
+      }
+
+      if (anyApplied) {
+        logger.info(`applyAgencyRulesToClient: strategy "${strategy.preset_key}" applied for new client ${client.id} (${client.name})`, {
+          campaigns: totalCampaigns,
+        });
+        await agencyBroadcastStatusRepository.recordOutcome({
+          agencyId: agencyIdNum, broadcastType: 'ai_strategy', broadcastKey: strategy.preset_key,
+          clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+        });
+        return true;
+      }
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'ai_strategy', broadcastKey: strategy.preset_key,
+        clientId: client.id, status: 'no_campaigns', campaigns: 0,
+      });
+      return false;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      logger.error(`applyAgencyRulesToClient: strategy "${strategy.preset_key}" failed for new client ${client.id} (${client.name})`, {
+        error: message,
+      });
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'ai_strategy', broadcastKey: strategy.preset_key,
+        clientId: client.id, status: 'failed', errorMessage: message,
+      });
+      return false;
+    }
+  },
+
+  /** Fetches one already-broadcast day-parting config's full definition, ready to replay. */
+  async getDaypartingDefinitionForReplay(agencyId: string, name: string): Promise<{
+    campaign_type: string;
+    days_data: Record<string, unknown>;
+    timing_data: Record<string, unknown>;
+    dayparting_configuration: Array<{ day_name: string; time_value: string; cell_value: number }>;
+  } | null> {
+    const clients = await this.getClients(agencyId);
+    const agencyIdNum = Number(agencyId);
+
+    for (const client of clients) {
+      if (!client.db_name) continue;
+      try {
+        const pool = getTenantPool(client.db_name);
+        const [rows] = await pool.execute<any[]>(
+          `SELECT id, campaign_type, days_data, timing_data FROM day_parting_data
+           WHERE name = ? AND broadcast_by_agency_id = ? ORDER BY id ASC LIMIT 1`,
+          [name, agencyIdNum],
+        );
+        if (!rows.length) continue;
+        const row = rows[0] as Record<string, unknown>;
+        const [cfgRows] = await pool.execute<any[]>(
+          `SELECT day_name, time_value, cell_value FROM day_parting_configuration WHERE day_parting_id = ?`,
+          [row['id'] as number],
+        );
+        return {
+          campaign_type: String(row['campaign_type'] ?? 'SPONSORED_PRODUCTS'),
+          days_data: safeJsonObject(row['days_data']),
+          timing_data: safeJsonObject(row['timing_data']),
+          dayparting_configuration: (cfgRows as Array<{ day_name: string; time_value: string; cell_value: number }>).map((c) => ({
+            day_name: c.day_name, time_value: c.time_value, cell_value: Number(c.cell_value),
+          })),
+        };
+      } catch {
+        // try next client
+      }
+    }
+    return null;
+  },
+
+  /** Applies one already-broadcast day-parting config to ONE client. Mirrors broadcastDayParting's
+   * per-client apply logic, scoped to a single client. */
+  async applyDaypartingToClient(
+    agencyId: string,
+    client: { id: number; name: string; email: string; db_name: string },
+    name: string,
+    definition: { campaign_type: string; days_data: Record<string, unknown>; timing_data: Record<string, unknown>; dayparting_configuration: Array<{ day_name: string; time_value: string; cell_value: number }> },
+  ): Promise<boolean> {
+    const agencyIdNum = Number(agencyId);
+
+    try {
+      const marketplaceIds = await this.getClientMarketplaceIds(client.db_name);
+      let totalCampaigns = 0;
+      let anyApplied = false;
+
+      for (const mktId of marketplaceIds) {
+        const campaigns = await this.getCampaigns(client.db_name, mktId, definition.campaign_type);
+        if (campaigns.length === 0) continue;
+
+        const result = await advertisingService.createDayparting(String(client.id), {
+          name,
+          campaign_type: definition.campaign_type,
+          marketplace_id: mktId,
+          days_data: definition.days_data,
+          timing_data: definition.timing_data,
+          dayparting_configuration: definition.dayparting_configuration,
+          campaign_list: campaigns.map((c) => ({ campaign_id: c.campaign_id, campaign_name: c.campaign_name })),
+        });
+
+        if (result?.id) {
+          try {
+            const clientPool = getTenantPool(client.db_name);
+            await clientPool.execute(
+              `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
+              [agencyIdNum, result.id],
+            );
+          } catch {
+            // non-critical
+          }
+        }
+
+        totalCampaigns += campaigns.length;
+        anyApplied = true;
+      }
+
+      if (anyApplied) {
+        await agencyBroadcastStatusRepository.recordOutcome({
+          agencyId: agencyIdNum, broadcastType: 'day_parting', broadcastKey: name,
+          clientId: client.id, status: 'applied', campaigns: totalCampaigns,
+        });
+        return true;
+      }
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'day_parting', broadcastKey: name,
+        clientId: client.id, status: 'no_campaigns', campaigns: 0,
+      });
+      return false;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      await agencyBroadcastStatusRepository.recordOutcome({
+        agencyId: agencyIdNum, broadcastType: 'day_parting', broadcastKey: name,
+        clientId: client.id, status: 'failed', errorMessage: message,
+      });
+      return false;
+    }
+  },
+
+  /**
+   * Replays every rule, AI strategy, and day-parting config this agency has already broadcast
+   * onto ONE specific client. Used (a) right after a newly added client's tenant DB migration
+   * finishes, and (b) again the first time that client's campaigns actually sync — since a
+   * brand-new client has no connected Advertising API / campaigns yet, the first call will
+   * mostly record `no_campaigns`, and the second call is what actually makes it take effect.
+   * Best-effort per item — one rule/strategy/config failing never blocks the others.
+   */
+  async applyAgencyRulesToClient(agencyId: string, clientId: number): Promise<{
+    rules: number; strategies: number; dayPartings: number;
+  }> {
+    const clientRow = await userManagementRepository.findById(String(clientId));
+    if (!clientRow?.db_name) return { rules: 0, strategies: 0, dayPartings: 0 };
+    const client = { id: Number(clientId), name: clientRow.name ?? '', email: clientRow.email ?? '', db_name: clientRow.db_name };
+
+    const [ruleNames, strategies, dayPartings] = await Promise.all([
+      this.getAppliedRules(agencyId),
+      this.getAppliedStrategies(agencyId),
+      this.getAppliedDaypartings(agencyId),
+    ]);
+
+    let rulesApplied = 0, strategiesApplied = 0, dayPartingsApplied = 0;
+
+    for (const r of ruleNames) {
+      const definition = await this.getRuleDefinitionForReplay(agencyId, r.name).catch(() => null);
+      if (!definition) continue;
+      if (await this.applyRuleToClient(agencyId, client, r.name, definition)) rulesApplied++;
+    }
+
+    for (const s of strategies) {
+      if (await this.applyStrategyToClient(agencyId, client, s)) strategiesApplied++;
+    }
+
+    for (const dp of dayPartings) {
+      const definition = await this.getDaypartingDefinitionForReplay(agencyId, dp.name).catch(() => null);
+      if (!definition) continue;
+      if (await this.applyDaypartingToClient(agencyId, client, dp.name, definition)) dayPartingsApplied++;
+    }
+
+    logger.info(`applyAgencyRulesToClient: agency ${agencyId} -> client ${clientId}`, {
+      rules_applied: rulesApplied, rules_total: ruleNames.length,
+      strategies_applied: strategiesApplied, strategies_total: strategies.length,
+      day_partings_applied: dayPartingsApplied, day_partings_total: dayPartings.length,
+    });
+
+    return { rules: rulesApplied, strategies: strategiesApplied, dayPartings: dayPartingsApplied };
   },
 };
 

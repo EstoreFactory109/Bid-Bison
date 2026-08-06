@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
@@ -63,6 +63,10 @@ mainDbMigrationService.syncSchema()
         .then(() => negativeCriteriaBackfillService.ensureForAllTenants()
           .then(() => logger.info('negative_criteria backfill complete'))
           .catch((err: Error) => logger.error(`negative_criteria backfill failed: ${err.message}`))
+        )
+        .then(() => dayPartingBroadcastMarkerBackfillService.ensureForAllTenants()
+          .then(() => logger.info('day_parting broadcast-marker backfill complete'))
+          .catch((err: Error) => logger.error(`day_parting broadcast-marker backfill failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing

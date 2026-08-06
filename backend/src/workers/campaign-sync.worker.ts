@@ -274,6 +274,14 @@ async function runCampaignSync(
   // identity unique index so the upserts below can dedupe atomically. Guarded.
   await ensureCampaignIdentityIndex(pool, data.dbName);
 
+  // Captured before syncing so we can tell "first campaigns ever synced for this
+  // marketplace" apart from a routine daily refresh — see the auto-heal hook below.
+  const [preCountRows] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(*) AS c FROM all_campaign_list WHERE marketplace_id = ?`,
+    [data.marketplaceId],
+  ).catch(() => [[{ c: 0 }] as unknown as RowDataPacket[]]);
+  const hadCampaignsBefore = Number((preCountRows as RowDataPacket[])[0]?.['c'] ?? 0) > 0;
+
   let totalUpserted = 0;
 
   for (const profileId of profiles) {
@@ -342,6 +350,28 @@ async function runCampaignSync(
   }
 
   logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId} profiles=${profiles.length}`);
+
+  // This client had zero synced campaigns before this run and now has some — if they belong
+  // to an agency, replay that agency's existing broadcast rules/strategies/day-parting configs
+  // now that there's something for them to apply to (the migration-time attempt almost always
+  // no-ops with no_campaigns since a brand-new client has nothing connected yet).
+  if (!hadCampaignsBefore && totalUpserted > 0) {
+    void autoHealAgencyRulesOnFirstSync(data.userId);
+  }
+}
+
+async function autoHealAgencyRulesOnFirstSync(userId: string): Promise<void> {
+  try {
+    const { userManagementRepository } = await import('../repositories/user-management.repository.js');
+    const { agencyBroadcastService } = await import('../services/agency-broadcast.service.js');
+    const agencyIds = await userManagementRepository.getAgencyIdsForSeller(userId);
+    for (const agencyId of agencyIds) {
+      const summary = await agencyBroadcastService.applyAgencyRulesToClient(String(agencyId), Number(userId));
+      logger.info(`campaign-sync: auto-healed agency ${agencyId} rules for client ${userId} on first sync`, summary);
+    }
+  } catch (err) {
+    logger.warn(`campaign-sync: autoHealAgencyRulesOnFirstSync failed for userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 let lastError = '';

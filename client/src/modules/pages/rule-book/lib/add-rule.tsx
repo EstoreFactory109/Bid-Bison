@@ -91,12 +91,14 @@ function AddRuleBookModal(props) {
     },
     exclude_campaigns: [],
   };
-  const ALL_AD_TYPES = ["SPONSORED_PRODUCTS", "SPONSORED_BRANDS", "SPONSORED_DISPLAY"];
   const [details, setDetails] = useState({
     marketplace_id: selectedMarketplace,
     name: "",
     advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD — single for normal users
-    advertising_types: isAgencyBroadcast ? ALL_AD_TYPES : [] as string[], // multi-select for agency broadcast
+    // Default to SP-only even for agency broadcast — pre-selecting all three ad types locked
+    // Rule Type to "Bid" from the moment the modal opened (see hasNonSp below), making the field
+    // look unclickable. Agencies can still opt into SB/SD explicitly via the Ad Type field.
+    advertising_types: isAgencyBroadcast ? ["SPONSORED_PRODUCTS"] : [] as string[], // multi-select for agency broadcast
     rule_type: null as string | null, // bid | search_term | budget
     rule_mode: null, // auto-run, manual
     schedule_type: null,
@@ -138,7 +140,18 @@ function AddRuleBookModal(props) {
         schedule_day_name: rule_details?.schedule_day_name,
         schedule_week_days: rule_details?.schedule_week_days,
         rule_status: rule_details?.rule_status,
-        advertising_types: isAgencyBroadcast ? ALL_AD_TYPES : ([] as string[]),
+        // Prefill with the ad types this broadcast rule actually covers (one master_rule_data
+        // row per ad type — see ad_type_variants from getRuleDetails), not a blind "select all".
+        advertising_types: isAgencyBroadcast
+          ? (Array.isArray(rule_details?.ad_type_variants) && rule_details.ad_type_variants.length > 0
+              ? rule_details.ad_type_variants.map((v: any) => v.advertising_type)
+              : [
+                  (() => {
+                    try { return JSON.parse(rule_details?.description || "{}")?.ad_type || "SPONSORED_PRODUCTS"; }
+                    catch { return "SPONSORED_PRODUCTS"; }
+                  })(),
+                ])
+          : ([] as string[]),
         // campaign_list: JSON.parse(rule_details?.campaign_list),
       };
       setDetails({
@@ -644,7 +657,9 @@ function AddRuleBookModal(props) {
     <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
       <Modal.Header closeButton>
         <Modal.Title>
-          {isAgencyBroadcast ? "Broadcast Rule to All Clients" : rule_details?.id ? "Edit Rule Book" : "Add Rule Book"}
+          {isAgencyBroadcast
+            ? (rule_details?.id ? "Edit & Re-broadcast to All Clients" : "Broadcast Rule to All Clients")
+            : rule_details?.id ? "Edit Rule Book" : "Add Rule Book"}
         </Modal.Title>
       </Modal.Header>
       <Modal.Body>
@@ -814,6 +829,14 @@ function AddRuleBookModal(props) {
                   }}
                   getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
+                {isAgencyBroadcast && (
+                  <div className="text-muted fs-8 mt-1">
+                    Tip: you can select multiple campaign types (Sponsored Products,
+                    Brands, Display) at once in Ad Type above. Search Term and Budget
+                    rule types are only available when Sponsored Products is the only
+                    type selected.
+                  </div>
+                )}
               </div>
             </div>
             <div className="col-12 col-md-4">
@@ -2926,7 +2949,11 @@ function AddRuleBookModal(props) {
               <span className="spinner-border spinner-border-sm align-middle ms-2" />
             </span>
           ) : (
-            <span className="indicator-label">{isAgencyBroadcast ? "Broadcast to All Clients" : "Save Rule"}</span>
+            <span className="indicator-label">
+              {isAgencyBroadcast
+                ? (rule_details?.id ? "Save & Re-broadcast" : "Broadcast to All Clients")
+                : "Save Rule"}
+            </span>
           )}
         </button>
       </Modal.Footer>
