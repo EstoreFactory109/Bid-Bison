@@ -1,6 +1,7 @@
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
+import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 
@@ -1715,6 +1716,104 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };
+  },
+
+  /**
+   * Record keywords/negatives created from the manual Keyword Harvesting page so the UI can
+   * still show them as "Harvested" after a refresh (the in-memory flag is lost otherwise).
+   * Reuses adv_applied_rule_logs with rule_id = 0 to mark a manual (non-rule) action — the
+   * Action Log always filters by a specific rule_id, so these rows never pollute a rule's log.
+   */
+  async logHarvestedKeywords(
+    dbName: string,
+    rows: Array<{
+      marketplace_id: string; campaign_id: string; ad_group_id: string;
+      keyword_text: string; match_type: string; bid?: number; is_negative?: boolean;
+    }>,
+  ): Promise<void> {
+    if (!rows.length) return;
+    const pool = getTenantPool(dbName);
+    await ensureAppliedRuleLogStatusType(pool);
+    const today = new Date().toISOString().slice(0, 10);
+    const values = rows.map(() =>
+      `(?, 'search_term', 0, 0, 'SPONSORED_PRODUCTS', ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
+    ).join(',');
+    const params: unknown[] = [];
+    for (const r of rows) {
+      params.push(
+        today, r.campaign_id, r.ad_group_id, r.keyword_text, r.match_type,
+        r.bid ?? 0,
+        r.is_negative ? `Manual: negate "${r.keyword_text}"` : `Manual: harvest "${r.keyword_text}"`,
+        'manual',
+        // marketplace_id is REQUIRED — getHarvestedTermsInfo filters on it, so omitting it
+        // would make every logged harvest invisible to the "already harvested" check.
+        r.marketplace_id,
+      );
+    }
+    await pool.query(
+      `INSERT INTO adv_applied_rule_logs
+         (date, rule_type, rule_id, master_rule_id, advertising_type,
+          campaign_id, ad_group_id, keyword_text, match_type, new_bid,
+          display_change_text, remark, marketplace_id, status, created_at, updated_at)
+       VALUES ${values}`,
+      params,
+    ).catch(() => null); // logging must never fail the user's create
+  },
+
+  /**
+   * For a set of search terms, report which are already harvested (via our log) and which
+   * already exist as a keyword on Amazon (via all_targeting_list). Used to mark rows in the
+   * Keyword Harvesting table so a term is not harvested twice.
+   * Matching is by keyword text per marketplace (case-insensitive).
+   */
+  async getHarvestedTermsInfo(
+    dbName: string,
+    marketplaceId: string,
+    terms: string[],
+  ): Promise<{
+    harvested: Set<string>;
+    existing: Map<string, { matchTypes: string[]; campaignName: string | null }>;
+  }> {
+    const harvested = new Set<string>();
+    const existing = new Map<string, { matchTypes: string[]; campaignName: string | null }>();
+    if (!terms.length) return { harvested, existing };
+    const pool = getTenantPool(dbName);
+    const ph = terms.map(() => '?').join(',');
+    const lower = terms.map((t) => String(t).toLowerCase());
+
+    const [logRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT LOWER(keyword_text) AS kw FROM adv_applied_rule_logs
+       WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
+         AND LOWER(keyword_text) IN (${ph})`,
+      [marketplaceId, ...lower],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    for (const r of logRows as RowDataPacket[]) harvested.add(String(r['kw'] ?? ''));
+
+    // The existing-keyword text lives in `targeting` for synced rows; `keyword` is legacy and
+    // is NULL on real tenants. COALESCE covers both so this check actually matches.
+    // Report WHICH match types already exist (and an example campaign) rather than a plain
+    // boolean: an existing PHRASE keyword must not block harvesting the same term as EXACT.
+    const [kwRows] = await pool.query<RowDataPacket[]>(
+      `SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw,
+              match_type, MAX(campaign_name) AS campaign_name
+       FROM all_targeting_list
+       WHERE marketplace_id = ?
+         AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+         AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
+         AND LOWER(COALESCE(NULLIF(keyword, ''), targeting)) IN (${ph})
+       GROUP BY kw, match_type`,
+      [marketplaceId, ...lower],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    for (const r of kwRows as RowDataPacket[]) {
+      const kw = String(r['kw'] ?? '');
+      const mt = String(r['match_type'] ?? '').toUpperCase();
+      const prev = existing.get(kw) ?? { matchTypes: [], campaignName: null };
+      if (mt && !prev.matchTypes.includes(mt)) prev.matchTypes.push(mt);
+      if (!prev.campaignName && r['campaign_name']) prev.campaignName = String(r['campaign_name']);
+      existing.set(kw, prev);
+    }
+
+    return { harvested, existing };
   },
 
   // Map campaign_id -> targeting_settings ('AUTO' | 'MANUAL') for a set of campaigns.

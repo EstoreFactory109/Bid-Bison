@@ -1981,6 +1981,13 @@ export const advertisingService = {
       dbName, q.marketplace_id, distinctCampaignIds,
     );
 
+    // Which of these terms are already harvested (our log) or already exist as a keyword on
+    // Amazon — so the table can mark them and avoid duplicate harvests.
+    const distinctTerms = [...new Set(rows.map((r) => String(r['search_term'] ?? '')).filter(Boolean))];
+    const { harvested, existing } = await advertisingRepository.getHarvestedTermsInfo(
+      dbName, q.marketplace_id, distinctTerms,
+    );
+
     // One flat row per search term (per source campaign/ad group) — the harvesting table
     // renders these directly and defaults a harvest to the term's own campaign/ad group.
     const records = rows.map((r) => ({
@@ -1991,6 +1998,11 @@ export const advertisingService = {
       campaign_name: r['campaign_name'],
       campaign_type: 'SPONSORED_PRODUCTS',
       source_targeting_type: targetingMap[String(r['campaign_id'] ?? '')] || null, // 'AUTO' | 'MANUAL' | null
+      already_harvested: harvested.has(String(r['search_term'] ?? '').toLowerCase()),
+      // Which match types this term already exists as (so the UI only warns on a real collision
+      // — an existing PHRASE keyword should not block harvesting it as EXACT).
+      existing_match_types: existing.get(String(r['search_term'] ?? '').toLowerCase())?.matchTypes ?? [],
+      existing_campaign_name: existing.get(String(r['search_term'] ?? '').toLowerCase())?.campaignName ?? null,
       ad_group_id: r['ad_group_id'],
       ad_group_name: r['ad_group_name'],
       impressions: r['impressions'],
@@ -2039,6 +2051,16 @@ export const advertisingService = {
           }
           history.actions.push(event);
         }
+        // Persist the ones Amazon accepted so the UI can still mark them "Harvested" after a refresh.
+        const accepted = body.keywords.filter((_, i) => {
+          const c = results[i]?.code;
+          return !c || String(c).toUpperCase() === 'SUCCESS';
+        });
+        await advertisingRepository.logHarvestedKeywords(dbName, accepted.map(k => ({
+          marketplace_id: body.marketplace_id,
+          campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+          keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'EXACT'), bid: k.bid,
+        })));
       } catch (err) {
         for (const kw of body.keywords) {
           const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode);
@@ -2089,6 +2111,16 @@ export const advertisingService = {
           }
           history.actions.push(event);
         }
+        const accepted = body.negative_keywords.filter((_, i) => {
+          const c = results[i]?.code;
+          return !c || String(c).toUpperCase() === 'SUCCESS';
+        });
+        await advertisingRepository.logHarvestedKeywords(dbName, accepted.map(k => ({
+          marketplace_id: body.marketplace_id,
+          campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+          keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
+          is_negative: true,
+        })));
       } catch (err) {
         for (const kw of body.negative_keywords) {
           const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode);
