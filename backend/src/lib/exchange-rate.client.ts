@@ -34,8 +34,19 @@ async function fetchLiveRates(): Promise<Record<string, number> | null> {
     }
     const body = (await res.json()) as ExchangeRateApiResponse;
     if (body.result !== 'success' || !body.rates) {
-      logger.warn('exchange-rate: live fetch returned an unexpected response shape');
+      logger.warn('exchange-rate: live fetch returned an unexpected response shape', {
+        result: body.result, hasRates: Boolean(body.rates),
+      });
       return null;
+    }
+    const count = Object.keys(body.rates).length;
+    // A real response from this API always carries 150+ currencies — a suspiciously small
+    // count (API degraded, partial response) is worth flagging even though the shape checked
+    // out, without treating it as an outright failure.
+    if (count < 20) {
+      logger.warn(`exchange-rate: live fetch returned only ${count} currencies — using it, but this looks degraded`);
+    } else {
+      logger.info(`exchange-rate: live fetch succeeded — ${count} currencies`);
     }
     return body.rates;
   } catch (err) {
@@ -60,6 +71,7 @@ async function readCachedRates(): Promise<Record<string, number> | null> {
 function cacheRates(rates: Record<string, number>): void {
   redisConnection
     .set(REDIS_CACHE_KEY, JSON.stringify(rates), 'EX', REDIS_CACHE_TTL_SECONDS)
+    .then(() => logger.info(`exchange-rate: cached ${Object.keys(rates).length} rates in Redis (TTL ${REDIS_CACHE_TTL_SECONDS}s)`))
     .catch((err: unknown) =>
       logger.warn(`exchange-rate: failed to cache rates in Redis — ${err instanceof Error ? err.message : String(err)}`),
     );
@@ -88,10 +100,10 @@ export async function getExchangeRates(fallback: Record<string, number>): Promis
 
   const cached = await readCachedRates();
   if (cached) {
-    logger.info('exchange-rate: live fetch unavailable — using Redis-cached rates');
+    logger.info(`exchange-rate: live fetch unavailable — using ${Object.keys(cached).length} Redis-cached rates`);
     return cached;
   }
 
-  logger.info('exchange-rate: no live or cached rates available — using hardcoded fallback table');
+  logger.warn(`exchange-rate: no live or cached rates available — using ${Object.keys(fallback).length}-currency hardcoded fallback table`);
   return fallback;
 }
