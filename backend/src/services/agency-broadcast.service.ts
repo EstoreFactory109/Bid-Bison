@@ -8,6 +8,7 @@ import { getPresetByKey } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
 import { parseStrategyAdType } from '../utils/ad-type.util.js';
 import { agencyBroadcastStatusRepository, type BroadcastType } from '../repositories/agency-broadcast-status.repository.js';
+import { getExchangeRates } from '../lib/exchange-rate.client.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
 // Caps how many client tenant-DB operations run simultaneously per broadcast call. Without
@@ -41,12 +42,177 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-// Approximate exchange rates from USD (refreshed periodically in code — no live API needed)
+// Last-resort seed only — used when neither a live fetch nor the Redis cache has ever
+// produced a rate (see exchange-rate.client.ts's getExchangeRates). Not meant to stay
+// accurate on its own; it exists so the system is never left with nothing. Covers every
+// currency exchangerate-api.com returns, not just the marketplaces this app currently
+// supports, so a newly added marketplace never silently falls through to a 1:1 default.
 const USD_EXCHANGE_RATES: Record<string, number> = {
-  USD: 1.00, GBP: 0.79, EUR: 0.92, CAD: 1.36,
-  MXN: 17.15, JPY: 149.50, INR: 83.20, AUD: 1.53,
-  BRL: 5.00,  AED: 3.67,  SEK: 10.50, PLN: 4.00,
-  SAR: 3.75,  TRY: 32.00, SGD: 1.34,
+  USD: 1.0,
+  AED: 3.6725,
+  AFN: 65.7361,
+  ALL: 80.7859,
+  AMD: 366.2779,
+  ANG: 1.79,
+  AOA: 923.7214,
+  ARS: 1496.3132,
+  AUD: 1.4176,
+  AWG: 1.79,
+  AZN: 1.6996,
+  BAM: 1.6931,
+  BBD: 2.0,
+  BDT: 123.7325,
+  BGN: 1.6931,
+  BHD: 0.376,
+  BIF: 2989.7067,
+  BMD: 1.0,
+  BND: 1.2813,
+  BOB: 12.134,
+  BRL: 5.1211,
+  BSD: 1.0,
+  BTN: 95.134,
+  BWP: 13.7635,
+  BYN: 2.9433,
+  BZD: 2.0,
+  CAD: 1.4024,
+  CDF: 2277.6539,
+  CHF: 0.8078,
+  CLF: 0.0231,
+  CLP: 912.0131,
+  CNH: 6.7481,
+  CNY: 6.7622,
+  COP: 3198.3009,
+  CRC: 453.2848,
+  CUP: 24.0,
+  CVE: 95.4544,
+  CZK: 20.9453,
+  DJF: 177.721,
+  DKK: 6.4609,
+  DZD: 132.8312,
+  EGP: 49.8029,
+  ERN: 15.0,
+  ETB: 161.3118,
+  EUR: 0.8657,
+  FJD: 2.2128,
+  FKP: 0.7426,
+  FOK: 6.4611,
+  GBP: 0.7425,
+  GEL: 2.6197,
+  GGP: 0.7426,
+  GHS: 11.7331,
+  GIP: 0.7426,
+  GMD: 74.4953,
+  GNF: 8783.5544,
+  GTQ: 7.6241,
+  GYD: 209.3266,
+  HKD: 7.844,
+  HNL: 26.7967,
+  HRK: 6.5225,
+  HTG: 130.8699,
+  HUF: 313.2753,
+  IDR: 17925.347,
+  ILS: 3.0047,
+  IMP: 0.7426,
+  INR: 95.1671,
+  IQD: 1311.7708,
+  IRR: 1296113.74,
+  ISK: 122.8143,
+  JEP: 0.7426,
+  JMD: 158.5225,
+  JOD: 0.709,
+  JPY: 157.6096,
+  KES: 129.3566,
+  KGS: 87.5314,
+  KHR: 4044.3901,
+  KID: 1.4176,
+  KMF: 425.8874,
+  KRW: 1423.6229,
+  KWD: 0.3086,
+  KYD: 0.8333,
+  KZT: 469.6618,
+  LAK: 22462.6319,
+  LBP: 89500.0,
+  LKR: 335.5883,
+  LRD: 180.3547,
+  LSL: 16.3237,
+  LYD: 6.3702,
+  MAD: 9.3135,
+  MDL: 17.4179,
+  MGA: 4293.9948,
+  MKD: 53.39,
+  MMK: 2099.8432,
+  MNT: 3630.374,
+  MOP: 8.0792,
+  MRU: 40.1912,
+  MUR: 46.9945,
+  MVR: 15.4501,
+  MWK: 1740.462,
+  MXN: 17.2323,
+  MYR: 4.0933,
+  MZN: 63.781,
+  NAD: 16.3237,
+  NGN: 1362.2605,
+  NIO: 36.7772,
+  NOK: 9.5241,
+  NPR: 152.2144,
+  NZD: 1.6999,
+  OMR: 0.3845,
+  PAB: 1.0,
+  PEN: 3.3859,
+  PGK: 4.4433,
+  PHP: 60.7465,
+  PKR: 278.009,
+  PLN: 3.7243,
+  PYG: 5968.6974,
+  QAR: 3.64,
+  RON: 4.5453,
+  RSD: 101.6864,
+  RUB: 81.0778,
+  RWF: 1473.0218,
+  SAR: 3.75,
+  SBD: 7.9565,
+  SCR: 14.2904,
+  SDG: 544.4368,
+  SEK: 9.4879,
+  SGD: 1.2813,
+  SHP: 0.7426,
+  SLE: 24.6203,
+  SLL: 24620.281,
+  SOS: 572.0417,
+  SRD: 38.1341,
+  SSP: 5072.2821,
+  STN: 21.2092,
+  SYP: 121.7834,
+  SZL: 16.3237,
+  THB: 33.1197,
+  TJS: 9.2354,
+  TMT: 3.5003,
+  TND: 2.9223,
+  TOP: 2.3724,
+  TRY: 47.5931,
+  TTD: 6.7613,
+  TVD: 1.4176,
+  TWD: 32.2019,
+  TZS: 2644.1716,
+  UAH: 44.6975,
+  UGX: 3704.551,
+  UYU: 40.2048,
+  UZS: 11895.0364,
+  VES: 755.9001,
+  VND: 26152.495,
+  VUV: 119.3155,
+  WST: 2.6972,
+  XAF: 567.8498,
+  XCD: 2.7,
+  XCG: 1.79,
+  XDR: 0.7317,
+  XOF: 567.8498,
+  XPF: 103.3035,
+  YER: 238.2772,
+  ZAR: 16.3239,
+  ZMW: 19.0418,
+  ZWG: 26.6313,
+  ZWL: 26.6313,
 };
 
 function getMarketplaceName(marketplaceId: string): string {
@@ -59,18 +225,20 @@ function getMarketplaceCurrency(marketplaceId: string): string {
   return getMarketplaceById(marketplaceId)?.currency_code ?? 'USD';
 }
 
-function convertBidFromUsd(amountUsd: number, marketplaceId: string): number {
+// `rates` is fetched once per broadcast/apply call (see getExchangeRates) and threaded
+// through every per-marketplace conversion in that call — never fetched per-marketplace.
+function convertBidFromUsd(amountUsd: number, marketplaceId: string, rates: Record<string, number>): number {
   const currency = getMarketplaceCurrency(marketplaceId);
-  const rate = USD_EXCHANGE_RATES[currency] ?? 1;
+  const rate = rates[currency] ?? 1;
   const converted = amountUsd * rate;
   return currency === 'JPY' ? Math.round(converted) : Math.round(converted * 100) / 100;
 }
 
-function convertSubRuleBids(subRules: any[], marketplaceId: string): any[] {
+function convertSubRuleBids(subRules: any[], marketplaceId: string, rates: Record<string, number>): any[] {
   return subRules.map((sr) => ({
     ...sr,
-    min_bid: sr.min_bid != null ? convertBidFromUsd(Number(sr.min_bid), marketplaceId) : sr.min_bid,
-    max_bid: sr.max_bid != null ? convertBidFromUsd(Number(sr.max_bid), marketplaceId) : sr.max_bid,
+    min_bid: sr.min_bid != null ? convertBidFromUsd(Number(sr.min_bid), marketplaceId, rates) : sr.min_bid,
+    max_bid: sr.max_bid != null ? convertBidFromUsd(Number(sr.max_bid), marketplaceId, rates) : sr.max_bid,
   }));
 }
 
@@ -333,6 +501,8 @@ const agencyBroadcastService = {
     const campaignTypes = Array.isArray(input.campaign_type) ? input.campaign_type : [input.campaign_type];
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
+    // Fetched once for this whole broadcast — never per client or per marketplace.
+    const rates = await getExchangeRates(USD_EXCHANGE_RATES);
 
     await mapWithConcurrency(clients, BROADCAST_CONCURRENCY, async (client) => {
         try {
@@ -378,8 +548,8 @@ const agencyBroadcastService = {
                 // best-effort — proceed with apply
               }
 
-              const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId) : input.bid_floor;
-              const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId) : input.bid_ceiling;
+              const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId, rates) : input.bid_floor;
+              const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId, rates) : input.bid_ceiling;
               const mktName    = getMarketplaceName(mktId);
 
               const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
@@ -475,6 +645,8 @@ const agencyBroadcastService = {
     const marketplaceMode = 'ALL';
     let applied = 0, failed = 0, no_campaigns = 0;
     const results: BroadcastClientResult[] = [];
+    // Fetched once for this whole broadcast — never per client or per marketplace.
+    const rates = await getExchangeRates(USD_EXCHANGE_RATES);
 
     // Normalise campaign_type to an array so we can loop over ad types
     const campaignTypes = Array.isArray(input.campaign_type)
@@ -495,7 +667,7 @@ const agencyBroadcastService = {
 
               const { campaign_type: _ct, ...ruleInput } = input;
               const convertedSubRules = Array.isArray(ruleInput.sub_rules)
-                ? convertSubRuleBids(ruleInput.sub_rules, mktId)
+                ? convertSubRuleBids(ruleInput.sub_rules, mktId, rates)
                 : ruleInput.sub_rules;
 
               // A multi-ad-type broadcast shares one sub_rules array across every selected ad
@@ -1298,6 +1470,7 @@ const agencyBroadcastService = {
     client: { id: number; name: string; email: string; db_name: string },
     ruleName: string,
     definition: { master: Record<string, unknown>; subRules: Array<ReturnType<typeof parseSubRule>>; adTypes: string[] },
+    rates: Record<string, number>,
   ): Promise<boolean> {
     const agencyIdNum = Number(agencyId);
     const master = definition.master;
@@ -1313,7 +1486,7 @@ const agencyBroadcastService = {
           const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
           if (campaigns.length === 0) continue;
 
-          const convertedSubRules = convertSubRuleBids(definition.subRules, mktId);
+          const convertedSubRules = convertSubRuleBids(definition.subRules, mktId, rates);
 
           // Same routing as broadcastRule: this rule's sub_rules were originally shared across
           // every ad type it was broadcast with, but SB/SD each only accept a subset of scopes.
@@ -1403,6 +1576,7 @@ const agencyBroadcastService = {
     agencyId: string,
     client: { id: number; name: string; email: string; db_name: string },
     strategy: { preset_key: string; target_acos: number | null; break_even: number | null; bid_floor: number | null; bid_ceiling: number | null },
+    rates: Record<string, number>,
   ): Promise<boolean> {
     const agencyIdNum = Number(agencyId);
     const preset = getPresetByKey(strategy.preset_key);
@@ -1417,8 +1591,8 @@ const agencyBroadcastService = {
         const campaigns = await this.getCampaigns(client.db_name, mktId, campaignType);
         if (campaigns.length === 0) continue;
 
-        const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId);
-        const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId);
+        const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId, rates);
+        const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId, rates);
 
         const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
           preset_key:       strategy.preset_key,
@@ -1611,14 +1785,20 @@ const agencyBroadcastService = {
 
     let rulesApplied = 0, strategiesApplied = 0, dayPartingsApplied = 0;
 
+    // Fetched once for this whole client, only if there's actually a rule/strategy to
+    // convert bids for — day-parting needs no currency conversion at all.
+    const rates = ruleNames.length > 0 || strategies.length > 0
+      ? await getExchangeRates(USD_EXCHANGE_RATES)
+      : USD_EXCHANGE_RATES;
+
     for (const r of ruleNames) {
       const definition = await this.getRuleDefinitionForReplay(agencyId, r.name).catch(() => null);
       if (!definition) continue;
-      if (await this.applyRuleToClient(agencyId, client, r.name, definition)) rulesApplied++;
+      if (await this.applyRuleToClient(agencyId, client, r.name, definition, rates)) rulesApplied++;
     }
 
     for (const s of strategies) {
-      if (await this.applyStrategyToClient(agencyId, client, s)) strategiesApplied++;
+      if (await this.applyStrategyToClient(agencyId, client, s, rates)) strategiesApplied++;
     }
 
     for (const dp of dayPartings) {
