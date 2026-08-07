@@ -129,10 +129,14 @@ async function getExistingKeywords(
   campaignId: string,
   marketplaceId: string,
 ): Promise<Set<string>> {
+  // The keyword text is stored in `targeting` on synced rows; the legacy `keyword` column is
+  // NULL on real tenants. Without COALESCE this guard matched nothing and the worker would
+  // re-attempt keywords that already exist (Amazon then rejects them as duplicates).
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT LOWER(keyword) AS kw FROM all_targeting_list
+    `SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw FROM all_targeting_list
      WHERE campaign_id = ? AND marketplace_id = ?
-       AND keyword IS NOT NULL AND keyword != ''`,
+       AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+       AND match_type IN ('EXACT', 'PHRASE', 'BROAD')`,
     [campaignId, marketplaceId],
   ).catch(() => [[] as RowDataPacket[], null]);
   return new Set((rows as RowDataPacket[]).map(r => String(r['kw'] ?? '')));

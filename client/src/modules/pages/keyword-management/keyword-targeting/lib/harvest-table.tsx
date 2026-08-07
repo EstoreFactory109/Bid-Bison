@@ -142,6 +142,12 @@ const HarvestTable = (props) => {
       source_ad_group_name: rec?.ad_group_name,
       source_targeting_type: rec?.source_targeting_type || null,
       is_auto_sourced: isAutoSourced,
+      // Persisted state from the backend so a refresh doesn't lose the "Harvested" mark.
+      already_harvested: !!rec?.already_harvested,
+      // Match types this term already exists as, e.g. ['PHRASE']. Only a collision with the
+      // CURRENTLY selected match type is a real duplicate — existing PHRASE ≠ blocking EXACT.
+      existing_match_types: Array.isArray(rec?.existing_match_types) ? rec.existing_match_types : [],
+      existing_campaign_name: rec?.existing_campaign_name || null,
       campaign_type: rec?.campaign_type || "SPONSORED_PRODUCTS",
       impressions: Number(rec?.impressions ?? 0),
       clicks: Number(rec?.clicks ?? 0),
@@ -298,6 +304,20 @@ const HarvestTable = (props) => {
     r?.target_campaign_id && r?.target_ad_group_id && r?.match_type &&
     (isNegative || (r?.bid != null && r?.bid !== "" && Number(r?.bid) > 0));
 
+  // True duplicate: the term already exists as a keyword with the SAME match type the user has
+  // selected. An existing PHRASE keyword does NOT collide with an EXACT harvest, so that stays
+  // allowed (a common, legitimate PPC move).
+  const isDuplicateMatch = (r) =>
+    (r?.existing_match_types || []).includes(String(r?.match_type || "").toUpperCase());
+
+  // Already actioned by us — this run (savedKeys) or a previous one (already_harvested).
+  // These are settled, so controls are locked.
+  const isDone = (r) => savedKeys.has(r?.uid) || r?.already_harvested;
+
+  // Excluded from bulk / "harvest all" to avoid mass duplicate attempts — but a single row can
+  // still be harvested deliberately (the per-row button stays enabled).
+  const skipInBulk = (r) => isDone(r) || isDuplicateMatch(r);
+
   // Interpret the backend mutation summary (Part A): Amazon returns per-item codes inside a
   // 200, so a "success" HTTP response can still contain rejected keywords. Returns the set of
   // keyword_texts that actually succeeded + a human summary of failures.
@@ -339,7 +359,7 @@ const HarvestTable = (props) => {
   };
 
   const saveBulk = async () => {
-    const selected = rows.filter((r) => selectedRowKeys.includes(r.uid) && !savedKeys.has(r.uid));
+    const selected = rows.filter((r) => selectedRowKeys.includes(r.uid) && !skipInBulk(r));
     const ready = selected.filter(rowReady);
     const skipped = selected.length - ready.length;
     if (!ready.length) { DisplayNotification("error", "Error", "Selected rows need a manual target campaign + ad group."); return; }
@@ -364,7 +384,7 @@ const HarvestTable = (props) => {
     );
     if (!response?.status) { setAllSaving(false); DisplayNotification("error", "Error", response?.message); return; }
     const records = Array.isArray((response?.data as any)?.records) ? (response?.data as any).records : [];
-    const mapped = records.map(toRow);
+    const mapped = records.map(toRow).filter((r) => !skipInBulk(r)); // never re-attempt duplicates
     const ready = mapped.filter(rowReady);
     const skipped = mapped.length - ready.length;
     if (!ready.length) {
@@ -434,7 +454,7 @@ const HarvestTable = (props) => {
         <div>
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder="Select manual campaign"
-            disabled={savedKeys.has(r.uid)}
+            disabled={isDone(r)}
             status={r.is_auto_sourced && !r.target_campaign_id ? "warning" : undefined}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
             value={r.target_campaign_id} options={campaignOptions}
@@ -460,7 +480,7 @@ const HarvestTable = (props) => {
         return (
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder={opts.length ? "Ad group" : "No ad groups"}
-            disabled={savedKeys.has(r.uid)}
+            disabled={isDone(r)}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
             value={r.target_ad_group_id} options={opts}
             onChange={(val) => updateRow(r.uid, { target_ad_group_id: val })}
@@ -473,7 +493,29 @@ const HarvestTable = (props) => {
       key: "match_type",
       width: 130,
       render: (_, r) => (
-        <Select size="small" style={{ width: "100%" }} disabled={savedKeys.has(r.uid)} value={r.match_type} options={MATCH_OPTIONS} onChange={(val) => updateRow(r.uid, { match_type: val })} />
+        <div>
+          <Select
+            size="small" style={{ width: "100%" }} disabled={isDone(r)}
+            status={isDuplicateMatch(r) ? "warning" : undefined}
+            value={r.match_type} options={MATCH_OPTIONS}
+            onChange={(val) => updateRow(r.uid, { match_type: val })}
+          />
+          {(r.existing_match_types || []).length > 0 ? (
+            <Tooltip
+              title={
+                `Already exists as ${(r.existing_match_types || []).join(", ")}` +
+                (r.existing_campaign_name ? ` in "${r.existing_campaign_name}"` : "") +
+                (isDuplicateMatch(r)
+                  ? " — harvesting the same match type would be a duplicate. Choose a different match type."
+                  : " — harvesting a different match type is fine.")
+              }
+            >
+              <div className={`fs-9 mt-1 ${isDuplicateMatch(r) ? "text-warning" : "text-muted"}`}>
+                Exists as {(r.existing_match_types || []).join(", ")}
+              </div>
+            </Tooltip>
+          ) : null}
+        </div>
       ),
     },
   ];
@@ -484,7 +526,7 @@ const HarvestTable = (props) => {
       key: "bid",
       width: 110,
       render: (_, r) => (
-        <InputNumber size="small" style={{ width: "100%" }} min={0.02} step={0.01} prefix={currency} disabled={savedKeys.has(r.uid)} value={r.bid} onChange={(val) => updateRow(r.uid, { bid: val })} />
+        <InputNumber size="small" style={{ width: "100%" }} min={0.02} step={0.01} prefix={currency} disabled={isDone(r)} value={r.bid} onChange={(val) => updateRow(r.uid, { bid: val })} />
       ),
     });
   }
@@ -496,6 +538,14 @@ const HarvestTable = (props) => {
     fixed: "right",
     render: (_, r) => {
       if (savedKeys.has(r.uid)) return <span className="badge badge-light-success">{isNegative ? "Added" : "Harvested"}</span>;
+      // Persisted state (survives refresh): harvested earlier by this tool, or the term already
+      // exists as a keyword on Amazon — either way, harvesting again would just be a duplicate.
+      if (r.already_harvested)
+        return (
+          <Tooltip title={`Already ${isNegative ? "added" : "harvested"} previously — re-adding would be a duplicate.`}>
+            <span className="badge badge-light-success">{isNegative ? "Added" : "Harvested"}</span>
+          </Tooltip>
+        );
       const btn = (
         <button className={`btn btn-sm ${isNegative ? "btn-primary" : "btn-success"}`} disabled={!rowReady(r) || savingKeys.has(r.uid)} onClick={() => saveSingle(r)}>
           {savingKeys.has(r.uid) ? <span className="spinner-border spinner-border-sm align-middle" /> : isNegative ? "Add negative" : "Harvest"}
@@ -624,7 +674,7 @@ const HarvestTable = (props) => {
                     rowSelection={{
                       selectedRowKeys,
                       onChange: (keys) => setSelectedRowKeys(keys as string[]),
-                      getCheckboxProps: (r: any) => ({ disabled: savedKeys.has(r.uid) }),
+                      getCheckboxProps: (r: any) => ({ disabled: skipInBulk(r) }),
                     }}
                     pagination={false}
                   />
