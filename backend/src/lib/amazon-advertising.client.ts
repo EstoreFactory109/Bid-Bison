@@ -713,6 +713,46 @@ export class AmazonAdvertisingClient {
     return this.get<unknown>('/v2/sp/adGroups', params);
   }
 
+  /**
+   * Live SP v3 ad-group lookup for specific campaigns.
+   *
+   * The DB-backed ad-group list is built from *report* tables, which are empty for most
+   * campaigns (no traffic yet / report lag), so the UI's ad-group picker comes up blank.
+   * This asks Amazon directly, which always knows the real ad groups.
+   */
+  async listSpAdGroupsByCampaigns(
+    campaignIds: string[],
+  ): Promise<Array<{ adGroupId: string; name: string; campaignId: string; state?: string }>> {
+    if (!campaignIds.length) return [];
+    const out: Array<{ adGroupId: string; name: string; campaignId: string; state?: string }> = [];
+    let nextToken: string | undefined;
+    let page = 0;
+    do {
+      const body: Record<string, unknown> = {
+        maxResults: 500,
+        campaignIdFilter: { include: campaignIds.map(String) },
+      };
+      if (nextToken) body['nextToken'] = nextToken;
+      const resp = await this.post<{
+        nextToken?: string;
+        adGroups?: Array<{ adGroupId: string; name?: string; campaignId: string; state?: string }>;
+      }>('/sp/adGroups/list', body, 'application/vnd.spAdGroup.v3+json');
+      for (const ag of resp?.adGroups ?? []) {
+        if (ag?.adGroupId) {
+          out.push({
+            adGroupId: String(ag.adGroupId),
+            name: String(ag.name ?? ag.adGroupId),
+            campaignId: String(ag.campaignId ?? ''),
+            state: ag.state,
+          });
+        }
+      }
+      nextToken = resp?.nextToken;
+      page++;
+    } while (nextToken && page < 10);
+    return out;
+  }
+
   async getNegativeTargetingBrandSuggestions(payload: Record<string, unknown>): Promise<unknown> {
     // v2/sp/negativeTargets/brands/recommendations is deprecated — use brand search instead
     const keyword = String(payload['keyword'] ?? '');
