@@ -28,6 +28,20 @@ const TABS = [
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 
+// A rule broadcast with multiple ad types creates one master_rule_data row per ad type,
+// all sharing the same name — a client's own Rule Book lists every row, so without this
+// the same rule name appears to repeat with no way to tell the rows apart.
+const getAdTypeLabel = (description?: string | null): string => {
+  try {
+    const adType = JSON.parse(description || "{}")?.ad_type;
+    if (adType === "SPONSORED_BRANDS") return "Sponsored Brands";
+    if (adType === "SPONSORED_DISPLAY") return "Sponsored Display";
+  } catch {
+    // not JSON / no ad_type → Sponsored Products (the default for custom rules)
+  }
+  return "Sponsored Products";
+};
+
 const RuleBook = () => {
   const [activeTab, setActiveTab] = useState<TabKey>("ai-strategies");
   const contextValue = useContext(GlobalContext);
@@ -460,10 +474,13 @@ const RuleBook = () => {
 
     {
       title: "Rule Name",
-      width: 200,
+      width: 240,
       render: (text) => {
         return (
-          <span className=" fw-bolder text-gray-900">{text?.name || "-"}</span>
+          <span className="fw-bolder text-gray-900">
+            {text?.name || "-"}
+            <span className="text-muted fw-normal"> — {getAdTypeLabel(text?.description)}</span>
+          </span>
         );
       },
     },
