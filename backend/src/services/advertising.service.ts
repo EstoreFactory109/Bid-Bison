@@ -2003,6 +2003,9 @@ export const advertisingService = {
       // — an existing PHRASE keyword should not block harvesting it as EXACT).
       existing_match_types: existing.get(String(r['search_term'] ?? '').toLowerCase())?.matchTypes ?? [],
       existing_campaign_name: existing.get(String(r['search_term'] ?? '').toLowerCase())?.campaignName ?? null,
+      // Campaign-scoped placements so the UI only calls it a duplicate when the SAME campaign +
+      // match type is targeted (harvesting into a different campaign is legitimate).
+      existing_placements: existing.get(String(r['search_term'] ?? '').toLowerCase())?.placements ?? [],
       ad_group_id: r['ad_group_id'],
       ad_group_name: r['ad_group_name'],
       impressions: r['impressions'],
@@ -2565,10 +2568,39 @@ export const advertisingService = {
     const campaignIds = (body.campaign_list ?? [])
       .map(c => c.campaign_id)
       .filter(Boolean);
-    return advertisingRepository.listAdGroupsByCampaigns(dbName, {
+    const rows = await advertisingRepository.listAdGroupsByCampaigns(dbName, {
       marketplace_id: body.marketplace_id,
       campaign_ids: campaignIds.length ? campaignIds : undefined,
     });
+
+    // The DB list is built from report tables, which are empty for most campaigns (no traffic
+    // yet / report lag) — that leaves the ad-group picker blank. When specific campaigns were
+    // requested and we found nothing for some of them, ask Amazon directly for the real ones.
+    if (campaignIds.length) {
+      const covered = new Set(rows.map(r => String(r['campaign_id'] ?? '')));
+      const missing = campaignIds.map(String).filter(id => !covered.has(id));
+      if (missing.length) {
+        try {
+          const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+          const live = await client.listSpAdGroupsByCampaigns(missing);
+          for (const ag of live) {
+            rows.push({
+              campaign_id: ag.campaignId,
+              ad_group_id: ag.adGroupId,
+              ad_group_name: ag.name,
+              campaign_name: null,
+              campaign_type: 'SPONSORED_PRODUCTS',
+            } as unknown as (typeof rows)[number]);
+          }
+        } catch (err) {
+          logger.warn(
+            `getAdGroupListForCreation: live ad-group lookup failed for ${missing.length} campaign(s): ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+    return rows;
   },
 
   async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {

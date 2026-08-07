@@ -1772,10 +1772,18 @@ export const advertisingRepository = {
     terms: string[],
   ): Promise<{
     harvested: Set<string>;
-    existing: Map<string, { matchTypes: string[]; campaignName: string | null }>;
+    existing: Map<string, {
+      matchTypes: string[];
+      campaignName: string | null;
+      placements: Array<{ campaignId: string; matchType: string }>;
+    }>;
   }> {
     const harvested = new Set<string>();
-    const existing = new Map<string, { matchTypes: string[]; campaignName: string | null }>();
+    const existing = new Map<string, {
+      matchTypes: string[];
+      campaignName: string | null;
+      placements: Array<{ campaignId: string; matchType: string }>;
+    }>();
     if (!terms.length) return { harvested, existing };
     const pool = getTenantPool(dbName);
     const ph = terms.map(() => '?').join(',');
@@ -1793,22 +1801,27 @@ export const advertisingRepository = {
     // is NULL on real tenants. COALESCE covers both so this check actually matches.
     // Report WHICH match types already exist (and an example campaign) rather than a plain
     // boolean: an existing PHRASE keyword must not block harvesting the same term as EXACT.
+    // Group by campaign too: a term existing as EXACT in campaign A must NOT block harvesting
+    // it into campaign B (a legitimately different keyword). Callers scope the duplicate check
+    // to the campaign they are actually harvesting into.
     const [kwRows] = await pool.query<RowDataPacket[]>(
       `SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw,
-              match_type, MAX(campaign_name) AS campaign_name
+              campaign_id, match_type, MAX(campaign_name) AS campaign_name
        FROM all_targeting_list
        WHERE marketplace_id = ?
          AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
          AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
          AND LOWER(COALESCE(NULLIF(keyword, ''), targeting)) IN (${ph})
-       GROUP BY kw, match_type`,
+       GROUP BY kw, campaign_id, match_type`,
       [marketplaceId, ...lower],
     ).catch(() => [[] as RowDataPacket[], null]);
     for (const r of kwRows as RowDataPacket[]) {
       const kw = String(r['kw'] ?? '');
       const mt = String(r['match_type'] ?? '').toUpperCase();
-      const prev = existing.get(kw) ?? { matchTypes: [], campaignName: null };
+      const cid = String(r['campaign_id'] ?? '');
+      const prev = existing.get(kw) ?? { matchTypes: [], campaignName: null, placements: [] };
       if (mt && !prev.matchTypes.includes(mt)) prev.matchTypes.push(mt);
+      if (mt && cid) prev.placements.push({ campaignId: cid, matchType: mt });
       if (!prev.campaignName && r['campaign_name']) prev.campaignName = String(r['campaign_name']);
       existing.set(kw, prev);
     }

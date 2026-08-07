@@ -1,4 +1,4 @@
-import { Drawer, Input, InputNumber, Select, Tag, Tooltip } from "antd";
+import { Drawer, Input, InputNumber, Select, Switch, Tag, Tooltip } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
 import React, { useContext, useEffect, useMemo, useState } from "react";
@@ -50,9 +50,56 @@ const HarvestTable = (props) => {
   const [bulkSaving, setBulkSaving] = useState(false);
   const [allSaving, setAllSaving] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
-  const [bulkMatchType, setBulkMatchType] = useState(isNegative ? "NEGATIVE_EXACT" : "EXACT");
-  const [bulkBid, setBulkBid] = useState<number | null>(null);
   const [isOpenFilterDrawer, setIsOpenFilterDrawer] = useState(false);
+
+  // ── Single-destination mode (opt-in) ──
+  // Send EVERY harvested term to one chosen campaign/ad group at one bid, instead of setting a
+  // target per row. Off by default → the per-row behaviour is completely unchanged.
+  const [destEnabled, setDestEnabled] = useState(false);
+  const [destCampaignId, setDestCampaignId] = useState<string | undefined>(undefined);
+  const [destAdGroupId, setDestAdGroupId] = useState<string | undefined>(undefined);
+  const [destMatchType, setDestMatchType] = useState(isNegative ? "NEGATIVE_EXACT" : "EXACT");
+  const [destBid, setDestBid] = useState<number | null>(null);
+
+  // Ad groups belonging to the chosen destination campaign. Amazon requires an ad group to
+  // create a keyword, but the user only wants to choose a campaign — so when the campaign has
+  // exactly one ad group we resolve it silently and never show the picker.
+  const destAdGroupOptions = useMemo(
+    () => (adGroupList || [])
+      .filter((ag) => String(ag?.campaign_id) === String(destCampaignId))
+      .map((ag) => ({ label: ag?.ad_group_name ?? ag?.name, value: ag?.ad_group_id })),
+    [adGroupList, destCampaignId],
+  );
+  useEffect(() => {
+    if (!destEnabled || !destCampaignId) return;
+    if (destAdGroupOptions.length === 1 && !destAdGroupId) {
+      setDestAdGroupId(String(destAdGroupOptions[0].value));
+    }
+  }, [destEnabled, destCampaignId, destAdGroupOptions, destAdGroupId]);
+
+  // Stamp the chosen destination onto rows. This FILLS each row rather than overriding it at
+  // save time, so every row stays editable — you can still harvest one row somewhere else.
+  // Rows already actioned are left untouched.
+  const applyDest = (list: any[]) => {
+    if (!destEnabled || !destCampaignId || !destAdGroupId) return list;
+    return list.map((r) =>
+      savedKeys.has(r.uid) || r.already_harvested
+        ? r
+        : {
+            ...r,
+            target_campaign_id: destCampaignId,
+            target_ad_group_id: destAdGroupId,
+            match_type: destMatchType,
+            ...(isNegative || destBid == null || !(Number(destBid) > 0) ? {} : { bid: Number(destBid) }),
+          },
+    );
+  };
+  // Re-stamp whenever the destination changes (rows already on screen pick it up immediately).
+  useEffect(() => {
+    if (!destEnabled || !destCampaignId || !destAdGroupId) return;
+    setRows((prev) => applyDest(prev));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [destEnabled, destCampaignId, destAdGroupId, destMatchType, destBid]);
 
   // Server-driven list state
   const [page, setPage] = useState(1);
@@ -148,6 +195,8 @@ const HarvestTable = (props) => {
       // CURRENTLY selected match type is a real duplicate — existing PHRASE ≠ blocking EXACT.
       existing_match_types: Array.isArray(rec?.existing_match_types) ? rec.existing_match_types : [],
       existing_campaign_name: rec?.existing_campaign_name || null,
+      // [{campaignId, matchType}] — lets the duplicate check be scoped to the target campaign.
+      existing_placements: Array.isArray(rec?.existing_placements) ? rec.existing_placements : [],
       campaign_type: rec?.campaign_type || "SPONSORED_PRODUCTS",
       impressions: Number(rec?.impressions ?? 0),
       clicks: Number(rec?.clicks ?? 0),
@@ -191,7 +240,7 @@ const HarvestTable = (props) => {
     if (response?.status) {
       const body = response?.data as any;
       const records = Array.isArray(body?.records) ? body.records : [];
-      const mapped = records.map(toRow);
+      const mapped = applyDest(records.map(toRow));
       setRows(mapped);
       setTotal(Number(body?.pagination?.totalCount ?? mapped.length));
       if (overrides.page != null) setPage(overrides.page);
@@ -279,6 +328,16 @@ const HarvestTable = (props) => {
   };
 
   // ── Save ──
+  // Destination mode is only usable once a campaign + ad group (+ bid for harvest) are chosen.
+  const destComplete =
+    !!destCampaignId && !!destAdGroupId && !!destMatchType &&
+    (isNegative || (destBid != null && Number(destBid) > 0));
+
+  // In destination mode EVERY item goes to the one chosen campaign/ad group at the one bid,
+  // ignoring each row's own target. Otherwise the row's own target is used (today's behaviour).
+  // Always built from the ROW's own values. The destination panel simply fills those values in
+  // (see applyDest), so a single consistent path serves both per-row and bulk harvesting — and
+  // any row can still be overridden individually.
   const buildItem = (row, override: { match_type?: string; bid?: number } = {}) => ({
     campaign_id: row.target_campaign_id,
     ad_group_id: row.target_ad_group_id,
@@ -304,11 +363,17 @@ const HarvestTable = (props) => {
     r?.target_campaign_id && r?.target_ad_group_id && r?.match_type &&
     (isNegative || (r?.bid != null && r?.bid !== "" && Number(r?.bid) > 0));
 
-  // True duplicate: the term already exists as a keyword with the SAME match type the user has
-  // selected. An existing PHRASE keyword does NOT collide with an EXACT harvest, so that stays
-  // allowed (a common, legitimate PPC move).
-  const isDuplicateMatch = (r) =>
-    (r?.existing_match_types || []).includes(String(r?.match_type || "").toUpperCase());
+  // True duplicate = the term already exists in the SAME campaign with the SAME match type.
+  // Scoped to the campaign this row will actually be written to, so an existing EXACT keyword
+  // in campaign A never blocks harvesting the term into campaign B.
+  const isDuplicateMatch = (r) => {
+    const campaignId = r?.target_campaign_id;
+    const matchType = String(r?.match_type || "").toUpperCase();
+    if (!campaignId || !matchType) return false;
+    return (r?.existing_placements || []).some(
+      (p) => String(p?.campaignId) === String(campaignId) && String(p?.matchType).toUpperCase() === matchType,
+    );
+  };
 
   // Already actioned by us — this run (savedKeys) or a previous one (already_harvested).
   // These are settled, so controls are locked.
@@ -347,33 +412,47 @@ const HarvestTable = (props) => {
   };
 
   // Report a bulk/all result: mark succeeded rows saved, surface failures + skips honestly.
-  const reportBulk = (response, attempted, skipped) => {
+  const reportBulk = (response, attempted, skipped, reasons?: { dupes: number; noTarget: number }) => {
     if (!response?.status) { DisplayNotification("error", "Error", response?.message); return; }
     const { failedByText, failedCount, firstError } = readResult(response);
     const succeeded = attempted.filter((r) => !failedByText.has(String(r.search_term)));
     if (succeeded.length) setSavedKeys((p) => { const n = new Set(p); succeeded.forEach((r) => n.add(r.uid)); return n; });
     const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded.length}`];
     if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
-    if (skipped > 0) parts.push(`${skipped} skipped (auto-sourced — pick a manual campaign)`);
+    if (reasons?.dupes) parts.push(`${reasons.dupes} skipped (already in that campaign)`);
+    if (reasons?.noTarget) parts.push(`${reasons.noTarget} skipped (no target campaign)`);
+    if (!reasons && skipped > 0) parts.push(`${skipped} skipped (needs a target campaign)`);
     DisplayNotification(failedCount > 0 ? "warning" : "success", failedCount > 0 ? "Partially applied" : "Success", parts.join(" · "));
   };
 
   const saveBulk = async () => {
-    const selected = rows.filter((r) => selectedRowKeys.includes(r.uid) && !skipInBulk(r));
-    const ready = selected.filter(rowReady);
-    const skipped = selected.length - ready.length;
-    if (!ready.length) { DisplayNotification("error", "Error", "Selected rows need a manual target campaign + ad group."); return; }
+    const chosen = rows.filter((r) => selectedRowKeys.includes(r.uid) && !isDone(r));
+    const dupes = chosen.filter(isDuplicateMatch);
+    const rest = chosen.filter((r) => !isDuplicateMatch(r));
+    const ready = rest.filter(rowReady);
+    const noTarget = rest.length - ready.length;
+    const skipped = dupes.length + noTarget;
+    if (!ready.length) {
+      DisplayNotification("info", "Nothing to do",
+        [dupes.length ? `${dupes.length} already exist in that campaign` : "",
+         noTarget ? `${noTarget} need a target campaign` : ""].filter(Boolean).join(" · ")
+        || "Nothing selected.");
+      return;
+    }
     setBulkSaving(true);
-    const items = ready.map((r) => buildItem(r, { match_type: bulkMatchType, ...(isNegative ? {} : { bid: Number(bulkBid ?? r.bid) }) }));
+    // Use each row's own values — they already reflect the destination panel and any manual
+    // edits, so there is a single source of truth for what gets sent.
+    const items = ready.map((r) => buildItem(r));
     const response = await postKeywords(items);
     setBulkSaving(false);
-    reportBulk(response, ready, skipped);
+    reportBulk(response, ready, skipped, { dupes: dupes.length, noTarget });
     setSelectedRowKeys([]);
   };
 
-  // Fetch the entire matching set (capped) and act on all of it with smart defaults — the
-  // core "don't review each of thousands" action. Auto-sourced terms (no valid manual target)
-  // are skipped and reported, never sent to an invalid target.
+  // Fetch the entire matching set (capped) and act on all of it — the core "don't review each
+  // of thousands" action. Rows visible on screen keep any edits the user made; everything else
+  // uses the server defaults (+ the destination, if enabled). Terms with no valid target
+  // (auto-sourced, no destination set) are skipped and reported, never sent invalid.
   const saveAllMatching = async () => {
     setAllSaving(true);
     const response = await MakeApiCall(
@@ -384,13 +463,32 @@ const HarvestTable = (props) => {
     );
     if (!response?.status) { setAllSaving(false); DisplayNotification("error", "Error", response?.message); return; }
     const records = Array.isArray((response?.data as any)?.records) ? (response?.data as any).records : [];
-    const mapped = records.map(toRow).filter((r) => !skipInBulk(r)); // never re-attempt duplicates
+    // Start from server defaults, apply the destination (covers rows on other pages), then let
+    // anything currently ON SCREEN win — so manual tweaks to visible rows are respected instead
+    // of being silently replaced by the defaults.
+    const onScreen = new Map(rows.map((r) => [r.uid, r]));
+    const mapped = applyDest(records.map(toRow))
+      .map((r) => {
+        const edited = onScreen.get(r.uid);
+        return edited
+          ? {
+              ...r,
+              target_campaign_id: edited.target_campaign_id,
+              target_ad_group_id: edited.target_ad_group_id,
+              match_type: edited.match_type,
+              bid: edited.bid,
+            }
+          : r;
+      })
+      .filter((r) => !skipInBulk(r)); // never re-attempt duplicates
     const ready = mapped.filter(rowReady);
     const skipped = mapped.length - ready.length;
     if (!ready.length) {
       setAllSaving(false);
       DisplayNotification("info", "Nothing harvested", skipped > 0
-        ? `All ${skipped} matching terms are auto-sourced — open each and pick a manual campaign.`
+        ? (destEnabled
+            ? `All ${skipped} matching terms already exist in that campaign with that match type.`
+            : `All ${skipped} matching terms are auto-sourced — turn on "Send all to one campaign", or pick a manual campaign per row.`)
         : "No matching terms.");
       return;
     }
@@ -403,7 +501,7 @@ const HarvestTable = (props) => {
     const capped = total > HARVEST_ALL_CAP;
     const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded}`];
     if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
-    if (skipped > 0) parts.push(`${skipped} skipped (auto-sourced)`);
+    if (skipped > 0) parts.push(`${skipped} skipped (${destEnabled ? "already in that campaign" : "no target campaign"})`);
     if (capped) parts.push(`first ${HARVEST_ALL_CAP} of ${total} — refine the filter for the rest`);
     DisplayNotification(failedCount > 0 ? "warning" : "success", failedCount > 0 ? "Partially applied" : "Success", parts.join(" · "));
     fetchList({ page: 1 });
@@ -465,7 +563,7 @@ const HarvestTable = (props) => {
           />
           {r.is_auto_sourced && !r.target_campaign_id ? (
             <div className="fs-9 text-warning mt-1">
-              Auto-sourced — pick a manual campaign to harvest into
+              Auto-sourced — pick a campaign, or use "Apply one campaign to all" above
             </div>
           ) : null}
         </div>
@@ -556,6 +654,24 @@ const HarvestTable = (props) => {
   });
 
   const selectableCount = selectedRowKeys.filter((k) => !savedKeys.has(k)).length;
+
+  // ── The single adaptive action ──
+  // Scope: whatever is ticked, else everything matching the current filter.
+  // Destination: the shared panel if set, otherwise each row's own campaign.
+  const hasSelection = selectableCount > 0;
+  const verb = isNegative ? "Add" : "Harvest";
+  const destName = campaignOptions.find((c) => String(c.value) === String(destCampaignId))?.label;
+  const scopeCount = hasSelection ? selectableCount : Math.min(total, HARVEST_ALL_CAP);
+  const primaryActionLabel =
+    `${verb} ${hasSelection ? `${scopeCount} selected` : `all matching (${NumberWithCommas(scopeCount)})`}` +
+    (destEnabled && destComplete && destName ? ` → ${destName}` : "");
+  const primaryActionHint =
+    (hasSelection
+      ? `Acts on the ${scopeCount} ticked row(s).`
+      : `Acts on all ${NumberWithCommas(total)} matching term(s)${total > HARVEST_ALL_CAP ? ` (first ${HARVEST_ALL_CAP})` : ""}.`) +
+    (destEnabled && destComplete
+      ? ` All go to ${destName} · ${destMatchType}${!isNegative && destBid ? ` · ${currency}${destBid}` : ""}.`
+      : " Each goes to its own target campaign; terms without one are skipped.");
   const SORT_OPTIONS = [
     { label: "Spend", value: "spend" },
     { label: "Orders", value: "orders" },
@@ -621,19 +737,105 @@ const HarvestTable = (props) => {
               </div>
             </div>
 
-            {/* Bulk bar for the visible-page selection */}
+            {/* Single-destination mode — send every term to one campaign at one bid */}
+            <div className="border border-gray-300 border-dashed rounded mx-9 mb-3 px-6 py-3">
+              <div className="d-flex align-items-center flex-wrap gap-3">
+                <Switch
+                  checked={destEnabled}
+                  onChange={(v) => { setDestEnabled(v); setSelectedRowKeys([]); }}
+                />
+                <span className="fw-bold text-gray-800">
+                  Apply one campaign to all
+                </span>
+                <span className="text-muted fs-8">
+                  {isNegative
+                    ? "Fills every row with one campaign + match type. Any row can still be changed."
+                    : "Fills every row with one campaign, match type and bid. Any row can still be changed before harvesting."}
+                </span>
+              </div>
+
+              {destEnabled && (
+                <div className="d-flex align-items-center flex-wrap gap-3 mt-3">
+                  <Select
+                    size="middle" className="w-250px" showSearch allowClear
+                    placeholder="Campaign name"
+                    getPopupContainer={(n) => n.parentNode as HTMLElement}
+                    filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
+                    value={destCampaignId}
+                    options={campaignOptions}
+                    onChange={(val) => {
+                      setDestCampaignId(val);
+                      setDestAdGroupId(undefined);
+                      if (val) GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
+                    }}
+                  />
+                  {/* Always shown so it's clear WHICH ad group the keywords land in. It is
+                      pre-selected automatically when the campaign has only one. */}
+                  <Select
+                    size="middle" className="w-220px" showSearch
+                    placeholder={
+                      !destCampaignId ? "Ad group (pick a campaign first)"
+                      : destAdGroupOptions.length === 0 ? "No ad groups found"
+                      : "Ad group"
+                    }
+                    disabled={!destCampaignId || destAdGroupOptions.length === 0}
+                    getPopupContainer={(n) => n.parentNode as HTMLElement}
+                    filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
+                    value={destAdGroupId}
+                    options={destAdGroupOptions}
+                    onChange={setDestAdGroupId}
+                  />
+                  {destCampaignId && destAdGroupOptions.length > 1 && (
+                    <span className="text-muted fs-9">
+                      {destAdGroupOptions.length} ad groups in this campaign
+                    </span>
+                  )}
+                  <Select
+                    size="middle" className="w-150px"
+                    getPopupContainer={(n) => n.parentNode as HTMLElement}
+                    value={destMatchType} options={MATCH_OPTIONS} onChange={setDestMatchType}
+                  />
+                  {!isNegative && (
+                    <InputNumber
+                      size="middle" className="w-140px" min={0.02} step={0.01}
+                      prefix={currency} placeholder="Bid for all"
+                      value={destBid} onChange={(v) => setDestBid(v as number)}
+                    />
+                  )}
+                  {destComplete ? (
+                    <span className="badge badge-light-primary">
+                      Ready — rows filled with {campaignOptions.find((c) => String(c.value) === String(destCampaignId))?.label ?? "campaign"}
+                      {` · ${destMatchType}`}{!isNegative && destBid ? ` · ${currency}${destBid}` : ""}
+                      {" · nothing sent yet"}
+                    </span>
+                  ) : (
+                    <span className="text-warning fs-8">
+                      {!destCampaignId
+                        ? "Choose a campaign."
+                        : destAdGroupOptions.length === 0
+                        ? "No ad groups found for this campaign — try another campaign."
+                        : destAdGroupOptions.length > 1 && !destAdGroupId
+                        ? "This campaign has several ad groups — pick one."
+                        : !isNegative && !(destBid != null && Number(destBid) > 0)
+                        ? "Enter a bid to apply to all terms."
+                        : "Finishing up…"}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Selection indicator only — the action itself lives in the single adaptive
+                button below, so there is exactly one place to trigger a harvest. */}
             {selectableCount > 0 && (
-              <div className="d-flex align-items-center flex-wrap gap-3 px-9 py-3 bg-light-primary rounded mx-9 mb-3">
-                <span className="fw-bold text-gray-800">{selectableCount} selected</span>
-                <Select size="middle" className="w-150px" value={bulkMatchType} options={MATCH_OPTIONS} onChange={setBulkMatchType} />
-                {!isNegative && (
-                  <InputNumber size="middle" className="w-140px" min={0.02} step={0.01} prefix={currency} placeholder="Bid (per-row if blank)" value={bulkBid} onChange={(v) => setBulkBid(v as number)} />
-                )}
-                <button className="btn btn-primary btn-sm" disabled={bulkSaving} onClick={saveBulk}>
-                  {bulkSaving && <span className="spinner-border spinner-border-sm align-middle me-2" />}
-                  {isNegative ? "Add negatives" : "Harvest selected"}
+              <div className="d-flex align-items-center flex-wrap gap-3 px-9 py-2 bg-light-primary rounded mx-9 mb-3">
+                <span className="fw-bold text-gray-800">{selectableCount} row(s) selected</span>
+                <span className="text-muted fs-8">
+                  The button below will act on just these. Untick to act on everything matching.
+                </span>
+                <button className="btn btn-light btn-sm py-0 px-3" onClick={() => setSelectedRowKeys([])}>
+                  Clear selection
                 </button>
-                <button className="btn btn-light btn-sm" disabled={bulkSaving} onClick={() => setSelectedRowKeys([])}>Clear</button>
               </div>
             )}
 
@@ -650,12 +852,21 @@ const HarvestTable = (props) => {
                     </button>
                   ) : null}
                 </div>
+                {/* ONE adaptive action. Scope comes from the selection, destination from the
+                    panel / each row — the label always spells out exactly what will happen. */}
                 {total > 0 && (
-                  <button className="btn btn-success btn-sm" disabled={allSaving} onClick={saveAllMatching}>
-                    {allSaving && <span className="spinner-border spinner-border-sm align-middle me-2" />}
-                    {isNegative ? "Add all matching" : "Harvest all matching"}
-                    {` (${NumberWithCommas(Math.min(total, HARVEST_ALL_CAP))})`}
-                  </button>
+                  <Tooltip title={primaryActionHint}>
+                    <button
+                      className="btn btn-success btn-sm"
+                      disabled={allSaving || bulkSaving}
+                      onClick={hasSelection ? saveBulk : saveAllMatching}
+                    >
+                      {(allSaving || bulkSaving) && (
+                        <span className="spinner-border spinner-border-sm align-middle me-2" />
+                      )}
+                      {primaryActionLabel}
+                    </button>
+                  </Tooltip>
                 )}
               </div>
 
@@ -674,7 +885,10 @@ const HarvestTable = (props) => {
                     rowSelection={{
                       selectedRowKeys,
                       onChange: (keys) => setSelectedRowKeys(keys as string[]),
-                      getCheckboxProps: (r: any) => ({ disabled: skipInBulk(r) }),
+                      // Only rows WE already harvested are locked. Duplicates stay selectable
+                      // (select-all should feel like it works) and are reported as skipped at
+                      // send time rather than silently un-tickable.
+                      getCheckboxProps: (r: any) => ({ disabled: isDone(r) }),
                     }}
                     pagination={false}
                   />
