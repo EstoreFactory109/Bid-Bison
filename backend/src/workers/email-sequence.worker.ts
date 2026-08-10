@@ -384,12 +384,16 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
+      // company_name is the seller's own business/brand identity; seller_name is the legacy
+      // Amazon storefront name — fall back to it when company_name was never set.
+      const brandName = user.company_name || user.seller_name || null;
+
       for (const marketplaceId of marketplaceIds) {
         try {
           const data = await fetchWeeklyReportData(pool, marketplaceId);
           const pdfBuffer = await generateWeeklyReportPdf(data, user.name ?? 'Seller');
           const analysis = generateWeeklyAnalysis(data);
-          await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis, userId);
+          await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis, userId, brandName);
           logger.info(
             `email-worker: weekly-performance sent userId=${userId} marketplace=${marketplaceId}`,
           );

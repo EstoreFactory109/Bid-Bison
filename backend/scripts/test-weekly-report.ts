@@ -97,9 +97,12 @@ for (const userId of TEST_USER_IDS) {
     console.log(`  │  Sales trend:    ${analysis.salesDirection} (${analysis.salesChange.toFixed(1)}%)`);
     console.log(`  │  ACoS:           ${analysis.acos.toFixed(2)}% (${analysis.acosDirection})`);
 
-    // Send email
+    // Send email — brandName mirrors the production worker's own fallback
+    // (email-sequence.worker.ts): company_name first, then legacy seller_name.
+    const brandName = user.company_name || user.seller_name || null;
+    console.log(`  │  Brand name: ${brandName ?? '(none — falls back to no brand shown)'}`);
     console.log(`  │  Sending email to ${user.email}...`);
-    await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis).catch(err => {
+    await sendWeeklyReportEmail(user.email, user.name ?? 'there', pdfBuffer, analysis, user.id, brandName).catch(err => {
       console.error(`  │  ✗ Email failed: ${String(err)}`);
     });
     console.log(`  └─ ✓ Email sent!`);

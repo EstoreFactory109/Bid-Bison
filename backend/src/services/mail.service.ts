@@ -1252,6 +1252,7 @@ export async function sendWeeklyReportEmail(
   pdfBuffer: Buffer,
   analysis: import('./weekly-report-pdf.service.js').WeeklyAnalysis,
   userId?: string | number,
+  brandName?: string | null,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
 
@@ -1306,13 +1307,14 @@ export async function sendWeeklyReportEmail(
     <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Summary</h1>
     <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${analysis.dateRange}</p>
     <p style="margin:0 0 20px;font-size:13px;">
+      ${brandName ? `<span style="color:#E8A020;font-weight:700;">${brandName}</span><span style="color:#CBD5E1;"> · </span>` : ''}
       <span style="color:#E8A020;font-weight:700;">${analysis.salesChannel}</span>
       <span style="color:#CBD5E1;"> · </span>
       <span style="color:#64748B;">${analysis.marketplaceName}</span>
       <span style="color:#CBD5E1;"> · </span>
       <span style="color:#64748B;">${name}</span>
     </p>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report for <strong>${analysis.salesChannel}</strong> is attached. Here's a quick snapshot:</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report${brandName ? ` for <strong>${brandName}</strong>` : ''} on <strong>${analysis.salesChannel}</strong> is attached. Here's a quick snapshot:</p>
 
     ${metricsRow}
 
@@ -1342,7 +1344,7 @@ export async function sendWeeklyReportEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      subject:      `${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
+      subject:      `${brandName ? brandName + ' — ' : ''}${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
       attachments: [
