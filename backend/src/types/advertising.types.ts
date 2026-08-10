@@ -275,7 +275,10 @@ export interface SubRuleInput {
   max_bid?: number;
   max_afford_bid?: number;
   move_from_negative_targeting?: string;
-  move_to_negative_targeting_type?: string;
+  // search_term harvesting: which negative match type(s) to use for a wasteful term. Accepts
+  // a plain string for backward compatibility with rules saved before multi-select shipped —
+  // always normalized to an array (see toStringArray in advertising.service.ts) before storage.
+  move_to_negative_targeting_type?: string | string[];
   move_to_negative_targeting_ids?: string[];
   time_periods?: string[];
   exclude_campaigns?: string[];

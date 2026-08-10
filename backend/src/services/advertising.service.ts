@@ -78,6 +78,29 @@ function safeJsonParse<T = unknown>(val: unknown, fallback: T): T {
   try { return JSON.parse(val) as T; } catch { return fallback; }
 }
 
+/**
+ * Normalizes a column that may hold either a legacy raw scalar string (rows saved before
+ * multi-select support existed) or a JSON-stringified array (rows saved after) into a plain
+ * string array. Deliberately NOT `safeJsonParse` — that returns the fallback (silently
+ * discarding the value) when `JSON.parse` fails, which is exactly what happens for a legacy
+ * scalar like `"NEGATIVE_EXACT"` (not valid JSON on its own). Here, a JSON.parse failure means
+ * "this is an old single value" — it gets wrapped, never dropped.
+ */
+export function toStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (val === null || val === undefined || val === '') return [];
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // not JSON — a legacy scalar value, fall through to wrap it below
+    }
+    return [val];
+  }
+  return [String(val)];
+}
+
 // `campaign_list` is stored in a 64KB TEXT column (master_rule_data + rule_management).
 // Writing past that silently TRUNCATES the JSON, which the rule worker then parses to `{}`
 // and — for a rule that was meant to be scoped — would run against the entire marketplace.
@@ -164,16 +187,34 @@ function assertValidCriteria(criteria: unknown, ruleName?: string): void {
 // Exported so agency-broadcast.service.ts can reconstruct a valid SubRuleInput from stored
 // rule_management rows when replaying an agency's existing rules onto a newly added client.
 export function parseSubRule(r: Record<string, unknown>) {
+  // search_term harvesting stores its match-type filter as `filtered_by.keyword_match_type` —
+  // normalize it in place so callers always see an array, whether the row predates multi-select
+  // (a legacy scalar string) or was saved after (already an array). Scoped to rule_type ===
+  // 'search_term' (the same discriminator keyword-harvesting.worker.ts itself queries by) —
+  // a BID rule scoped to specific keywords stores an unrelated single-select
+  // `filtered_by.keyword_match_type` too (which keyword match types the rule targets, not
+  // which to create); touching that one here would break its single-select prefill.
+  const filteredBy = safeJsonParse<Record<string, unknown> | unknown[]>(r['filtered_by'], []);
+  if (
+    r['rule_type'] === 'search_term' &&
+    filteredBy && typeof filteredBy === 'object' && !Array.isArray(filteredBy) && 'keyword_match_type' in filteredBy
+  ) {
+    filteredBy['keyword_match_type'] = toStringArray(filteredBy['keyword_match_type']);
+  }
+
   return {
     ...r,
     campaign_list:                 safeJsonParse(r['campaign_list'], {}),
     asin_included:                 safeJsonParse(r['asin_included'], []),
     criteria:                      safeJsonParse(r['criteria'], []),
     negative_criteria:             safeJsonParse(r['negative_criteria'], []),
-    filtered_by:                   safeJsonParse(r['filtered_by'], []),
+    filtered_by:                   filteredBy,
     frequency:                     safeJsonParse(r['frequency'], []),
     time_periods:                  safeJsonParse(r['time_periods'], []),
     exclude_campaigns:             safeJsonParse(r['exclude_campaigns'], []),
+    // search_term harvesting: which negative match type(s) to apply to a wasteful term.
+    // toStringArray (not safeJsonParse) so a legacy scalar row is wrapped, never discarded.
+    move_to_negative_targeting_type: toStringArray(r['move_to_negative_targeting_type']),
     move_to_negative_targeting_ids: safeJsonParse(r['move_to_negative_targeting_ids'], []),
     budget_date_range:             safeJsonParse(r['budget_date_range'], []),
     budget_recommended_events:     safeJsonParse(r['budget_recommended_events'], []),
@@ -208,7 +249,10 @@ function serializeSubRule(
     max_bid:                          sub.max_bid,
     max_afford_bid:                   sub.max_afford_bid,
     move_from_negative_targeting:     sub.move_from_negative_targeting,
-    move_to_negative_targeting_type:  sub.move_to_negative_targeting_type,
+    // Always written as a JSON array now, regardless of whether the caller sent an array
+    // (new multi-select UI) or a bare string (any lingering single-value caller) — keeps every
+    // row written from now on in one consistent shape for the worker to read back.
+    move_to_negative_targeting_type:  JSON.stringify(toStringArray(sub.move_to_negative_targeting_type)),
     move_to_negative_targeting_ids:   JSON.stringify(sub.move_to_negative_targeting_ids ?? []),
     time_periods:                     JSON.stringify(sub.time_periods ?? []),
     exclude_campaigns:                JSON.stringify(sub.exclude_campaigns ?? []),

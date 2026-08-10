@@ -37,6 +37,25 @@ const parseMaybe = (val, fallback) => {
   return val;
 };
 
+// Normalizes a value that may be a legacy raw scalar (rules saved before multi-select match-type
+// support existed) or an already-array value (saved after) into a plain array. Unlike parseMaybe,
+// a JSON.parse failure means "this is an old single value" — it gets wrapped, never dropped to
+// the fallback. Used for keyword-harvesting's match-type fields specifically.
+const toArray = (val) => {
+  if (Array.isArray(val)) return val;
+  if (val === null || val === undefined || val === "") return [];
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      // not JSON — a legacy scalar value, fall through to wrap it below
+    }
+    return [val];
+  }
+  return [val];
+};
+
 function AddRuleBookModal(props) {
   const {
     show,
@@ -80,7 +99,7 @@ function AddRuleBookModal(props) {
     ],
     // search_term (keyword harvesting) fields
     negative_criteria: [] as any[],
-    move_to_negative_targeting_type: null as string | null,
+    move_to_negative_targeting_type: [] as string[], // multi-select: one or more NEGATIVE_EXACT/NEGATIVE_PHRASE
     move_to_negative_targeting_ids: [] as any[],
     time_periods: {
       type: "date_range", // date_range, lookback_period, month_to_date, week_to_date
@@ -159,19 +178,27 @@ function AddRuleBookModal(props) {
       });
 
       const data = rule_details?.sub_rule_list?.map((d) => {
+        const filteredBy = parseMaybe(d?.filtered_by, {});
+        // Scoped to search_term rows only — a BID rule scoped to specific keywords has its
+        // OWN unrelated single-select `filtered_by.keyword_match_type` (which existing keyword
+        // match types the rule targets, not which to harvest as); normalizing that one into an
+        // array would break its single-select prefill.
+        if (d?.rule_type === "search_term" && filteredBy && typeof filteredBy === "object" && !Array.isArray(filteredBy)) {
+          filteredBy.keyword_match_type = toArray(filteredBy.keyword_match_type);
+        }
         return {
           id: d?.id,
           rule_name: d?.rule_name,
           rule_status: d?.rule_status,
           rule_type: d?.rule_type,
-          filtered_by: parseMaybe(d?.filtered_by, {}),
+          filtered_by: filteredBy,
           bid_change_type: d?.bid_change_type, // then section
           bid_value: d?.bid_value, // then section
           max_bid: d?.max_bid, // then section
           criteria: parseMaybe(d?.criteria, []),
           // search_term (keyword harvesting) fields
           negative_criteria: parseMaybe(d?.negative_criteria, []),
-          move_to_negative_targeting_type: d?.move_to_negative_targeting_type,
+          move_to_negative_targeting_type: toArray(d?.move_to_negative_targeting_type),
           move_to_negative_targeting_ids: parseMaybe(d?.move_to_negative_targeting_ids, []),
           time_periods: parseMaybe(d?.time_periods, {}),
           exclude_campaigns: parseMaybe(d?.exclude_campaigns, []),
@@ -2181,13 +2208,18 @@ function AddRuleBookModal(props) {
                                 Harvested keyword match type
                               </label>
                               <Select
+                                mode="multiple"
                                 style={{ width: "100%" }}
                                 size="large"
-                                placeholder="Match type"
+                                placeholder="Match type(s)"
                                 getPopupContainer={() =>
                                   document.getElementById("add-rule-contaitner-id")
                                 }
-                                value={d?.filtered_by?.keyword_match_type || "EXACT"}
+                                value={
+                                  d?.filtered_by?.keyword_match_type?.length
+                                    ? d.filtered_by.keyword_match_type
+                                    : ["EXACT"]
+                                }
                                 onChange={(e) =>
                                   updateFilterByIndex(i, { keyword_match_type: e })
                                 }
@@ -2199,7 +2231,7 @@ function AddRuleBookModal(props) {
                               />
                               <div className="text-muted fs-8 mt-1">
                                 Winning search terms are created as new enabled keywords
-                                with this match type (bid = the term's average CPC).
+                                for each selected match type (bid = the term's average CPC).
                               </div>
                             </div>
                           </div>
@@ -2243,17 +2275,19 @@ function AddRuleBookModal(props) {
                                     Negative match type
                                   </label>
                                   <Select
+                                    mode="multiple"
                                     style={{ width: "100%" }}
                                     size="large"
-                                    placeholder="Negative match type"
+                                    placeholder="Negative match type(s)"
                                     getPopupContainer={() =>
                                       document.getElementById(
                                         "add-rule-contaitner-id"
                                       )
                                     }
                                     value={
-                                      d?.move_to_negative_targeting_type ||
-                                      "NEGATIVE_EXACT"
+                                      d?.move_to_negative_targeting_type?.length
+                                        ? d.move_to_negative_targeting_type
+                                        : ["NEGATIVE_EXACT"]
                                     }
                                     onChange={(e) =>
                                       updateSubRuleField(

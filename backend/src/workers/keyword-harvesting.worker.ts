@@ -39,6 +39,25 @@ function safeJson<T>(v: unknown, fb: T): T {
   try { return JSON.parse(v) as T; } catch { return fb; }
 }
 
+/** Normalizes a value that may be a legacy raw scalar string (rules saved before multi-select
+ * match-type support existed) or a JSON-stringified array (rules saved after) into a plain
+ * string array. Unlike safeJson, a JSON.parse failure means "this is an old single value" —
+ * it gets wrapped into a 1-element array, never silently dropped. */
+function toStringArray(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map(String);
+  if (v === null || v === undefined || v === '') return [];
+  if (typeof v === 'string') {
+    try {
+      const parsed = JSON.parse(v);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // not JSON — a legacy scalar value, fall through to wrap it below
+    }
+    return [v];
+  }
+  return [String(v)];
+}
+
 function lookback(days = 30): { start: string; end: string } {
   const end   = new Date();
   end.setDate(end.getDate() - 1);
@@ -65,14 +84,16 @@ function coerceCriteria(raw: unknown): unknown[] {
   });
 }
 
-/** Extract { campaignIds map, match type } from a form-shaped OR canonical filtered_by. */
+/** Extract { campaignIds map, match types } from a form-shaped OR canonical filtered_by.
+ * `matchTypes` is always an array — one element for a legacy single-select rule, one-or-more
+ * for a rule saved after multi-select match-type support shipped. */
 function normalizeScope(sub: Record<string, unknown>): {
   campaignList: Record<string, string>;
-  matchType?: string;
+  matchTypes: string[];
 } {
   const rawFb = safeJson<unknown>(sub['filtered_by'], null);
   let campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
-  let matchType: string | undefined;
+  let matchTypes: string[] = [];
 
   if (rawFb && !Array.isArray(rawFb) && typeof rawFb === 'object') {
     // Form shape: filtered_by is an object with a campaign_list array + keyword_match_type.
@@ -86,14 +107,16 @@ function normalizeScope(sub: Record<string, unknown>): {
       }
       campaignList = m;
     }
-    if (obj['keyword_match_type']) matchType = String(obj['keyword_match_type']);
+    matchTypes = toStringArray(obj['keyword_match_type']);
   } else if (Array.isArray(rawFb)) {
-    // Canonical shape: filtered_by is an array of { field, value }.
-    matchType = (rawFb as Array<{ field: string; value: string }>)
-      .find(f => f.field === 'match_type')?.value;
+    // Canonical shape: filtered_by is an array of { field, value } — collect every
+    // match_type entry rather than just the first, in case more than one is ever stored this way.
+    matchTypes = (rawFb as Array<{ field: string; value: string }>)
+      .filter(f => f.field === 'match_type')
+      .map(f => f.value);
   }
 
-  return { campaignList, matchType };
+  return { campaignList, matchTypes };
 }
 
 /** Normalize a list of campaign ids that may arrive as strings or as { campaign_id } objects. */
@@ -189,9 +212,9 @@ async function executeHarvestRule(
   const ruleId       = Number(sub['id']);
   const criteria     = coerceCriteria(sub['criteria']);
   const negCriteria  = coerceCriteria(sub['negative_criteria']);
-  const { campaignList, matchType } = normalizeScope(sub);
+  const { campaignList, matchTypes } = normalizeScope(sub);
   const negTargetIds = normalizeCampaignIds(sub['move_to_negative_targeting_ids']);
-  const negType      = String(sub['move_to_negative_targeting_type'] ?? 'NEGATIVE_EXACT');
+  const negTypes      = toStringArray(sub['move_to_negative_targeting_type']);
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
   if (!criteria.length || !campaignIds.length) return;
@@ -199,13 +222,20 @@ async function executeHarvestRule(
   // Negatives run only when the rule has a separate wasteful-term criteria AND target
   // campaigns to add them to. This is independent of the harvest (positive) criteria.
   const negativesEnabled = negCriteria.length > 0 && negTargetIds.length > 0;
-  const safeNegType = (['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'].includes(negType)
-    ? negType : 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+  // One or more negative match types now, not just one — a legacy rule's single scalar value
+  // normalizes to a 1-element array above, so this whitelist-filter behaves identically for it.
+  const NEG_MATCH_TYPES = ['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'] as const;
+  const safeNegTypes = negTypes
+    .map(t => t.toUpperCase())
+    .filter((t): t is typeof NEG_MATCH_TYPES[number] => (NEG_MATCH_TYPES as readonly string[]).includes(t));
+  const resolvedNegTypes = safeNegTypes.length ? safeNegTypes : (['NEGATIVE_EXACT'] as const);
 
-  // Determine target match type (EXACT default, overridable via the rule's match type)
-  const matchTypeOverride = matchType?.toUpperCase();
-  const targetMatchType   = (['EXACT', 'PHRASE', 'BROAD'].includes(matchTypeOverride ?? ''))
-    ? matchTypeOverride! : 'EXACT';
+  // Determine target match type(s) — EXACT default, overridable via the rule's match type(s).
+  const TARGET_MATCH_TYPES = ['EXACT', 'PHRASE', 'BROAD'] as const;
+  const safeMatchTypes = matchTypes
+    .map(t => t.toUpperCase())
+    .filter((t): t is typeof TARGET_MATCH_TYPES[number] => (TARGET_MATCH_TYPES as readonly string[]).includes(t));
+  const resolvedMatchTypes = safeMatchTypes.length ? safeMatchTypes : (['EXACT'] as const);
 
   const harvestedToday = await alreadyHarvestedToday(pool, ruleId, data.marketplaceId);
 
@@ -285,21 +315,26 @@ async function executeHarvestRule(
       const suggestedBid = Math.max(Number(st['cpc'] ?? 0.02), 0.02);
       const bid          = Math.round(suggestedBid * 100) / 100;
 
-      toCreate.push({
-        campaign_id:  campaignId,
-        ad_group_id:  adGroupId,
-        keyword_text: term,
-        match_type:   targetMatchType as 'EXACT' | 'PHRASE' | 'BROAD',
-        bid,
-        state:        'ENABLED' as const,
-      });
+      // One keyword per selected match type — a legacy single-select rule creates exactly
+      // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
+      for (const mt of resolvedMatchTypes) {
+        toCreate.push({
+          campaign_id:  campaignId,
+          ad_group_id:  adGroupId,
+          keyword_text: term,
+          match_type:   mt as 'EXACT' | 'PHRASE' | 'BROAD',
+          bid,
+          state:        'ENABLED' as const,
+        });
+      }
       harvestedKeys.add(termKey);
 
+      const matchTypeLabel = resolvedMatchTypes.join('/');
       await writeLog(pool, {
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
-        keywordText: term, matchType: targetMatchType, bid,
-        displayText: `Harvest "${term}" as ${targetMatchType} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+        keywordText: term, matchType: matchTypeLabel, bid,
+        displayText: `Harvest "${term}" as ${matchTypeLabel} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
         status: logStatus,
       });
 
@@ -312,18 +347,23 @@ async function executeHarvestRule(
     if (negativesEnabled && !harvestedKeys.has(termKey)
         && evaluateRule({ criteria: negCriteria as never }, metrics).passed) {
       negated++;
+      // One negative keyword per (target campaign × selected negative match type) — a legacy
+      // single-select rule has exactly one type in resolvedNegTypes, unchanged from before.
       for (const negCid of negTargetIds) {
-        toNegative.push({
-          campaign_id:  negCid,
-          keyword_text: term,
-          match_type:   safeNegType,
-        });
+        for (const nt of resolvedNegTypes) {
+          toNegative.push({
+            campaign_id:  negCid,
+            keyword_text: term,
+            match_type:   nt,
+          });
+        }
       }
+      const negTypeLabel = resolvedNegTypes.join('/');
       await writeLog(pool, {
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
-        keywordText: term, matchType: safeNegType, bid: 0,
-        displayText: `Negate "${term}" as ${safeNegType} (clicks=${metrics.clicks} spend=$${metrics.spend} sales=$${metrics.sales})`,
+        keywordText: term, matchType: negTypeLabel, bid: 0,
+        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=$${metrics.spend} sales=$${metrics.sales})`,
         status: logStatus,
       });
     }
