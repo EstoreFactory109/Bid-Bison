@@ -209,6 +209,34 @@ export const Wrapper = styled.div`
     background: transparent;
   }
 
+  /* Shrink the donut in step with its ApexCharts "responsive" breakpoints
+     (set in manage-user.tsx) so the panel actually takes up less width on
+     smaller laptop/tablet screens instead of leaving dead space. */
+  @media (max-width: 1200px) {
+    .country-donut-wrap {
+      width: 190px;
+      height: 190px;
+    }
+    .country-donut-center {
+      font-size: 22px;
+    }
+    .country-legend-col {
+      max-height: 190px;
+    }
+  }
+  @media (max-width: 480px) {
+    .country-donut-wrap {
+      width: 150px;
+      height: 150px;
+    }
+    .country-donut-center {
+      font-size: 18px;
+    }
+    .country-legend-col {
+      max-height: 150px;
+    }
+  }
+
   /* Each country gets its own boxed row */
   .country-legend-row {
     display: flex;

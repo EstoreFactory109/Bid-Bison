@@ -1085,6 +1085,10 @@ const ManageUser = () => {
                                 },
                               },
                               theme: { mode: "dark" },
+                              responsive: [
+                                { breakpoint: 1200, options: { chart: { width: 190, height: 190 } } },
+                                { breakpoint: 480,  options: { chart: { width: 150, height: 150 } } },
+                              ],
                             }}
                           />
                           <div className="country-donut-center">{total}</div>
