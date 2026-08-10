@@ -1061,7 +1061,7 @@ const ManageUser = () => {
                     ];
                     const total = series.reduce((s, v) => s + v, 0);
                     return (
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 28, flex: 1, minHeight: 0 }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 20, flex: 1, minHeight: 0 }}>
                         {/* Donut — with centered total */}
                         <div className="country-donut-wrap">
                           <ReactApexChart

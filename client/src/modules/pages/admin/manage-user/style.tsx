@@ -40,12 +40,17 @@ export const Wrapper = styled.div`
     gap: 8px;
   }
 
-  /* Each control group (All types / date range / SP-API+Ads-API) sits on its own full-width row */
+  /* Each control group (All types / date range / SP-API+Ads-API) sits on its own full-width row.
+     flex-wrap so date inputs / dropdown buttons stack instead of overflowing on narrow screens. */
   .filter-row-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     width: 100%;
+  }
+  .filter-row-line > * {
+    min-width: 0;
   }
 
   .filter-dd-wrap {
