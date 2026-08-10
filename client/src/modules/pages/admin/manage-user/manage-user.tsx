@@ -49,6 +49,15 @@ const COUNTRY_NAMES: Record<string, string> = {
   VN:"Vietnam",ZA:"South Africa",
 };
 
+// "All types" dropdown options — mirrors the same type labels already shown as
+// badges in the table's User Type column (getUserTypeLabel), minus Organization.
+const USER_TYPE_FILTER_OPTIONS = [
+  { key: "all" as const,    label: "All types" },
+  { key: "seller" as const, label: "Seller" },
+  { key: "vendor" as const, label: "Vendor" },
+  { key: "agency" as const, label: "Agency" },
+];
+
 const PIE_COLORS = [
   "#5b8ff9","#f7a325","#5ad8a6","#ff6b6b","#9d81ec",
   "#ff9d4d","#3cc8ff","#ff7eb2","#4caf50","#ff5722",
@@ -111,6 +120,12 @@ const ManageUser = () => {
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [connectionFilter, setConnectionFilter] = useState<{ card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' }>({ card: 'all', sp: 'all', ads: 'all' });
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
+  // Client-side joining-date range filter (frontend only — no backend param for this).
+  const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>({ from: '', to: '' });
+  const [isUserTypeFilterOpen, setIsUserTypeFilterOpen] = useState(false);
+  // Seller vs Vendor is not a backend filter param (both are user_type=3, split only by
+  // amz_seller_type) — filtered client-side, same pattern as connection status/date.
+  const [sellerTypeFilter, setSellerTypeFilter] = useState<'all' | 'seller' | 'vendor'>('all');
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -163,6 +178,7 @@ const ManageUser = () => {
 
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const planFilterRef = useRef<HTMLDivElement | null>(null);
+  const userTypeFilterRef = useRef<HTMLDivElement | null>(null);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchAtRef = useRef(0);
@@ -495,6 +511,21 @@ const ManageUser = () => {
     return () => document.removeEventListener("mousedown", onOutsideClick);
   }, [isPlanFilterOpen]);
 
+  // Close "All types" filter on outside click
+  useEffect(() => {
+    const onOutsideClick = (event: MouseEvent) => {
+      if (
+        isUserTypeFilterOpen &&
+        userTypeFilterRef.current &&
+        !userTypeFilterRef.current.contains(event.target as Node)
+      ) {
+        setIsUserTypeFilterOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, [isUserTypeFilterOpen]);
+
   // Close connection filter dropdowns on outside click
   useEffect(() => {
     if (!openConnFilter) return;
@@ -562,8 +593,11 @@ const ManageUser = () => {
       const plan = status === "all" ? "" : status;
       setPlanStatusFilter(status as PlanStatus);
       setIsPlanFilterOpen(false);
-      // "Total" also clears the agency filter
-      if (status === "all") setAgencyFilterActive(false);
+      // "Total" also clears the agency + seller/vendor filter (and its full-dataset page size)
+      if (status === "all") {
+        setAgencyFilterActive(false);
+        setSellerTypeFilter("all");
+      }
 
       const newSortKey: SortKey | null =
         plan ? "stripe_status" : sortState.key !== "stripe_status" ? sortState.key : null;
@@ -574,6 +608,7 @@ const ManageUser = () => {
       const nextFilters: Filters = {
         ...filtersRef.current,
         page: 1,
+        "per-page": status === "all" ? DefaultPerPage : filtersRef.current["per-page"],
         plan_status: plan,
         sort_by: newSortKey ?? "",
         sort_order: newSortOrder ?? "",
@@ -587,40 +622,79 @@ const ManageUser = () => {
     [sortState, throttledGetUserList, scrollToTop]
   );
 
-  const onAgencyFilterSelect = useCallback(() => {
-    const next = !agencyFilterActive;
-    setAgencyFilterActive(next);
-    const nextFilters: Filters = {
-      ...filtersRef.current,
-      page: 1,
-      user_type: next ? "2" : "",
-    };
-    set_all_filters(nextFilters);
-    throttledGetUserList(nextFilters);
-    scrollToTop();
-  }, [agencyFilterActive, throttledGetUserList, scrollToTop]);
+  // Opens the native date picker on click anywhere in the field, not just the tiny calendar icon.
+  const openDatePicker = useCallback((e: React.MouseEvent<HTMLInputElement>) => {
+    const el = e.currentTarget as HTMLInputElement & { showPicker?: () => void };
+    try {
+      el.showPicker?.();
+    } catch {
+      // showPicker() throws if the input isn't connected/focused yet in some browsers — ignore.
+    }
+  }, []);
 
-  // ── Connection filter helpers ─────────────────────────────────────────────
+  // ── Connection / date / type filter helpers ──────────────────────────────
+
+  // Loads every matching user (instead of one page) so client-side filters
+  // (connection status, joining-date range, seller/vendor split) can see the full result set.
+  const loadFullDatasetForClientFilter = useCallback((overrides?: Partial<Filters>) => {
+    const allFilters: Filters = { ...filtersRef.current, ...overrides, page: 1, 'per-page': Math.max(memberStats.total || 100, 100) };
+    set_all_filters(allFilters);
+    GetUserList(allFilters);
+  }, [memberStats.total, GetUserList]);
+
+  // "All types" dropdown. Agency uses the existing server-side user_type param.
+  // Seller/Vendor are both user_type=3 server-side — split client-side by amz_seller_type.
+  const onUserTypeFilterSelect = useCallback((key: 'all' | 'seller' | 'vendor' | 'agency') => {
+    setIsUserTypeFilterOpen(false);
+    setAgencyFilterActive(key === "agency");
+    setSellerTypeFilter(key === "seller" ? "seller" : key === "vendor" ? "vendor" : "all");
+    const userTypeParam = key === "agency" ? "2" : (key === "seller" || key === "vendor") ? "3" : "";
+    if (key === "seller" || key === "vendor") {
+      loadFullDatasetForClientFilter({ user_type: userTypeParam });
+    } else {
+      const nextFilters: Filters = { ...filtersRef.current, page: 1, "per-page": DefaultPerPage, user_type: userTypeParam };
+      set_all_filters(nextFilters);
+      throttledGetUserList(nextFilters);
+    }
+    scrollToTop();
+  }, [throttledGetUserList, scrollToTop, loadFullDatasetForClientFilter]);
+
+  // Agency stat pill toggle — delegates to the same handler as the dropdown so
+  // sellerTypeFilter/pagination stay in sync no matter which control was used.
+  const onAgencyFilterSelect = useCallback(() => {
+    onUserTypeFilterSelect(agencyFilterActive ? "all" : "agency");
+  }, [agencyFilterActive, onUserTypeFilterSelect]);
 
   const applyConnectionFilter = useCallback((key: 'card'|'sp'|'ads', val: 'all'|'yes'|'no') => {
     const newFilter = { ...connectionFilter, [key]: val };
     setConnectionFilter(newFilter);
     setOpenConnFilter(null);
-    const active = newFilter.card !== 'all' || newFilter.sp !== 'all' || newFilter.ads !== 'all';
-    if (active) {
-      // Load ALL users so client-side filter sees every record, not just one page
-      const allFilters: Filters = { ...filtersRef.current, page: 1, 'per-page': Math.max(memberStats.total || 100, 100) };
-      set_all_filters(allFilters);
-      GetUserList(allFilters);
-    }
-  }, [connectionFilter, memberStats.total, GetUserList]);
+    const active = newFilter.card !== 'all' || newFilter.sp !== 'all' || newFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
+    if (active) loadFullDatasetForClientFilter();
+  }, [connectionFilter, dateFilter, sellerTypeFilter, loadFullDatasetForClientFilter]);
+
+  const applyDateFilter = useCallback((key: 'from'|'to', value: string) => {
+    const newDateFilter = { ...dateFilter, [key]: value };
+    setDateFilter(newDateFilter);
+    const { card, sp, ads } = connectionFilter;
+    const active = card !== 'all' || sp !== 'all' || ads !== 'all' || !!newDateFilter.from || !!newDateFilter.to || sellerTypeFilter !== 'all';
+    if (active) loadFullDatasetForClientFilter();
+  }, [dateFilter, connectionFilter, sellerTypeFilter, loadFullDatasetForClientFilter]);
 
   const clearConnectionFilter = useCallback(() => {
     setConnectionFilter({ card: 'all', sp: 'all', ads: 'all' });
-    const normalFilters: Filters = { ...filtersRef.current, page: 1, 'per-page': DefaultPerPage };
+    setDateFilter({ from: '', to: '' });
+    const wasSellerTypeActive = sellerTypeFilter !== 'all';
+    setSellerTypeFilter('all');
+    const normalFilters: Filters = {
+      ...filtersRef.current,
+      page: 1,
+      'per-page': DefaultPerPage,
+      user_type: wasSellerTypeActive ? '' : filtersRef.current.user_type,
+    };
     set_all_filters(normalFilters);
     GetUserList(normalFilters);
-  }, [GetUserList]);
+  }, [GetUserList, sellerTypeFilter]);
 
   // ── Display helpers -------------------------------------------------------
 
@@ -668,21 +742,33 @@ const ManageUser = () => {
       : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ Not connected</span>;
   };
 
-  // Client-side filter by connection status (only affects currently loaded page)
+  // Client-side filter by connection status + joining-date range + seller/vendor split
+  // (only affects currently loaded page unless a full-dataset load was triggered)
   const displayedUsers = useMemo(() => {
     const { card, sp, ads } = connectionFilter;
-    if (card === 'all' && sp === 'all' && ads === 'all') return user_list;
+    const { from, to } = dateFilter;
+    if (card === 'all' && sp === 'all' && ads === 'all' && !from && !to && sellerTypeFilter === 'all') return user_list;
+    const fromTs = from ? new Date(`${from}T00:00:00`).getTime() / 1000 : null;
+    const toTs = to ? new Date(`${to}T23:59:59`).getTime() / 1000 : null;
     return user_list.filter((d: any) => {
       const cs = connectionStatus[d?.id];
-      if (!cs) return true; // not yet loaded — include
-      if (card !== 'all' && (card === 'yes') !== !!cs.card_connected) return false;
-      if (sp   !== 'all' && (sp   === 'yes') !== cs.sp_connected)      return false;
-      if (ads  !== 'all' && (ads  === 'yes') !== cs.ads_connected)     return false;
+      if (cs) {
+        if (card !== 'all' && (card === 'yes') !== !!cs.card_connected) return false;
+        if (sp   !== 'all' && (sp   === 'yes') !== cs.sp_connected)      return false;
+        if (ads  !== 'all' && (ads  === 'yes') !== cs.ads_connected)     return false;
+      }
+      if (sellerTypeFilter !== 'all') {
+        const isVendor = (cs?.amz_seller_type ?? '').toLowerCase() === 'vendor';
+        if (sellerTypeFilter === 'vendor' && !isVendor) return false;
+        if (sellerTypeFilter === 'seller' && isVendor)  return false;
+      }
+      if (fromTs !== null && (d?.created_at ?? 0) < fromTs) return false;
+      if (toTs   !== null && (d?.created_at ?? 0) > toTs)   return false;
       return true;
     });
-  }, [user_list, connectionStatus, connectionFilter]);
+  }, [user_list, connectionStatus, connectionFilter, dateFilter, sellerTypeFilter]);
 
-  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all';
+  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
 
   // ── Render ----------------------------------------------------------------
 
@@ -692,115 +778,234 @@ const ManageUser = () => {
         <div className="container-fluid" id="kt_content_container">
           {/* ── Toolbar row ──────────────────────────────────────────── */}
           <div className="row g-5 mb-5 manage-user-toolbar align-items-stretch">
-            {/* Search + action buttons + quick filters */}
+            {/* Search + filters + stats */}
             <div className="col-md-6 col-xl-6">
               <div className="card h-100">
                 <div className="card-body py-3 px-4 d-flex flex-column gap-3">
-                  {/* Search */}
-                  <Input
-                    style={{ width: "100%" }}
-                    prefix={<i className="ki-outline ki-magnifier text-gray-800 fs-1" />}
-                    className="form-control form-control-solid manage-user-search"
-                    placeholder="Search name, email, mobile…"
-                    size="large"
-                    value={searchInput}
-                    onChange={(e) => setSearchInput((e.target.value || "").replace(/\s+/g, " "))}
-                    onPressEnter={(e) => {
-                      const entered = ((e.target as HTMLInputElement).value || "").trim();
-                      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                      setSearchInput(entered);
-                      const nextFilters: Filters = { ...filtersRef.current, page: 1, search: entered };
-                      set_all_filters(nextFilters);
-                      throttledGetUserList(nextFilters);
-                      scrollToTop();
-                    }}
-                  />
-
-                  {/* Action buttons */}
-                  <div className="d-flex align-items-center gap-3 flex-wrap">
-                    <Tooltip title="Export current view as CSV (respects active search, filters, and sort)">
-                      <span
-                        className="btn fs-7 btn-light-primary fw-bold"
+                  {/* Search + Export */}
+                  <div className="d-flex align-items-center gap-2">
+                    <Input
+                      style={{ flex: 1 }}
+                      prefix={<i className="ki-outline ki-magnifier text-gray-800 fs-1" />}
+                      className="form-control form-control-solid manage-user-search"
+                      placeholder="Search name, email, brand…"
+                      size="large"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput((e.target.value || "").replace(/\s+/g, " "))}
+                      onPressEnter={(e) => {
+                        const entered = ((e.target as HTMLInputElement).value || "").trim();
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        setSearchInput(entered);
+                        const nextFilters: Filters = { ...filtersRef.current, page: 1, search: entered };
+                        set_all_filters(nextFilters);
+                        throttledGetUserList(nextFilters);
+                        scrollToTop();
+                      }}
+                    />
+                    <Tooltip title={exportLoading ? 'Exporting…' : 'Export current view as CSV (respects active search, filters, and sort)'}>
+                      <button
+                        type="button"
+                        className="export-icon-btn"
+                        aria-label="Export CSV"
+                        disabled={exportLoading}
                         onClick={handleExport}
-                        style={{ opacity: exportLoading ? 0.7 : 1, cursor: exportLoading ? 'not-allowed' : 'pointer', pointerEvents: exportLoading ? 'none' : 'auto' }}
                       >
-                        {exportLoading ? 'Exporting...' : 'Export CSV'}
-                      </span>
-                    </Tooltip>
-                    <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
-                      <span className="d-flex align-items-center gap-2">
-                        <span className="fw-semibold fs-7 text-gray-700">Collect card at checkout</span>
-                        <Switch
-                          checked={collectCard ?? false}
-                          loading={cardToggleLoading || collectCard === null}
-                          disabled={collectCard === null}
-                          checkedChildren="On"
-                          unCheckedChildren="Off"
-                          onChange={ToggleCardCollection}
-                        />
-                      </span>
+                        <i className={`ki-outline ${exportLoading ? 'ki-loading' : 'ki-exit-down'} fs-3`} />
+                      </button>
                     </Tooltip>
                   </div>
 
-                  {/* Quick connection filters */}
-                  {([
-                    { key: 'card' as const, label: 'Card Connected' },
-                    { key: 'sp'   as const, label: 'Seller Account (SP-API)' },
-                    { key: 'ads'  as const, label: 'Ads Account (Ads-API)' },
-                  ]).map(({ key, label }) => (
-                    <div key={key} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span style={{ fontSize: 12, color: "var(--color-text-secondary)", width: 160, flexShrink: 0 }}>{label}</span>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        {(['all', 'yes', 'no'] as const).map(val => {
-                          const active = connectionFilter[key] === val;
-                          const color = val === 'yes' ? '#22c55e' : val === 'no' ? '#9ca3af' : 'var(--color-text-secondary)';
-                          return (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => applyConnectionFilter(key, val)}
-                              style={{
-                                padding: "3px 12px",
-                                borderRadius: 20,
-                                fontSize: 12,
-                                fontWeight: active ? 700 : 400,
-                                border: `1px solid ${active ? color : 'var(--color-border)'}`,
-                                background: active ? (val === 'yes' ? 'rgba(34,197,94,.12)' : val === 'no' ? 'rgba(156,163,175,.12)' : 'var(--color-surface-raised)') : 'transparent',
-                                color: active ? color : 'var(--color-text-muted)',
-                                cursor: 'pointer',
-                                transition: 'all 0.15s ease',
-                              }}
-                            >
-                              {val === 'all' ? 'All' : val === 'yes' ? '● Yes' : '○ No'}
-                            </button>
-                          );
-                        })}
+                  {/* Collect-card-at-checkout toggle (admin-only operational switch, kept as-is) */}
+                  <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
+                    <div className="d-flex align-items-center justify-content-end gap-2">
+                      <span className="fw-semibold fs-8 text-gray-700">Collect card at checkout</span>
+                      <Switch
+                        size="small"
+                        checked={collectCard ?? false}
+                        loading={cardToggleLoading || collectCard === null}
+                        disabled={collectCard === null}
+                        checkedChildren="On"
+                        unCheckedChildren="Off"
+                        onChange={ToggleCardCollection}
+                      />
+                    </div>
+                  </Tooltip>
+
+                  {/* Filter rows: All types (own row) / joining-date range (own row) / SP-API + Ads-API (own row) */}
+                  <div className="manage-user-filter-row">
+                    {/* Row 1 — All types */}
+                    <div className="filter-row-line">
+                      <div className="filter-dd-wrap filter-dd-wrap-flex" ref={userTypeFilterRef}>
+                        <button
+                          type="button"
+                          className="filter-dd-btn filter-dd-btn-flex"
+                          onClick={() => setIsUserTypeFilterOpen((s) => !s)}
+                          aria-haspopup="menu"
+                          aria-expanded={isUserTypeFilterOpen}
+                        >
+                          {all_filters.user_type === "2" ? "Agency"
+                            : sellerTypeFilter === "vendor" ? "Vendor"
+                            : sellerTypeFilter === "seller" ? "Seller"
+                            : "All types"}
+                          <span className="filter-dd-caret">▾</span>
+                        </button>
+                        {isUserTypeFilterOpen && (
+                          <div className="plan-filter-dropdown" role="menu">
+                            {USER_TYPE_FILTER_OPTIONS.map((opt) => {
+                              const isActive = opt.key === "agency" ? all_filters.user_type === "2"
+                                : opt.key === "seller" ? sellerTypeFilter === "seller"
+                                : opt.key === "vendor" ? sellerTypeFilter === "vendor"
+                                : all_filters.user_type === "" && sellerTypeFilter === "all";
+                              return (
+                                <button
+                                  type="button"
+                                  key={opt.key}
+                                  className={`plan-filter-option${isActive ? " active" : ""}`}
+                                  onClick={() => onUserTypeFilterSelect(opt.key)}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
-                  ))}
 
-                  {/* Clear filters link */}
-                  {hasConnFilter && (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={clearConnectionFilter}
-                        style={{ background: 'none', border: 'none', padding: 0, fontSize: 12, color: 'var(--color-primary)', cursor: 'pointer', textDecoration: 'underline' }}
-                      >
-                        Clear connection filters
-                      </button>
+                    {/* Row 2 — Joining date range (client-side) */}
+                    <div className="filter-row-line">
+                      <input
+                        type="date"
+                        className="filter-date-input filter-date-input-flex"
+                        value={dateFilter.from}
+                        max={dateFilter.to || undefined}
+                        onChange={(e) => applyDateFilter('from', e.target.value)}
+                        onClick={openDatePicker}
+                      />
+                      <span className="filter-date-sep">to</span>
+                      <input
+                        type="date"
+                        className="filter-date-input filter-date-input-flex"
+                        value={dateFilter.to}
+                        min={dateFilter.from || undefined}
+                        onChange={(e) => applyDateFilter('to', e.target.value)}
+                        onClick={openDatePicker}
+                      />
                     </div>
-                  )}
+
+                    {/* Row 3 — All SP-API / All Ads API */}
+                    <div className="filter-row-line">
+                      <div className="conn-filter-wrap filter-dd-wrap filter-dd-wrap-flex">
+                        <button
+                          type="button"
+                          className="filter-dd-btn filter-dd-btn-flex"
+                          onClick={() => setOpenConnFilter((p) => (p === 'sp' ? null : 'sp'))}
+                          aria-haspopup="menu"
+                          aria-expanded={openConnFilter === 'sp'}
+                        >
+                          {connectionFilter.sp === 'all' ? "All SP-API" : connectionFilter.sp === 'yes' ? "SP-API: Connected" : "SP-API: Not connected"}
+                          <span className="filter-dd-caret">▾</span>
+                        </button>
+                        {openConnFilter === 'sp' && (
+                          <div className="plan-filter-dropdown" role="menu">
+                            {(['all', 'yes', 'no'] as const).map((v) => (
+                              <button
+                                type="button"
+                                key={v}
+                                className={`plan-filter-option${connectionFilter.sp === v ? " active" : ""}`}
+                                onClick={() => applyConnectionFilter('sp', v)}
+                              >
+                                {v === 'all' ? 'All SP-API' : v === 'yes' ? <span style={{ color: '#22c55e' }}>● Connected</span> : <span style={{ color: '#9ca3af' }}>○ Not connected</span>}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="conn-filter-wrap filter-dd-wrap filter-dd-wrap-flex">
+                        <button
+                          type="button"
+                          className="filter-dd-btn filter-dd-btn-flex"
+                          onClick={() => setOpenConnFilter((p) => (p === 'ads' ? null : 'ads'))}
+                          aria-haspopup="menu"
+                          aria-expanded={openConnFilter === 'ads'}
+                        >
+                          {connectionFilter.ads === 'all' ? "All Ads API" : connectionFilter.ads === 'yes' ? "Ads API: Connected" : "Ads API: Not connected"}
+                          <span className="filter-dd-caret">▾</span>
+                        </button>
+                        {openConnFilter === 'ads' && (
+                          <div className="plan-filter-dropdown" role="menu">
+                            {(['all', 'yes', 'no'] as const).map((v) => (
+                              <button
+                                type="button"
+                                key={v}
+                                className={`plan-filter-option${connectionFilter.ads === v ? " active" : ""}`}
+                                onClick={() => applyConnectionFilter('ads', v)}
+                              >
+                                {v === 'all' ? 'All Ads API' : v === 'yes' ? <span style={{ color: '#22c55e' }}>● Connected</span> : <span style={{ color: '#9ca3af' }}>○ Not connected</span>}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {hasConnFilter && (
+                      <button type="button" className="filter-clear-link" onClick={clearConnectionFilter}>
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Stats */}
+                  <div className="stat-pill-grid">
+                    <button type="button" className={`stat-pill total${planStatusFilter === "all" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("all")} title="Show all members">
+                      <span className="stat-pill-label">Total</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.total}</span>
+                    </button>
+                    <button type="button" className={`stat-pill active${planStatusFilter === "active" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("active")} title="Filter by Paid">
+                      <span className="stat-pill-label">Paid</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.active}</span>
+                    </button>
+                    <button type="button" className={`stat-pill trialing${planStatusFilter === "trialing" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("trialing")} title="Filter by Trial">
+                      <span className="stat-pill-label">Trial</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.trialing}</span>
+                    </button>
+                    <button type="button" className={`stat-pill expired${planStatusFilter === "expired" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("expired")} title="Filter by Expired — plan lapsed due to non-payment">
+                      <span className="stat-pill-label">Expired</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.expired ?? 0}</span>
+                    </button>
+                    <button type="button" className={`stat-pill canceling${planStatusFilter === "canceling" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("canceling")} title="Filter by Cancel">
+                      <span className="stat-pill-label">Cancelled</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.canceling + memberStats.canceled}</span>
+                    </button>
+                    <button type="button" className={`stat-pill agency${agencyFilterActive ? " stat-pill-active" : ""}`} onClick={onAgencyFilterSelect} title="Filter by Agency users">
+                      <span className="stat-pill-label">Agency</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.agencies}</span>
+                    </button>
+                  </div>
+
+                  {/* Showing text */}
+                  <div className="filter-showing-text">
+                    {hasConnFilter
+                      ? `Showing ${displayedUsers.length} of ${totalPage} users`
+                      : `Showing all ${totalPage} users`}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Users by Country pie chart */}
+            {/* Users by Country donut chart */}
             <div className="col-md-6 col-xl-6">
               <div className="card h-100">
                 <div className="card-body py-3 px-3 d-flex flex-column">
-                  <div style={{ color: "var(--color-text-secondary)", letterSpacing: "0.06em", textTransform: "uppercase", fontSize: 11, fontWeight: 700, marginBottom: 8 }}>
-                    Users by Country
+                  <div className="d-flex align-items-center justify-content-between mb-2">
+                    <div className="country-chart-title">Users by Country</div>
+                    {!countryLoading && Array.isArray(countryStats) && countryStats.length > 0 && (
+                      <span className="country-total-badge">
+                        {countryStats.reduce((s: number, r: { count: number }) => s + r.count, 0)} users
+                      </span>
+                    )}
                   </div>
                   {countryLoading ? (
                     <div className="d-flex align-items-center justify-content-center" style={{ flex: 1, minHeight: 200 }}>
@@ -818,19 +1023,21 @@ const ManageUser = () => {
                       ...top.map((r: { country_code: string }) => r.country_code),
                       ...(otherCount > 0 ? ["Other"] : []),
                     ];
+                    const total = series.reduce((s, v) => s + v, 0);
                     return (
-                      <div style={{ display: "flex", alignItems: "center", gap: 16, flex: 1 }}>
-                        {/* Pie — left */}
-                        <div style={{ flexShrink: 0, width: 200 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 28, flex: 1, minHeight: 0 }}>
+                        {/* Donut — with centered total */}
+                        <div className="country-donut-wrap">
                           <ReactApexChart
-                            type="pie"
-                            width={200}
-                            height={200}
+                            type="donut"
+                            width={260}
+                            height={260}
                             series={series}
                             options={{
                               labels,
                               colors: PIE_COLORS,
                               chart: { background: "transparent", toolbar: { show: false }, sparkline: { enabled: true } },
+                              plotOptions: { pie: { donut: { size: "72%" } } },
                               dataLabels: { enabled: false },
                               legend: { show: false },
                               stroke: { width: 2, colors: ["var(--color-surface)"] },
@@ -844,18 +1051,15 @@ const ManageUser = () => {
                               theme: { mode: "dark" },
                             }}
                           />
+                          <div className="country-donut-center">{total}</div>
                         </div>
-                        {/* Multi-column country grid — right */}
-                        <div style={{ flex: 1, display: "flex", flexWrap: "wrap", gap: "8px 0", alignContent: "flex-start" }}>
+                        {/* Single-column, scrollable country legend — right */}
+                        <div className="country-legend-col">
                           {labels.map((code, i) => (
-                            <div key={code} style={{ width: "50%", display: "flex", alignItems: "center", gap: 6, paddingRight: 10, minWidth: 0 }}>
-                              <span style={{ width: 8, height: 8, borderRadius: "50%", background: PIE_COLORS[i % PIE_COLORS.length], flexShrink: 0 }} />
-                              <span style={{ fontSize: 12, color: "var(--color-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
-                                {COUNTRY_NAMES[code] ?? code}
-                              </span>
-                              <span style={{ fontSize: 12, fontWeight: 700, color: "var(--color-text-primary)", flexShrink: 0 }}>
-                                {series[i]}
-                              </span>
+                            <div key={code} className="country-legend-row">
+                              <span className="country-legend-dot" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
+                              <span className="country-legend-code">{code}</span>
+                              <span className="country-legend-count">{series[i]}</span>
                             </div>
                           ))}
                         </div>
@@ -871,83 +1075,6 @@ const ManageUser = () => {
           <div className="row gy-5 g-xl-5">
             <div className="col-xxl-12">
               <div className="card card-xxl-stretch mb-5 mb-xl-8 manage-user-card">
-                <div className="card-header">
-                  <h3 className="card-title align-items-start flex-column">
-                    <span className="card-label fw-bold fs-3 mb-1">
-                      Members Statistics
-                    </span>
-                    <span className="member-stats-row mt-2">
-                      {/* Total */}
-                      <span
-                        className={`member-stat-chip total${planStatusFilter === "all" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("all")}
-                        title="Show all members"
-                      >
-                        <span className="chip-dot" />
-                        Total&nbsp;
-                        <strong>{loading ? "…" : memberStats.total}</strong>
-                      </span>
-
-                      {/* Agency */}
-                      <span
-                        className={`member-stat-chip agency${agencyFilterActive ? " chip-active" : ""}`}
-                        onClick={onAgencyFilterSelect}
-                        title="Filter by Agency users"
-                      >
-                        <span className="chip-dot" />
-                        Agency&nbsp;
-                        <strong>{loading ? "…" : memberStats.agencies}</strong>
-                      </span>
-
-                      {/* Paid (active) */}
-                      <span
-                        className={`member-stat-chip active${planStatusFilter === "active" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("active")}
-                        title="Filter by Paid"
-                      >
-                        <span className="chip-dot" />
-                        Paid&nbsp;
-                        <strong>{loading ? "…" : memberStats.active}</strong>
-                      </span>
-
-                      {/* Trial (trialing) */}
-                      <span
-                        className={`member-stat-chip trialing${planStatusFilter === "trialing" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("trialing")}
-                        title="Filter by Trial"
-                      >
-                        <span className="chip-dot" />
-                        Trial&nbsp;
-                        <strong>{loading ? "…" : memberStats.trialing}</strong>
-                      </span>
-
-                      {/* Cancel (canceling) */}
-                      <span
-                        className={`member-stat-chip canceling${planStatusFilter === "canceling" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("canceling")}
-                        title="Filter by Cancel"
-                      >
-                        <span className="chip-dot" />
-                        Cancel&nbsp;
-                        <strong>{loading ? "…" : memberStats.canceling + memberStats.canceled}</strong>
-                      </span>
-
-                      {/* Expired (past_due / incomplete_expired / unpaid) */}
-                      <span
-                        className={`member-stat-chip expired${planStatusFilter === "expired" ? " chip-active" : ""}`}
-                        onClick={() => onPlanFilterSelect("expired")}
-                        title="Filter by Expired — plan lapsed due to non-payment"
-                      >
-                        <span className="chip-dot" />
-                        Expired&nbsp;
-                        <strong>{loading ? "…" : memberStats.expired ?? 0}</strong>
-                      </span>
-
-                    </span>
-                  </h3>
-                  <div className="card-toolbar" />
-                </div>
-
                 <div className="card-body py-2 manage-user-card-body">
                   <div className="main-box clearfix manage-user-mainbox">
                     {/* ── Scrollable table area ─────────────────────── */}

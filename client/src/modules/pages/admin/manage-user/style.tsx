@@ -11,122 +11,287 @@ export const AddUserWrapper = styled.div`
 
 export const Wrapper = styled.div`
   /* ─────────────────────────────────────────────────────────────────
-     Member stats chips in card header
+     Export icon button (search row)
   ───────────────────────────────────────────────────────────────── */
-  .member-stats-row {
-    display: flex;
+  .export-icon-btn {
+    flex-shrink: 0;
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 8px;
+    border: none;
+    background: var(--color-primary);
+    color: #fff;
+    cursor: pointer;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+  }
+  .export-icon-btn:hover { opacity: 0.9; }
+  .export-icon-btn:active { transform: translateY(1px); }
+  .export-icon-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+  /* ─────────────────────────────────────────────────────────────────
+     Filter row — "All types" / date range / SP-API / Ads-API
+  ───────────────────────────────────────────────────────────────── */
+  .manage-user-filter-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
-  .member-stat-chip {
+  /* Each control group (All types / date range / SP-API+Ads-API) sits on its own full-width row */
+  .filter-row-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .filter-dd-wrap {
+    position: relative;
+    display: inline-block;
+  }
+  .filter-dd-wrap-flex {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Glass effect — frosted, translucent, blurred backdrop */
+  .filter-dd-btn,
+  .filter-date-input {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(12px) saturate(160%);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: var(--color-text-secondary);
+    font-size: 12.5px;
     font-weight: 500;
-    padding: 5px 14px 5px 10px;
-    border-radius: 20px;
-    letter-spacing: 0.02em;
     white-space: nowrap;
-    border: 1px solid transparent;
     cursor: pointer;
-    transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
-    user-select: none;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
   }
-  .member-stat-chip:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
-    opacity: 0.92;
+  .filter-dd-btn:hover,
+  .filter-date-input:hover {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: var(--color-text-primary);
   }
-  .member-stat-chip:active {
-    transform: translateY(0);
-    box-shadow: none;
+  .filter-dd-btn-flex {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .filter-dd-caret {
+    font-size: 10px;
+    opacity: 0.7;
   }
 
-  .member-stat-chip .chip-dot {
-    width: 9px;
-    height: 9px;
+  .filter-date-input {
+    color: var(--color-text-primary);
+    color-scheme: dark;
+  }
+  .filter-date-input-flex {
+    flex: 1;
+    min-width: 0;
+  }
+  .filter-date-input:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  body[data-theme="light"] & .filter-dd-btn,
+  body[data-theme="light"] & .filter-date-input {
+    border-color: rgba(17, 24, 39, 0.10);
+    background: rgba(255, 255, 255, 0.55);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  }
+  body[data-theme="light"] & .filter-dd-btn:hover,
+  body[data-theme="light"] & .filter-date-input:hover {
+    background: rgba(255, 255, 255, 0.78);
+    border-color: rgba(17, 24, 39, 0.18);
+  }
+  .filter-date-sep {
+    font-size: 12px;
+    color: var(--color-text-muted);
+  }
+
+  .filter-clear-link {
+    border: none;
+    background: none;
+    padding: 0;
+    font-size: 12px;
+    color: var(--color-primary);
+    cursor: pointer;
+    text-decoration: underline;
+    white-space: nowrap;
+  }
+
+  .filter-showing-text {
+    font-size: 12.5px;
+    color: var(--color-text-muted);
+  }
+
+  /* ─────────────────────────────────────────────────────────────────
+     Users by Country — donut chart card
+  ───────────────────────────────────────────────────────────────── */
+  .country-chart-title {
+    color: var(--color-text-secondary);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .country-total-badge {
+    flex-shrink: 0;
+    padding: 3px 10px;
+    border-radius: 20px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-raised);
+    color: var(--color-text-secondary);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .country-donut-wrap {
+    position: relative;
+    flex-shrink: 0;
+    width: 260px;
+    height: 260px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .country-donut-center {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--color-text-primary);
+    pointer-events: none;
+  }
+
+  .country-legend-col {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-height: 260px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 4px;
+  }
+  .country-legend-col::-webkit-scrollbar {
+    width: 5px;
+  }
+  .country-legend-col::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border-radius: 3px;
+  }
+  .country-legend-col::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* Each country gets its own boxed row */
+  .country-legend-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-raised);
+  }
+  .country-legend-dot {
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
     flex-shrink: 0;
   }
-
-  /* Total */
-  .member-stat-chip.total {
-    background: var(--color-surface-raised);
-    border-color: var(--color-border);
+  .country-legend-code {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 500;
     color: var(--color-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .member-stat-chip.total .chip-dot { background: var(--color-text-muted); }
-  .member-stat-chip.total.chip-active {
+  .country-legend-count {
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--color-text-primary);
+  }
+
+  /* ─────────────────────────────────────────────────────────────────
+     Stat pill grid (Total / Paid / Trial / Expired / Cancelled / Agency)
+  ───────────────────────────────────────────────────────────────── */
+  .stat-pill-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .stat-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--color-border);
     background: var(--color-surface-raised);
-    border-color: var(--color-text-secondary);
-    box-shadow: 0 0 0 2px var(--color-border-strong);
+    cursor: pointer;
+    transition: box-shadow 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+    user-select: none;
+  }
+  .stat-pill:hover {
+    transform: translateY(-1px);
+  }
+  .stat-pill-label {
+    font-size: 12.5px;
+    color: var(--color-text-secondary);
+    font-weight: 500;
+  }
+  .stat-pill-value {
+    font-size: 15px;
+    font-weight: 700;
   }
 
-  /* Active */
-  .member-stat-chip.active {
-    background: rgba(18, 183, 106, 0.10);
-    border-color: rgba(18, 183, 106, 0.25);
-    color: #12b76a;
-  }
-  .member-stat-chip.active .chip-dot { background: #12b76a; }
-  .member-stat-chip.active.chip-active {
-    background: rgba(18, 183, 106, 0.18);
-    border-color: #12b76a;
-    box-shadow: 0 0 0 2px rgba(18, 183, 106, 0.25);
-  }
+  .stat-pill.total .stat-pill-value { color: var(--color-text-primary); }
+  .stat-pill.total.stat-pill-active { border-color: var(--color-text-secondary); box-shadow: 0 0 0 2px var(--color-border-strong); }
 
-  /* Trialing */
-  .member-stat-chip.trialing {
-    background: rgba(251, 191, 36, 0.15);
-    border-color: rgba(251, 191, 36, 0.35);
-    color: #f59e0b;
-  }
-  .member-stat-chip.trialing .chip-dot { background: #f59e0b; }
-  .member-stat-chip.trialing.chip-active {
-    background: rgba(251, 191, 36, 0.25);
-    border-color: #f59e0b;
-    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.30);
-  }
+  .stat-pill.active .stat-pill-value { color: #22c55e; }
+  .stat-pill.active.stat-pill-active { border-color: #22c55e; box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25); }
 
-  /* Agency */
-  .member-stat-chip.agency {
-    background: rgba(99, 102, 241, 0.10);
-    border-color: rgba(99, 102, 241, 0.25);
-    color: #6366f1;
-  }
-  .member-stat-chip.agency .chip-dot { background: #6366f1; }
-  .member-stat-chip.agency.chip-active {
-    background: rgba(99, 102, 241, 0.18);
-    border-color: #6366f1;
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
-  }
+  .stat-pill.trialing .stat-pill-value { color: #f59e0b; }
+  .stat-pill.trialing.stat-pill-active { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.30); }
 
-  /* Canceling */
-  .member-stat-chip.canceling {
-    background: rgba(229, 72, 77, 0.10);
-    border-color: rgba(229, 72, 77, 0.25);
-    color: var(--color-primary);
-  }
-  .member-stat-chip.canceling .chip-dot { background: var(--color-primary); }
-  .member-stat-chip.canceling.chip-active {
-    background: rgba(229, 72, 77, 0.18);
-    border-color: var(--color-primary);
-    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.25);
-  }
+  .stat-pill.expired .stat-pill-value { color: #9ca3af; }
+  .stat-pill.expired.stat-pill-active { border-color: #9ca3af; box-shadow: 0 0 0 2px rgba(156, 163, 175, 0.30); }
 
-  .member-stat-chip.expired {
-    background: rgba(156, 163, 175, 0.12);
-    border-color: rgba(156, 163, 175, 0.30);
-    color: #9ca3af;
-  }
-  .member-stat-chip.expired .chip-dot { background: #9ca3af; }
-  .member-stat-chip.expired.chip-active {
-    background: rgba(156, 163, 175, 0.22);
-    border-color: #9ca3af;
-    box-shadow: 0 0 0 2px rgba(156, 163, 175, 0.30);
+  .stat-pill.canceling .stat-pill-value { color: var(--color-primary); }
+  .stat-pill.canceling.stat-pill-active { border-color: var(--color-primary); box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.25); }
+
+  .stat-pill.agency .stat-pill-value { color: #6366f1; }
+  .stat-pill.agency.stat-pill-active { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25); }
+
+  body[data-theme="light"] & .filter-date-input {
+    color-scheme: light;
   }
 
   /* ─────────────────────────────────────────────────────────────────
