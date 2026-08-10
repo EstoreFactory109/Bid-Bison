@@ -719,27 +719,19 @@ const ManageUser = () => {
     unpaid:             { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
   };
 
-  const renderConnectionBadge = (userId: number, type: 'sp' | 'ads') => {
+  // Icon-only connected/not-connected indicator for the SPAPI / ADS / CARD columns.
+  const renderConnIcon = (userId: number, field: 'card_connected' | 'sp_connected' | 'ads_connected') => {
     if (connectionStatusLoading) {
-      return (
-        <span
-          style={{
-            display: 'inline-block',
-            width: 90,
-            height: 16,
-            borderRadius: 4,
-            background: 'rgba(128,128,128,.15)',
-            animation: 'pulse 1.5s ease-in-out infinite',
-          }}
-        />
-      );
+      return <span className="conn-icon-skeleton" />;
     }
     const status = connectionStatus[userId];
     if (!status) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
-    const connected = type === 'sp' ? status.sp_connected : status.ads_connected;
-    return connected
-      ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Connected</span>
-      : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ Not connected</span>;
+    const connected = !!status[field];
+    return (
+      <span className={`conn-icon-circle ${connected ? "yes" : "no"}`} title={connected ? "Connected" : "Not connected"}>
+        <i className={`ki-outline ${connected ? "ki-check" : "ki-cross"} fs-4`} />
+      </span>
+    );
   };
 
   // Client-side filter by connection status + joining-date range + seller/vendor split
@@ -1085,62 +1077,10 @@ const ManageUser = () => {
                       <table className="table align-middle table-row-dashed table-row-gray-300 gy-4 gs-4 gx-4 border-top-d manage-user-table">
                         <thead>
                           <tr className="fw-bolder bg-gray-300 manage-user-head-row">
-                            <th className="w-75px text-center index-col">#</th>
-                            <th className="min-w-200px">Name</th>
+                            <th className="min-w-200px">User</th>
                             <th className="min-w-125px">User Type</th>
-                            {(['card', 'sp', 'ads'] as const).map(col => {
-                              const label = col === 'card' ? 'Card' : col === 'sp' ? 'Seller Account' : 'Ads Account';
-                              const active = connectionFilter[col] !== 'all';
-                              return (
-                                <th key={col} className={col === 'card' ? 'min-w-125px text-center' : 'min-w-140px'}>
-                                  <div className="conn-filter-wrap" style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', gap: 4 }}>
-                                    <button type="button"
-                                      className={`plan-filter-btn conn-filter-btn${active ? ' conn-filter-active' : ''}`}
-                                      onClick={() => setOpenConnFilter(p => p === col ? null : col)}
-                                      title={`Filter by ${label}`}
-                                    >
-                                      {label}
-                                      <svg className="conn-filter-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" style={{ marginLeft: 5, opacity: active ? 1 : 0.45, flexShrink: 0 }}>
-                                        <path d="M6 10.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5z"/>
-                                      </svg>
-                                      {active && (
-                                        <span className="conn-filter-indicator">{connectionFilter[col] === 'yes' ? ' ●' : ' ○'}</span>
-                                      )}
-                                    </button>
-                                    {openConnFilter === col && (
-                                      <div className="plan-filter-dropdown" role="menu">
-                                        {(['all', 'yes', 'no'] as const).map(v => (
-                                          <button type="button" key={v}
-                                            className={`plan-filter-option${connectionFilter[col] === v ? ' active' : ''}`}
-                                            onClick={() => applyConnectionFilter(col, v)}
-                                          >
-                                            {v === 'all' ? 'All'
-                                              : v === 'yes' ? <span style={{ color: '#22c55e' }}>● Connected</span>
-                                              : <span style={{ color: '#9ca3af' }}>○ Not Connected</span>}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                </th>
-                              );
-                            })}
-                            <th className="min-w-175px">Switch User</th>
-                            <th
-                              className="min-w-175px sortable-col"
-                              data-active={
-                                sortState.key === "pending_reports"
-                                  ? "true"
-                                  : "false"
-                              }
-                              onClick={() => onSortToggle("pending_reports")}
-                            >
-                              Pending Reports{" "}
-                              <span className="sort-indicator">
-                                {getSortIndicator("pending_reports")}
-                              </span>
-                            </th>
-                            <th className="min-w-175px">
+                            <th className="min-w-140px">Brand</th>
+                            <th className="min-w-160px">
                               <div
                                 className="plan-filter-wrap"
                                 ref={planFilterRef}
@@ -1154,7 +1094,7 @@ const ManageUser = () => {
                                   aria-haspopup="menu"
                                   aria-expanded={isPlanFilterOpen}
                                 >
-                                  Plan Status
+                                  Status
                                   {planStatusFilter !== "all" && (
                                     <span
                                       style={{
@@ -1199,6 +1139,43 @@ const ManageUser = () => {
                                 )}
                               </div>
                             </th>
+                            {(['sp', 'ads', 'card'] as const).map(col => {
+                              const label = col === 'sp' ? 'SPAPI' : col === 'ads' ? 'ADS' : 'Card';
+                              const active = connectionFilter[col] !== 'all';
+                              return (
+                                <th key={col} className="min-w-100px text-center">
+                                  <div className="conn-filter-wrap" style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', gap: 4 }}>
+                                    <button type="button"
+                                      className={`plan-filter-btn conn-filter-btn${active ? ' conn-filter-active' : ''}`}
+                                      onClick={() => setOpenConnFilter(p => p === col ? null : col)}
+                                      title={`Filter by ${label}`}
+                                    >
+                                      {label}
+                                      <svg className="conn-filter-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" style={{ marginLeft: 5, opacity: active ? 1 : 0.45, flexShrink: 0 }}>
+                                        <path d="M6 10.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5z"/>
+                                      </svg>
+                                      {active && (
+                                        <span className="conn-filter-indicator">{connectionFilter[col] === 'yes' ? ' ●' : ' ○'}</span>
+                                      )}
+                                    </button>
+                                    {openConnFilter === col && (
+                                      <div className="plan-filter-dropdown" role="menu">
+                                        {(['all', 'yes', 'no'] as const).map(v => (
+                                          <button type="button" key={v}
+                                            className={`plan-filter-option${connectionFilter[col] === v ? ' active' : ''}`}
+                                            onClick={() => applyConnectionFilter(col, v)}
+                                          >
+                                            {v === 'all' ? 'All'
+                                              : v === 'yes' ? <span style={{ color: '#22c55e' }}>● Connected</span>
+                                              : <span style={{ color: '#9ca3af' }}>○ Not Connected</span>}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </th>
+                              );
+                            })}
                             <th
                               className="min-w-150px sortable-col"
                               data-active={
@@ -1213,7 +1190,8 @@ const ManageUser = () => {
                                 {getSortIndicator("updated_at")}
                               </span>
                             </th>
-                            <th className="min-w-100px text-center">Action</th>
+                            <th className="min-w-150px">Renewal Date</th>
+                            <th className="min-w-120px text-center">Actions</th>
                           </tr>
                         </thead>
 
@@ -1226,16 +1204,8 @@ const ManageUser = () => {
                               <tr
                                 className="bg-light text-gray-800 manage-user-row"
                               >
-                                {/* # */}
-                                <td className="bdr-left-user text-center">
-                                  {(all_filters.page - 1) *
-                                    all_filters["per-page"] +
-                                    1 +
-                                    i}
-                                </td>
-
-                                {/* Name */}
-                                <td>
+                                {/* User */}
+                                <td className="bdr-left-user">
                                   <div className="d-flex align-items-center">
                                     {d?.user_type === 2 && (
                                       <span
@@ -1285,6 +1255,11 @@ const ManageUser = () => {
                                           {formatContactNo(d.contact_no, d.country_code)}
                                         </span>
                                       )}
+                                      {!!d?.pending_reports && (
+                                        <span className="pending-reports-badge" title="Pending reports">
+                                          {d.pending_reports} pending
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                 </td>
@@ -1298,57 +1273,12 @@ const ManageUser = () => {
                                   })()}
                                 </td>
 
-                                {/* Card Connected */}
-                                <td className="text-center">
-                                  {connectionStatusLoading
-                                    ? <span style={{ display: 'inline-block', width: 48, height: 16, borderRadius: 4, background: 'rgba(128,128,128,.15)', animation: 'pulse 1.5s ease-in-out infinite' }} />
-                                    : connectionStatus[d?.id]?.card_connected
-                                      ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span>
-                                      : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>
-                                  }
-                                </td>
-
-                                {/* Seller Account */}
-                                <td>{renderConnectionBadge(d?.id, 'sp')}</td>
-
-                                {/* Ads Account */}
-                                <td>{renderConnectionBadge(d?.id, 'ads')}</td>
-
-                                {/* Switch */}
+                                {/* Brand */}
                                 <td>
-                                  <span
-                                    className="d-flex align-items-center py-2 text-gray-100 cursor-pointer"
-                                    style={{
-                                      pointerEvents: isSwitching
-                                        ? "none"
-                                        : "auto",
-                                      opacity: isSwitching ? 0.5 : 1,
-                                    }}
-                                    onClick={() => {
-                                      setIsSwitching(true);
-                                      message.loading("Switching…", 0);
-                                      SwitchUser(d?.id);
-                                    }}
-                                  >
-                                    <i className="ki-duotone ki-fasten fs-1 text-primary">
-                                      <span className="path1" />
-                                      <span className="path2" />
-                                      <span className="path3" />
-                                    </i>
-                                    <span className="fw-bold text-gray-900 ms-2">
-                                      Switch Account
-                                    </span>
-                                  </span>
+                                  <span style={{ fontSize: 13 }}>{d?.seller_name || "-"}</span>
                                 </td>
 
-                                {/* Pending Reports */}
-                                <td>
-                                  <span className="fw-bold">
-                                    {d?.pending_reports ?? "0"}
-                                  </span>
-                                </td>
-
-                                {/* Plan Status */}
+                                {/* Status (plan status) */}
                                 <td>
                                   {(() => {
                                     const ps = PLAN_STATUS_MAP[d?.stripe_status ?? ""];
@@ -1357,25 +1287,52 @@ const ManageUser = () => {
                                   })()}
                                 </td>
 
-                                {/* Joining Date / Renewal Date */}
+                                {/* SPAPI */}
+                                <td className="text-center">{renderConnIcon(d?.id, 'sp_connected')}</td>
+
+                                {/* ADS */}
+                                <td className="text-center">{renderConnIcon(d?.id, 'ads_connected')}</td>
+
+                                {/* Card */}
+                                <td className="text-center">{renderConnIcon(d?.id, 'card_connected')}</td>
+
+                                {/* Joining Date */}
                                 <td>
-                                  {d?.created_at && (
-                                    <div style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
-                                      <span>Joining </span>
-                                      <strong>{moment(new Date(d.created_at * 1000)).format("MMM D, YYYY")}</strong>
-                                    </div>
-                                  )}
-                                  {d?.stripe_renewal_date && (
-                                    <div style={{ fontSize: "12px", marginTop: "2px" }}>
-                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span>
-                                      <strong>{moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong>
-                                    </div>
-                                  )}
+                                  <span style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
+                                    {d?.created_at ? moment(new Date(d.created_at * 1000)).format("MMM D, YYYY") : "-"}
+                                  </span>
+                                </td>
+
+                                {/* Renewal Date */}
+                                <td>
+                                  <span style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
+                                    {d?.stripe_renewal_date ? moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY") : "-"}
+                                  </span>
                                 </td>
 
                                 {/* Actions */}
                                 <td>
                                   <div className="d-flex flex-shrink-0 justify-content-center">
+                                    <Tooltip title="Switch to this account">
+                                      <span
+                                        className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2"
+                                        style={{
+                                          pointerEvents: isSwitching ? "none" : "auto",
+                                          opacity: isSwitching ? 0.5 : 1,
+                                        }}
+                                        onClick={() => {
+                                          setIsSwitching(true);
+                                          message.loading("Switching…", 0);
+                                          SwitchUser(d?.id);
+                                        }}
+                                      >
+                                        <i className="ki-duotone ki-fasten fs-2 text-primary">
+                                          <span className="path1" />
+                                          <span className="path2" />
+                                          <span className="path3" />
+                                        </i>
+                                      </span>
+                                    </Tooltip>
                                     <span
                                       className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
                                       onClick={() => {
@@ -1404,10 +1361,9 @@ const ManageUser = () => {
                               {/* Agency client sub-rows */}
                               {d?.user_type === 2 && expandedAgencies.has(d.id) && (
                                 agencyClientsLoading.has(d.id)
-                                  ? <tr key={`loading-${d.id}`}><td colSpan={11} style={{ paddingLeft: 48, background: "var(--color-sidebar-hover, rgba(0,0,0,.03))" }}><span className="text-muted" style={{ fontSize: 12 }}>Loading clients…</span></td></tr>
+                                  ? <tr key={`loading-${d.id}`}><td colSpan={10} style={{ paddingLeft: 48, background: "var(--color-sidebar-hover, rgba(0,0,0,.03))" }}><span className="text-muted" style={{ fontSize: 12 }}>Loading clients…</span></td></tr>
                                   : (agencyClients[d.id] ?? []).map((c: any) => (
                                     <tr key={`client-${c.id}`} className="bg-light text-gray-800" style={{ borderLeft: "3px solid var(--color-primary)", opacity: 0.92 }}>
-                                      <td className="text-center" style={{ paddingLeft: 16 }}>—</td>
                                       <td>
                                         <div className="d-flex align-items-center" style={{ paddingLeft: 24 }}>
                                           <div className="symbol symbol-circle symbol-35px overflow-hidden me-3">
@@ -1422,18 +1378,34 @@ const ManageUser = () => {
                                             <span className="text-gray-900 fw-bolder" style={{ fontSize: 13 }}>{c?.name || "-"}</span>
                                             <span style={{ fontSize: 11 }}>{c?.email || "-"}</span>
                                             {c?.contact_no && <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)" }}>{formatContactNo(c.contact_no, c.country_code)}</span>}
+                                            {!!c?.pending_reports && (
+                                              <span className="pending-reports-badge" title="Pending reports">
+                                                {c.pending_reports} pending
+                                              </span>
+                                            )}
                                           </div>
                                         </div>
                                       </td>
                                       <td>{(() => { const l = getUserTypeLabel(c?.user_type, connectionStatus[c?.id]?.amz_seller_type); return l ? <span className={`badge ${l.cls}`}>{l.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>-</span>; })()}</td>
-                                      <td className="text-center">{connectionStatus[c?.id]?.card_connected ? <span className="badge" style={{ background: 'rgba(34,197,94,.15)', color: '#22c55e', fontWeight: 600, fontSize: 12 }}>● Yes</span> : <span className="badge" style={{ background: 'rgba(156,163,175,.12)', color: '#9ca3af', fontWeight: 600, fontSize: 12 }}>○ No</span>}</td>
-                                      <td>{renderConnectionBadge(c?.id, 'sp')}</td>
-                                      <td>{renderConnectionBadge(c?.id, 'ads')}</td>
-                                      <td><span className="d-flex align-items-center py-2 cursor-pointer" onClick={() => { setIsSwitching(true); message.loading("Switching…", 0); SwitchUser(c?.id); }}><i className="ki-duotone ki-fasten fs-1 text-primary"><span className="path1" /><span className="path2" /><span className="path3" /></i><span className="fw-bold text-gray-900 ms-2">Switch Account</span></span></td>
-                                      <td><span className="fw-bold">{c?.pending_reports ?? "0"}</span></td>
+                                      <td><span style={{ fontSize: 13 }}>{c?.seller_name || "-"}</span></td>
                                       <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
-                                      <td>{c?.created_at && <div style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}><span>Joining </span><strong>{moment(new Date(c.created_at * 1000)).format("MMM D, YYYY")}</strong></div>}{c?.stripe_renewal_date && <div style={{ fontSize: 12, marginTop: 2 }}><span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span><strong>{moment(new Date(c.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong></div>}</td>
-                                      <td><div className="d-flex flex-shrink-0 justify-content-center"><span className="btn btn-icon bg-light btn-active-color-success btn-sm me-2" onClick={() => { set_user_data(c); setIsOpenUserModal(true); }}><i className="ki-outline ki-pencil fs-2 text-success" /></span></div></td>
+                                      <td className="text-center">{renderConnIcon(c?.id, 'sp_connected')}</td>
+                                      <td className="text-center">{renderConnIcon(c?.id, 'ads_connected')}</td>
+                                      <td className="text-center">{renderConnIcon(c?.id, 'card_connected')}</td>
+                                      <td><span style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}>{c?.created_at ? moment(new Date(c.created_at * 1000)).format("MMM D, YYYY") : "-"}</span></td>
+                                      <td><span style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}>{c?.stripe_renewal_date ? moment(new Date(c.stripe_renewal_date * 1000)).format("MMM D, YYYY") : "-"}</span></td>
+                                      <td>
+                                        <div className="d-flex flex-shrink-0 justify-content-center">
+                                          <Tooltip title="Switch to this account">
+                                            <span className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2" onClick={() => { setIsSwitching(true); message.loading("Switching…", 0); SwitchUser(c?.id); }}>
+                                              <i className="ki-duotone ki-fasten fs-2 text-primary"><span className="path1" /><span className="path2" /><span className="path3" /></i>
+                                            </span>
+                                          </Tooltip>
+                                          <span className="btn btn-icon bg-light btn-active-color-success btn-sm" onClick={() => { set_user_data(c); setIsOpenUserModal(true); }}>
+                                            <i className="ki-outline ki-pencil fs-2 text-success" />
+                                          </span>
+                                        </div>
+                                      </td>
                                     </tr>
                                   ))
                               )}
@@ -1441,7 +1413,7 @@ const ManageUser = () => {
                             ))
                           ) : (
                             <tr>
-                              <td colSpan={11}>
+                              <td colSpan={10}>
                                 {hasConnFilter ? (
                                   <div style={{ textAlign: 'center', padding: '32px 16px' }}>
                                     <div style={{ fontSize: 14, color: 'var(--color-text-muted, #888)', marginBottom: 10 }}>

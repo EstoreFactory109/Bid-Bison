@@ -400,11 +400,6 @@ export const Wrapper = styled.div`
     transition: color 0.2s ease, background-color 0.2s ease;
   }
 
-  /* "#" index column — high-contrast in both themes */
-  .manage-user-head-row th.index-col {
-    color: var(--color-text-primary) !important;
-    font-weight: 700;
-  }
 
   /* Tighter column padding */
   .manage-user-table th,
@@ -536,6 +531,41 @@ export const Wrapper = styled.div`
     margin-left: 2px;
   }
 
+  /* Icon-only connected/not-connected indicator (SPAPI / ADS / Card columns) */
+  .conn-icon-circle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+  }
+  .conn-icon-circle.yes {
+    background: rgba(34, 197, 94, 0.15);
+    color: #22c55e;
+  }
+  .conn-icon-circle.no {
+    background: rgba(239, 68, 68, 0.12);
+    color: #ef4444;
+  }
+  .conn-icon-skeleton {
+    display: inline-block;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(128, 128, 128, 0.15);
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+
+  /* Pending-reports hint under a user's name in the User column */
+  .pending-reports-badge {
+    display: inline-block;
+    margin-top: 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #f59e0b;
+  }
+
   /* ─────────────────────────────────────────────────────────────────
      Sticky pagination bar
   ───────────────────────────────────────────────────────────────── */
@@ -555,9 +585,6 @@ export const Wrapper = styled.div`
     color: #374151 !important;
     background: #f3f4f6 !important;
     border-bottom: 1px solid #e5e7eb !important;
-  }
-  body[data-theme="light"] & .manage-user-head-row th.index-col {
-    color: #111827 !important;
   }
   body[data-theme="light"] & .manage-user-scroll-area {
     border-color: #e5e7eb;
