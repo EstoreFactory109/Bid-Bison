@@ -81,10 +81,14 @@ const KeywordSearchtermFilter = (props) => {
               value: "SPONSORED_PRODUCTS",
             },
             { label: "SPONSORED BRANDS", value: "SPONSORED_BRANDS" },
-            // {
-            //   label: "SPONSORED DISPLAY",
-            //   value: "SPONSORED_DISPLAY",
-            // },
+            // SPONSORED_DISPLAY is listed here for when harvesting supports it — the
+            // underlying search-term report is Sponsored-Products-only today, so selecting
+            // anything but Sponsored Products currently returns no rows (not filtered
+            // server-side; kept available for future use, not wired up yet).
+            {
+              label: "SPONSORED DISPLAY",
+              value: "SPONSORED_DISPLAY",
+            },
           ]}
           value={search_term_filters?.campaign_type}
           onChange={(e) => {
@@ -103,12 +107,15 @@ const KeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Campaign State</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           size="large"
           allowClear={false}
           style={{ width: "100%" }}
           options={[
             { label: "Enabled", value: "ENABLED" },
             { label: "Paused", value: "PAUSED" },
+            { label: "Archived", value: "ARCHIVED" },
           ]}
           placeholder="Campaign State"
           value={search_term_filters?.campaign_state}
@@ -123,6 +130,8 @@ const KeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Targeting Type</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           placeholder="Select Targeting Type"
           size="large"
           allowClear={false}
@@ -143,6 +152,8 @@ const KeywordSearchtermFilter = (props) => {
       <div className="col12 my-5">
         <label className="fw-bold fs-6">Match Type</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           size="large"
           allowClear={false}
           style={{ width: "100%" }}
@@ -164,10 +175,12 @@ const KeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Keyword state</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           options={[
             { label: "ENABLED", value: "ENABLED" },
             { label: "PAUSED", value: "PAUSED" },
-            { label: "DISABLED", value: "DISABLED" },
+            { label: "ARCHIVED", value: "ARCHIVED" },
           ]}
           value={search_term_filters?.keyword_state}
           onChange={(e) => {

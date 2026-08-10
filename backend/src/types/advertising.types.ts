@@ -954,6 +954,19 @@ export interface SearchTermQuery extends DateRangeQuery {
   page?: number | string;
   'per-page'?: number | string;
   pageSize?: number | string;
+  // campaign_type is accepted but intentionally NOT filtered on — sp_search_term_report only
+  // ever holds Sponsored Products data, so filtering by ad type here would be a no-op at best
+  // (SP) or always-empty at worst (SB/SD). Kept only so the field round-trips without error.
+  campaign_type?: string | string[];
+  // campaign_status column on sp_search_term_report — ENABLED/PAUSED/ARCHIVED.
+  campaign_state?: string | string[];
+  // match_type column on sp_search_term_report — EXACT/PHRASE/BROAD.
+  match_type?: string | string[];
+  // ad_keyword_status column on sp_search_term_report — ENABLED/PAUSED/ARCHIVED.
+  keyword_state?: string | string[];
+  // NOT a column on sp_search_term_report — resolved via a subquery against
+  // all_campaign_list.targeting_settings (AUTO/MANUAL), scoped by marketplace + campaign_id.
+  targeting_type?: string | string[];
 }
 
 // Product & category targeting

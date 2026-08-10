@@ -1662,7 +1662,13 @@ export const advertisingRepository = {
 
   async listSearchTerms(
     dbName: string,
-    q: { marketplace_id: string; campaign_id?: string; keyword?: string; search_term?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string; metric_filter?: MetricFilter[] },
+    q: {
+      marketplace_id: string; campaign_id?: string; keyword?: string; search_term?: string;
+      start_date?: string; end_date?: string; order_column?: string; order_value?: string;
+      metric_filter?: MetricFilter[];
+      campaign_state?: string | string[]; match_type?: string | string[];
+      keyword_state?: string | string[]; targeting_type?: string | string[];
+    },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1671,12 +1677,41 @@ export const advertisingRepository = {
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
+    // Accepts either a single value or an array (multi-select) — normalizes both to an IN(...)
+    // list. No-ops (adds nothing) for undefined/null/empty, exactly like the plain `if` checks
+    // below it for the other fields — an absent filter never narrows the result set.
+    const addInClause = (col: string, val: string | string[] | undefined): void => {
+      if (val === undefined || val === null) return;
+      const values = (Array.isArray(val) ? val : [val]).filter((v) => v !== '' && v != null);
+      if (!values.length) return;
+      conds.push(`${col} IN (${values.map(() => '?').join(',')})`);
+      params.push(...values);
+    };
+
     if (q.campaign_id)  { conds.push('campaign_id = ?');   params.push(q.campaign_id); }
     if (q.keyword)      { conds.push('keyword LIKE ?');     params.push(`%${q.keyword}%`); }
     if (q.search_term)  { conds.push('search_term LIKE ?'); params.push(`%${q.search_term}%`); }
     if (q.start_date && q.end_date) {
       conds.push('report_date BETWEEN ? AND ?');
       params.push(q.start_date, q.end_date);
+    }
+    addInClause('campaign_status', q.campaign_state);
+    addInClause('match_type', q.match_type);
+    addInClause('ad_keyword_status', q.keyword_state);
+    // targeting_type isn't a column on sp_search_term_report — AUTO/MANUAL lives on
+    // all_campaign_list, scoped by marketplace + campaign_id (same source the response's
+    // own source_targeting_type already resolves from — see getCampaignTargetingMap above).
+    {
+      const targetingValues = q.targeting_type === undefined || q.targeting_type === null
+        ? []
+        : (Array.isArray(q.targeting_type) ? q.targeting_type : [q.targeting_type]).filter((v) => v !== '' && v != null);
+      if (targetingValues.length) {
+        conds.push(
+          `campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
+          `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')}))`,
+        );
+        params.push(q.marketplace_id, ...targetingValues);
+      }
     }
 
     const where = `WHERE ${conds.join(' AND ')}`;

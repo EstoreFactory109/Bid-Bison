@@ -81,10 +81,13 @@ const NegativeKeywordSearchtermFilter = (props) => {
               value: "SPONSORED_PRODUCTS",
             },
             { label: "SPONSORED BRANDS", value: "SPONSORED_BRANDS" },
-            // {
-            //   label: "SPONSORED DISPLAY",
-            //   value: "SPONSORED_DISPLAY",
-            // },
+            // See keyword-searchterm-filter.tsx's matching comment: the underlying report is
+            // Sponsored-Products-only today, so this isn't filtered server-side yet — kept
+            // available for when harvesting supports it.
+            {
+              label: "SPONSORED DISPLAY",
+              value: "SPONSORED_DISPLAY",
+            },
           ]}
           value={search_term_filters?.campaign_type}
           onChange={(e) => {
@@ -103,12 +106,15 @@ const NegativeKeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Campaign State</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           size="large"
           allowClear={false}
           style={{ width: "100%" }}
           options={[
             { label: "Enabled", value: "ENABLED" },
             { label: "Paused", value: "PAUSED" },
+            { label: "Archived", value: "ARCHIVED" },
           ]}
           placeholder="Campaign State"
           value={search_term_filters?.campaign_state}
@@ -123,6 +129,8 @@ const NegativeKeywordSearchtermFilter = (props) => {
       <div className="col12 my-5">
         <label className="fw-bold fs-6">Match Type</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           size="large"
           allowClear={false}
           style={{ width: "100%" }}
@@ -144,10 +152,12 @@ const NegativeKeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Keyword state</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           options={[
             { label: "ENABLED", value: "ENABLED" },
             { label: "PAUSED", value: "PAUSED" },
-            { label: "DISABLED", value: "DISABLED" },
+            { label: "ARCHIVED", value: "ARCHIVED" },
           ]}
           value={search_term_filters?.keyword_state}
           onChange={(e) => {
@@ -164,6 +174,8 @@ const NegativeKeywordSearchtermFilter = (props) => {
       <div className="col-12 my-5">
         <label className="fw-bold fs-6">Targeting Type</label>
         <Select
+          mode="multiple"
+          maxTagCount={"responsive"}
           size="large"
           allowClear={false}
           style={{ width: "100%" }}

@@ -113,13 +113,14 @@ const HarvestTable = (props) => {
   const [search_term_filters, set_search_term_filters] = useState<any>({
     marketplace_id: "",
     campaign_type: isNegative ? ["SPONSORED_PRODUCTS", "SPONSORED_BRANDS"] : [],
-    targeting_type: isNegative ? "MANUAL" : null,
+    // All five filter fields are multi-select now — always arrays, never a bare scalar.
+    targeting_type: isNegative ? ["MANUAL"] : [],
     start_date: dayjs().add(-30, "d"),
     end_date: dayjs(),
     search: "",
-    campaign_state: null,
-    match_type: null,
-    keyword_state: null,
+    campaign_state: [],
+    match_type: [],
+    keyword_state: [],
   });
   const [metrics_filter_obj, set_metrics_filter_obj] = useState<any[]>([
     { attribute: "", operator: "", value: "" },
@@ -218,6 +219,10 @@ const HarvestTable = (props) => {
     is_negative: isNegative ? 1 : 0,
     campaign_type: search_term_filters.campaign_type,
     targeting_type: search_term_filters.targeting_type,
+    // Newly wired server-side (were previously collected in the UI but silently dropped).
+    campaign_state: search_term_filters.campaign_state,
+    match_type: search_term_filters.match_type,
+    keyword_state: search_term_filters.keyword_state,
     start_date: moment(search_term_filters?.start_date?.$d).format("YYYY-MM-DD"),
     end_date: moment(search_term_filters?.end_date?.$d).format("YYYY-MM-DD"),
     search: overrides.search ?? search_term_filters.search,
