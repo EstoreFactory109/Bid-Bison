@@ -326,12 +326,11 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Page layout — card fills the viewport column with flex
+     Page layout — card sizes to its content (table scrolls with the page)
   ───────────────────────────────────────────────────────────────── */
   .manage-user-card.card {
     display: flex;
     flex-direction: column;
-    min-height: calc(100vh - 200px);
   }
 
   .manage-user-card-body.card-body {
@@ -356,13 +355,12 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Scrollable table container — the ONE scroll area on the page
+     Table container — no internal vertical scroll, only horizontal
+     (via the Bootstrap .table-responsive class already on this div)
   ───────────────────────────────────────────────────────────────── */
   .manage-user-scroll-area {
-    flex: 1;
-    min-height: 300px;
-    max-height: calc(100vh - 290px);
-    overflow: auto;
+    overflow-x: auto;
+    overflow-y: visible;
     border-radius: 0.65rem;
     border: 1px solid var(--color-border);
     background: var(--color-surface);
@@ -387,11 +385,7 @@ export const Wrapper = styled.div`
     margin-bottom: 0 !important;
   }
 
-  /* Sticky header inside the scroll area */
   .manage-user-head-row th {
-    position: sticky;
-    top: 0;
-    z-index: 4;
     background: var(--color-surface-raised) !important;
     color: var(--color-text-secondary) !important;
     white-space: nowrap;
@@ -406,6 +400,19 @@ export const Wrapper = styled.div`
   .manage-user-table td {
     padding-left: 10px !important;
     padding-right: 10px !important;
+  }
+
+  /* Reports / Date — slightly closer together */
+  .manage-user-table th.reports-col,
+  .manage-user-table td.reports-col {
+    padding-right: 4px !important;
+  }
+  .manage-user-table th.date-col,
+  .manage-user-table td.date-col {
+    padding-left: 4px !important;
+  }
+  .manage-user-table th.date-col {
+    text-align: center;
   }
 
   /* Row defaults */
@@ -532,22 +539,6 @@ export const Wrapper = styled.div`
   }
 
   /* Icon-only connected/not-connected indicator (SPAPI / ADS / Card columns) */
-  .conn-icon-circle {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-  }
-  .conn-icon-circle.yes {
-    background: rgba(34, 197, 94, 0.15);
-    color: #22c55e;
-  }
-  .conn-icon-circle.no {
-    background: rgba(239, 68, 68, 0.12);
-    color: #ef4444;
-  }
   .conn-icon-skeleton {
     display: inline-block;
     width: 26px;
@@ -557,13 +548,15 @@ export const Wrapper = styled.div`
     animation: pulse 1.5s ease-in-out infinite;
   }
 
-  /* Pending-reports hint under a user's name in the User column */
-  .pending-reports-badge {
+  /* Row Actions "…" menu (Edit / Delete) — right-aligned since it's the last column */
+  .action-menu-wrap {
+    position: relative;
     display: inline-block;
-    margin-top: 2px;
-    font-size: 10.5px;
-    font-weight: 600;
-    color: #f59e0b;
+  }
+  .action-menu-dropdown {
+    left: auto;
+    right: 0;
+    min-width: 140px;
   }
 
   /* ─────────────────────────────────────────────────────────────────
@@ -624,17 +617,8 @@ export const Wrapper = styled.div`
   /* ─────────────────────────────────────────────────────────────────
      Responsive — smaller screens
   ───────────────────────────────────────────────────────────────── */
-  @media (max-width: 991px) {
-    .manage-user-scroll-area {
-      max-height: calc(100vh - 260px);
-    }
-    .manage-user-card.card {
-      min-height: calc(100vh - 160px);
-    }
-  }
   @media (max-width: 576px) {
     .manage-user-scroll-area {
-      max-height: calc(100vh - 230px);
       border-radius: 0.5rem;
     }
   }

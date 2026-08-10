@@ -218,7 +218,7 @@ export class AdminController {
         return;
       }
 
-      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null; card_connected: boolean }> = {};
+      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null; card_connected: boolean; brand_name: string | null }> = {};
 
       await Promise.all(
         ids.map(async (id) => {
@@ -238,24 +238,31 @@ export class AdminController {
             }
 
             if (!user?.db_name) {
-              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected };
+              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected, brand_name: null };
               return;
             }
             const pool = getTenantPool(user.db_name);
             const [rows] = await pool.query<RowDataPacket[]>(
-              `SELECT credential_type, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_type')) AS seller_type
+              `SELECT credential_type, seller_name, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_type')) AS seller_type
                FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`
             );
             const types = new Set(rows.map((r) => String(r['credential_type'])));
             const advRow = (rows as RowDataPacket[]).find((r) => String(r['credential_type']) === 'Advertising-API');
+            // Prefer the SP-API credential's brand name; fall back to any other
+            // credential with one. A user with multiple connected marketplaces/
+            // brands only shows one here.
+            const brandRow =
+              (rows as RowDataPacket[]).find((r) => String(r['credential_type']) === 'SP-API' && !!r['seller_name']) ??
+              (rows as RowDataPacket[]).find((r) => !!r['seller_name']);
             result[id] = {
               sp_connected:    types.has('SP-API'),
               ads_connected:   types.has('Advertising-API'),
               amz_seller_type: (advRow?.['seller_type'] as string) ?? null,
               card_connected,
+              brand_name:      (brandRow?.['seller_name'] as string) ?? null,
             };
           } catch {
-            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected: false };
+            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected: false, brand_name: null };
           }
         })
       );

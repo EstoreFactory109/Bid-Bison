@@ -76,7 +76,7 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-type SortKey = "updated_at" | "pending_reports" | "stripe_status";
+type SortKey = "created_at" | "pending_reports" | "stripe_status";
 type SortOrder = "asc" | "desc";
 type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired";
 
@@ -85,7 +85,7 @@ interface Filters {
   "per-page": number;
   /** Server-side full-text search (name / email / contact_no). */
   search: string;
-  /** Column to sort by — empty string means no explicit sort (default: updated_at DESC). */
+  /** Column to sort by — empty string means no explicit sort (default: created_at DESC). */
   sort_by: string;
   sort_order: string;
   /** Stripe status filter — empty string means no filter. */
@@ -113,19 +113,25 @@ const ManageUser = () => {
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
   const [exportLoading, setExportLoading] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean } | null>>({});
+  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean; brand_name?: string | null } | null>>({});
   const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
   const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [connectionFilter, setConnectionFilter] = useState<{ card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' }>({ card: 'all', sp: 'all', ads: 'all' });
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
+  // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
+  const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
   // Client-side joining-date range filter (frontend only — no backend param for this).
   const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const [isUserTypeFilterOpen, setIsUserTypeFilterOpen] = useState(false);
   // Seller vs Vendor is not a backend filter param (both are user_type=3, split only by
   // amz_seller_type) — filtered client-side, same pattern as connection status/date.
   const [sellerTypeFilter, setSellerTypeFilter] = useState<'all' | 'seller' | 'vendor'>('all');
+  // True whenever a client-side-only filter is active (connection status, date
+  // range, or seller/vendor split) — these require the full matching dataset
+  // to be loaded up front, so pagination is then handled client-side instead.
+  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -153,23 +159,31 @@ const ManageUser = () => {
   );
   const [isPlanFilterOpen, setIsPlanFilterOpen] = useState(false);
 
-  // Sort UI state (indicators only — actual sort driven by all_filters)
+  // Sort UI state (indicators only — actual sort driven by all_filters).
+  // Defaults to Date (created_at) descending when no explicit sort is in the URL.
   const [sortState, setSortState] = useState<{
     key: SortKey | null;
     order: SortOrder | null;
   }>(() => {
-    const k = searchParams.get("sort_by") as SortKey | null;
-    const o = searchParams.get("sort_order") as SortOrder | null;
-    return k && o ? { key: k, order: o } : { key: null, order: null };
+    const k = (searchParams.get("sort_by") as SortKey | null) || "created_at";
+    const o = (searchParams.get("sort_order") as SortOrder | null) || "desc";
+    return { key: k, order: o };
   });
+
+  // The user's chosen page size for on-screen pagination — kept separate from
+  // all_filters["per-page"], which gets temporarily bumped to "fetch everything"
+  // while a client-side filter (connection/date/seller-vendor) is active.
+  const [pageSizeChoice, setPageSizeChoice] = useState(
+    () => Number(searchParams.get("per_page")) || DefaultPerPage
+  );
 
   // The single source of truth for all API query params
   const [all_filters, set_all_filters] = useState<Filters>(() => ({
     page: Number(searchParams.get("page")) || 1,
     "per-page": Number(searchParams.get("per_page")) || DefaultPerPage,
     search: searchParams.get("search") || "",
-    sort_by: searchParams.get("sort_by") || "",
-    sort_order: searchParams.get("sort_order") || "",
+    sort_by: searchParams.get("sort_by") || "created_at",
+    sort_order: searchParams.get("sort_order") || "desc",
     plan_status: searchParams.get("plan_status") || "",
     user_type: searchParams.get("user_type") || "",
   }));
@@ -460,22 +474,35 @@ const ManageUser = () => {
 
   const onPageNo = useCallback(
     (e: number) => {
+      if (hasConnFilter) {
+        // Full matching dataset is already loaded client-side — just move the
+        // on-screen page, no refetch needed.
+        set_all_filters({ ...filtersRef.current, page: e });
+        scrollToTop();
+        return;
+      }
       const apiObj: Filters = { ...filtersRef.current, page: e };
       set_all_filters(apiObj);
       throttledGetUserList(apiObj);
       scrollToTop();
     },
-    [throttledGetUserList, scrollToTop]
+    [hasConnFilter, throttledGetUserList, scrollToTop]
   );
 
   const onPerPage = useCallback(
     (e: number) => {
+      setPageSizeChoice(e);
+      if (hasConnFilter) {
+        set_all_filters({ ...filtersRef.current, page: 1 });
+        scrollToTop();
+        return;
+      }
       const apiObj: Filters = { ...filtersRef.current, page: 1, "per-page": e };
       set_all_filters(apiObj);
       throttledGetUserList(apiObj);
       scrollToTop();
     },
-    [throttledGetUserList, scrollToTop]
+    [hasConnFilter, throttledGetUserList, scrollToTop]
   );
 
   // ── Debounced search (server-side) ---------------------------------------
@@ -538,6 +565,18 @@ const ManageUser = () => {
     return () => document.removeEventListener("mousedown", onOutsideClick);
   }, [openConnFilter]);
 
+  // Close the row Actions "…" menu on outside click
+  useEffect(() => {
+    if (openActionMenu === null) return;
+    const onOutsideClick = (event: MouseEvent) => {
+      const wraps = document.querySelectorAll('.action-menu-wrap');
+      const inside = Array.from(wraps).some(w => w.contains(event.target as Node));
+      if (!inside) setOpenActionMenu(null);
+    };
+    document.addEventListener("mousedown", onOutsideClick);
+    return () => document.removeEventListener("mousedown", onOutsideClick);
+  }, [openActionMenu]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -557,27 +596,19 @@ const ManageUser = () => {
   );
 
   /**
-   * 1st click → ASC, 2nd → DESC, 3rd → reset.
-   * Immediately fires a server-side query so sort operates on the full DB.
+   * Clicking a column flips asc/desc; clicking a different column switches
+   * to it (ascending first). There's no "unsorted" state — the list always
+   * has an active sort (defaults to Date/created_at descending).
    */
   const onSortToggle = useCallback(
     (key: SortKey) => {
-      const cur = sortState;
-      let newKey: SortKey | null = key;
-      let newOrder: SortOrder | null = "asc";
-      if (cur.key === key) {
-        if (cur.order === "asc") newOrder = "desc";
-        else if (cur.order === "desc") {
-          newKey = null;
-          newOrder = null;
-        }
-      }
-      setSortState({ key: newKey, order: newOrder });
+      const newOrder: SortOrder = sortState.key === key && sortState.order === "asc" ? "desc" : "asc";
+      setSortState({ key, order: newOrder });
       const nextFilters: Filters = {
         ...filtersRef.current,
         page: 1,
-        sort_by: newKey ?? "",
-        sort_order: newOrder ?? "",
+        sort_by: key,
+        sort_order: newOrder,
       };
       set_all_filters(nextFilters);
       throttledGetUserList(nextFilters);
@@ -599,10 +630,12 @@ const ManageUser = () => {
         setSellerTypeFilter("all");
       }
 
+      // "Total" (no plan filter) falls back to the default Date-descending sort
+      // instead of clearing sort entirely, so the list always has a stable default order.
       const newSortKey: SortKey | null =
-        plan ? "stripe_status" : sortState.key !== "stripe_status" ? sortState.key : null;
+        plan ? "stripe_status" : sortState.key !== "stripe_status" ? sortState.key : "created_at";
       const newSortOrder: SortOrder | null =
-        plan ? "asc" : sortState.key !== "stripe_status" ? sortState.order : null;
+        plan ? "asc" : sortState.key !== "stripe_status" ? sortState.order : "desc";
 
       setSortState({ key: newSortKey, order: newSortOrder });
       const nextFilters: Filters = {
@@ -689,12 +722,12 @@ const ManageUser = () => {
     const normalFilters: Filters = {
       ...filtersRef.current,
       page: 1,
-      'per-page': DefaultPerPage,
+      'per-page': pageSizeChoice,
       user_type: wasSellerTypeActive ? '' : filtersRef.current.user_type,
     };
     set_all_filters(normalFilters);
     GetUserList(normalFilters);
-  }, [GetUserList, sellerTypeFilter]);
+  }, [GetUserList, sellerTypeFilter, pageSizeChoice]);
 
   // ── Display helpers -------------------------------------------------------
 
@@ -727,10 +760,14 @@ const ManageUser = () => {
     const status = connectionStatus[userId];
     if (!status) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
     const connected = !!status[field];
-    return (
-      <span className={`conn-icon-circle ${connected ? "yes" : "no"}`} title={connected ? "Connected" : "Not connected"}>
-        <i className={`ki-outline ${connected ? "ki-check" : "ki-cross"} fs-4`} />
-      </span>
+    return connected ? (
+      <i className="ki-duotone ki-check-circle fs-1" style={{ color: "#22c55e" }} title="Connected">
+        <span className="path1" /><span className="path2" /><span className="path3" />
+      </i>
+    ) : (
+      <i className="ki-duotone ki-cross-circle fs-1" style={{ color: "#ef4444" }} title="Not connected">
+        <span className="path1" /><span className="path2" /><span className="path3" /><span className="path4" />
+      </i>
     );
   };
 
@@ -760,7 +797,14 @@ const ManageUser = () => {
     });
   }, [user_list, connectionStatus, connectionFilter, dateFilter, sellerTypeFilter]);
 
-  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
+  // When a client-side filter is active, displayedUsers holds the FULL matching
+  // set (fetched all at once) — paginate it here for display. Otherwise the
+  // list is already server-paginated to all_filters["per-page"] size.
+  const pagedUsers = useMemo(() => {
+    if (!hasConnFilter) return displayedUsers;
+    const start = (all_filters.page - 1) * pageSizeChoice;
+    return displayedUsers.slice(start, start + pageSizeChoice);
+  }, [displayedUsers, hasConnFilter, all_filters.page, pageSizeChoice]);
 
   // ── Render ----------------------------------------------------------------
 
@@ -1177,29 +1221,42 @@ const ManageUser = () => {
                               );
                             })}
                             <th
-                              className="min-w-150px sortable-col"
+                              className="min-w-110px sortable-col reports-col"
                               data-active={
-                                sortState.key === "updated_at"
+                                sortState.key === "pending_reports"
                                   ? "true"
                                   : "false"
                               }
-                              onClick={() => onSortToggle("updated_at")}
+                              onClick={() => onSortToggle("pending_reports")}
                             >
-                              Joining Date{" "}
+                              Reports{" "}
                               <span className="sort-indicator">
-                                {getSortIndicator("updated_at")}
+                                {getSortIndicator("pending_reports")}
                               </span>
                             </th>
-                            <th className="min-w-150px">Renewal Date</th>
-                            <th className="min-w-120px text-center">Actions</th>
+                            <th
+                              className="min-w-150px sortable-col date-col"
+                              data-active={
+                                sortState.key === "created_at"
+                                  ? "true"
+                                  : "false"
+                              }
+                              onClick={() => onSortToggle("created_at")}
+                            >
+                              Date{" "}
+                              <span className="sort-indicator">
+                                {getSortIndicator("created_at")}
+                              </span>
+                            </th>
+                            <th className="min-w-100px text-center">Actions</th>
                           </tr>
                         </thead>
 
                         <tbody>
                           {loading ? (
                             getTableLoading(10)
-                          ) : displayedUsers?.length > 0 ? (
-                            displayedUsers.map((d: any, i: number) => (
+                          ) : pagedUsers?.length > 0 ? (
+                            pagedUsers.map((d: any, i: number) => (
                               <React.Fragment key={d?.id ?? `${d?.email}-${i}`}>
                               <tr
                                 className="bg-light text-gray-800 manage-user-row"
@@ -1255,11 +1312,6 @@ const ManageUser = () => {
                                           {formatContactNo(d.contact_no, d.country_code)}
                                         </span>
                                       )}
-                                      {!!d?.pending_reports && (
-                                        <span className="pending-reports-badge" title="Pending reports">
-                                          {d.pending_reports} pending
-                                        </span>
-                                      )}
                                     </div>
                                   </div>
                                 </td>
@@ -1275,7 +1327,7 @@ const ManageUser = () => {
 
                                 {/* Brand */}
                                 <td>
-                                  <span style={{ fontSize: 13 }}>{d?.seller_name || "-"}</span>
+                                  <span style={{ fontSize: 13 }}>{connectionStatus[d?.id]?.brand_name || d?.company_name || d?.seller_name || "-"}</span>
                                 </td>
 
                                 {/* Status (plan status) */}
@@ -1296,26 +1348,35 @@ const ManageUser = () => {
                                 {/* Card */}
                                 <td className="text-center">{renderConnIcon(d?.id, 'card_connected')}</td>
 
-                                {/* Joining Date */}
-                                <td>
-                                  <span style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
-                                    {d?.created_at ? moment(new Date(d.created_at * 1000)).format("MMM D, YYYY") : "-"}
+                                {/* Pending Reports */}
+                                <td className="reports-col">
+                                  <span className="fw-bold">
+                                    {d?.pending_reports ?? "0"}
                                   </span>
                                 </td>
 
-                                {/* Renewal Date */}
-                                <td>
-                                  <span style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
-                                    {d?.stripe_renewal_date ? moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY") : "-"}
-                                  </span>
+                                {/* Date (Joining / Renewal) */}
+                                <td className="date-col">
+                                  {d?.created_at && (
+                                    <div style={{ fontSize: "12px", color: "var(--color-text-muted, #888)" }}>
+                                      <span>Joining </span>
+                                      <strong>{moment(new Date(d.created_at * 1000)).format("MMM D, YYYY")}</strong>
+                                    </div>
+                                  )}
+                                  {d?.stripe_renewal_date && (
+                                    <div style={{ fontSize: "12px", marginTop: "2px" }}>
+                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span>
+                                      <strong>{moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong>
+                                    </div>
+                                  )}
                                 </td>
 
                                 {/* Actions */}
                                 <td>
-                                  <div className="d-flex flex-shrink-0 justify-content-center">
+                                  <div className="d-flex flex-shrink-0 justify-content-center align-items-center gap-2">
                                     <Tooltip title="Switch to this account">
                                       <span
-                                        className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2"
+                                        className="btn btn-icon bg-light btn-active-color-primary btn-sm"
                                         style={{
                                           pointerEvents: isSwitching ? "none" : "auto",
                                           opacity: isSwitching ? 0.5 : 1,
@@ -1333,27 +1394,46 @@ const ManageUser = () => {
                                         </i>
                                       </span>
                                     </Tooltip>
-                                    <span
-                                      className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
-                                      onClick={() => {
-                                        set_user_data(d);
-                                        setIsOpenUserModal(true);
-                                      }}
-                                    >
-                                      <i className="ki-outline ki-pencil fs-2 text-success" />
-                                    </span>
-                                    <Popconfirm
-                                      title="Delete User"
-                                      description="Are you sure to delete this user?"
-                                      onConfirm={() => DeleteUser(d?.id)}
-                                      onCancel={() => {}}
-                                      okText="Yes"
-                                      cancelText="No"
-                                    >
-                                      <span className="btn btn-icon bg-light btn-active-color-primary btn-sm">
-                                        <i className="ki-outline ki-trash fs-2 text-primary" />
+                                    <div className="action-menu-wrap">
+                                      <span
+                                        className="btn btn-icon bg-light btn-active-color-primary btn-sm"
+                                        onClick={() => setOpenActionMenu((p) => (p === d.id ? null : d.id))}
+                                        aria-haspopup="menu"
+                                        aria-expanded={openActionMenu === d.id}
+                                      >
+                                        <i className="ki-outline ki-dots-vertical fs-2" />
                                       </span>
-                                    </Popconfirm>
+                                      {openActionMenu === d.id && (
+                                        <div className="plan-filter-dropdown action-menu-dropdown" role="menu">
+                                          <button
+                                            type="button"
+                                            className="plan-filter-option"
+                                            onClick={() => {
+                                              setOpenActionMenu(null);
+                                              set_user_data(d);
+                                              setIsOpenUserModal(true);
+                                            }}
+                                          >
+                                            <i className="ki-outline ki-pencil fs-4 text-success me-2" /> Edit
+                                          </button>
+                                          <Popconfirm
+                                            title="Delete User"
+                                            description="Are you sure to delete this user?"
+                                            onConfirm={() => {
+                                              setOpenActionMenu(null);
+                                              DeleteUser(d?.id);
+                                            }}
+                                            onCancel={() => setOpenActionMenu(null)}
+                                            okText="Yes"
+                                            cancelText="No"
+                                          >
+                                            <button type="button" className="plan-filter-option">
+                                              <i className="ki-outline ki-trash fs-4 text-primary me-2" /> Delete
+                                            </button>
+                                          </Popconfirm>
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
                                 </td>
                               </tr>
@@ -1378,22 +1458,20 @@ const ManageUser = () => {
                                             <span className="text-gray-900 fw-bolder" style={{ fontSize: 13 }}>{c?.name || "-"}</span>
                                             <span style={{ fontSize: 11 }}>{c?.email || "-"}</span>
                                             {c?.contact_no && <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)" }}>{formatContactNo(c.contact_no, c.country_code)}</span>}
-                                            {!!c?.pending_reports && (
-                                              <span className="pending-reports-badge" title="Pending reports">
-                                                {c.pending_reports} pending
-                                              </span>
-                                            )}
                                           </div>
                                         </div>
                                       </td>
                                       <td>{(() => { const l = getUserTypeLabel(c?.user_type, connectionStatus[c?.id]?.amz_seller_type); return l ? <span className={`badge ${l.cls}`}>{l.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>-</span>; })()}</td>
-                                      <td><span style={{ fontSize: 13 }}>{c?.seller_name || "-"}</span></td>
+                                      <td><span style={{ fontSize: 13 }}>{connectionStatus[c?.id]?.brand_name || c?.company_name || c?.seller_name || "-"}</span></td>
                                       <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'sp_connected')}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'ads_connected')}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'card_connected')}</td>
-                                      <td><span style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}>{c?.created_at ? moment(new Date(c.created_at * 1000)).format("MMM D, YYYY") : "-"}</span></td>
-                                      <td><span style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}>{c?.stripe_renewal_date ? moment(new Date(c.stripe_renewal_date * 1000)).format("MMM D, YYYY") : "-"}</span></td>
+                                      <td className="reports-col"><span className="fw-bold">{c?.pending_reports ?? "0"}</span></td>
+                                      <td className="date-col">
+                                        {c?.created_at && <div style={{ fontSize: 12, color: "var(--color-text-muted, #888)" }}><span>Joining </span><strong>{moment(new Date(c.created_at * 1000)).format("MMM D, YYYY")}</strong></div>}
+                                        {c?.stripe_renewal_date && <div style={{ fontSize: 12, marginTop: 2 }}><span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span><strong>{moment(new Date(c.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong></div>}
+                                      </td>
                                       <td>
                                         <div className="d-flex flex-shrink-0 justify-content-center">
                                           <Tooltip title="Switch to this account">
@@ -1437,19 +1515,18 @@ const ManageUser = () => {
                       </table>
                     </div>
 
-                    {/* ── Sticky pagination — hidden when connection filter is active ── */}
-                    {!hasConnFilter && (
-                      <div className="manage-user-pagination-sticky">
-                        <Pagination
-                          loading={loading}
-                          pageSize={all_filters["per-page"]}
-                          page={all_filters.page}
-                          totalPage={totalPage}
-                          onPerPage={onPerPage}
-                          onPageNo={onPageNo}
-                        />
-                      </div>
-                    )}
+                    {/* ── Sticky pagination — paginates client-side over the full
+                         filtered set when a connection/date/type filter is active ── */}
+                    <div className="manage-user-pagination-sticky">
+                      <Pagination
+                        loading={loading}
+                        pageSize={hasConnFilter ? pageSizeChoice : all_filters["per-page"]}
+                        page={all_filters.page}
+                        totalPage={hasConnFilter ? displayedUsers.length : totalPage}
+                        onPerPage={onPerPage}
+                        onPageNo={onPageNo}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
