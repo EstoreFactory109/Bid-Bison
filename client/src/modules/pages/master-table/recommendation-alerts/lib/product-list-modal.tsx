@@ -17,6 +17,8 @@ export default function ({
   loading,
   setLoading,
   selectedType,
+  subTabs,
+  onTabChange,
 }) {
   console.log(data, "-data");
   const columns = [
@@ -154,6 +156,35 @@ export default function ({
         </Modal.Header>
         <Modal.Body>
           <div style={{ minHeight: "300px" }}>
+            {subTabs?.length > 0 && (
+              <div
+                className="mb-4 px-0"
+                style={{ borderBottom: "1px solid #E5484D" }}
+              >
+                {subTabs.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className="btn btn-sm mx-1 px-6 fs-6"
+                    disabled={loading}
+                    style={{
+                      background: "rgba(229, 72, 77, 0.06)",
+                      borderRadius: "20px 20px 0px 0px",
+                      color: "#E5484D",
+                      borderColor:
+                        selectedType === t.key
+                          ? "rgba(229, 72, 77, 0.76)"
+                          : "rgba(229, 72, 77, 0.12)",
+                      borderStyle: "solid",
+                      borderWidth: "1px 1px 0px 1px",
+                    }}
+                    onClick={() => onTabChange?.(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="table-responsive ">
               {loading ? (
                 <NoDataTable columns={columns} type="loading" />

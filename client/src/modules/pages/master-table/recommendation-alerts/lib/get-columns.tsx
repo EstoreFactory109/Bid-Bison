@@ -7,14 +7,17 @@ const ProductImage = ({ src }: { src?: string }) => (
     src={src || ""}
     alt=""
     onError={(e) => {
-      (e.currentTarget as HTMLImageElement).src =
-        "/assets/media/svg/avatars/blank.svg";
+      const img = e.currentTarget as HTMLImageElement;
+      if (img.src.endsWith("/assets/media/blank.png")) return; // already on fallback — stop, don't loop
+      img.src = "/assets/media/blank.png";
     }}
   />
 );
 
 export const GetColumns = (type, all_filters) => {
-  if (type === "out_of_stock") {
+  // Incomplete/Inactive Products are the same zero-stock product shape as
+  // Out of Stock, just split by listing status — reuse the same columns.
+  if (type === "out_of_stock" || type === "incomplete_products" || type === "inactive_products") {
     return [
       {
         title: "#",

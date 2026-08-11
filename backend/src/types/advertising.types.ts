@@ -358,6 +358,8 @@ export interface ActionLogsQuery extends DateRangeQuery {
 
 export type RecommendationAlertType =
   | 'out_of_stock'
+  | 'incomplete_products'
+  | 'inactive_products'
   | 'non_advertised'
   | 'buyBox_affected_products'
   | 'diff_sku_of_same_asin'

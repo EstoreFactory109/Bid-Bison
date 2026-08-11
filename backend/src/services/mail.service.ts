@@ -1373,6 +1373,8 @@ export type AlertChange = {
 
 export const ALERT_LABELS: Record<string, string> = {
   out_of_stock:                    'Out of Stock',
+  incomplete_products:             'Incomplete Products',
+  inactive_products:               'Inactive Products',
   non_advertised:                  'Non-Advertised Products',
   buyBox_affected_products:        'BuyBox Affected Products',
   diff_sku_of_same_asin:           'Different SKUs of Same ASIN',

@@ -149,24 +149,40 @@ const PRODUCT_COLS = `
   p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
 `;
 
+// Zero-stock products split by listing status: `out_of_stock` used to be a single
+// bucket keyed only on stock_quantity=0, which silently mixed genuine stockouts
+// (status=Active) with Incomplete/Inactive listings that also report 0 stock
+// because they were never fully set up or were deliberately deactivated. Rows
+// with no status at all (e.g. catalog-only placeholder rows with no merchant
+// listing data yet) are excluded from all three — same convention as `ineligible_ads`,
+// which already treats a missing status as "unknown, don't classify".
+async function runZeroStockStatusAlert(
+  pool: ReturnType<typeof getTenantPool>,
+  marketplaceId: string,
+  alertType: string,
+  status: string,
+): Promise<void> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT ${PRODUCT_COLS}
+     FROM product_report_data p
+     ${LATEST_PRODUCT_JOIN}
+     WHERE p.marketplace_id = ? AND p.stock_quantity = 0 AND LOWER(p.status) = ?`,
+    [marketplaceId, marketplaceId, status],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  await clearAlerts(pool, marketplaceId, alertType);
+  await insertAlerts(pool, marketplaceId, alertType, rows as Record<string, unknown>[]);
+  logger.info(`recommendation-product: ${alertType}=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+}
+
 async function runProductAlerts(
   pool: ReturnType<typeof getTenantPool>,
   marketplaceId: string,
 ): Promise<void> {
 
-  // ── out_of_stock ─────────────────────────────────────────────────────────
-  {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ${PRODUCT_COLS}
-       FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ? AND p.stock_quantity = 0`,
-      [marketplaceId, marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null]);
-    await clearAlerts(pool, marketplaceId, 'out_of_stock');
-    await insertAlerts(pool, marketplaceId, 'out_of_stock', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: out_of_stock=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
-  }
+  // ── out_of_stock / incomplete_products / inactive_products ──────────────
+  await runZeroStockStatusAlert(pool, marketplaceId, 'out_of_stock', 'active');
+  await runZeroStockStatusAlert(pool, marketplaceId, 'incomplete_products', 'incomplete');
+  await runZeroStockStatusAlert(pool, marketplaceId, 'inactive_products', 'inactive');
 
   // ── non_advertised ───────────────────────────────────────────────────────
   // Products with no SP ad impression in the last 30 days

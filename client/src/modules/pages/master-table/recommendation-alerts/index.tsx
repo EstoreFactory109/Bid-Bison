@@ -34,6 +34,7 @@ const RecommendationAndAlerts = () => {
   const [isOpenModal, setIsOpenModal] = useState(false);
   const [isProductListLoading, setIsProductListLoading] = useState(false);
   const [selectedType, setselectedType] = useState("");
+  const [activeSubTabs, setActiveSubTabs] = useState(null);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
@@ -159,6 +160,19 @@ const RecommendationAndAlerts = () => {
     }
   };
 
+  // Switches sub-tab inside the open product-list modal (e.g. Active/Incomplete/
+  // Inactive under "Out of Stock") — resets to page 1 and refetches for the new type.
+  const onProductTabChange = (key) => {
+    if (!key || key === selectedType) return;
+    const apiObj = { ...product_list_filter, page: 1, type: key };
+    setselectedType(key);
+    set_product_list_filter(apiObj);
+    setIsProductListLoading(true);
+    message.destroy();
+    message.loading("Loading...", 0);
+    GetProductList(apiObj);
+  };
+
   const UpdateUnreadNotification = async (data) => {
     setUnreadLoading(true);
     const response = await MakeApiCall(
@@ -188,9 +202,16 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/out-of-stock.png" style={{ width: "30px" }} />
       ),
       color: "#8d2ce1",
-      what: "This product currently has zero units in stock.",
-      why: "Detected because available stock quantity is 0.",
-      action: "Restock inventory, or pause ad campaigns for this product so you don't pay for clicks on a listing customers can't buy.",
+      what: "This product currently has zero units in stock, or its listing isn't fully active.",
+      why: "Covers every zero-stock product, split by listing status: Active, Incomplete, or Inactive.",
+      action: "Open the list and switch between the Active / Incomplete / Inactive tabs to see and resolve each category.",
+      // Sub-tabs shown inside the product-list modal — all three read from the
+      // same zero-stock dataset, just filtered by listing status server-side.
+      subTabs: [
+        { key: "out_of_stock", label: "Active Products" },
+        { key: "incomplete_products", label: "Incomplete Products" },
+        { key: "inactive_products", label: "Inactive Products" },
+      ],
     },
     {
       type: "Non-Advertised",
@@ -579,17 +600,31 @@ const RecommendationAndAlerts = () => {
                         );
                       })
                     : data?.map((d) => {
+                        // Rows with sub-tabs (e.g. Out of Stock → Active/Incomplete/Inactive)
+                        // show the combined count on the badge; opening the modal starts
+                        // on the first sub-tab.
+                        const rowCount = d?.subTabs
+                          ? d.subTabs.reduce(
+                              (sum, t) => sum + (alert_list?.[t.key] || 0),
+                              0
+                            )
+                          : alert_list?.[d?.key_name] || 0;
                         return (
                           <>
                             <div
                               className="row cursor-pointer"
                               onClick={() => {
-                                if (alert_list?.[d?.key_name] > 0) {
+                                if (rowCount > 0) {
+                                  const initialType = d?.subTabs
+                                    ? d.subTabs[0].key
+                                    : d?.key_name;
                                   const apiObj = {
                                     ...product_list_filter,
-                                    type: d?.key_name,
+                                    page: 1,
+                                    type: initialType,
                                   };
-                                  setselectedType(d?.key_name);
+                                  setselectedType(initialType);
+                                  setActiveSubTabs(d?.subTabs || null);
                                   set_product_list_filter(apiObj);
                                   setIsProductListLoading(true);
                                   message.destroy();
@@ -652,18 +687,12 @@ const RecommendationAndAlerts = () => {
                                 <div
                                   className="value fs-4"
                                   style={{
-                                    background: alert_list?.[d?.key_name]
-                                      ? "#434343"
-                                      : "",
-                                    padding: alert_list?.[d?.key_name]
-                                      ? "4px 10px"
-                                      : "",
-                                    borderRadius: alert_list?.[d?.key_name]
-                                      ? "4px"
-                                      : "",
+                                    background: rowCount ? "#434343" : "",
+                                    padding: rowCount ? "4px 10px" : "",
+                                    borderRadius: rowCount ? "4px" : "",
                                   }}
                                 >
-                                  {alert_list?.[d?.key_name] || 0}
+                                  {rowCount}
                                 </div>
                               </div>
                             </div>
@@ -786,6 +815,7 @@ const RecommendationAndAlerts = () => {
           onHide={() => {
             setIsOpenModal(false);
             setselectedType("");
+            setActiveSubTabs(null);
           }}
           data={allProductList}
           all_filters={product_list_filter}
@@ -795,6 +825,8 @@ const RecommendationAndAlerts = () => {
           loading={isProductListLoading}
           setLoading={setIsProductListLoading}
           selectedType={selectedType}
+          subTabs={activeSubTabs}
+          onTabChange={onProductTabChange}
         />
       )}
     </>
