@@ -333,6 +333,10 @@ const Dayparting = () => {
               </div>
 
               <div className="card-body py-2 main-box">
+                <div className="alert alert-warning py-2 px-4 mb-3 fs-7" style={{ borderRadius: 6 }}>
+                  <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+                  Only <strong>active (enabled)</strong> campaigns can be added to a Day Parting schedule. Paused campaigns will not appear in the campaign list.
+                </div>
                 <div className="separator separator-dashed mb-3" />
                 {isOpenDaypartingConfig ? (
                   <DaypartingConfiguration
