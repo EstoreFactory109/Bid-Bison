@@ -558,6 +558,10 @@ const RecommendationAndAlerts = () => {
                   })}
                 </div> */}
 
+                <div className="alert alert-warning py-2 px-4 mb-3 fs-7" style={{ borderRadius: 6 }}>
+                  <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+                  Hover over an alert to see <strong>what it means, why it was generated, and what action to take</strong>.
+                </div>
                 <div className="separator separator-dashed mb-3" />
                 <div className="mt-5">
                   {loading
