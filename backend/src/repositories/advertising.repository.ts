@@ -1354,7 +1354,7 @@ export const advertisingRepository = {
 
   async listRecommendationAlerts(
     dbName: string,
-    q: { marketplace_id?: string; alert_type?: string; is_read?: boolean | string; start_date?: string; end_date?: string },
+    q: { marketplace_id?: string; alert_type?: string; is_read?: boolean | string; start_date?: string; end_date?: string; search?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1370,6 +1370,13 @@ export const advertisingRepository = {
       const val = q.is_read === true || q.is_read === 'true' || q.is_read === '1' ? 1 : 0;
       conds.push('is_read = ?');
       params.push(val);
+    }
+    // json_data holds a different shape per alert type (ASIN/SKU/product name for
+    // product alerts, campaign_name for campaign alerts, etc.) — a plain substring
+    // match against the raw JSON text covers every type with one generic condition.
+    if (q.search?.trim()) {
+      conds.push('LOWER(json_data) LIKE ?');
+      params.push(`%${q.search.trim().toLowerCase()}%`);
     }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';

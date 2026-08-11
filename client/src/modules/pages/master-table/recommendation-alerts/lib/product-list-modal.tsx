@@ -1,8 +1,8 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { NumberWithCommas } from "../../../../../config";
 import EsfTable from "../../../../../component/esf-table";
-import { message, Popover } from "antd";
+import { Input, message, Popover } from "antd";
 import Pagination from "../../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../../component/no-data-table";
 import { GetColumns } from "./get-columns";
@@ -20,7 +20,27 @@ export default function ({
   subTabs,
   onTabChange,
 }) {
-  console.log(data, "-data");
+  // Debounced search over the (potentially 1000+ row) list for this alert type —
+  // matched server-side against the stored product/ASIN/SKU/campaign data.
+  const [searchInput, setSearchInput] = useState(all_filters?.search || "");
+  const searchDebounceRef = useRef(null);
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, []);
+
+  const onSearchChange = (e) => {
+    const value = e.target.value;
+    setSearchInput(value);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = setTimeout(() => {
+      const apiObj = { ...all_filters, page: 1, search: value.trim() };
+      set_all_filters(apiObj);
+      setLoading(true);
+      GetProductList(apiObj);
+    }, 400);
+  };
   const columns = [
     {
       title: "#",
@@ -144,10 +164,6 @@ export default function ({
     setLoading(true);
     GetProductList(apiObj);
   };
-  console.log(
-    GetColumns(selectedType, all_filters),
-    "-GetColumns(selectedType, all_filters)"
-  );
   return (
     <>
       <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
@@ -156,6 +172,18 @@ export default function ({
         </Modal.Header>
         <Modal.Body>
           <div style={{ minHeight: "300px" }}>
+            <div className="mb-4" style={{ maxWidth: "320px" }}>
+              <Input
+                allowClear
+                prefix={
+                  <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
+                }
+                placeholder="Search product, ASIN, SKU…"
+                size="large"
+                value={searchInput}
+                onChange={onSearchChange}
+              />
+            </div>
             {subTabs?.length > 0 && (
               <div
                 className="mb-4 px-0"

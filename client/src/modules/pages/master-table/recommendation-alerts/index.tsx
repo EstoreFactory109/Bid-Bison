@@ -49,6 +49,7 @@ const RecommendationAndAlerts = () => {
     page: 1,
     "per-page": DefaultPerPage,
     type: "",
+    search: "",
     marketplace_id: null,
   });
 
@@ -622,6 +623,9 @@ const RecommendationAndAlerts = () => {
                                     ...product_list_filter,
                                     page: 1,
                                     type: initialType,
+                                    // Fresh alert type — don't carry over a search
+                                    // term typed while looking at a different one.
+                                    search: "",
                                   };
                                   setselectedType(initialType);
                                   setActiveSubTabs(d?.subTabs || null);

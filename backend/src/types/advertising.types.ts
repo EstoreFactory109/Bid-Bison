@@ -394,6 +394,8 @@ export interface RecommendationAlertQuery {
   is_read?: boolean | string;
   start_date?: string;
   end_date?: string;
+  /** Free-text search — matched against the stored json_data blob (product/ASIN/SKU/campaign name, etc.). */
+  search?: string;
   page?: number | string;
   'per-page'?: number | string;
 }

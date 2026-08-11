@@ -1339,7 +1339,7 @@ export const advertisingService = {
     const alertType = q.type ?? q.alert_type ?? '';
     const { rows, total } = await advertisingRepository.listRecommendationAlerts(
       dbName,
-      { marketplace_id: q.marketplace_id, alert_type: alertType },
+      { marketplace_id: q.marketplace_id, alert_type: alertType, search: q.search },
       limit,
       offset,
     );
