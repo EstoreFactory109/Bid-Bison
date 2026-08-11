@@ -42,6 +42,20 @@ function buildSellerIds(raw?: string): string[] {
   return raw.split(',').map(s => s.trim()).filter(Boolean);
 }
 
+function mapSubUser(u: User) {
+  return {
+    id:              u.id,
+    name:            u.name,
+    email:           u.email,
+    seller_name:     u.seller_name,
+    user_type:       u.user_type,
+    contact_no:      u.contact_no,
+    pending_reports: u.pending_reports,
+    created_at:      u.created_at,
+    updated_at:      u.updated_at,
+  };
+}
+
 // ── Service ────────────────────────────────────────────────────────────────
 
 export const userManagementService = {
@@ -278,29 +292,48 @@ export const userManagementService = {
     };
   },
 
-  async getAllSubUsers(agencyId: string, search?: string) {
+  async getAllSubUsers(
+    agencyId: string,
+    opts: { search?: string; page?: number; pageSize?: number } = {},
+  ) {
     const sellerIds = await userManagementRepository.getSellerIdsForAgency(agencyId);
-    const subUsers  = await userManagementRepository.findSellersByIds(sellerIds);
 
-    let result = subUsers;
-    if (search) {
-      const s = search.toLowerCase();
-      result = subUsers.filter(
-        u => u.name.toLowerCase().includes(s) || u.email.toLowerCase().includes(s),
-      );
+    // Legacy shape (plain array, no `page` param): used by the account-switcher
+    // dropdown, which needs the full client list, not a page of it. Keep this
+    // untouched so that caller isn't broken by the paginated Manage Account UI.
+    if (opts.page === undefined) {
+      const subUsers = await userManagementRepository.findSellersByIds(sellerIds);
+      let result = subUsers;
+      if (opts.search) {
+        const s = opts.search.toLowerCase();
+        result = subUsers.filter(
+          u => u.name.toLowerCase().includes(s) || u.email.toLowerCase().includes(s),
+        );
+      }
+      return result.map(mapSubUser);
     }
 
-    return result.map(u => ({
-      id:              u.id,
-      name:            u.name,
-      email:           u.email,
-      seller_name:     u.seller_name,
-      user_type:       u.user_type,
-      contact_no:      u.contact_no,
-      pending_reports: u.pending_reports,
-      created_at:      u.created_at,
-      updated_at:      u.updated_at,
-    }));
+    const size        = Math.min(Math.max(1, opts.pageSize ?? 10), 100);
+    const currentPage = Math.max(1, opts.page ?? 1);
+
+    if (sellerIds.length === 0) {
+      return {
+        records: [],
+        pagination: { current_page: currentPage, per_page: size, totalCount: 0, total_pages: 0 },
+      };
+    }
+
+    const { data, total } = await userManagementRepository.findSellersByIdsPaginated(sellerIds, opts);
+
+    return {
+      records: data.map(mapSubUser),
+      pagination: {
+        current_page: currentPage,
+        per_page:     size,
+        totalCount:   total,
+        total_pages:  Math.ceil(total / size),
+      },
+    };
   },
 
   async switchSubUser(subUserId: string, parentUserId: string, callerId?: string | number) {

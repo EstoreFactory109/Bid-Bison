@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
+import Pagination from "../../../component/esf-table/lib/pagination";
 import {
   PhotoUrl,
   DefaultPerPage,
@@ -27,6 +28,7 @@ const UserAccounts = () => {
   const [user_list, set_user_list] = useState([]);
   const [user_data, set_user_data] = useState({});
   const [loginBusyId, setLoginBusyId] = useState(null);
+  const [totalCount, setTotalCount] = useState(0);
   const agencyId = safeJsonParse(contextValue?.data?.user_data)?.id;
   const [all_filters, set_all_filters] = useState({
     page: 1,
@@ -44,7 +46,7 @@ const UserAccounts = () => {
     localStorage.setItem("token_type", "main_token");
     setLoading(true);
     const response = await MakeApiCall(
-      `user/get-all-sub-user?search=${filters?.search}`,
+      `user/get-all-sub-user?search=${filters?.search}&page=${filters?.page}&per_page=${filters?.["per-page"]}`,
       `get`,
       null,
       true
@@ -52,11 +54,24 @@ const UserAccounts = () => {
     localStorage.setItem("token_type", "");
     if (response?.status) {
       setLoading(false);
-      set_user_list(response?.data);
+      set_user_list(response?.data?.records ?? []);
+      setTotalCount(response?.data?.pagination?.totalCount ?? 0);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
+  };
+
+  const onPageNo = (e) => {
+    const apiObj = { ...all_filters, page: e };
+    set_all_filters(apiObj);
+    GetUserList(apiObj);
+  };
+
+  const onPerPage = (e) => {
+    const apiObj = { ...all_filters, page: 1, "per-page": e };
+    set_all_filters(apiObj);
+    GetUserList(apiObj);
   };
 
   const DeleteUser = async (id) => {
@@ -177,9 +192,10 @@ const UserAccounts = () => {
                 onPressEnter={(e) => {
                   const apiObj = {
                     ...all_filters,
+                    page: 1,
                     search: e.target.value,
                   };
-                  setLoading(true);
+                  set_all_filters(apiObj);
                   GetUserList(apiObj);
                 }}
               />
@@ -347,6 +363,14 @@ const UserAccounts = () => {
                       ""
                     )}
                   </div>
+                  <Pagination
+                    loading={loading}
+                    pageSize={all_filters?.["per-page"]}
+                    page={all_filters?.page}
+                    totalPage={totalCount}
+                    onPerPage={onPerPage}
+                    onPageNo={onPageNo}
+                  />
                 </div>
               </div>
             </div>

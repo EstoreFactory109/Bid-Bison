@@ -361,8 +361,12 @@ export const userController = {
   async getAllSubUsers(req: Request, res: Response): Promise<void> {
     try {
       const userId = req.user!.id;
-      const { search } = req.query as { search?: string };
-      const data = await userManagementService.getAllSubUsers(userId, search);
+      const { search, page, per_page } = req.query as { search?: string; page?: string; per_page?: string };
+      const data = await userManagementService.getAllSubUsers(userId, {
+        search,
+        page:     page     ? Number(page)     : undefined,
+        pageSize: per_page ? Number(per_page) : undefined,
+      });
       res.status(200).json(data);
     } catch {
       serverError(res, 'Something went wrong on get sub user list');

@@ -273,6 +273,37 @@ export const userManagementRepository = {
     return db.select().from(users).where(and(inArray(users.id, nums), isNull(users.deleted_at)));
   },
 
+  /** Paginated + searchable variant of findSellersByIds, for the agency's own client list UI. */
+  async findSellersByIdsPaginated(
+    ids: Array<string | number>,
+    opts: { page?: number; pageSize?: number; search?: string } = {},
+  ): Promise<{ data: User[]; total: number }> {
+    const nums = ids.map(id => parseUserId(id)).filter((x): x is number => x !== null);
+    if (nums.length === 0) return { data: [], total: 0 };
+
+    const page   = clampPage(opts.page ?? 1);
+    const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
+    const offset = (page - 1) * size;
+
+    const conditions = [inArray(users.id, nums), isNull(users.deleted_at)];
+    if (opts.search) {
+      conditions.push(
+        or(
+          like(users.name,  `%${opts.search}%`),
+          like(users.email, `%${opts.search}%`),
+        )!,
+      );
+    }
+    const where = and(...conditions);
+
+    const [data, countRows] = await Promise.all([
+      db.select().from(users).where(where).orderBy(desc(users.created_at)).limit(size).offset(offset),
+      db.select({ count: sql<number>`COUNT(*)` }).from(users).where(where),
+    ]);
+
+    return { data, total: Number(countRows[0]?.count ?? 0) };
+  },
+
   async findAllSellers(): Promise<Pick<User, 'id' | 'name' | 'email'>[]> {
     return db
       .select({ id: users.id, name: users.name, email: users.email })
