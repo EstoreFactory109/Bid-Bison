@@ -1350,6 +1350,34 @@ export const advertisingService = {
     return { records, pagination: buildPaginationMeta(page, limit, total) };
   },
 
+  // Yields parsed alert records in fixed-size batches straight from the DB —
+  // never materializes the full result set in memory, so a 1000+ row export
+  // (or larger) stays bounded to one batch's worth of memory at a time.
+  async *streamRecommendationAlertsForExport(
+    userId: string,
+    q: RecommendationAlertQuery,
+  ): AsyncGenerator<Record<string, unknown>[]> {
+    const { dbName } = await requireDb(userId);
+    const alertType = q.type ?? q.alert_type ?? '';
+    const BATCH_SIZE = 1000;
+    let offset = 0;
+    for (;;) {
+      const { rows, total } = await advertisingRepository.listRecommendationAlerts(
+        dbName,
+        { marketplace_id: q.marketplace_id, alert_type: alertType, search: q.search },
+        BATCH_SIZE,
+        offset,
+      );
+      if (!rows.length) return;
+      yield (rows as Record<string, unknown>[]).map(r => {
+        const parsed = safeJsonParse(r['json_data'], null);
+        return (parsed ?? r) as Record<string, unknown>;
+      });
+      offset += BATCH_SIZE;
+      if (offset >= total) return;
+    }
+  },
+
   async getUnreadAlertCounts(userId: string, marketplaceId: string) {
     const { dbName } = await requireDb(userId);
     const rows = await advertisingRepository.getUnreadAlertCounts(dbName, marketplaceId);

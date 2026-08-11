@@ -1,8 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Modal } from "react-bootstrap";
-import { NumberWithCommas } from "../../../../../config";
+import {
+  ConvertParams,
+  DownloadCsvUsingApi,
+  ENDPOINT,
+  NumberWithCommas,
+} from "../../../../../config";
 import EsfTable from "../../../../../component/esf-table";
-import { Input, message, Popover } from "antd";
+import { Input, message, Popover, Tooltip } from "antd";
 import Pagination from "../../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../../component/no-data-table";
 import { GetColumns } from "./get-columns";
@@ -41,6 +46,21 @@ export default function ({
       GetProductList(apiObj);
     }, 400);
   };
+
+  // Exports every row matching the current type + search (not just the current
+  // page) — the backend streams it in batches so this is safe even for large lists.
+  const onExport = () => {
+    const qs = ConvertParams({
+      marketplace_id: all_filters?.marketplace_id,
+      type: selectedType,
+      search: all_filters?.search,
+    });
+    DownloadCsvUsingApi(
+      `${ENDPOINT}recommendation-alerts/export${qs}`,
+      `${selectedType || "alerts"}_export`
+    );
+  };
+
   const columns = [
     {
       title: "#",
@@ -172,17 +192,30 @@ export default function ({
         </Modal.Header>
         <Modal.Body>
           <div style={{ minHeight: "300px" }}>
-            <div className="mb-4" style={{ maxWidth: "320px" }}>
-              <Input
-                allowClear
-                prefix={
-                  <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
-                }
-                placeholder="Search product, ASIN, SKU…"
-                size="large"
-                value={searchInput}
-                onChange={onSearchChange}
-              />
+            <div className="mb-4 d-flex align-items-center gap-2">
+              <div style={{ maxWidth: "320px", flex: 1 }}>
+                <Input
+                  allowClear
+                  prefix={
+                    <i className="ki-outline ki-magnifier text-gray-800 fs-1" />
+                  }
+                  placeholder="Search product, ASIN, SKU…"
+                  size="large"
+                  value={searchInput}
+                  onChange={onSearchChange}
+                />
+              </div>
+              <Tooltip title="Download the full list (matching the current search) as a CSV">
+                <button
+                  type="button"
+                  className="btn btn-light-primary btn-sm"
+                  disabled={loading}
+                  onClick={onExport}
+                >
+                  <i className="ki-outline ki-exit-down fs-3 me-1" />
+                  Export
+                </button>
+              </Tooltip>
             </div>
             {subTabs?.length > 0 && (
               <div

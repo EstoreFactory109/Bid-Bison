@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { advertisingService } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
+import { escapeCsvField } from '../utils/export.util.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery, AdGroupListQuery,
   DashboardQuery, CampaignsAnalyticsQuery, CampaignsListQuery,
@@ -502,6 +503,52 @@ export const advertisingController = {
       const data = await advertisingService.getRecommendationProductList(req.user!.id, q);
       res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ status: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/recommendation-alerts/export
+  // Streams CSV in fixed-size batches straight from the DB (via the service's
+  // async generator) instead of building the whole file in memory first — safe
+  // regardless of how many rows the current alert type/search has.
+  async exportRecommendationAlerts(req: Request, res: Response): Promise<void> {
+    const q = req.query as unknown as RecommendationAlertQuery;
+    const alertType = String(q.type ?? q.alert_type ?? 'alerts');
+    const filenameSafe = alertType.replace(/[^a-z0-9_-]/gi, '_');
+
+    let headers: string[] | null = null;
+    let wroteAnyRow = false;
+
+    try {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filenameSafe}_export.csv"`);
+
+      for await (const batch of advertisingService.streamRecommendationAlertsForExport(req.user!.id, q)) {
+        if (!batch.length) continue;
+        if (!headers) {
+          headers = Object.keys(batch[0]);
+          res.write(headers.map(escapeCsvField).join(',') + '\r\n');
+        }
+        for (const record of batch) {
+          res.write(headers.map(h => escapeCsvField(record[h])).join(',') + '\r\n');
+        }
+        wroteAnyRow = true;
+      }
+
+      if (!wroteAnyRow) {
+        res.write('No data found\r\n');
+      }
+      res.end();
+    } catch (err) {
+      // Streaming may already have flushed headers/rows — can't switch to a
+      // JSON error response at that point (same principle error.middleware
+      // already accounts for), so just end the response.
+      if (res.headersSent) {
+        logger.warn(`recommendation-alerts export failed mid-stream: ${err instanceof Error ? err.message : err}`);
+        res.end();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ status: false, message: msg });
     }
