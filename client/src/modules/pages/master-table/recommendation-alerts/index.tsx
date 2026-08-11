@@ -188,24 +188,36 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/out-of-stock.png" style={{ width: "30px" }} />
       ),
       color: "#8d2ce1",
+      what: "This product currently has zero units in stock.",
+      why: "Detected because available stock quantity is 0.",
+      action: "Restock inventory, or pause ad campaigns for this product so you don't pay for clicks on a listing customers can't buy.",
     },
     {
       type: "Non-Advertised",
       key_name: "non_advertised",
       icon: <img src="/assets/media/megaphone.png" style={{ width: "30px" }} />,
       color: "#f2235f",
+      what: "This product hasn't received any Sponsored Products ad impressions recently.",
+      why: "No SP ad impressions were recorded for this product in the last 30 days.",
+      action: "Add this product to an active campaign, or raise its bid/budget so it starts getting traffic.",
     },
     {
       type: "BuyBox Affected Products",
       key_name: "buyBox_affected_products",
       icon: <img src="/assets/media/box.png" style={{ width: "30px" }} />,
       color: "#11b391",
+      what: "This product is losing the Buy Box for part of the time.",
+      why: "Its Buy Box win percentage has dropped below 100%.",
+      action: "Review pricing, stock levels, and fulfillment — ad spend is wasted on clicks when you don't hold the Buy Box.",
     },
     {
       type: "Different SKUs of Same ASINs Not Being Advertised",
       key_name: "diff_sku_of_same_asin",
       icon: <img src="/assets/media/no-ads.png" style={{ width: "30px" }} />,
       color: "#f7981e",
+      what: "This ASIN has more than one seller SKU, but not all of them are being advertised.",
+      why: "One or more SKU variants under this ASIN currently have no active ad coverage.",
+      action: "Add the un-advertised SKU(s) to your campaigns so every variant gets equal visibility.",
     },
     {
       type: "Ineligible Ads",
@@ -214,12 +226,18 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/advertisement.png" style={{ width: "30px" }} />
       ),
       color: "#84c64a",
+      what: "This product's listing is not eligible to serve ads right now.",
+      why: "The listing status is not \"Active\" (e.g. suppressed or inactive).",
+      action: "Check Seller Central for listing errors (missing content, policy issues, etc.) and fix them to restore ad eligibility.",
     },
     {
       type: "Campaigns Getting Rejected",
       key_name: "campaigns_rejected",
       icon: <img src="/assets/media/file.png" style={{ width: "30px" }} />,
       color: "#f7981e",
+      what: "This campaign is not currently running.",
+      why: "The campaign's status is not ENABLED — it may have been rejected or paused by Amazon.",
+      action: "Open the campaign in the Advertising Console to see the rejection reason, fix it, and resubmit.",
     },
     {
       type: "Payment/CC Issue in Advertised Account",
@@ -228,24 +246,36 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/credit-card.png" style={{ width: "30px" }} />
       ),
       color: "#527ca9",
+      what: "Amazon has flagged a billing or payment issue on this advertising account.",
+      why: "Passed through directly from Amazon's own billing notification for this account.",
+      action: "Update the payment method in Amazon Advertising Console to avoid campaigns pausing for non-payment.",
     },
     {
       type: "ACoS Increasing by Higher Margin",
       key_name: "acos_increasing_by_higher_margin",
       icon: <img src="/assets/media/increase.png" style={{ width: "30px" }} />,
       color: "#f2235f",
+      what: "Advertising cost of sales (ACoS) has increased significantly.",
+      why: "ACoS over the last 14 days is at least 5 percentage points higher than the prior 14-day period.",
+      action: "Review bids and search-term performance — lower bids on underperforming keywords/targets to bring ACoS back down.",
     },
     {
       type: "Getting Negative Product Reviews",
       key_name: "negative_product_review",
       icon: <img src="/assets/media/criticism.png" style={{ width: "30px" }} />,
       color: "#4b01e0",
+      what: "This product is receiving negative customer reviews.",
+      why: "Recent reviews for this product fell at or below a low star rating.",
+      action: "Read the reviews to identify quality, listing, or fulfillment issues and address them directly.",
     },
     {
       type: "Negative Seller Feedbacks",
       key_name: "negative_seller_feedbacks",
       icon: <img src="/assets/media/sad.png" style={{ width: "30px" }} />,
       color: "#fc5a15",
+      what: "You've received seller feedback rated 3 stars or lower.",
+      why: "One or more recent feedback entries have a rating ≤ 3.",
+      action: "Review the feedback and resolve the customer's issue — poor seller feedback can hurt account health and Buy Box eligibility.",
     },
     {
       type: "Advertising Performance Reduced (Trend)",
@@ -257,18 +287,27 @@ const RecommendationAndAlerts = () => {
         />
       ),
       color: "#956aa9",
+      what: "Advertising sales have dropped noticeably for this campaign/product.",
+      why: "Sales fell more than 20% compared to the prior 14-day period.",
+      action: "Investigate recent changes (bids, budget, competition, stock) and adjust your strategy to recover sales.",
     },
     {
       type: "Product Issue Duration (OOS, Suppressed, Blocked, Stranded)",
       key_name: "product_issue_duration",
       icon: <img src="/assets/media/time.png" style={{ width: "30px" }} />,
       color: "#84c64a",
+      what: "This product has had an unresolved inventory/listing issue for an extended period.",
+      why: "The issue (out of stock, suppressed, blocked, or stranded) has stayed open for more than 3 days.",
+      action: "Resolve the underlying issue in Seller Central as soon as possible — the longer it stays open, the more it hurts organic and ad performance.",
     },
     {
       type: "Sales Price Changes",
       key_name: "sales_price_changes",
       icon: <img src="/assets/media/coin.png" style={{ width: "30px" }} />,
       color: "#f2235f",
+      what: "This product's price has changed recently.",
+      why: "A price change was detected within the last 7 days.",
+      action: "Confirm the new price still supports your target ACoS/margin, and adjust bids if needed.",
     },
   ];
 
@@ -589,7 +628,20 @@ const RecommendationAndAlerts = () => {
                                     textTransform: "capitalize",
                                   }}
                                 >
-                                  {d?.type}
+                                  <Tooltip
+                                    title={
+                                      <div style={{ maxWidth: 320 }}>
+                                        <div className="mb-1"><strong>What:</strong> {d?.what}</div>
+                                        <div className="mb-1"><strong>Why:</strong> {d?.why}</div>
+                                        <div><strong>Action:</strong> {d?.action}</div>
+                                      </div>
+                                    }
+                                  >
+                                    <span>
+                                      {d?.type}{" "}
+                                      <i className="ki-outline ki-information-5 fs-6 text-muted" />
+                                    </span>
+                                  </Tooltip>
                                 </div>
                               </div>
                               <div className="col-6 justify-content-center d-flex align-items-center">
