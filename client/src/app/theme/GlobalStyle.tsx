@@ -770,9 +770,9 @@ export const GlobalStyle = createGlobalStyle`
     #kt_aside.sm-new-drawer {
       display: flex !important;
       position: fixed !important;
-      top: 0 !important;
+      top: var(--announcement-banner-height, 0px) !important;
       left: 0 !important;
-      height: 100vh !important;
+      height: calc(100vh - var(--announcement-banner-height, 0px)) !important;
       width: 280px !important;
       z-index: 1050 !important;
       overflow-y: auto !important;
