@@ -409,6 +409,115 @@ export const Wrapper = styled.div`
     padding: 0.65rem 1rem;
   }
 
+  .billing-plan-tag {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--color-primary);
+    margin-bottom: 0.5rem;
+  }
+
+  .billing-plan-desc {
+    font-size: 0.82rem;
+    color: var(--color-text-secondary);
+    min-height: 38px;
+    margin-bottom: 0.75rem;
+  }
+
+  .billing-plan-badge-free {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #12b76a;
+    background: rgba(18, 183, 106, 0.1);
+    border-radius: 999px;
+    padding: 0.25rem 0.75rem;
+    margin-top: 0.75rem;
+  }
+
+  .billing-plans-footnote {
+    max-width: 640px;
+    margin: 1.5rem auto 0;
+    text-align: center;
+    font-size: 0.82rem;
+    color: var(--color-text-muted);
+    line-height: 1.6;
+  }
+
+  .billing-managed-card {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2rem;
+    background: linear-gradient(
+      135deg,
+      var(--color-primary-active) 0%,
+      #1a1a2e 100%
+    );
+    color: #fff;
+    border-radius: 16px;
+    padding: 2rem 2.25rem;
+  }
+
+  .billing-managed-left {
+    flex: 1 1 320px;
+  }
+
+  .billing-managed-title {
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: #fff;
+    margin-bottom: 0.4rem;
+  }
+
+  .billing-managed-desc {
+    font-size: 0.88rem;
+    color: rgba(255, 255, 255, 0.82);
+    margin-bottom: 1.1rem;
+  }
+
+  .billing-managed-left .billing-plan-features li {
+    color: rgba(255, 255, 255, 0.88);
+  }
+  .billing-managed-left .billing-plan-features .fa-check {
+    color: #7ee2a8;
+  }
+
+  .billing-managed-right {
+    flex: 0 0 200px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    border-left: 1px solid rgba(255, 255, 255, 0.18);
+    padding-left: 1.75rem;
+  }
+  @media (max-width: 720px) {
+    .billing-managed-right {
+      border-left: none;
+      padding-left: 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.18);
+      padding-top: 1.25rem;
+    }
+  }
+  .billing-managed-right .billing-plan-price {
+    color: #fff;
+  }
+  .billing-managed-note {
+    font-size: 0.72rem;
+    color: rgba(255, 255, 255, 0.7);
+    margin: 0.4rem 0 1rem;
+  }
+  .billing-managed-right .billing-plan-cta {
+    background: #fff;
+    color: var(--color-primary-active) !important;
+    border: none;
+  }
+  .billing-managed-right .billing-plan-cta:hover {
+    background: #f2f2f2;
+  }
+
   .billing-active-card {
     background: var(--color-surface);
     border: 1px solid rgba(18, 183, 106, 0.35);

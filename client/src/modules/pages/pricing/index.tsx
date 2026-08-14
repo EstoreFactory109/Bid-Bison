@@ -1,18 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Collapse } from "antd";
-import { MakeApiCall } from "../../../apis/make-api-call";
 import { PricingWrapper } from "./style";
+import { SELF_SERVE_PLANS, MANAGED_SERVICE } from "./plans-data";
 
 // This informational page retires itself once real billing starts —
 // visitors are sent to the actual subscription-management page instead.
 const SUBSCRIPTION_START_MS = Date.parse("2026-10-01T00:00:00Z");
-
-const planIcon = (name: string, hasTrial: boolean) => {
-  if (hasTrial) return "fa-rocket";
-  if (name === "Management") return "fa-briefcase";
-  return "fa-star";
-};
 
 const FAQ_ITEMS = [
   {
@@ -43,21 +37,6 @@ const FAQ_ITEMS = [
 
 const Pricing = () => {
   const navigate = useNavigate();
-  const [loading, setLoading] = useState(true);
-  const [plans, setPlans] = useState<any[]>([]);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const response = await MakeApiCall("subscription/plans", "get");
-        if (response?.status) {
-          setPlans(Array.isArray(response?.data) ? (response.data as any[]) : []);
-        }
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
 
   const daysUntilBilling = useMemo(
     () => Math.max(1, Math.ceil((SUBSCRIPTION_START_MS - Date.now()) / 86400000)),
@@ -94,9 +73,9 @@ const Pricing = () => {
             Simple pricing for <span>serious</span> Amazon sellers
           </h1>
           <p className="pr-hero-subtitle">
-            Automated bid optimization, campaign analytics, and AI-driven
-            recommendations — start free today, and choose the plan that
-            fits before billing begins.
+            Run it yourself across as many marketplaces as you need, or let
+            our team run it for you — start free today, and choose the plan
+            that fits before billing begins.
           </p>
           <div className="pr-hero-actions">
             <Link to="/sign-up" className="pr-hero-cta-primary">
@@ -130,57 +109,63 @@ const Pricing = () => {
       </div>
 
       <div className="pr-plans" id="plans">
-        {loading ? (
-          <div className="pr-empty">
-            <div className="spinner-border text-primary" role="status">
-              <span className="visually-hidden">Loading...</span>
-            </div>
-          </div>
-        ) : plans?.length > 0 ? (
-          <div className="row g-4 justify-content-center">
-            {plans.map((plan, index) => {
-              const featured = !!plan?.has_trial;
-              return (
-                <div key={plan?.stripe_price_id || index} className="col-lg-5 col-md-6">
-                  <div className={`pr-plan-card ${featured ? "featured" : ""}`}>
-                    {featured && <div className="pr-plan-ribbon">Most Popular</div>}
-                    <div className="pr-plan-icon">
-                      <i className={`fas ${planIcon(plan?.name, featured)}`} />
-                    </div>
-                    <h3 className="pr-plan-name">{plan?.name || `Plan ${index + 1}`}</h3>
-                    <div className="pr-plan-price">
-                      {plan?.formatted_price || "—"}
-                      <small>/{plan?.billing_interval || "mo"}</small>
-                    </div>
-                    <p className="pr-plan-interval">
-                      {plan?.billing_interval_description || "Per billing period"}
-                    </p>
-                    {plan?.has_trial && (
-                      <span className="pr-plan-trial">
-                        {plan.trial_period_days}-day free trial
-                      </span>
-                    )}
-                    {plan?.features?.length > 0 && (
-                      <ul className="pr-plan-features">
-                        {plan.features.map((feature: string, fi: number) => (
-                          <li key={fi}>
-                            <i className="fas fa-check" />
-                            <span>{feature}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+        <div className="row g-4 justify-content-center">
+          {SELF_SERVE_PLANS.map((plan) => (
+            <div key={plan.name} className="col-lg-3 col-md-6">
+              <div className="pr-plan-card">
+                <div className="pr-plan-icon">
+                  <i className={`fas ${plan.icon}`} />
                 </div>
-              );
-            })}
+                <div className="pr-plan-tag">{plan.tag}</div>
+                <h3 className="pr-plan-name">{plan.name}</h3>
+                <p className="pr-plan-desc">{plan.description}</p>
+                <div className="pr-plan-price">
+                  {plan.price}
+                  <small>/mo</small>
+                </div>
+                <span className="pr-plan-badge-free">
+                  Free until Oct 1, 2026
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="pr-plans-footnote">
+          Every self-serve tier gets the full platform — every strategy,
+          playbook, and alert. All plans include Sponsored Products, Brands,
+          Display &amp; TV across US · UK · AU · CA.
+        </p>
+      </div>
+
+      <div className="pr-managed">
+        <div className="pr-managed-card">
+          <div className="pr-managed-left">
+            <div className="pr-plan-tag light">{MANAGED_SERVICE.tag}</div>
+            <h3 className="pr-managed-title">{MANAGED_SERVICE.name}</h3>
+            <p className="pr-managed-desc">{MANAGED_SERVICE.description}</p>
+            <ul className="pr-plan-features">
+              {MANAGED_SERVICE.features.map((feature, fi) => (
+                <li key={fi}>
+                  <i className="fas fa-check" />
+                  <span>{feature}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-        ) : (
-          <div className="pr-empty">
-            <p className="mb-2">No subscription plans available yet.</p>
-            <p className="mb-0">Please check back soon.</p>
+          <div className="pr-managed-right">
+            <div className="pr-plan-price">
+              {MANAGED_SERVICE.price}
+              <small>/mo</small>
+            </div>
+            <p className="pr-managed-note">{MANAGED_SERVICE.note}</p>
+            <a
+              href="mailto:support@bidbison.com?subject=Managed%20Service%20Inquiry"
+              className="pr-plan-cta"
+            >
+              Talk to our team
+            </a>
           </div>
-        )}
+        </div>
       </div>
 
       <div className="pr-trust">

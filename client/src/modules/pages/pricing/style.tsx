@@ -213,24 +213,17 @@ export const PricingWrapper = styled.div`
     transform: translateY(-4px);
     box-shadow: 0 24px 48px rgba(0, 0, 0, 0.12);
   }
-  .pr-plan-card.featured {
-    border: 2px solid var(--color-primary);
-  }
-  .pr-plan-ribbon {
-    position: absolute;
-    top: -13px;
-    left: 50%;
-    transform: translateX(-50%);
-    background: var(--color-primary);
-    color: #fff;
+  .pr-plan-tag {
+    display: inline-block;
     font-size: 0.72rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.02em;
     text-transform: uppercase;
-    padding: 5px 14px;
-    border-radius: 999px;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
-    white-space: nowrap;
+    color: var(--color-primary);
+    margin-bottom: 10px;
+  }
+  .pr-plan-tag.light {
+    color: rgba(255, 255, 255, 0.85);
   }
   .pr-plan-icon {
     width: 54px;
@@ -249,6 +242,12 @@ export const PricingWrapper = styled.div`
     font-weight: 700;
     margin-bottom: 6px;
   }
+  .pr-plan-desc {
+    font-size: 0.85rem;
+    color: var(--color-text-secondary);
+    min-height: 40px;
+    margin-bottom: 16px;
+  }
   .pr-plan-price {
     font-size: 2.4rem;
     font-weight: 800;
@@ -259,12 +258,7 @@ export const PricingWrapper = styled.div`
     font-weight: 500;
     color: var(--color-text-muted);
   }
-  .pr-plan-interval {
-    font-size: 0.82rem;
-    color: var(--color-text-muted);
-    margin: 4px 0 20px;
-  }
-  .pr-plan-trial {
+  .pr-plan-badge-free {
     display: inline-block;
     font-size: 0.75rem;
     font-weight: 700;
@@ -272,7 +266,23 @@ export const PricingWrapper = styled.div`
     background: rgba(18, 183, 106, 0.1);
     border-radius: 999px;
     padding: 4px 12px;
-    margin-bottom: 18px;
+    margin: 14px 0 20px;
+  }
+  .pr-plan-cta {
+    display: block;
+    width: 100%;
+    text-align: center;
+    font-weight: 700;
+    font-size: 0.9rem;
+    padding: 12px 0;
+    border-radius: 12px;
+    color: #fff !important;
+    background: var(--color-primary);
+    transition: background 0.2s, transform 0.15s;
+  }
+  .pr-plan-cta:hover {
+    background: var(--color-primary-hover);
+    transform: translateY(-1px);
   }
   .pr-plan-features {
     list-style: none;
@@ -293,6 +303,90 @@ export const PricingWrapper = styled.div`
     margin-top: 3px;
     flex-shrink: 0;
   }
+  .pr-plans-footnote {
+    max-width: 640px;
+    margin: 32px auto 0;
+    text-align: center;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+    line-height: 1.6;
+  }
+
+  /* ── Managed service ─────────────────────────────────────────────────── */
+  .pr-managed {
+    max-width: 980px;
+    margin: 48px auto 0;
+    padding: 0 24px;
+  }
+  .pr-managed-card {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 32px;
+    background: linear-gradient(
+      135deg,
+      var(--color-primary-active) 0%,
+      #1a1a2e 100%
+    );
+    color: #fff;
+    border-radius: 20px;
+    padding: 36px 40px;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
+  }
+  .pr-managed-left {
+    flex: 1 1 340px;
+  }
+  .pr-managed-title {
+    font-size: 1.5rem;
+    font-weight: 800;
+    margin-bottom: 8px;
+  }
+  .pr-managed-desc {
+    font-size: 0.92rem;
+    color: rgba(255, 255, 255, 0.82);
+    margin-bottom: 20px;
+  }
+  .pr-managed-left .pr-plan-features li {
+    color: rgba(255, 255, 255, 0.88);
+  }
+  .pr-managed-left .pr-plan-features .fa-check {
+    color: #7ee2a8;
+  }
+  .pr-managed-right {
+    flex: 0 0 220px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    border-left: 1px solid rgba(255, 255, 255, 0.18);
+    padding-left: 32px;
+  }
+  @media (max-width: 720px) {
+    .pr-managed-right {
+      border-left: none;
+      padding-left: 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.18);
+      padding-top: 24px;
+    }
+  }
+  .pr-managed-right .pr-plan-price {
+    color: #fff;
+  }
+  .pr-managed-right .pr-plan-price small {
+    color: rgba(255, 255, 255, 0.7);
+  }
+  .pr-managed-note {
+    font-size: 0.78rem;
+    color: rgba(255, 255, 255, 0.7);
+    margin: 8px 0 20px;
+  }
+  .pr-managed-right .pr-plan-cta {
+    background: #fff;
+    color: var(--color-primary-active) !important;
+  }
+  .pr-managed-right .pr-plan-cta:hover {
+    background: #f2f2f2;
+  }
+
   /* ── Trust strip ─────────────────────────────────────────────────────── */
   .pr-trust {
     max-width: 980px;
@@ -408,11 +502,5 @@ export const PricingWrapper = styled.div`
   .pr-foot-links a {
     color: var(--color-primary);
     font-weight: 600;
-  }
-
-  .pr-empty {
-    text-align: center;
-    padding: 48px 24px;
-    color: var(--color-text-muted);
   }
 `;
