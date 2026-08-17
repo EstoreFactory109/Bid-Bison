@@ -357,11 +357,22 @@ export async function syncProductImagesAfterReport(
   marketplaceId: string,
 ): Promise<void> {
   // Cover advertised ASINs AND every catalog product (product_report_data) that isn't
-  // yet "complete" — i.e. lacks a row with BOTH a non-empty image_url AND item_name.
-  // Campaign creation lists not-yet-advertised products, whose images/titles would
-  // otherwise never be fetched (the merchant-listings report carries no image URLs, and
-  // image-only rows have no title). Capped per run so a large catalog can't stall the
-  // cron; the remainder is picked up next cycle since complete ASINs are excluded.
+  // yet "complete" — i.e. lacks a row with a non-empty image_url AND item_name AND a
+  // resolved parent_asin. Campaign creation lists not-yet-advertised products, whose
+  // images/titles would otherwise never be fetched (the merchant-listings report
+  // carries no image URLs, and image-only rows have no title). Capped per run so a
+  // large catalog can't stall the cron; the remainder is picked up next cycle since
+  // complete ASINs are excluded.
+  //
+  // parent_asin was added after every existing row was already "complete" on
+  // image/title alone, so requiring it here re-queues the whole existing catalog for
+  // one extra pass — self-throttled by IMAGE_SYNC_CAP, so it backfills gradually over
+  // several cron cycles rather than all at once.
+  //
+  // parent_asin IS NOT NULL (not "<> ''") is deliberate: standalone/non-variation ASINs
+  // have no parent, so once Amazon has confirmed that we persist an empty string, not
+  // NULL, as a "checked, no parent" sentinel (see the save loop below) — otherwise every
+  // standalone ASIN in the catalog would be re-queried on every single cron run forever.
   const IMAGE_SYNC_CAP = 2000;
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
     `SELECT a.asin
@@ -374,6 +385,7 @@ export async function syncProductImagesAfterReport(
        ON p.asin1 = a.asin AND p.marketplace_id = ?
       AND p.image_url IS NOT NULL AND p.image_url <> ''
       AND p.item_name IS NOT NULL AND p.item_name <> ''
+      AND p.parent_asin IS NOT NULL
      WHERE a.asin IS NOT NULL AND a.asin <> '' AND p.asin1 IS NULL
      LIMIT ${IMAGE_SYNC_CAP}`,
     [marketplaceId, marketplaceId, marketplaceId],
@@ -391,23 +403,28 @@ export async function syncProductImagesAfterReport(
     try {
       const items = await fetchCatalogItems(creds, marketplaceId, batch);
       for (const [asin, data] of Object.entries(items)) {
-        // Fill blanks only — never clobber a good image/title/brand already present
-        // (e.g. the merchant-listings title). image_url is set when Amazon returns one.
+        // Fill blanks only — never clobber a good image/title/brand/parent already
+        // present (e.g. the merchant-listings title). image_url is only set when
+        // Amazon returns one. parent_asin: once relationships were actually checked,
+        // write the resolved parent ASIN, or '' if Amazon confirmed there isn't one —
+        // either way this stops the ASIN from being re-queried on future runs.
+        const parentAsinValue = data.relationshipsChecked ? (data.parentAsin ?? '') : null;
         const [result] = await conn.execute<mysql.ResultSetHeader>(
           `UPDATE product_report_data
-              SET image_url  = COALESCE(NULLIF(image_url, ''),  ?),
-                  item_name  = COALESCE(NULLIF(item_name, ''),  ?),
-                  brand_name = COALESCE(NULLIF(brand_name, ''), ?),
-                  updated_at = ?
+              SET image_url   = COALESCE(NULLIF(image_url, ''),  ?),
+                  item_name   = COALESCE(NULLIF(item_name, ''),  ?),
+                  brand_name  = COALESCE(NULLIF(brand_name, ''), ?),
+                  parent_asin = COALESCE(parent_asin, ?),
+                  updated_at  = ?
             WHERE asin1 = ? AND marketplace_id = ?`,
-          [data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, now, asin, marketplaceId],
+          [data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, parentAsinValue, now, asin, marketplaceId],
         );
-        // If no row existed, insert a minimal one carrying image + title + brand.
+        // If no row existed, insert a minimal one carrying image + title + brand + parent.
         if ((result as mysql.ResultSetHeader).affectedRows === 0) {
           await conn.execute(
-            `INSERT IGNORE INTO product_report_data (asin1, marketplace_id, image_url, item_name, brand_name, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [asin, marketplaceId, data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, now, now],
+            `INSERT IGNORE INTO product_report_data (asin1, marketplace_id, image_url, item_name, brand_name, parent_asin, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [asin, marketplaceId, data.imageUrl ?? null, data.itemName ?? null, data.brandName ?? null, parentAsinValue, now, now],
           ).catch(() => {});
         }
         updated++;

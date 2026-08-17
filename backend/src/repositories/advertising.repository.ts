@@ -10,6 +10,16 @@ const CAMPAIGN_ORDER_COLS = new Set([
   'budget_type', 'start_date', 'end_date', 'created_at', 'updated_at',
 ]);
 
+// Alert types whose json_data carries a parent_asin/asin1 (or asin) pair — see
+// PRODUCT_COLS and the buyBox_affected_products/sales_price_changes/diff_sku_of_same_asin
+// queries in recommendation.worker.ts. Used to group child ASINs under their parent
+// in the recommendation-alerts UI without touching the order of every other alert type.
+const PRODUCT_ALERT_TYPES_WITH_PARENT_ASIN = new Set([
+  'out_of_stock', 'incomplete_products', 'inactive_products', 'product_issue_duration',
+  'non_advertised', 'ineligible_ads', 'sales_price_changes', 'diff_sku_of_same_asin',
+  'buyBox_affected_products',
+]);
+
 // Convert the 168-cell (7 days × 24 hours) matrix into the window-based schedule
 // format that the dayparting-execution worker reads from adv_day_parting.
 function buildAdvDaypartingSchedule(
@@ -1385,11 +1395,24 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
+    // Product-level alert types carry a parent_asin/asin1 (or asin) pair in json_data.
+    // Sorting on the resolved parent first puts every child ASIN of the same variation
+    // family on adjacent rows, so the UI can group them under one parent heading.
+    // Every other alert type (campaign/billing/review-level) keeps the original
+    // recency-only order — untouched by this.
+    const orderBy = q.alert_type && PRODUCT_ALERT_TYPES_WITH_PARENT_ASIN.has(q.alert_type)
+      ? `ORDER BY COALESCE(
+           JSON_UNQUOTE(JSON_EXTRACT(json_data, '$.parent_asin')),
+           JSON_UNQUOTE(JSON_EXTRACT(json_data, '$.asin1')),
+           JSON_UNQUOTE(JSON_EXTRACT(json_data, '$.asin'))
+         ) ASC, id DESC`
+      : 'ORDER BY id DESC';
+
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, history_date, alert_type, column_name, previous_value, new_value,
               json_data, marketplace_id, is_send, is_read, status, created_at
        FROM recommendation_alerts_history ${where}
-       ORDER BY id DESC LIMIT ? OFFSET ?`,
+       ${orderBy} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
     return { rows: rows as RowDataPacket[], total };

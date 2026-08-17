@@ -241,6 +241,14 @@ interface CatalogItemsResponse {
       brand?: string;
       brandName?: string;
     }>;
+    relationships?: Array<{
+      marketplaceId: string;
+      relationships: Array<{
+        type?: string;
+        parentAsins?: string[];
+        childAsins?: string[];
+      }>;
+    }>;
   }>;
 }
 
@@ -248,12 +256,21 @@ export interface CatalogItemData {
   imageUrl?: string;
   itemName?: string;
   brandName?: string;
+  /** Set only when Amazon reports this ASIN as a variation child; absent for standalone/parent ASINs. */
+  parentAsin?: string;
+  /**
+   * True whenever Amazon actually returned this item (so relationships were checked),
+   * even if it turned out to have no parent. Lets callers persist "confirmed standalone"
+   * as distinct from "not checked yet", so standalone ASINs aren't re-queried forever.
+   */
+  relationshipsChecked?: boolean;
 }
 
 /**
- * Returns a map of ASIN → { image, title, brand } for the given marketplace, pulled
- * from the Catalog Items API in one call (images + summaries). Only fields Amazon
- * returns are set; callers fill DB columns without clobbering existing values.
+ * Returns a map of ASIN → { image, title, brand, parentAsin } for the given
+ * marketplace, pulled from the Catalog Items API in one call (images + summaries +
+ * relationships). Only fields Amazon returns are set; callers fill DB columns
+ * without clobbering existing values.
  */
 export async function fetchCatalogItems(
   creds: SpCredentials,
@@ -261,7 +278,7 @@ export async function fetchCatalogItems(
   asins: string[],
 ): Promise<Record<string, CatalogItemData>> {
   if (!asins.length) return {};
-  const qs = `identifiers=${encodeURIComponent(asins.join(','))}&identifiersType=ASIN&includedData=images,summaries&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
+  const qs = `identifiers=${encodeURIComponent(asins.join(','))}&identifiersType=ASIN&includedData=images,summaries,relationships&marketplaceIds=${encodeURIComponent(marketplaceId)}`;
   const data = await spRequest<CatalogItemsResponse>(
     'GET',
     `/catalog/2022-04-01/items?${qs}`,
@@ -274,11 +291,16 @@ export async function fetchCatalogItems(
     const mktImages = item.images?.find(x => x.marketplaceId === marketplaceId) ?? item.images?.[0];
     const link = mktImages?.images?.find(x => x.variant === 'MAIN')?.link ?? mktImages?.images?.[0]?.link;
     const summary = item.summaries?.find(x => x.marketplaceId === marketplaceId) ?? item.summaries?.[0];
-    const entry: CatalogItemData = {};
+    const mktRelationships = item.relationships?.find(x => x.marketplaceId === marketplaceId) ?? item.relationships?.[0];
+    const parentAsin = mktRelationships?.relationships?.find(r => r.parentAsins?.length)?.parentAsins?.[0];
+    const entry: CatalogItemData = { relationshipsChecked: true };
     if (link)                        entry.imageUrl  = link;
     if (summary?.itemName)           entry.itemName  = summary.itemName;
     if (summary?.brand ?? summary?.brandName) entry.brandName = summary.brand ?? summary.brandName;
-    if (entry.imageUrl || entry.itemName || entry.brandName) result[item.asin] = entry;
+    if (parentAsin)                  entry.parentAsin = parentAsin;
+    // Always record the item once Amazon has returned it — even with no fields set,
+    // this marks the ASIN as checked so it isn't re-queried on every future cron run.
+    result[item.asin] = entry;
   }
   return result;
 }

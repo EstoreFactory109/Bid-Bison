@@ -52,6 +52,10 @@ export const productReportData = mysqlTable(
     asin1: varchar('asin1', { length: 100 }),
     asin2: varchar('asin2', { length: 100 }),
     asin3: varchar('asin3', { length: 100 }),
+    // Resolved via the Catalog Items API's `relationships` data (see
+    // syncProductImagesAfterReport in ts_pipeline) — null for standalone,
+    // non-variation products that have no parent.
+    parent_asin: varchar('parent_asin', { length: 100 }),
     will_ship_internationally: varchar('will_ship_internationally', { length: 255 }),
     expedited_shipping: varchar('expedited_shipping', { length: 255 }),
     zshop_boldface: varchar('zshop_boldface', { length: 255 }),
@@ -88,5 +92,7 @@ export const productReportData = mysqlTable(
     // Speeds up the "latest product row per ASIN" subquery in listProductAds, which
     // filters by marketplace_id then groups by asin1 to find MAX(id) per ASIN.
     index('idx-product_report_data-marketplace_asin1').on(table.marketplace_id, table.asin1),
+    // Speeds up grouping child ASINs under their parent for the recommendation alerts UI.
+    index('idx-product_report_data-marketplace_parent_asin').on(table.marketplace_id, table.parent_asin),
   ],
 );

@@ -138,7 +138,7 @@ const LATEST_PRODUCT_JOIN = `
 `;
 
 const PRODUCT_COLS = `
-  p.asin1, p.seller_sku, p.item_name,
+  p.asin1, p.parent_asin, p.seller_sku, p.item_name,
   COALESCE(NULLIF(p.image_url, ''), (
     SELECT p2.image_url FROM product_report_data p2
     WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
@@ -216,7 +216,7 @@ async function runProductAlerts(
   {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT
-         p.asin1, p.seller_sku, p.item_name,
+         p.asin1, p.parent_asin, p.seller_sku, p.item_name,
          (
            SELECT p2.image_url FROM product_report_data p2
            WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
@@ -257,7 +257,7 @@ async function runProductAlerts(
   {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT
-         p.asin1, p.seller_sku, p.item_name,
+         p.asin1, p.parent_asin, p.seller_sku, p.item_name,
          (
            SELECT p2.image_url FROM product_report_data p2
            WHERE p2.asin1 = p.asin1 AND p2.marketplace_id = p.marketplace_id
@@ -492,7 +492,7 @@ async function runProductAlerts(
   // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100
   {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT f.child_asin AS asin, f.listing_sku AS sku, f.title AS item_name,
+      `SELECT f.child_asin AS asin, f.parent_asin, f.listing_sku AS sku, f.title AS item_name,
               f.buy_box_percentage, f.date AS report_date,
               (
                 SELECT p2.image_url FROM product_report_data p2

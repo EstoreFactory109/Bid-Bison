@@ -11,6 +11,33 @@ import { Input, message, Popover, Tooltip } from "antd";
 import Pagination from "../../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../../component/no-data-table";
 import { GetColumns } from "./get-columns";
+
+// Rows for product-shaped alert types are already ordered by the backend so that
+// every child ASIN of the same parent lands on adjacent rows. Here we just mark,
+// per row, how many rows its "Parent ASIN" cell should visually span (0 = merged
+// into the row above). Rows with no parent_asin (standalone products, or alert
+// types that don't carry one at all) always get a span of 1 — no merging.
+const withParentAsinGroups = (rows) => {
+  const list = rows || [];
+  const out = [];
+  let i = 0;
+  while (i < list.length) {
+    const parent = list[i]?.parent_asin;
+    if (!parent) {
+      out.push({ ...list[i], _parentGroupSpan: 1 });
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < list.length && list[j]?.parent_asin === parent) j += 1;
+    for (let k = i; k < j; k++) {
+      out.push({ ...list[k], _parentGroupSpan: k === i ? j - i : 0 });
+    }
+    i = j;
+  }
+  return out;
+};
+
 export default function ({
   show,
   onHide,
@@ -263,7 +290,7 @@ export default function ({
                     y: "calc(100vh - 100px)",
                   }}
                   fixed="top"
-                  dataSource={data}
+                  dataSource={withParentAsinGroups(data)}
                   rowKey="key"
                   // loading={loading}
                   pagination={false}
