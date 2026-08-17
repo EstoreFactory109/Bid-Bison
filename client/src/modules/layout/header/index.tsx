@@ -201,7 +201,7 @@ const Header = (props) => {
           position: "fixed",
           left: window.innerWidth >= 992 ? "320px" : "0px",
           right: "20px",
-          top: "0px",
+          top: "var(--announcement-banner-height, 0px)",
           borderRadius: "0px 0px 20px 20px",
           background: "var(--color-app-bg)",
           alignItems: "center",

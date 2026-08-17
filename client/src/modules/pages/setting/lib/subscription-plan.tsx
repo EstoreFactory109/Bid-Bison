@@ -1,11 +1,11 @@
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../../config";
-import { Modal } from "antd";
 import ChangePlanModal from "./change-plan-modal";
 import CancelSubscriptionModal from "./cancel-subscription-modal";
 import dayjs from "dayjs";
 import { GlobalContext } from "../../../../commonContext";
+import { SELF_SERVE_PLANS, MANAGED_SERVICE } from "../../pricing/plans-data";
 
 const TRIAL_DAYS = 14;
 
@@ -104,7 +104,6 @@ const SubscriptionPlan = () => {
         if (!data?.has_active_plan) {
           setHasActivePlan(false);
           setActivePlanDetails(null);
-          await GetSubscriptionPlans();
           return;
         }
 
@@ -137,55 +136,6 @@ const SubscriptionPlan = () => {
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleSelectPlan = async (plan) => {
-    Modal.confirm({
-      title: "Confirm Plan Selection",
-      content: `Are you sure you want to select the "${plan?.name}" plan?`,
-      okText: "Yes, Select Plan",
-      cancelText: "Cancel",
-      onOk: async () => {
-        try {
-          setSelectingPlan(true);
-          const response = await MakeApiCall(
-            "subscription/select-plan",
-            "post",
-            {
-              plan_id: plan?.stripe_price_id,
-              trial_days: TRIAL_DAYS,
-            },
-            true
-          );
-
-          if (response?.status) {
-            DisplayNotification(
-              "success",
-              "Success",
-              response?.message || "Plan selected successfully"
-            );
-            if (response?.data?.checkout_url) {
-              window.location.href = response.data.checkout_url;
-            }
-          } else {
-            DisplayNotification(
-              "error",
-              "Error",
-              response?.message || "Failed to select plan"
-            );
-          }
-        } catch (error) {
-          DisplayNotification(
-            "error",
-            "Error",
-            "Something went wrong while selecting the plan"
-          );
-          console.error("Error selecting plan:", error);
-        } finally {
-          setSelectingPlan(false);
-        }
-      },
-    });
   };
 
   const handleChangePlan = async (plan) => {
@@ -312,12 +262,6 @@ const SubscriptionPlan = () => {
     const currency = (invoice?.currency || "usd").toUpperCase();
     const value = (amount / 100).toFixed(2);
     return currency === "USD" ? `$${value}` : `${value} ${currency}`;
-  };
-
-  const planIcon = (name) => {
-    if (name === "Yearly") return "fa-crown";
-    if (name === "Monthly") return "fa-star";
-    return "fa-rocket";
   };
 
   return (
@@ -467,70 +411,65 @@ const SubscriptionPlan = () => {
                   </div>
                 </div>
               )}
-              {plans?.length > 0 ? (
-                <div className="row g-4 justify-content-center">
-                  {plans.map((plan, index) => (
-                    <div
-                      key={plan?.stripe_price_id || index}
-                      className="col-lg-5 col-md-6"
-                    >
-                      <div className="billing-plan-card h-100">
-                        <div className="billing-plan-icon-wrap">
-                          <i className={`fas ${planIcon(plan?.name)}`} />
-                        </div>
-                        <h3 className="billing-plan-name">
-                          {plan?.name || `Plan ${index + 1}`}
-                        </h3>
-                        <div className="billing-plan-price">
-                          {plan?.formatted_price || "—"}
-                        </div>
-                        <p className="billing-plan-interval">
-                          {plan?.billing_interval_description ||
-                            "Per billing period"}
-                        </p>
-                        {plan?.features?.length > 0 && (
-                          <ul className="billing-plan-features">
-                            {plan.features.map((feature, fi) => (
-                              <li key={fi}>
-                                <i className="fas fa-check" />
-                                <span>{feature}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-primary billing-plan-cta w-100"
-                          onClick={() => handleSelectPlan(plan)}
-                          disabled={selectingPlan}
-                        >
-                          {selectingPlan ? (
-                            <>
-                              <span
-                                className="spinner-border spinner-border-sm me-2"
-                                role="status"
-                              />
-                              Processing...
-                            </>
-                          ) : (
-                            <>
-                              Upgrade to {plan?.name || "Plan"}
-                              <i className="fas fa-arrow-right ms-2" />
-                            </>
-                          )}
-                        </button>
+              <div className="row g-4 justify-content-center">
+                {SELF_SERVE_PLANS.map((plan) => (
+                  <div key={plan.name} className="col-lg-3 col-md-6">
+                    <div className="billing-plan-card h-100">
+                      <div className="billing-plan-icon-wrap">
+                        <i className={`fas ${plan.icon}`} />
                       </div>
+                      <div className="billing-plan-tag">{plan.tag}</div>
+                      <h3 className="billing-plan-name">{plan.name}</h3>
+                      <p className="billing-plan-desc">{plan.description}</p>
+                      <div className="billing-plan-price">
+                        {plan.price}
+                        <span className="fs-6 fw-normal text-muted">/mo</span>
+                      </div>
+                      <span className="billing-plan-badge-free">
+                        Free until Oct 1, 2026
+                      </span>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="billing-empty text-center py-8">
-                  <p className="mb-2">No subscription plans available</p>
-                  <p className="billing-empty-sub mb-0">
-                    Please contact support for assistance.
+                  </div>
+                ))}
+              </div>
+              <p className="billing-plans-footnote">
+                Every self-serve tier gets the full platform — every
+                strategy, playbook, and alert. All plans include Sponsored
+                Products, Brands, Display &amp; TV across US · UK · AU · CA.
+              </p>
+
+              <div className="billing-managed-card mt-6">
+                <div className="billing-managed-left">
+                  <div className="billing-plan-tag" style={{ color: "rgba(255,255,255,0.85)" }}>
+                    {MANAGED_SERVICE.tag}
+                  </div>
+                  <h3 className="billing-managed-title">{MANAGED_SERVICE.name}</h3>
+                  <p className="billing-managed-desc">
+                    {MANAGED_SERVICE.description}
                   </p>
+                  <ul className="billing-plan-features">
+                    {MANAGED_SERVICE.features.map((feature, fi) => (
+                      <li key={fi}>
+                        <i className="fas fa-check" />
+                        <span>{feature}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-              )}
+                <div className="billing-managed-right">
+                  <div className="billing-plan-price">
+                    {MANAGED_SERVICE.price}
+                    <span className="fs-6 fw-normal">/mo</span>
+                  </div>
+                  <p className="billing-managed-note">{MANAGED_SERVICE.note}</p>
+                  <a
+                    href="mailto:support@bidbison.com?subject=Managed%20Service%20Inquiry"
+                    className="btn btn-primary billing-plan-cta"
+                  >
+                    Talk to our team
+                  </a>
+                </div>
+              </div>
             </section>
           )}
 
