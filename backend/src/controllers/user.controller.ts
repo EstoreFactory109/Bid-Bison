@@ -33,11 +33,16 @@ export const userController = {
         sort_order,
         plan_status,
         user_type,
+        date_from,
+        date_to,
       } = req.query as Record<string, string | undefined>;
       // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
       const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
+      // Joining-date range filter — unix seconds, computed client-side from the picked dates.
+      const createdFrom = date_from && Number.isFinite(Number(date_from)) ? Number(date_from) : undefined;
+      const createdTo   = date_to   && Number.isFinite(Number(date_to))   ? Number(date_to)   : undefined;
 
-      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage });
+      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage, date_from, date_to });
       const cached = await getCached(cacheKey);
       if (cached) {
         res.status(200).json(cached);
@@ -52,6 +57,8 @@ export const userController = {
         sortOrder:    sort_order,
         stripeStatus: plan_status,
         userType:     user_type ? Number(user_type) : undefined,
+        createdFrom,
+        createdTo,
       });
       void setCached(cacheKey, data);
       res.status(200).json(data);
@@ -63,14 +70,18 @@ export const userController = {
   // GET /api/v1/user/export
   async exportUsers(req: Request, res: Response): Promise<void> {
     try {
-      const { search, sort_by, sort_order, plan_status, user_type } =
+      const { search, sort_by, sort_order, plan_status, user_type, date_from, date_to } =
         req.query as Record<string, string | undefined>;
+      const createdFrom = date_from && Number.isFinite(Number(date_from)) ? Number(date_from) : undefined;
+      const createdTo   = date_to   && Number.isFinite(Number(date_to))   ? Number(date_to)   : undefined;
       const data = await userManagementService.exportUsers({
         search,
         sortBy:       sort_by,
         sortOrder:    sort_order,
         stripeStatus: plan_status,
         userType:     user_type ? Number(user_type) : undefined,
+        createdFrom,
+        createdTo,
       });
 
       // Fetch SP/Ads/Card connection status for all users in batches of 10

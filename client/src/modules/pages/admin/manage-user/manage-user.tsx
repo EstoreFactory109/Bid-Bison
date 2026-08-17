@@ -92,7 +92,34 @@ interface Filters {
   plan_status: string;
   /** User type filter — "2" = agencies only, empty = all. */
   user_type: string;
+  /** Joining-date range filter — inclusive lower bound, unix seconds as string. Empty = no bound. */
+  date_from: string;
+  /** Joining-date range filter — inclusive upper bound, unix seconds as string. Empty = no bound. */
+  date_to: string;
 }
+
+/** YYYY-MM-DD → unix seconds at local midnight (start of day). Empty input returns ''. */
+const dateInputToEpochStart = (value: string): string => {
+  if (!value) return "";
+  const t = new Date(`${value}T00:00:00`).getTime();
+  return Number.isNaN(t) ? "" : String(Math.floor(t / 1000));
+};
+
+/** YYYY-MM-DD → unix seconds at local end-of-day (23:59:59). Empty input returns ''. */
+const dateInputToEpochEnd = (value: string): string => {
+  if (!value) return "";
+  const t = new Date(`${value}T23:59:59`).getTime();
+  return Number.isNaN(t) ? "" : String(Math.floor(t / 1000));
+};
+
+/** unix seconds (as string) → YYYY-MM-DD in local time, for hydrating the date-input UI from the URL. */
+const epochToDateInput = (epoch: string | null): string => {
+  if (!epoch) return "";
+  const d = new Date(Number(epoch) * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 // ── Component ──────────────────────────────────────────────────────────────
 
@@ -122,16 +149,22 @@ const ManageUser = () => {
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
   // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
   const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
-  // Client-side joining-date range filter (frontend only — no backend param for this).
-  const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>({ from: '', to: '' });
+  // Joining-date range filter UI state (YYYY-MM-DD, for the <input type="date"> value).
+  // The actual filtering happens server-side via all_filters.date_from/date_to (unix seconds).
+  const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>(() => ({
+    from: epochToDateInput(searchParams.get("date_from")),
+    to: epochToDateInput(searchParams.get("date_to")),
+  }));
   const [isUserTypeFilterOpen, setIsUserTypeFilterOpen] = useState(false);
   // Seller vs Vendor is not a backend filter param (both are user_type=3, split only by
   // amz_seller_type) — filtered client-side, same pattern as connection status/date.
   const [sellerTypeFilter, setSellerTypeFilter] = useState<'all' | 'seller' | 'vendor'>('all');
-  // True whenever a client-side-only filter is active (connection status, date
-  // range, or seller/vendor split) — these require the full matching dataset
-  // to be loaded up front, so pagination is then handled client-side instead.
-  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
+  // True whenever a client-side-only filter is active (connection status or
+  // seller/vendor split) — these require the full matching dataset to be
+  // loaded up front, so pagination is then handled client-side instead.
+  // (The joining-date range is filtered server-side, so it does NOT need this.)
+  const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || sellerTypeFilter !== 'all';
+  const hasDateFilter = !!dateFilter.from || !!dateFilter.to;
   const [memberStats, setMemberStats] = useState({
     total: 0,
     active: 0,
@@ -172,7 +205,7 @@ const ManageUser = () => {
 
   // The user's chosen page size for on-screen pagination — kept separate from
   // all_filters["per-page"], which gets temporarily bumped to "fetch everything"
-  // while a client-side filter (connection/date/seller-vendor) is active.
+  // while a client-side filter (connection/seller-vendor) is active.
   const [pageSizeChoice, setPageSizeChoice] = useState(
     () => Number(searchParams.get("per_page")) || DefaultPerPage
   );
@@ -186,6 +219,8 @@ const ManageUser = () => {
     sort_order: searchParams.get("sort_order") || "desc",
     plan_status: searchParams.get("plan_status") || "",
     user_type: searchParams.get("user_type") || "",
+    date_from: searchParams.get("date_from") || "",
+    date_to: searchParams.get("date_to") || "",
   }));
 
   // ── Refs -----------------------------------------------------------------
@@ -217,6 +252,8 @@ const ManageUser = () => {
     if (all_filters.sort_order) params.sort_order = all_filters.sort_order;
     if (all_filters.plan_status) params.plan_status = all_filters.plan_status;
     if (all_filters.user_type) params.user_type = all_filters.user_type;
+    if (all_filters.date_from) params.date_from = all_filters.date_from;
+    if (all_filters.date_to) params.date_to = all_filters.date_to;
     setSearchParams(params, { replace: true });
   }, [all_filters]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -373,6 +410,8 @@ const ManageUser = () => {
     if (f.sort_order)  params.set('sort_order',  f.sort_order);
     if (f.plan_status) params.set('plan_status', f.plan_status);
     if (f.user_type)   params.set('user_type',   f.user_type);
+    if (f.date_from)   params.set('date_from',   f.date_from);
+    if (f.date_to)     params.set('date_to',     f.date_to);
     const qs = params.toString();
     DownloadCsvUsingApi(`${ENDPOINT}user/export${qs ? `?${qs}` : ''}`, 'users');
     setTimeout(() => setExportLoading(false), 2000);
@@ -668,7 +707,7 @@ const ManageUser = () => {
   // ── Connection / date / type filter helpers ──────────────────────────────
 
   // Loads every matching user (instead of one page) so client-side filters
-  // (connection status, joining-date range, seller/vendor split) can see the full result set.
+  // (connection status, seller/vendor split) can see the full result set.
   const loadFullDatasetForClientFilter = useCallback((overrides?: Partial<Filters>) => {
     const allFilters: Filters = { ...filtersRef.current, ...overrides, page: 1, 'per-page': Math.max(memberStats.total || 100, 100) };
     set_all_filters(allFilters);
@@ -702,17 +741,28 @@ const ManageUser = () => {
     const newFilter = { ...connectionFilter, [key]: val };
     setConnectionFilter(newFilter);
     setOpenConnFilter(null);
-    const active = newFilter.card !== 'all' || newFilter.sp !== 'all' || newFilter.ads !== 'all' || !!dateFilter.from || !!dateFilter.to || sellerTypeFilter !== 'all';
+    const active = newFilter.card !== 'all' || newFilter.sp !== 'all' || newFilter.ads !== 'all' || sellerTypeFilter !== 'all';
     if (active) loadFullDatasetForClientFilter();
-  }, [connectionFilter, dateFilter, sellerTypeFilter, loadFullDatasetForClientFilter]);
+  }, [connectionFilter, sellerTypeFilter, loadFullDatasetForClientFilter]);
 
+  // Joining-date range filter — applied server-side (all_filters.date_from/date_to),
+  // so it scales past the page-size cap instead of needing the full dataset client-side.
   const applyDateFilter = useCallback((key: 'from'|'to', value: string) => {
     const newDateFilter = { ...dateFilter, [key]: value };
     setDateFilter(newDateFilter);
-    const { card, sp, ads } = connectionFilter;
-    const active = card !== 'all' || sp !== 'all' || ads !== 'all' || !!newDateFilter.from || !!newDateFilter.to || sellerTypeFilter !== 'all';
-    if (active) loadFullDatasetForClientFilter();
-  }, [dateFilter, connectionFilter, sellerTypeFilter, loadFullDatasetForClientFilter]);
+    const dateFrom = dateInputToEpochStart(newDateFilter.from);
+    const dateTo = dateInputToEpochEnd(newDateFilter.to);
+    if (hasConnFilter) {
+      // A connection/seller-vendor filter is also active — it still needs the
+      // full matching dataset loaded, now narrowed server-side by this date range too.
+      loadFullDatasetForClientFilter({ date_from: dateFrom, date_to: dateTo });
+    } else {
+      const nextFilters: Filters = { ...filtersRef.current, page: 1, date_from: dateFrom, date_to: dateTo };
+      set_all_filters(nextFilters);
+      throttledGetUserList(nextFilters);
+    }
+    scrollToTop();
+  }, [dateFilter, hasConnFilter, loadFullDatasetForClientFilter, throttledGetUserList, scrollToTop]);
 
   const clearConnectionFilter = useCallback(() => {
     setConnectionFilter({ card: 'all', sp: 'all', ads: 'all' });
@@ -723,6 +773,8 @@ const ManageUser = () => {
       ...filtersRef.current,
       page: 1,
       'per-page': pageSizeChoice,
+      date_from: '',
+      date_to: '',
       user_type: wasSellerTypeActive ? '' : filtersRef.current.user_type,
     };
     set_all_filters(normalFilters);
@@ -771,14 +823,13 @@ const ManageUser = () => {
     );
   };
 
-  // Client-side filter by connection status + joining-date range + seller/vendor split
-  // (only affects currently loaded page unless a full-dataset load was triggered)
+  // Client-side filter by connection status + seller/vendor split
+  // (only affects currently loaded page unless a full-dataset load was triggered).
+  // The joining-date range is already applied server-side, so user_list only ever
+  // contains rows matching it — nothing further to do here for dates.
   const displayedUsers = useMemo(() => {
     const { card, sp, ads } = connectionFilter;
-    const { from, to } = dateFilter;
-    if (card === 'all' && sp === 'all' && ads === 'all' && !from && !to && sellerTypeFilter === 'all') return user_list;
-    const fromTs = from ? new Date(`${from}T00:00:00`).getTime() / 1000 : null;
-    const toTs = to ? new Date(`${to}T23:59:59`).getTime() / 1000 : null;
+    if (card === 'all' && sp === 'all' && ads === 'all' && sellerTypeFilter === 'all') return user_list;
     return user_list.filter((d: any) => {
       const cs = connectionStatus[d?.id];
       if (cs) {
@@ -791,11 +842,9 @@ const ManageUser = () => {
         if (sellerTypeFilter === 'vendor' && !isVendor) return false;
         if (sellerTypeFilter === 'seller' && isVendor)  return false;
       }
-      if (fromTs !== null && (d?.created_at ?? 0) < fromTs) return false;
-      if (toTs   !== null && (d?.created_at ?? 0) > toTs)   return false;
       return true;
     });
-  }, [user_list, connectionStatus, connectionFilter, dateFilter, sellerTypeFilter]);
+  }, [user_list, connectionStatus, connectionFilter, sellerTypeFilter]);
 
   // When a client-side filter is active, displayedUsers holds the FULL matching
   // set (fetched all at once) — paginate it here for display. Otherwise the
@@ -908,7 +957,7 @@ const ManageUser = () => {
                       </div>
                     </div>
 
-                    {/* Row 2 — Joining date range (client-side) */}
+                    {/* Row 2 — Joining date range (server-side) */}
                     <div className="filter-row-line">
                       <input
                         type="date"
@@ -986,7 +1035,7 @@ const ManageUser = () => {
                       </div>
                     </div>
 
-                    {hasConnFilter && (
+                    {(hasConnFilter || hasDateFilter) && (
                       <button type="button" className="filter-clear-link" onClick={clearConnectionFilter}>
                         Clear filters
                       </button>
@@ -1496,17 +1545,17 @@ const ManageUser = () => {
                           ) : (
                             <tr>
                               <td colSpan={10}>
-                                {hasConnFilter ? (
+                                {(hasConnFilter || hasDateFilter) ? (
                                   <div style={{ textAlign: 'center', padding: '32px 16px' }}>
                                     <div style={{ fontSize: 14, color: 'var(--color-text-muted, #888)', marginBottom: 10 }}>
-                                      No users match the current connection filters.
+                                      No users match the current filters.
                                     </div>
                                     <button
                                       type="button"
                                       className="btn btn-sm btn-light"
                                       onClick={clearConnectionFilter}
                                     >
-                                      Clear connection filters
+                                      Clear filters
                                     </button>
                                   </div>
                                 ) : (
@@ -1520,7 +1569,7 @@ const ManageUser = () => {
                     </div>
 
                     {/* ── Sticky pagination — paginates client-side over the full
-                         filtered set when a connection/date/type filter is active ── */}
+                         filtered set when a connection/seller-vendor filter is active ── */}
                     <div className="manage-user-pagination-sticky">
                       <Pagination
                         loading={loading}

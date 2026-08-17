@@ -67,6 +67,8 @@ export const userManagementService = {
     sortOrder?: string;
     stripeStatus?: string;
     userType?: number;
+    createdFrom?: number;
+    createdTo?: number;
   }) {
     // Run paginated list + global status counts in parallel; fetch mappings
     // only for the current page's agency IDs (avoids a full-table scan).
@@ -79,6 +81,8 @@ export const userManagementService = {
         sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
         stripeStatus: opts.stripeStatus,
         userType:     opts.userType,
+        createdFrom:  opts.createdFrom,
+        createdTo:    opts.createdTo,
       }),
       userManagementRepository.getStatusCounts(),
     ]);
@@ -122,6 +126,8 @@ export const userManagementService = {
     sortOrder?: string;
     stripeStatus?: string;
     userType?: number;
+    createdFrom?: number;
+    createdTo?: number;
   }): Promise<User[]> {
     return userManagementRepository.findAllForExport({
       search:       opts.search,
@@ -129,6 +135,8 @@ export const userManagementService = {
       sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
       stripeStatus: opts.stripeStatus,
       userType:     opts.userType,
+      createdFrom:  opts.createdFrom,
+      createdTo:    opts.createdTo,
     });
   },
 

@@ -1,4 +1,4 @@
-import { asc, desc, and, eq, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -95,6 +95,10 @@ export const userManagementRepository = {
     stripeStatus?: string;
     /** Restrict to a single user_type (e.g. agencies only). Omit for all non-admin types. */
     userType?: number;
+    /** Inclusive lower bound on created_at (unix seconds) — joining-date range filter. */
+    createdFrom?: number;
+    /** Inclusive upper bound on created_at (unix seconds) — joining-date range filter. */
+    createdTo?: number;
   }): Promise<{ data: User[]; total: number }> {
     const page   = clampPage(opts.page ?? 1);
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
@@ -124,6 +128,12 @@ export const userManagementRepository = {
         conditions.push(eq(users.stripe_status, opts.stripeStatus));
       }
     }
+    if (opts.createdFrom !== undefined) {
+      conditions.push(gte(users.created_at, opts.createdFrom));
+    }
+    if (opts.createdTo !== undefined) {
+      conditions.push(lte(users.created_at, opts.createdTo));
+    }
     const where = and(...conditions);
 
     // Build a single order expression; default to newest-first
@@ -152,6 +162,10 @@ export const userManagementRepository = {
     sortOrder?: 'asc' | 'desc' | null;
     stripeStatus?: string;
     userType?: number;
+    /** Inclusive lower bound on created_at (unix seconds) — joining-date range filter. */
+    createdFrom?: number;
+    /** Inclusive upper bound on created_at (unix seconds) — joining-date range filter. */
+    createdTo?: number;
   }): Promise<User[]> {
     const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
     if (opts.userType !== undefined) {
@@ -174,6 +188,12 @@ export const userManagementRepository = {
       } else {
         conditions.push(eq(users.stripe_status, opts.stripeStatus));
       }
+    }
+    if (opts.createdFrom !== undefined) {
+      conditions.push(gte(users.created_at, opts.createdFrom));
+    }
+    if (opts.createdTo !== undefined) {
+      conditions.push(lte(users.created_at, opts.createdTo));
     }
     const where = and(...conditions);
     const orderExpr = (() => {
