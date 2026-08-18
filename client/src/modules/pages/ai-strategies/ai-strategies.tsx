@@ -553,11 +553,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       title: "Action",
       render: (_, r) => (
         <div className="d-flex align-items-center gap-2">
-          <Tooltip title="Edit settings and re-broadcast to every client — also applies it to clients that don't have it yet">
-            <Button size="small" onClick={() => openReBroadcast(r)}>
-              Edit &amp; Re-broadcast
-            </Button>
-          </Tooltip>
+          <span
+            className="btn btn-icon bg-light btn-active-color-success btn-sm"
+            title="Edit strategy — changes re-broadcast to every client, and apply it to clients that don't have it yet"
+            onClick={() => openReBroadcast(r)}
+          >
+            <i className="ki-outline ki-pencil fs-2 text-success" />
+          </span>
           <Popconfirm
             title="Delete this strategy from all clients?"
             description="This will permanently remove the strategy from every client account under your agency."
