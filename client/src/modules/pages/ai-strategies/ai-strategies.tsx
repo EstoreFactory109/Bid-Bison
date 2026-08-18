@@ -51,6 +51,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [broadcastOpen, setBroadcastOpen]         = useState(false);
   const [broadcastPreset, setBroadcastPreset]     = useState(null);
   const [broadcastMarkets, setBroadcastMarkets]   = useState([]);
+  // Pre-filled settings when re-broadcasting an already-applied strategy (null = fresh broadcast,
+  // in which case the modal falls back to the preset's defaults exactly as before).
+  const [broadcastInitial, setBroadcastInitial]   = useState(null);
 
 
   const [actionLogOpen, setActionLogOpen] = useState(false);
@@ -126,6 +129,36 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const openBroadcast = (preset) => {
     setBroadcastPreset(preset);
+    setBroadcastInitial(null); // fresh broadcast — use the preset's own defaults
+    setBroadcastOpen(true);
+  };
+
+  /**
+   * Re-broadcast an already-applied strategy: opens the same broadcast modal, but pre-filled
+   * with this strategy's current settings so the agency can review/adjust rather than retyping
+   * them (retyping risks silently changing every client's strategy).
+   *
+   * Re-broadcasting is also how clients that missed the original broadcast — e.g. clients added
+   * afterwards — get the strategy, since the automatic replay only ever targets the one client
+   * whose onboarding triggered it, never the agency's existing clients.
+   */
+  const openReBroadcast = (strategyRow) => {
+    const preset = presets?.find((p) => p?.key === strategyRow?.preset_key);
+    if (!preset) {
+      DisplayNotification(
+        "error",
+        "Error",
+        "Could not find this strategy's preset definition. Please refresh and try again.",
+      );
+      return;
+    }
+    setBroadcastPreset(preset);
+    setBroadcastInitial({
+      target_acos: strategyRow?.target_acos ?? null,
+      break_even:  strategyRow?.break_even ?? null,
+      bid_floor:   strategyRow?.bid_floor ?? null,
+      bid_ceiling: strategyRow?.bid_ceiling ?? null,
+    });
     setBroadcastOpen(true);
   };
 
@@ -519,15 +552,22 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Action",
       render: (_, r) => (
-        <Popconfirm
-          title="Delete this strategy from all clients?"
-          description="This will permanently remove the strategy from every client account under your agency."
-          okText="Delete"
-          okButtonProps={{ danger: true }}
-          onConfirm={() => deleteAgencyStrategy(r?.preset_key)}
-        >
-          <Button size="small" danger>Delete</Button>
-        </Popconfirm>
+        <div className="d-flex align-items-center gap-2">
+          <Tooltip title="Edit settings and re-broadcast to every client — also applies it to clients that don't have it yet">
+            <Button size="small" onClick={() => openReBroadcast(r)}>
+              Edit &amp; Re-broadcast
+            </Button>
+          </Tooltip>
+          <Popconfirm
+            title="Delete this strategy from all clients?"
+            description="This will permanently remove the strategy from every client account under your agency."
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => deleteAgencyStrategy(r?.preset_key)}
+          >
+            <Button size="small" danger>Delete</Button>
+          </Popconfirm>
+        </div>
       ),
     },
   ];
@@ -707,9 +747,10 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
       {broadcastOpen && (
         <AgencyBroadcastModal
           show={broadcastOpen}
-          onHide={() => { setBroadcastOpen(false); setBroadcastPreset(null); }}
+          onHide={() => { setBroadcastOpen(false); setBroadcastPreset(null); setBroadcastInitial(null); }}
           onSuccess={() => { refreshStrategies(); }}
           preset={broadcastPreset}
+          initialValues={broadcastInitial}
           marketplaceOptions={broadcastMarkets}
         />
       )}

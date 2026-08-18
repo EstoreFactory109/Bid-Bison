@@ -69,6 +69,10 @@ const AgencyBroadcastModal = (props) => {
     onSuccess,
     preset,
     marketplaceOptions = [],
+    // Set only when re-broadcasting an existing strategy — pre-fills the form with that
+    // strategy's current settings. Omitted for a fresh broadcast, which keeps the previous
+    // behaviour of starting from the preset's defaults.
+    initialValues = null,
   } = props;
 
   const [marketplaceId, setMarketplaceId]   = useState<string | null>(null);
@@ -87,16 +91,17 @@ const AgencyBroadcastModal = (props) => {
 
   useEffect(() => {
     if (show && preset) {
-      // Default to "All Marketplaces" — bids shown in USD (server converts per client)
+      // Default to "All Marketplaces" — bids shown in USD (server converts per client).
+      // The stored bid floor/ceiling are already USD, so they line up with this default.
       setMarketplaceId("ALL");
       setCampaignType(preset?.ad_type ? [preset.ad_type] : ["SPONSORED_PRODUCTS"]);
-      setTargetAcos(null);
-      setBreakEven(null);
-      setBidFloor(preset?.default_bid_floor ?? 0.2);
-      setBidCeiling(preset?.default_bid_ceiling ?? 2.5);
+      setTargetAcos(initialValues?.target_acos ?? null);
+      setBreakEven(initialValues?.break_even ?? null);
+      setBidFloor(initialValues?.bid_floor ?? preset?.default_bid_floor ?? 0.2);
+      setBidCeiling(initialValues?.bid_ceiling ?? preset?.default_bid_ceiling ?? 2.5);
       setSummary(null);
     }
-  }, [show, preset, marketplaceOptions]);
+  }, [show, preset, marketplaceOptions, initialValues]);
 
   const submit = async () => {
     if (!marketplaceId) {
