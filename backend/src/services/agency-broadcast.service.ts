@@ -1,12 +1,14 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { advertisingService, parseSubRule, SBSD_ALLOWED_ACTIONS } from './advertising.service.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { isAgencyUserType } from '../constants/user-types.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { getPresetByKey } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
 import { parseStrategyAdType } from '../utils/ad-type.util.js';
+import { withLock } from '../utils/keyed-mutex.util.js';
 import { agencyBroadcastStatusRepository, type BroadcastType } from '../repositories/agency-broadcast-status.repository.js';
 import { getExchangeRates } from '../lib/exchange-rate.client.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
@@ -308,6 +310,77 @@ async function deleteStaleRuleForAdType(
   await clientPool.execute(`DELETE FROM master_rule_data WHERE id IN (${placeholders})`, staleIds);
 }
 
+/**
+ * Removes this agency's previously-broadcast AI strategy for one preset + marketplace from a
+ * single client DB, so the caller can insert a fresh copy without stacking duplicates.
+ *
+ * Deliberately scoped by `broadcast_by_agency_id`: a client can also apply the same preset to
+ * themselves from their own dashboard, and an automatic background replay must never destroy
+ * that. (Note this is narrower than broadcastAiStrategy's own inline delete, which matches on
+ * preset + marketplace alone and so also removes a client's self-applied strategy — that
+ * pre-existing behaviour is intentionally left untouched here.)
+ *
+ * Sub-rules are deleted before their master rows, matching deleteStaleRuleForAdType and
+ * deleteAgencyStrategy.
+ */
+async function deleteStaleStrategyForPreset(
+  clientPool: ReturnType<typeof getTenantPool>,
+  agencyId: number,
+  presetKey: string,
+  marketplaceId: string,
+): Promise<void> {
+  await clientPool.execute(
+    `DELETE rm FROM rule_management rm
+       INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+     WHERE mrd.marketplace_id = ?
+       AND mrd.rule_mode = 'AI_STRATEGY'
+       AND JSON_VALID(mrd.description) = 1
+       AND JSON_UNQUOTE(JSON_EXTRACT(mrd.description, '$.preset_key')) = ?
+       AND JSON_EXTRACT(mrd.description, '$.broadcast_by_agency_id') = ?`,
+    [marketplaceId, presetKey, agencyId],
+  );
+  await clientPool.execute(
+    `DELETE FROM master_rule_data
+     WHERE marketplace_id = ?
+       AND rule_mode = 'AI_STRATEGY'
+       AND JSON_VALID(description) = 1
+       AND JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key')) = ?
+       AND JSON_EXTRACT(description, '$.broadcast_by_agency_id') = ?`,
+    [marketplaceId, presetKey, agencyId],
+  );
+}
+
+/**
+ * Removes this agency's previously-broadcast day-parting config for one name + marketplace +
+ * campaign type from a single client DB, so the caller can insert a fresh copy without stacking
+ * duplicates.
+ *
+ * Day-parting spans four tables (day_parting_data, day_parting_configuration,
+ * day_parting_campaign, plus the adv_day_parting bridge the execution worker reads, which is
+ * keyed by campaign rather than by schedule). Rather than re-implement that teardown, this
+ * resolves the matching schedule ids and delegates each to the repository's existing
+ * deleteDayparting, which already unwinds all four correctly.
+ *
+ * Scoped by `broadcast_by_agency_id` so a schedule the client created themselves is never touched.
+ */
+async function deleteStaleDaypartingForIdentity(
+  dbName: string,
+  agencyId: number,
+  name: string,
+  marketplaceId: string,
+  campaignType: string,
+): Promise<void> {
+  const clientPool = getTenantPool(dbName);
+  const [rows] = await clientPool.execute<any[]>(
+    `SELECT id FROM day_parting_data
+     WHERE name = ? AND marketplace_id = ? AND campaign_type = ? AND broadcast_by_agency_id = ?`,
+    [name, marketplaceId, campaignType, agencyId],
+  );
+  for (const row of rows as Array<{ id: number }>) {
+    await advertisingRepository.deleteDayparting(dbName, row.id);
+  }
+}
+
 /** Parses a raw DB column that should be a JSON array — tolerates it already being an array,
  * a JSON string, or missing/invalid (→ []). Used when replaying a stored master_rule_data row. */
 function safeJsonArray(v: unknown): any[] {
@@ -518,70 +591,75 @@ const agencyBroadcastService = {
               const campaigns = await this.getCampaigns(client.db_name, mktId, campType);
               if (campaigns.length === 0) continue;
 
-              // Dedup: hard-delete any existing AI strategy for this preset+marketplace in client DB.
-              // CASE WHEN JSON_VALID guards against non-JSON descriptions (old rows, empty strings).
-              // Try-catch ensures this never blocks the apply.
-              try {
-                const clientPool = getTenantPool(client.db_name);
-                await clientPool.execute(
-                  `DELETE rm FROM rule_management rm
-                     INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
-                   WHERE mrd.marketplace_id = ?
-                     AND mrd.rule_mode = 'AI_STRATEGY'
-                     AND CASE WHEN JSON_VALID(mrd.description) = 1
-                               THEN JSON_UNQUOTE(JSON_EXTRACT(mrd.description, '$.preset_key'))
-                               ELSE NULL
-                          END = ?`,
-                  [mktId, input.preset_key],
-                );
-                await clientPool.execute(
-                  `DELETE FROM master_rule_data
-                   WHERE marketplace_id = ?
-                     AND rule_mode = 'AI_STRATEGY'
-                     AND CASE WHEN JSON_VALID(description) = 1
-                               THEN JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key'))
-                               ELSE NULL
-                          END = ?`,
-                  [mktId, input.preset_key],
-                );
-              } catch {
-                // best-effort — proceed with apply
-              }
-
-              const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId, rates) : input.bid_floor;
-              const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId, rates) : input.bid_ceiling;
-              const mktName    = getMarketplaceName(mktId);
-
-              const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
-                preset_key:       input.preset_key,
-                marketplace_id:   mktId,
-                marketplace_name: applyToAll ? mktName : (input.marketplace_name ?? mktName),
-                campaigns,
-                target_acos:      input.target_acos,
-                break_even:       input.break_even,
-                bid_floor:        bidFloor,
-                bid_ceiling:      bidCeiling,
-                activate:         true,
-                run_now:          false,
-              });
-
-              // Stamp each created strategy row with the agency ID so we can identify
-              // agency-broadcast strategies independently of per-user-created ones.
-              if (applyResult?.ids?.length) {
+              // Delete-then-create is not atomic, and several independent triggers can write
+              // strategies to this same client concurrently (see keyed-mutex.util.ts). Serialize
+              // per client DB so two writers can't both delete, then both insert.
+              await withLock(client.db_name, async () => {
+                // Dedup: hard-delete any existing AI strategy for this preset+marketplace in client DB.
+                // CASE WHEN JSON_VALID guards against non-JSON descriptions (old rows, empty strings).
+                // Try-catch ensures this never blocks the apply.
                 try {
                   const clientPool = getTenantPool(client.db_name);
-                  const placeholders = applyResult.ids.map(() => '?').join(', ');
                   await clientPool.execute(
-                    `UPDATE master_rule_data
-                       SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
-                     WHERE id IN (${placeholders})
-                       AND JSON_VALID(description) = 1`,
-                    [Number(agencyId), ...applyResult.ids],
+                    `DELETE rm FROM rule_management rm
+                       INNER JOIN master_rule_data mrd ON rm.master_rule_id = mrd.id
+                     WHERE mrd.marketplace_id = ?
+                       AND mrd.rule_mode = 'AI_STRATEGY'
+                       AND CASE WHEN JSON_VALID(mrd.description) = 1
+                                 THEN JSON_UNQUOTE(JSON_EXTRACT(mrd.description, '$.preset_key'))
+                                 ELSE NULL
+                            END = ?`,
+                    [mktId, input.preset_key],
+                  );
+                  await clientPool.execute(
+                    `DELETE FROM master_rule_data
+                     WHERE marketplace_id = ?
+                       AND rule_mode = 'AI_STRATEGY'
+                       AND CASE WHEN JSON_VALID(description) = 1
+                                 THEN JSON_UNQUOTE(JSON_EXTRACT(description, '$.preset_key'))
+                                 ELSE NULL
+                            END = ?`,
+                    [mktId, input.preset_key],
                   );
                 } catch {
-                  // non-critical — broadcast still succeeded
+                  // best-effort — proceed with apply
                 }
-              }
+
+                const bidFloor   = applyToAll ? convertBidFromUsd(input.bid_floor   ?? 0.2, mktId, rates) : input.bid_floor;
+                const bidCeiling = applyToAll ? convertBidFromUsd(input.bid_ceiling ?? 2.5, mktId, rates) : input.bid_ceiling;
+                const mktName    = getMarketplaceName(mktId);
+
+                const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
+                  preset_key:       input.preset_key,
+                  marketplace_id:   mktId,
+                  marketplace_name: applyToAll ? mktName : (input.marketplace_name ?? mktName),
+                  campaigns,
+                  target_acos:      input.target_acos,
+                  break_even:       input.break_even,
+                  bid_floor:        bidFloor,
+                  bid_ceiling:      bidCeiling,
+                  activate:         true,
+                  run_now:          false,
+                });
+
+                // Stamp each created strategy row with the agency ID so we can identify
+                // agency-broadcast strategies independently of per-user-created ones.
+                if (applyResult?.ids?.length) {
+                  try {
+                    const clientPool = getTenantPool(client.db_name);
+                    const placeholders = applyResult.ids.map(() => '?').join(', ');
+                    await clientPool.execute(
+                      `UPDATE master_rule_data
+                         SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
+                       WHERE id IN (${placeholders})
+                         AND JSON_VALID(description) = 1`,
+                      [Number(agencyId), ...applyResult.ids],
+                    );
+                  } catch {
+                    // non-critical — broadcast still succeeded
+                  }
+                }
+              });
 
               totalCampaigns += campaigns.length;
               anyApplied = true;
@@ -682,37 +760,41 @@ const agencyBroadcastService = {
                 continue;
               }
 
-              // Dedup: hard-delete only this ad type's existing row for this name/marketplace —
-              // never another ad type's row (see deleteStaleRuleForAdType for why that matters).
-              const clientPool = getTenantPool(client.db_name);
-              await deleteStaleRuleForAdType(clientPool, input.name, mktId, campType);
+              // Delete-then-create is not atomic, and several independent triggers can write
+              // rules to this same client concurrently (see keyed-mutex.util.ts). Serialize per
+              // client DB so two writers can't both delete, then both insert, leaving duplicates.
+              await withLock(client.db_name, async () => {
+                // Dedup: hard-delete only this ad type's existing row for this name/marketplace —
+                // never another ad type's row (see deleteStaleRuleForAdType for why that matters).
+                const clientPool = getTenantPool(client.db_name);
+                await deleteStaleRuleForAdType(clientPool, input.name, mktId, campType);
 
-              const campaign_list = Object.fromEntries(
-                campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
-              );
-              const ruleResult = await advertisingService.createRule(String(client.id), {
-                ...ruleInput,
-                sub_rules: compatibleSubRules,
-                advertising_type: campType as MasterRuleInput['advertising_type'],
-                marketplace_id: mktId,
-                campaign_list,
-              });
-              if (ruleResult?.id) {
-                try {
-                  const clientPool = getTenantPool(client.db_name);
-                  await clientPool.execute(
-                    `UPDATE master_rule_data
-                       SET description = JSON_SET(
-                         CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
-                         '$.broadcast_by_agency_id', ?
-                       )
-                     WHERE id = ?`,
-                    [Number(agencyId), ruleResult.id],
-                  );
-                } catch {
-                  // non-critical
+                const campaign_list = Object.fromEntries(
+                  campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
+                );
+                const ruleResult = await advertisingService.createRule(String(client.id), {
+                  ...ruleInput,
+                  sub_rules: compatibleSubRules,
+                  advertising_type: campType as MasterRuleInput['advertising_type'],
+                  marketplace_id: mktId,
+                  campaign_list,
+                });
+                if (ruleResult?.id) {
+                  try {
+                    await clientPool.execute(
+                      `UPDATE master_rule_data
+                         SET description = JSON_SET(
+                           CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
+                           '$.broadcast_by_agency_id', ?
+                         )
+                       WHERE id = ?`,
+                      [Number(agencyId), ruleResult.id],
+                    );
+                  } catch {
+                    // non-critical
+                  }
                 }
-              }
+              });
 
               totalCampaigns += campaigns.length;
               anyApplied = true;
@@ -957,26 +1039,36 @@ const agencyBroadcastService = {
             const campaigns = await this.getCampaigns(client.db_name, mktId, input.campaign_type);
             if (campaigns.length === 0) continue;
 
-            const daypartingResult = await advertisingService.createDayparting(String(client.id), {
-              ...input,
-              marketplace_id: mktId,
-              campaign_list: campaigns.map((c) => ({
-                campaign_id:   c.campaign_id,
-                campaign_name: c.campaign_name,
-              })),
-            });
+            // Serialize per client DB so concurrent writers can't interleave (see
+            // keyed-mutex.util.ts), and replace this agency's previous copy rather than
+            // stacking another one — re-broadcasting the same config would otherwise add a
+            // duplicate schedule every time.
+            await withLock(client.db_name, async () => {
+              await deleteStaleDaypartingForIdentity(
+                client.db_name, Number(agencyId), input.name, mktId, input.campaign_type,
+              ).catch(() => { /* best-effort — never block the apply */ });
 
-            if (daypartingResult?.id) {
-              try {
-                const clientPool = getTenantPool(client.db_name);
-                await clientPool.execute(
-                  `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
-                  [Number(agencyId), daypartingResult.id],
-                );
-              } catch {
-                // non-critical — broadcast still succeeded
+              const daypartingResult = await advertisingService.createDayparting(String(client.id), {
+                ...input,
+                marketplace_id: mktId,
+                campaign_list: campaigns.map((c) => ({
+                  campaign_id:   c.campaign_id,
+                  campaign_name: c.campaign_name,
+                })),
+              });
+
+              if (daypartingResult?.id) {
+                try {
+                  const clientPool = getTenantPool(client.db_name);
+                  await clientPool.execute(
+                    `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
+                    [Number(agencyId), daypartingResult.id],
+                  );
+                } catch {
+                  // non-critical — broadcast still succeeded
+                }
               }
-            }
+            });
 
             totalCampaigns += campaigns.length;
             anyApplied = true;
@@ -1496,46 +1588,51 @@ const agencyBroadcastService = {
             continue;
           }
 
-          const clientPool = getTenantPool(client.db_name);
-          await deleteStaleRuleForAdType(clientPool, ruleName, mktId, campType);
+          // Delete-then-create is not atomic. This function is reached from the two automatic
+          // replay triggers (a new client's DB migration completing, and that client's first
+          // campaign sync landing), which can overlap with each other and with a manual
+          // broadcast — so serialize per client DB (see keyed-mutex.util.ts).
+          await withLock(client.db_name, async () => {
+            const clientPool = getTenantPool(client.db_name);
+            await deleteStaleRuleForAdType(clientPool, ruleName, mktId, campType);
 
-          const campaign_list = Object.fromEntries(
-            campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
-          );
+            const campaign_list = Object.fromEntries(
+              campaigns.map((c) => [c.campaign_id, c.campaign_name || c.campaign_id]),
+            );
 
-          const ruleResult = await advertisingService.createRule(String(client.id), {
-            name: ruleName,
-            rule_type: master['rule_type'] as MasterRuleInput['rule_type'],
-            rule_status: (master['rule_status'] as MasterRuleInput['rule_status']) ?? 'ACTIVE',
-            rule_mode: master['rule_mode'] as string | undefined,
-            schedule_type: master['schedule_type'] as MasterRuleInput['schedule_type'],
-            schedule_day: master['schedule_day'] as number | undefined,
-            schedule_day_name: master['schedule_day_name'] as string | undefined,
-            schedule_week_days: safeJsonArray(master['schedule_week_days']),
-            asin_included: safeJsonArray(master['asin_included']),
-            advertising_type: campType as MasterRuleInput['advertising_type'],
-            marketplace_id: mktId,
-            marketplace_name: getMarketplaceName(mktId),
-            campaign_list,
-            sub_rules: compatibleSubRules,
-          });
+            const ruleResult = await advertisingService.createRule(String(client.id), {
+              name: ruleName,
+              rule_type: master['rule_type'] as MasterRuleInput['rule_type'],
+              rule_status: (master['rule_status'] as MasterRuleInput['rule_status']) ?? 'ACTIVE',
+              rule_mode: master['rule_mode'] as string | undefined,
+              schedule_type: master['schedule_type'] as MasterRuleInput['schedule_type'],
+              schedule_day: master['schedule_day'] as number | undefined,
+              schedule_day_name: master['schedule_day_name'] as string | undefined,
+              schedule_week_days: safeJsonArray(master['schedule_week_days']),
+              asin_included: safeJsonArray(master['asin_included']),
+              advertising_type: campType as MasterRuleInput['advertising_type'],
+              marketplace_id: mktId,
+              marketplace_name: getMarketplaceName(mktId),
+              campaign_list,
+              sub_rules: compatibleSubRules,
+            });
 
-          if (ruleResult?.id) {
-            try {
-              const p2 = getTenantPool(client.db_name);
-              await p2.execute(
-                `UPDATE master_rule_data
-                   SET description = JSON_SET(
-                     CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
-                     '$.broadcast_by_agency_id', ?
-                   )
-                 WHERE id = ?`,
-                [agencyIdNum, ruleResult.id],
-              );
-            } catch {
-              // non-critical
+            if (ruleResult?.id) {
+              try {
+                await clientPool.execute(
+                  `UPDATE master_rule_data
+                     SET description = JSON_SET(
+                       CASE WHEN JSON_VALID(description) = 1 THEN description ELSE '{}' END,
+                       '$.broadcast_by_agency_id', ?
+                     )
+                   WHERE id = ?`,
+                  [agencyIdNum, ruleResult.id],
+                );
+              } catch {
+                // non-critical
+              }
             }
-          }
+          });
 
           totalCampaigns += campaigns.length;
           anyApplied = true;
@@ -1591,37 +1688,47 @@ const agencyBroadcastService = {
         const campaigns = await this.getCampaigns(client.db_name, mktId, campaignType);
         if (campaigns.length === 0) continue;
 
-        const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId, rates);
-        const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId, rates);
+        // Serialize per client DB against the other concurrent writers (see keyed-mutex.util.ts),
+        // and replace this agency's previous copy rather than stacking another one — this
+        // function is reached from two automatic replay triggers, so without the delete every
+        // replay would add a duplicate strategy.
+        await withLock(client.db_name, async () => {
+          await deleteStaleStrategyForPreset(
+            getTenantPool(client.db_name), agencyIdNum, strategy.preset_key, mktId,
+          ).catch(() => { /* best-effort — never block the apply */ });
 
-        const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
-          preset_key:       strategy.preset_key,
-          marketplace_id:   mktId,
-          marketplace_name: getMarketplaceName(mktId),
-          campaigns,
-          target_acos:      strategy.target_acos ?? 30,
-          break_even:       strategy.break_even ?? undefined,
-          bid_floor:        bidFloor,
-          bid_ceiling:      bidCeiling,
-          activate:         true,
-          run_now:          false,
-        });
+          const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId, rates);
+          const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId, rates);
 
-        if (applyResult?.ids?.length) {
-          try {
-            const clientPool = getTenantPool(client.db_name);
-            const placeholders = applyResult.ids.map(() => '?').join(', ');
-            await clientPool.execute(
-              `UPDATE master_rule_data
-                 SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
-               WHERE id IN (${placeholders})
-                 AND JSON_VALID(description) = 1`,
-              [agencyIdNum, ...applyResult.ids],
-            );
-          } catch {
-            // non-critical
+          const applyResult = await rulePresetService.bulkApplyPreset(String(client.id), {
+            preset_key:       strategy.preset_key,
+            marketplace_id:   mktId,
+            marketplace_name: getMarketplaceName(mktId),
+            campaigns,
+            target_acos:      strategy.target_acos ?? 30,
+            break_even:       strategy.break_even ?? undefined,
+            bid_floor:        bidFloor,
+            bid_ceiling:      bidCeiling,
+            activate:         true,
+            run_now:          false,
+          });
+
+          if (applyResult?.ids?.length) {
+            try {
+              const clientPool = getTenantPool(client.db_name);
+              const placeholders = applyResult.ids.map(() => '?').join(', ');
+              await clientPool.execute(
+                `UPDATE master_rule_data
+                   SET description = JSON_SET(description, '$.broadcast_by_agency_id', ?)
+                 WHERE id IN (${placeholders})
+                   AND JSON_VALID(description) = 1`,
+                [agencyIdNum, ...applyResult.ids],
+              );
+            } catch {
+              // non-critical
+            }
           }
-        }
+        });
 
         totalCampaigns += campaigns.length;
         anyApplied = true;
@@ -1714,27 +1821,37 @@ const agencyBroadcastService = {
         const campaigns = await this.getCampaigns(client.db_name, mktId, definition.campaign_type);
         if (campaigns.length === 0) continue;
 
-        const result = await advertisingService.createDayparting(String(client.id), {
-          name,
-          campaign_type: definition.campaign_type,
-          marketplace_id: mktId,
-          days_data: definition.days_data,
-          timing_data: definition.timing_data,
-          dayparting_configuration: definition.dayparting_configuration,
-          campaign_list: campaigns.map((c) => ({ campaign_id: c.campaign_id, campaign_name: c.campaign_name })),
-        });
+        // Serialize per client DB against the other concurrent writers (see keyed-mutex.util.ts),
+        // and replace this agency's previous copy rather than stacking another one — this
+        // function is reached from two automatic replay triggers, so without the delete every
+        // replay would add a duplicate schedule.
+        await withLock(client.db_name, async () => {
+          await deleteStaleDaypartingForIdentity(
+            client.db_name, agencyIdNum, name, mktId, definition.campaign_type,
+          ).catch(() => { /* best-effort — never block the apply */ });
 
-        if (result?.id) {
-          try {
-            const clientPool = getTenantPool(client.db_name);
-            await clientPool.execute(
-              `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
-              [agencyIdNum, result.id],
-            );
-          } catch {
-            // non-critical
+          const result = await advertisingService.createDayparting(String(client.id), {
+            name,
+            campaign_type: definition.campaign_type,
+            marketplace_id: mktId,
+            days_data: definition.days_data,
+            timing_data: definition.timing_data,
+            dayparting_configuration: definition.dayparting_configuration,
+            campaign_list: campaigns.map((c) => ({ campaign_id: c.campaign_id, campaign_name: c.campaign_name })),
+          });
+
+          if (result?.id) {
+            try {
+              const clientPool = getTenantPool(client.db_name);
+              await clientPool.execute(
+                `UPDATE day_parting_data SET broadcast_by_agency_id = ? WHERE id = ?`,
+                [agencyIdNum, result.id],
+              );
+            } catch {
+              // non-critical
+            }
           }
-        }
+        });
 
         totalCampaigns += campaigns.length;
         anyApplied = true;
