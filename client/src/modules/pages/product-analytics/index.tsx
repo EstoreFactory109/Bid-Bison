@@ -306,6 +306,12 @@ const ProductAnalytics = (props) => {
       width: 300,
     },
     {
+      title: "Parent ASIN",
+      dataIndex: "parent_asin",
+      key: "parent_asin",
+      render: (v) => v || "—",
+    },
+    {
       title: "Status",
       dataIndex: "status",
       key: "status",

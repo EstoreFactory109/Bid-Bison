@@ -2044,7 +2044,7 @@ export const advertisingRepository = {
       `SELECT sp.advertised_asin AS asin1,
               sp.advertised_sku AS seller_sku,
               sp.campaign_status AS status,
-              p.item_name, p.image_url, p.brand_name, p.price,
+              p.item_name, p.image_url, p.brand_name, p.price, p.parent_asin, p.fulfillment_channel,
               COALESCE(NULLIF(p.stock_quantity, 0), p.quantity, 0) AS stock_quantity, p.sales_rank, sp.marketplace_id,
               IFNULL(SUM(sp.impressions),0) AS impressions,
               IFNULL(SUM(sp.clicks),0) AS clicks,
@@ -2063,7 +2063,9 @@ export const advertisingRepository = {
          SELECT asin1, MAX(item_name) AS item_name, MAX(image_url) AS image_url,
                 MAX(brand_name) AS brand_name, MAX(price) AS price,
                 MAX(stock_quantity) AS stock_quantity, MAX(quantity) AS quantity,
-                MAX(sales_rank) AS sales_rank, MAX(marketplace) AS marketplace
+                MAX(sales_rank) AS sales_rank, MAX(marketplace) AS marketplace,
+                MAX(NULLIF(parent_asin, '')) AS parent_asin,
+                MAX(NULLIF(fulfillment_channel, '')) AS fulfillment_channel
          FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
@@ -2164,7 +2166,8 @@ export const advertisingRepository = {
          SELECT asin1,
                 MAX(item_name) AS item_name,
                 MAX(NULLIF(image_url, '')) AS image_url,
-                MAX(price) AS price
+                MAX(price) AS price,
+                MAX(NULLIF(parent_asin, '')) AS parent_asin
          FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
@@ -2196,7 +2199,7 @@ export const advertisingRepository = {
       `SELECT ad_id, advertised_asin AS asin, advertised_sku AS sku, campaign_status,
               'SPONSORED_PRODUCTS' AS campaign_type,
               campaign_id, campaign_name, ad_group_id, ad_group_name, marketplace,
-              p.item_name, p.image_url, p.price,
+              p.item_name, p.image_url, p.price, p.parent_asin,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,

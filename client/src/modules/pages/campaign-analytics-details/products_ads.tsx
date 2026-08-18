@@ -271,6 +271,12 @@ const ProductAdsList = (props) => {
       width: 300,
     },
     {
+      title: "Parent ASIN",
+      dataIndex: "parent_asin",
+      key: "parent_asin",
+      render: (v) => v || "—",
+    },
+    {
       title: "List Price",
       dataIndex: "price",
       key: "price",

@@ -80,6 +80,13 @@ export const GetColumns = (type, all_filters) => {
         width: 300,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Brand Name",
         dataIndex: "brand_name",
         key: "brand_name",
@@ -115,13 +122,6 @@ export const GetColumns = (type, all_filters) => {
         key: "fulfillment_channel",
       },
       { title: "Source", dataIndex: "source", key: "source" },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
-      },
     ];
   } else if (type === "ineligible_ads") {
     return [
@@ -186,6 +186,13 @@ export const GetColumns = (type, all_filters) => {
         width: 300,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Brand Name",
         dataIndex: "brand_name",
         key: "brand_name",
@@ -236,13 +243,6 @@ export const GetColumns = (type, all_filters) => {
         title: "Source",
         dataIndex: "source",
         key: "source",
-      },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
       },
     ];
   } else if (type === "payment_billing_notifications") {
@@ -419,6 +419,13 @@ export const GetColumns = (type, all_filters) => {
         width: 300,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Status",
         dataIndex: "status",
         key: "status",
@@ -470,13 +477,6 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "source",
         key: "source",
       },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
-      },
     ];
   } else if (type === "buyBox_affected_products") {
     return [
@@ -514,6 +514,13 @@ export const GetColumns = (type, all_filters) => {
         width: 320,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Buy Box %",
         dataIndex: "buy_box_percentage",
         key: "buy_box_percentage",
@@ -523,13 +530,6 @@ export const GetColumns = (type, all_filters) => {
         title: "Report Date",
         dataIndex: "report_date",
         key: "report_date",
-      },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
       },
     ];
   } else if (type === "acos_increasing_by_higher_margin") {
@@ -675,6 +675,13 @@ export const GetColumns = (type, all_filters) => {
         width: 300,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Brand Name",
         dataIndex: "brand_name",
         key: "brand_name",
@@ -687,13 +694,6 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "price",
         key: "price",
         render: (price) => <label>${NumberWithCommas(price)}</label>,
-      },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
       },
     ];
   } else if (type === "non_advertised") {
@@ -737,6 +737,13 @@ export const GetColumns = (type, all_filters) => {
         ),
         width: 300,
       },
+      {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
       { title: "Brand Name", dataIndex: "brand_name", key: "brand_name" },
       { title: "Status", dataIndex: "status", key: "status" },
       { title: "Seller SKU", dataIndex: "seller_sku", key: "seller_sku" },
@@ -748,13 +755,6 @@ export const GetColumns = (type, all_filters) => {
       },
       { title: "Stock Quantity", dataIndex: "stock_quantity", key: "stock_quantity" },
       { title: "Fulfillment Channel", dataIndex: "fulfillment_channel", key: "fulfillment_channel" },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
-      },
     ];
   } else if (type === "campaigns_rejected") {
     return [
@@ -870,6 +870,13 @@ export const GetColumns = (type, all_filters) => {
         width: 300,
       },
       {
+        title: "Parent ASIN",
+        dataIndex: "parent_asin",
+        key: "parent_asin",
+        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
+        render: (v) => v || "—",
+      },
+      {
         title: "Brand Name",
         dataIndex: "brand_name",
         key: "brand_name",
@@ -890,13 +897,6 @@ export const GetColumns = (type, all_filters) => {
         render: (price) => <label>${NumberWithCommas(price)}</label>,
       },
       { title: "Source", dataIndex: "source", key: "source" },
-      {
-        title: "Parent ASIN",
-        dataIndex: "parent_asin",
-        key: "parent_asin",
-        onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
-      },
     ];
   }
 };
