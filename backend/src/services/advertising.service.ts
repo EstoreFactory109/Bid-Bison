@@ -8,6 +8,7 @@ import { applyMetricFiltersInMemory, parseMetricFilters } from '../utils/adverti
 import {
   calcAcos, calcRoas, calcRoasPer, calcCpc, calcCtr,
   calcCpm, calcSpm, calcSpc, calcCvr, sumColumn,
+  ZERO_CAMPAIGN_METRICS,
 } from '../utils/metrics.util.js';
 import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-grouping.util.js';
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
@@ -903,9 +904,11 @@ export const advertisingService = {
       mergeMetrics(sb as Record<string,unknown>[], 'SPONSORED_BRANDS');
       mergeMetrics(sd as Record<string,unknown>[], 'SPONSORED_DISPLAY');
 
+      // ZERO_CAMPAIGN_METRICS first so campaigns with no report rows in this date range still
+      // carry a complete numeric metric shape (see its docstring); real values override it.
       let records = (metaRows as Record<string,unknown>[]).map(meta => {
         const m = metricsMap.get(String(meta['campaign_id'])) ?? {};
-        return { ...meta, ...m };
+        return { ...ZERO_CAMPAIGN_METRICS, ...meta, ...m };
       });
       records = applyMetricFiltersInMemory(records, metricFilters) as Record<string,unknown>[];
 
@@ -974,9 +977,11 @@ export const advertisingService = {
     mergeMetrics(sb as Record<string,unknown>[], 'SPONSORED_BRANDS');
     mergeMetrics(sd as Record<string,unknown>[], 'SPONSORED_DISPLAY');
 
+    // ZERO_CAMPAIGN_METRICS first so campaigns with no report rows in this date range still
+    // carry a complete numeric metric shape (see its docstring); real values override it.
     let records = (metaRows as Record<string,unknown>[]).map(meta => {
       const m = metricsMap.get(String(meta['campaign_id'])) ?? {};
-      return { ...meta, ...m };
+      return { ...ZERO_CAMPAIGN_METRICS, ...meta, ...m };
     });
 
     // Metric filter (in-memory after merge)
@@ -1035,7 +1040,10 @@ export const advertisingService = {
       if (!metricsMap.has(id)) metricsMap.set(id, r);
     }
 
+    // ZERO_CAMPAIGN_METRICS first so campaigns with no report rows in this date range export
+    // 0 rather than an empty cell (see its docstring); real values override it.
     const rows = (metaRows as Record<string,unknown>[]).map(meta => ({
+      ...ZERO_CAMPAIGN_METRICS,
       ...meta,
       ...(metricsMap.get(String(meta['campaign_id'])) ?? {}),
     }));

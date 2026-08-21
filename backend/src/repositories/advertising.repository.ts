@@ -4,6 +4,7 @@ import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filt
 import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
+import { logger } from '../utils/logger.js';
 
 const CAMPAIGN_ORDER_COLS = new Set([
   'id', 'campaign_name', 'ad_type', 'state', 'budget_amount',
@@ -879,6 +880,17 @@ export const advertisingRepository = {
     if (!campaignIds.length) return { sp: [], sb: [], sd: [] };
     const pool = getTenantPool(dbName);
 
+    // These three queries individually tolerate failure so one missing report table can't blank
+    // the whole list — but a silent `catch(() => [])` is exactly what hid the ER_OPERAND_COLUMNS
+    // bug above for so long (metrics looked "empty", not "broken"). Log instead of swallowing.
+    const onQueryError = (adType: string) => (err: unknown): [RowDataPacket[], null] => {
+      logger.error(
+        `getCampaignListMetrics: ${adType} query failed for ${dbName} — metrics will show as 0: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [[] as RowDataPacket[], null];
+    };
+
     const buildBase = (table: string) => {
       const c = ['campaign_id IN (?)', 'report_date BETWEEN ? AND ?'];
       if (marketplaceId) c.push('marketplace_id = ?');
@@ -886,7 +898,13 @@ export const advertisingRepository = {
       return `FROM ${table} WHERE ${c.join(' AND ')}`;
     };
     const baseP = (): unknown[] => {
-      const p: unknown[] = [[campaignIds], startDate, endDate];
+      // `campaignIds` is passed as ONE parameter, not wrapped in another array. mysql2 expands
+      // an array parameter into the comma list `IN (?)` expects; wrapping it again produced
+      // `IN (('a','b'))`, which MySQL rejects with ER_OPERAND_COLUMNS ("Operand should contain
+      // 1 column(s)"). Because all three queries below swallow errors via .catch(() => []),
+      // that failure was invisible: every campaign silently came back with no metrics at all,
+      // so impressions/clicks/spend/sales/ACoS/RoAS all rendered as 0 or blank.
+      const p: unknown[] = [campaignIds, startDate, endDate];
       if (marketplaceId) p.push(marketplaceId);
       if (profileId)     p.push(profileId);
       return p;
@@ -903,13 +921,21 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS,
               ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
               ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
               IFNULL(SUM(units_sold_clicks7d),0) AS unit_ordered,
+              -- A share, not a count: averaged across the period's rows (SUM would exceed 100%).
+              ROUND(IFNULL(AVG(top_of_search_impression_share),0),2) AS top_of_search_impression_share,
               0 AS new_to_brand_orders, 0 AS detail_page_views,
               0 AS new_to_brand_orders_percentage, 0 AS new_to_brand_sales,
-              0 AS new_to_brand_sales_percentage, 0 AS viewable_impressions
+              0 AS new_to_brand_sales_percentage, 0 AS viewable_impressions,
+              -- Sponsored Products has no video creative, so these are genuinely 0 here.
+              0 AS video_video_first_quartile, 0 AS video_mid_point, 0 AS video_third_quartile,
+              0 AS video_complete, 0 AS video_unmute, 0 AS video_through_rate,
+              0 AS click_through_rate_for_views
        ${buildBase('sp_targeting_report')} GROUP BY campaign_id`,
       baseP(),
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(onQueryError('SP'));
 
     const [sb] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id,
@@ -928,10 +954,21 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(new_to_brand_units_sold)/NULLIF(SUM(units_sold),0))*100,0),2) AS new_to_brand_orders_percentage,
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
               ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage,
-              IFNULL(SUM(viewable_impressions),0) AS viewable_impressions
+              IFNULL(SUM(viewable_impressions),0) AS viewable_impressions,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              -- Shares/rates are averaged across the period's rows; counts are summed.
+              ROUND(IFNULL(AVG(top_of_search_impression_share),0),2) AS top_of_search_impression_share,
+              IFNULL(SUM(video_first_quartile_views),0) AS video_video_first_quartile,
+              IFNULL(SUM(video_midpoint_views),0)       AS video_mid_point,
+              IFNULL(SUM(video_third_quartile_views),0) AS video_third_quartile,
+              IFNULL(SUM(video_complete_views),0)       AS video_complete,
+              IFNULL(SUM(video_unmutes),0)              AS video_unmute,
+              ROUND(IFNULL(AVG(video5_second_view_tate),0),2) AS video_through_rate,
+              ROUND(IFNULL(AVG(view_click_through_rate),0),2) AS click_through_rate_for_views
        ${buildBase('sb_campaigns_report')} GROUP BY campaign_id`,
       baseP(),
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(onQueryError('SB'));
 
     const [sd] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_id,
@@ -949,10 +986,22 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(new_to_brand_units_sold)/NULLIF(SUM(units_sold),0))*100,0),2) AS new_to_brand_orders_percentage,
               IFNULL(SUM(detail_page_views),0) AS detail_page_views,
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
-              ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage
+              ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
+              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              IFNULL(SUM(video_first_quartile_views),0) AS video_video_first_quartile,
+              IFNULL(SUM(video_midpoint_views),0)       AS video_mid_point,
+              IFNULL(SUM(video_third_quartile_views),0) AS video_third_quartile,
+              IFNULL(SUM(video_complete_views),0)       AS video_complete,
+              IFNULL(SUM(video_unmutes),0)              AS video_unmute,
+              ROUND(IFNULL(AVG(view_click_through_rate),0),2) AS click_through_rate_for_views,
+              -- Not reported for Sponsored Display: no top-of-search placement, no 5-second
+              -- view rate, no viewable-impression column on this table.
+              0 AS top_of_search_impression_share, 0 AS video_through_rate,
+              0 AS viewable_impressions
        ${buildBase('sd_campaigns_report')} GROUP BY campaign_id`,
       baseP(),
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(onQueryError('SD'));
 
     return {
       sp: sp as RowDataPacket[],
@@ -995,7 +1044,13 @@ export const advertisingRepository = {
       `SELECT t.id, t.campaign_id, t.campaign_name, t.ad_type, t.state, t.bid_strategy, t.budget_type,
               t.start_date, t.end_date, t.budget_amount, t.targeting_settings, t.portfolio_id,
               t.marketplace_id, t.profile_id,
-              t.top_of_search_placement, t.product_pages_placement
+              t.top_of_search_placement, t.product_pages_placement,
+              -- Correlated scalar subquery rather than a JOIN on purpose: campaign_portfolios has
+              -- no unique key on portfolio_id (sync appends), so a JOIN could multiply rows and
+              -- corrupt both the page size and the campaign count. This can only ever yield one row.
+              (SELECT cp.name FROM campaign_portfolios cp
+                WHERE cp.portfolio_id = t.portfolio_id
+                ORDER BY cp.id DESC LIMIT 1) AS portfolio_name
        FROM all_campaign_list t
        INNER JOIN (
          SELECT campaign_id, ad_type, MAX(id) AS max_id
@@ -1033,7 +1088,13 @@ export const advertisingRepository = {
       `SELECT t.id, t.campaign_id, t.campaign_name, t.ad_type, t.state, t.bid_strategy, t.budget_type,
               t.start_date, t.end_date, t.budget_amount, t.targeting_settings, t.portfolio_id,
               t.marketplace_id, t.profile_id,
-              t.top_of_search_placement, t.product_pages_placement
+              t.top_of_search_placement, t.product_pages_placement,
+              -- Correlated scalar subquery rather than a JOIN on purpose: campaign_portfolios has
+              -- no unique key on portfolio_id (sync appends), so a JOIN could multiply rows and
+              -- corrupt both the page size and the campaign count. This can only ever yield one row.
+              (SELECT cp.name FROM campaign_portfolios cp
+                WHERE cp.portfolio_id = t.portfolio_id
+                ORDER BY cp.id DESC LIMIT 1) AS portfolio_name
        FROM all_campaign_list t
        INNER JOIN (
          SELECT campaign_id, ad_type, MAX(id) AS max_id

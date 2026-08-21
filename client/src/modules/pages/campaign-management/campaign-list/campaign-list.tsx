@@ -70,6 +70,16 @@ const COLUMN_SORTERS: Record<string, (a: any, b: any) => number> = {
   new_to_brand_sales:              (a, b) => (a?.new_to_brand_sales ?? 0) - (b?.new_to_brand_sales ?? 0),
   new_to_brand_sales_percentage:   (a, b) => (a?.new_to_brand_sales_percentage ?? 0) - (b?.new_to_brand_sales_percentage ?? 0),
   viewable_impressions:            (a, b) => (a?.viewable_impressions ?? 0) - (b?.viewable_impressions ?? 0),
+  CPM:                             (a, b) => (a?.CPM ?? 0) - (b?.CPM ?? 0),
+  CVR:                             (a, b) => (a?.CVR ?? 0) - (b?.CVR ?? 0),
+  top_of_search_impression_share:  (a, b) => (a?.top_of_search_impression_share ?? 0) - (b?.top_of_search_impression_share ?? 0),
+  video_video_first_quartile:      (a, b) => (a?.video_video_first_quartile ?? 0) - (b?.video_video_first_quartile ?? 0),
+  video_mid_point:                 (a, b) => (a?.video_mid_point ?? 0) - (b?.video_mid_point ?? 0),
+  video_third_quartile:            (a, b) => (a?.video_third_quartile ?? 0) - (b?.video_third_quartile ?? 0),
+  video_complete:                  (a, b) => (a?.video_complete ?? 0) - (b?.video_complete ?? 0),
+  video_unmute:                    (a, b) => (a?.video_unmute ?? 0) - (b?.video_unmute ?? 0),
+  video_through_rate:              (a, b) => (a?.video_through_rate ?? 0) - (b?.video_through_rate ?? 0),
+  click_through_rate_for_views:    (a, b) => (a?.click_through_rate_for_views ?? 0) - (b?.click_through_rate_for_views ?? 0),
 };
 
 const CampaignList = (props) => {
@@ -1052,7 +1062,9 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.ACoS - b?.ACoS,
       render: (text) => {
-        return <span>{text}%</span>;
+        // Fallback matches the sibling metric columns (CTR/CPC): without it a campaign with no
+        // report data for the selected range rendered a bare "%" with no number in front.
+        return <span>{parseFloat(text) || "0"}%</span>;
       },
     },
     {
@@ -1062,11 +1074,12 @@ const CampaignList = (props) => {
       width: 200,
       localSort: true,
       sorter: (a, b) => a?.RoAS - b?.RoAS,
-      render: (text, record) => {
+      render: (text) => {
+        // Same fallback as ACoS above — this rendered a fully blank cell when the metric was absent.
         return (
           <span>
             {/* {selected_currency_sign} */}
-            {text}
+            {parseFloat(text) || "0"}
           </span>
         );
       },
@@ -1173,10 +1186,10 @@ const CampaignList = (props) => {
       key: "top_of_search_impression_share",
       width: 200,
       localSort: true,
+      // Numeric compare: these arrive as numbers from the report queries, and calling the
+      // string-only localeCompare on a number throws ("not a function").
       sorter: (a, b) =>
-        a?.top_of_search_impression_share?.localeCompare(
-          b?.top_of_search_impression_share
-        ),
+        (a?.top_of_search_impression_share ?? 0) - (b?.top_of_search_impression_share ?? 0),
     },
     {
       title: "Top-of-search bid adjustment",
@@ -1237,10 +1250,7 @@ const CampaignList = (props) => {
       key: "video_video_first_quartile",
       width: 150,
       localSort: true,
-      sorter: (a, b) =>
-        a?.video_video_first_quartile?.localeCompare(
-          b?.video_video_first_quartile
-        ),
+      sorter: (a, b) => (a?.video_video_first_quartile ?? 0) - (b?.video_video_first_quartile ?? 0),
     },
     {
       title: "Video midpoint",
@@ -1248,7 +1258,7 @@ const CampaignList = (props) => {
       key: "video_mid_point",
       width: 150,
       localSort: true,
-      sorter: (a, b) => a?.video_mid_point?.localeCompare(b?.video_mid_point),
+      sorter: (a, b) => (a?.video_mid_point ?? 0) - (b?.video_mid_point ?? 0),
     },
     {
       title: "Video third quartile",
@@ -1256,8 +1266,7 @@ const CampaignList = (props) => {
       key: "video_third_quartile",
       width: 150,
       localSort: true,
-      sorter: (a, b) =>
-        a?.video_third_quartile?.localeCompare(b?.video_third_quartile),
+      sorter: (a, b) => (a?.video_third_quartile ?? 0) - (b?.video_third_quartile ?? 0),
     },
     {
       title: "Video complete",
@@ -1265,7 +1274,7 @@ const CampaignList = (props) => {
       key: "video_complete",
       width: 150,
       localSort: true,
-      sorter: (a, b) => a?.video_complete?.localeCompare(b?.video_complete),
+      sorter: (a, b) => (a?.video_complete ?? 0) - (b?.video_complete ?? 0),
     },
     {
       title: "Video unmute",
@@ -1273,7 +1282,7 @@ const CampaignList = (props) => {
       key: "video_unmute",
       width: 150,
       localSort: true,
-      sorter: (a, b) => a?.video_unmute?.localeCompare(b?.video_unmute),
+      sorter: (a, b) => (a?.video_unmute ?? 0) - (b?.video_unmute ?? 0),
     },
     {
       title: "View-through rate (VTR)",
@@ -1281,8 +1290,7 @@ const CampaignList = (props) => {
       key: "video_through_rate",
       width: 150,
       localSort: true,
-      sorter: (a, b) =>
-        a?.video_through_rate?.localeCompare(b?.video_through_rate),
+      sorter: (a, b) => (a?.video_through_rate ?? 0) - (b?.video_through_rate ?? 0),
     },
     {
       title: "Click-through rate for views (CTR)",
@@ -1290,10 +1298,7 @@ const CampaignList = (props) => {
       key: "click_through_rate_for_views",
       width: 200,
       localSort: true,
-      sorter: (a, b) =>
-        a?.click_through_rate_for_views?.localeCompare(
-          b?.click_through_rate_for_views
-        ),
+      sorter: (a, b) => (a?.click_through_rate_for_views ?? 0) - (b?.click_through_rate_for_views ?? 0),
       render: (text) => {
         return <span>{NumberWithCommas(text)}</span>;
       },
@@ -1305,7 +1310,7 @@ const CampaignList = (props) => {
       key: "CPM",
       width: 150,
       localSort: true,
-      sorter: (a, b) => a?.CPM?.localeCompare(b?.CPM),
+      sorter: (a, b) => (a?.CPM ?? 0) - (b?.CPM ?? 0),
       render: (text) => {
         return <span>{NumberWithCommas(text)}</span>;
       },

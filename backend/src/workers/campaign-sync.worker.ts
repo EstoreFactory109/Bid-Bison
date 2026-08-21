@@ -2,6 +2,7 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
@@ -208,6 +209,58 @@ async function ensureCampaignIdentityIndex(
   }
 }
 
+/**
+ * Persists this profile's Amazon portfolios into `campaign_portfolios` so campaign rows can
+ * resolve a portfolio NAME from the portfolio_id they already store.
+ *
+ * Best-effort by design: portfolios are supplementary display data, so a failure here (no
+ * portfolios configured, a permissions error, an Amazon hiccup) logs and returns rather than
+ * failing the campaign sync that follows it.
+ */
+async function syncPortfolios(
+  client: AmazonAdvertisingClient,
+  dbName: string,
+  marketplaceId: string,
+  userId: string,
+): Promise<void> {
+  try {
+    const resp = await client.post<{ portfolios?: Array<Record<string, unknown>> }>(
+      '/portfolios/list',
+      {},
+      'application/vnd.portfolios.v3+json',
+    );
+    const portfolios = resp?.portfolios ?? [];
+    if (!portfolios.length) return;
+
+    let saved = 0;
+    for (const p of portfolios) {
+      const portfolioId = String(p['portfolioId'] ?? '');
+      const name = p['name'] as string | undefined;
+      if (!portfolioId || !name) continue;
+      // Amazon nests the cap as { budget: { amount, currencyCode, policy } }.
+      const budget = (p['budget'] ?? {}) as Record<string, unknown>;
+      try {
+        await advertisingRepository.upsertPortfolio(dbName, {
+          portfolio_id:  portfolioId,
+          name,
+          state:         (p['state'] as string | undefined) ?? undefined,
+          in_budget:     p['inBudget'] === false ? 0 : 1,
+          amount:        budget['amount'] !== undefined ? Number(budget['amount']) : undefined,
+          currency_code: budget['currencyCode'] as string | undefined,
+          policy:        budget['policy'] as string | undefined,
+          marketplace_id: marketplaceId,
+        });
+        saved++;
+      } catch (e) {
+        logger.warn(`campaign-sync: portfolio upsert failed userId=${userId} portfolioId=${portfolioId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    logger.info(`campaign-sync: synced ${saved}/${portfolios.length} portfolios userId=${userId} marketplace=${marketplaceId}`);
+  } catch (err) {
+    logger.warn(`campaign-sync: portfolio sync skipped userId=${userId} marketplace=${marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function syncCampaigns(data: CampaignSyncJobData): Promise<void> {
   const pool = getTenantPool(data.dbName);
 
@@ -287,6 +340,13 @@ async function runCampaignSync(
   for (const profileId of profiles) {
     const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId, profileId);
     logger.info(`campaign-sync: syncing profileId=${profileId} marketplace=${data.marketplaceId} userId=${data.userId}`);
+
+    // Campaigns carry only a portfolio_id; the human-readable name lives in
+    // campaign_portfolios, which until now was written ONLY by the create/update-portfolio
+    // actions. So unless a user happened to create a portfolio through our own UI, the table
+    // stayed empty and every "Portfolio" cell rendered blank even though portfolio_id was set.
+    // Refresh it here so the name is available wherever campaigns are listed.
+    await syncPortfolios(client, data.dbName, data.marketplaceId, data.userId);
 
     for (const entry of AD_TYPE_ENTRIES) {
       const rows = await fetchAllCampaigns(client, entry, data.userId);
