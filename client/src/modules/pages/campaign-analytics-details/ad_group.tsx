@@ -460,11 +460,18 @@ const AdGroupList = (props) => {
       key: "defaultBid",
       sortOn: true,
       width: 150,
-      render: (value) => (
-        <span>
-          {selected_currency_sign} {NumberWithCommas(value)}
-        </span>
-      ),
+      // Sponsored Brands ad groups have no default bid at all (SB bids live on keywords), so the
+      // API returns null there. NumberWithCommas(null) yields 0, which would render "$ 0" and read
+      // as a real zero-dollar bid — show a dash instead so "not applicable" stays distinguishable
+      // from an actual bid of 0.
+      render: (value) =>
+        value === null || value === undefined ? (
+          <span className="text-muted">—</span>
+        ) : (
+          <span>
+            {selected_currency_sign} {NumberWithCommas(value)}
+          </span>
+        ),
     },
     {
       title: "Active Default Bid",
@@ -472,11 +479,17 @@ const AdGroupList = (props) => {
       key: "activeDefaultBid",
       sortOn: true,
       width: 170,
-      render: (value) => (
-        <span>
-          {selected_currency_sign} {NumberWithCommas(value)}
-        </span>
-      ),
+      // No Amazon ad-group endpoint (SP/SB/SD) returns an "active" default bid, so this has no
+      // data source and is always absent. Same reasoning as Default Bid above: render a dash
+      // rather than letting NumberWithCommas turn the missing value into a misleading "$ 0".
+      render: (value) =>
+        value === null || value === undefined ? (
+          <span className="text-muted">—</span>
+        ) : (
+          <span>
+            {selected_currency_sign} {NumberWithCommas(value)}
+          </span>
+        ),
     },
     {
       title: "Labels",
