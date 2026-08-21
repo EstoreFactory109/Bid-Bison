@@ -209,6 +209,175 @@ async function ensureCampaignIdentityIndex(
   }
 }
 
+// ─── Ad group sync ───────────────────────────────────────────────────────────
+
+const adGroupIndexEnsured = new Set<string>();
+
+/**
+ * Ensure `advertising_campaign_ad_groups` holds exactly one row per
+ * (ad_group_id, marketplace_id) and carries a UNIQUE index on that pair.
+ *
+ * The index is what makes the batched INSERT ... ON DUPLICATE KEY UPDATE below idempotent.
+ * Without it that statement degrades to a plain INSERT and the table would grow by a full
+ * copy of every ad group on each sync — the same trap `ensureCampaignIdentityIndex` exists to
+ * avoid for all_campaign_list. So the caller treats a failure here as "skip the sync", rather
+ * than risking unbounded duplicate rows.
+ *
+ * Returns true when the table is safe to upsert into. Memoized per DB per process.
+ */
+async function ensureAdGroupIdentityIndex(
+  pool: ReturnType<typeof getTenantPool>,
+  dbName: string,
+): Promise<boolean> {
+  if (adGroupIndexEnsured.has(dbName)) return true;
+  try {
+    // Collapse any pre-existing duplicates to the newest row before the unique index is added,
+    // otherwise ALTER TABLE would fail on the existing data.
+    await pool.query(
+      `DELETE t FROM advertising_campaign_ad_groups t
+       JOIN (
+         SELECT MAX(id) AS keep_id, ad_group_id, marketplace_id
+         FROM advertising_campaign_ad_groups
+         GROUP BY ad_group_id, marketplace_id
+       ) k
+         ON t.ad_group_id    <=> k.ad_group_id
+        AND t.marketplace_id <=> k.marketplace_id
+       WHERE t.id <> k.keep_id`,
+    );
+    const [idx] = await pool.query<RowDataPacket[]>(
+      `SHOW INDEX FROM advertising_campaign_ad_groups WHERE Key_name = 'uq_ad_group_identity'`,
+    );
+    if ((idx as RowDataPacket[]).length === 0) {
+      await pool.query(
+        `ALTER TABLE advertising_campaign_ad_groups
+         ADD UNIQUE INDEX uq_ad_group_identity (ad_group_id, marketplace_id)`,
+      );
+    }
+    adGroupIndexEnsured.add(dbName);
+    return true;
+  } catch (err) {
+    logger.warn(`campaign-sync: ensureAdGroupIdentityIndex failed for ${dbName}, skipping ad-group sync: ${err instanceof Error ? err.message : String(err)}`);
+    return false; // intentionally not memoized — retried next run
+  }
+}
+
+type AdGroupSource = { adType: string; path: string; acceptType?: string; method: 'POST' | 'GET' };
+
+// Verified against the live API: SP and SB expose POST /list (SP also returns defaultBid; SB
+// has no ad-group bid at all — its bids live on keywords). SD still only has the older v2 GET
+// collection endpoint and returns 405 for POST /list.
+const AD_GROUP_SOURCES: AdGroupSource[] = [
+  { adType: 'SPONSORED_PRODUCTS', path: '/sp/adGroups/list',    acceptType: 'application/vnd.spAdGroup.v3+json',          method: 'POST' },
+  { adType: 'SPONSORED_BRANDS',   path: '/sb/v4/adGroups/list', acceptType: 'application/vnd.sbadgroupresource.v4+json',  method: 'POST' },
+  { adType: 'SPONSORED_DISPLAY',  path: '/sd/adGroups',                                                                   method: 'GET'  },
+];
+
+/**
+ * Syncs this profile's ad groups into `advertising_campaign_ad_groups` so the ad-group list can
+ * show Ad Group State and Default Bid. Those columns existed in the schema but nothing ever
+ * populated them: the table was only written when a user created an ad group through our own UI,
+ * so for every synced account it stayed empty and both columns rendered blank.
+ *
+ * Each page is upserted as it arrives rather than accumulating the whole account in memory, and
+ * each page is written as ONE batched multi-row statement rather than a query per ad group.
+ * Best-effort: a failure logs and returns without disturbing the campaign sync around it.
+ */
+async function syncAdGroups(
+  client: AmazonAdvertisingClient,
+  pool: ReturnType<typeof getTenantPool>,
+  data: CampaignSyncJobData,
+): Promise<void> {
+  if (!(await ensureAdGroupIdentityIndex(pool, data.dbName))) return;
+
+  let totalSaved = 0;
+
+  for (const src of AD_GROUP_SOURCES) {
+    let nextToken: string | undefined;
+    let startIndex = 0;
+    let page = 0;
+
+    do {
+      let raw: unknown;
+      try {
+        if (src.method === 'POST') {
+          const body: Record<string, unknown> = { maxResults: PAGE_SIZE };
+          if (nextToken) body['nextToken'] = nextToken;
+          raw = await client.post<unknown>(src.path, body, src.acceptType);
+        } else {
+          raw = await client.get<unknown>(src.path, {
+            count: String(PAGE_SIZE),
+            startIndex: String(startIndex),
+          }, src.acceptType);
+        }
+      } catch (err) {
+        // A missing entitlement for one ad type must not stop the other two.
+        logger.warn(`campaign-sync: ad-group ${src.adType} page ${page} fetch failed userId=${data.userId}: ${err instanceof Error ? err.message : String(err)}`);
+        break;
+      }
+
+      const r = raw as { adGroups?: unknown[]; nextToken?: string } | unknown[] | null;
+      const items: unknown[] = Array.isArray(r) ? r : (r?.adGroups ?? []);
+      nextToken = Array.isArray(r) ? undefined : r?.nextToken;
+
+      if (items.length) {
+        const now = Math.floor(Date.now() / 1000);
+        const values: Array<Array<string | number | null>> = [];
+        for (const it of items) {
+          const a = it as Record<string, unknown>;
+          const adGroupId = String(a['adGroupId'] ?? '');
+          if (!adGroupId) continue;
+          // SB genuinely has no ad-group bid — store NULL rather than 0 so the UI can tell
+          // "not applicable" apart from "a real bid of zero".
+          const bid = a['defaultBid'];
+          values.push([
+            src.adType,
+            String(a['campaignId'] ?? ''),
+            adGroupId,
+            (a['name'] as string | undefined) ?? null,
+            // SD reports lowercase states ("enabled"); normalise so the UI's ENABLED check works.
+            (a['state'] as string | undefined)?.toUpperCase() ?? null,
+            bid === undefined || bid === null ? null : Number(bid),
+            data.marketplaceId,
+            now,
+            now,
+          ]);
+        }
+
+        if (values.length) {
+          try {
+            await pool.query(
+              `INSERT INTO advertising_campaign_ad_groups
+                 (advertising_type, campaign_id, ad_group_id, ad_group_name, ad_group_state,
+                  default_bid, marketplace_id, created_at, updated_at)
+               VALUES ?
+               ON DUPLICATE KEY UPDATE
+                 advertising_type = VALUES(advertising_type),
+                 campaign_id      = VALUES(campaign_id),
+                 ad_group_name    = VALUES(ad_group_name),
+                 ad_group_state   = VALUES(ad_group_state),
+                 default_bid      = VALUES(default_bid),
+                 updated_at       = VALUES(updated_at)`,
+              [values],
+            );
+            totalSaved += values.length;
+          } catch (err) {
+            logger.warn(`campaign-sync: ad-group upsert failed userId=${data.userId} ${src.adType}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+
+      startIndex += PAGE_SIZE;
+      page++;
+      // Array responses (SD v2) have no token: stop once a short page comes back.
+      if (!nextToken && (Array.isArray(r) ? items.length < PAGE_SIZE : true)) break;
+    } while (page < MAX_PAGES);
+  }
+
+  if (totalSaved > 0) {
+    logger.info(`campaign-sync: synced ${totalSaved} ad groups userId=${data.userId} marketplace=${data.marketplaceId}`);
+  }
+}
+
 /**
  * Persists this profile's Amazon portfolios into `campaign_portfolios` so campaign rows can
  * resolve a portfolio NAME from the portfolio_id they already store.
@@ -347,6 +516,11 @@ async function runCampaignSync(
     // stayed empty and every "Portfolio" cell rendered blank even though portfolio_id was set.
     // Refresh it here so the name is available wherever campaigns are listed.
     await syncPortfolios(client, data.dbName, data.marketplaceId, data.userId);
+
+    // Ad Group State / Default Bid live only on Amazon's ad-group objects, not in any report
+    // table, so they need their own fetch. Reuses this already-authenticated client rather than
+    // standing up a separate queue and a second token refresh.
+    await syncAdGroups(client, pool, data);
 
     for (const entry of AD_TYPE_ENTRIES) {
       const rows = await fetchAllCampaigns(client, entry, data.userId);

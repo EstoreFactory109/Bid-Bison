@@ -295,9 +295,25 @@ export const advertisingRepository = {
     const { clause: spHaving, params: spHavingParams } = buildHavingClause(metricFilters, 'sp');
     const { clause: sbHaving, params: sbHavingParams } = buildHavingClause(metricFilters, 'sb_sd');
 
+    // Ad Group State and Default Bid exist only on Amazon's ad-group objects — no report table
+    // carries them — so they come from advertising_campaign_ad_groups, which the ad-group sync in
+    // campaign-sync.worker.ts populates.
+    //
+    // Correlated scalar subqueries rather than a JOIN, deliberately: these queries aggregate with
+    // SUM()/GROUP BY, so a JOIN that matched more than one row would silently multiply every
+    // metric on the row. A scalar subquery can only ever contribute one value. Takes no bind
+    // parameters either, so the existing param ordering below stays untouched. ad_group_id is
+    // globally unique in Amazon, so matching on it alone is sufficient; LIMIT 1 guards anyway.
+    const adGroupMeta = (table: string) => `
+              (SELECT ag.ad_group_state FROM advertising_campaign_ad_groups ag
+                WHERE ag.ad_group_id = ${table}.ad_group_id LIMIT 1) AS ad_status,
+              (SELECT ag.default_bid FROM advertising_campaign_ad_groups ag
+                WHERE ag.ad_group_id = ${table}.ad_group_id LIMIT 1) AS defaultBid,`;
+
     // SP ad groups — sp_targeting_report (sales7d, purchases7d)
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_name, campaign_status, ad_group_name, ad_group_id,
+              ${adGroupMeta('sp_targeting_report')}
               IFNULL(SUM(impressions),0) as impressions,
               IFNULL(SUM(clicks),0) as clicks,
               ROUND(IFNULL(SUM(cost),0),2) as spend,
@@ -327,6 +343,7 @@ export const advertisingRepository = {
 
     const [sb] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_name, campaign_status, ad_group_name, ad_group_id,
+              ${adGroupMeta('sb_ad_group_report')}
               IFNULL(SUM(impressions),0) as impressions,
               IFNULL(SUM(clicks),0) as clicks,
               ROUND(IFNULL(SUM(cost),0),2) as spend,
@@ -351,6 +368,7 @@ export const advertisingRepository = {
     // SD ad groups — sd_ad_group_report (sales, purchases, no campaign_status)
     const [sd] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_name, NULL as campaign_status, ad_group_name, ad_group_id,
+              ${adGroupMeta('sd_ad_group_report')}
               IFNULL(SUM(impressions),0) as impressions,
               IFNULL(SUM(clicks),0) as clicks,
               ROUND(IFNULL(SUM(cost),0),2) as spend,
