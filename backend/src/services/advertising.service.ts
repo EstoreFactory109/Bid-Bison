@@ -452,6 +452,15 @@ export const advertisingService = {
     const { sp, sb, sd } = await advertisingRepository.listAdGroups(dbName, q);
     let allRows = [...sp, ...sb, ...sd] as Record<string, unknown>[];
 
+    // "Active Default Bid" = the default bid of an ad group that is currently ENABLED; a paused or
+    // archived ad group has no bid actively in effect. Derived here rather than as a third
+    // correlated subquery per row, since ad_status and defaultBid are already on the row — this
+    // costs one pass over rows already in memory instead of another index lookup each.
+    // Assigned in place (not via .map) to avoid allocating a second array of row objects.
+    for (const r of allRows) {
+      r['activeDefaultBid'] = r['ad_status'] === 'ENABLED' ? r['defaultBid'] : null;
+    }
+
     // Optional ad_type filter
     if (q.ad_type) {
       allRows = allRows.filter(r => r['campaign_type'] === q.ad_type);

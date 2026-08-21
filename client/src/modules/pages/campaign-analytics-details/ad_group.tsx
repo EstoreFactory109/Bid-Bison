@@ -474,7 +474,10 @@ const AdGroupList = (props) => {
         ),
     },
     {
-      title: "Active Default Bid",
+      // Named to make the difference from "Default Bid" obvious: that column shows the bid the ad
+      // group has configured (including paused ones), this one shows the bid actually in effect,
+      // which only exists while the ad group is ENABLED.
+      title: "Active Bid (ENABLED only)",
       dataIndex: "activeDefaultBid",
       key: "activeDefaultBid",
       sortOn: true,
