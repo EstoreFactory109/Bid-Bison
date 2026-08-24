@@ -1,5 +1,4 @@
-﻿import { Tag } from "antd";
-import { GetLinks } from "../../../../core";
+﻿import { GetLinks } from "../../../../core";
 
 export default [
   {
@@ -20,12 +19,7 @@ export default [
         ),
         label: GetLinks(
           "/keyword-management/keyword-targeting",
-          <span>
-            Keyword Harvesting
-            <Tag color="orange" className="ms-2" style={{ lineHeight: "16px", fontSize: 10, padding: "0 5px" }}>
-              Beta
-            </Tag>
-          </span>
+          "Keyword Harvesting"
         ),
       },
       // {

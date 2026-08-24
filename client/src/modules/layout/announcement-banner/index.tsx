@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 import { CloseOutlined } from "@ant-design/icons";
 
 // Bump the suffix if the message ever changes and dismissed users should see it again.
-const DISMISS_KEY = "announcement_subscription_start_v1";
+// Bumped to v2 when the billing date moved from October 1 to September 1 — users who had
+// already dismissed the October version need to see the corrected date.
+const DISMISS_KEY = "announcement_subscription_start_v2";
 const CSS_VAR = "--announcement-banner-height";
 
 const AnnouncementBanner = () => {
@@ -57,7 +59,7 @@ const AnnouncementBanner = () => {
     >
       <span>
         <strong>Heads up:</strong> subscription billing begins{" "}
-        <strong>October 1, 2026</strong>. On a free trial? Add a payment
+        <strong>September 1, 2026</strong>. On a free trial? Add a payment
         method within 3 months of starting to keep your access.
       </span>
       <Link

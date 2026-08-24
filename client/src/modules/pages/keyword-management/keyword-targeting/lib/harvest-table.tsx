@@ -692,7 +692,6 @@ const HarvestTable = (props) => {
         <div className="col-xxl-12">
           <div className="card card-xxl-stretch mb-5 mb-xl-8" style={{ background: "transparent" }}>
             <div className="d-flex align-items-center gap-2 px-9 pt-4">
-              <Tag color="orange" className="mb-0">Beta</Tag>
               <span className="text-muted fs-8">
                 New feature — bulk actions create real keywords on Amazon. Review results before
                 relying on {isNegative ? '"Add all matching"' : '"Harvest all matching"'}.
