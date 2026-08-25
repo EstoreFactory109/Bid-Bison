@@ -26,7 +26,9 @@ export type EmailJobData = {
     | 'first-analysis-failed'
     | 'weekly-performance'
     | 'alert'
-    | 'otp-reminder';
+    | 'otp-reminder'
+    // Billing: fired from the Stripe customer.subscription.trial_will_end webhook
+    | 'trial-ending';
   userId: string;
   email: string;
   name: string;
@@ -35,6 +37,10 @@ export type EmailJobData = {
   alertType?: string;
   alertMessage?: string;
   marketplaceId?: string;
+  /** trial-ending: days between now and trial_end. */
+  trialDaysLeft?: number;
+  /** trial-ending: whether a card is already on file (changes the copy + subject). */
+  hasPaymentMethod?: boolean;
 };
 
 export const emailSequenceQueue = new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {

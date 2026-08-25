@@ -1002,6 +1002,50 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
   }
 }
 
+// ─── Trial ending (Stripe fires trial_will_end ~3 days out) ──────────────────
+
+/**
+ * Transactional billing notice — no unsubscribe header, since losing access
+ * without warning is worse than an unwanted email.
+ */
+export async function sendTrialEndingEmail(
+  email: string,
+  name: string,
+  daysLeft: number,
+  hasPaymentMethod: boolean,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const billingUrl = `${appUrl.replace(/\/dashboard\/?$/, '')}/subscription-plan`;
+  const dayLabel = daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`;
+
+  const body = hasPaymentMethod
+    ? `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your free trial ends ${dayLabel}</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically — nothing for you to do. You can review or change your plan any time.</p>
+    ${ctaButton('Review my plan &#8594;', billingUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Want to change tiers or cancel? You can do both from your billing page.</p>`
+    : `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Add a card to keep your access</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out — your data and settings stay exactly where they are, they just go read-only until you pick a plan.</p>
+    ${ctaButton('Choose a plan &#8594;', billingUrl)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Plans start at $49/month. Cancel or switch any time.</p>`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject: hasPaymentMethod
+        ? `Your Bid Bison trial ends ${dayLabel}`
+        : `Action needed: your Bid Bison trial ends ${dayLabel}`,
+      html:    sequenceBase('Trial Ending', body),
+    });
+    console.log(`[mail] trial-ending sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] trial-ending failed for ${email}:`, err);
+    throw err;
+  }
+}
+
 // ─── Data arrived (sent to user after first sync completes) ──────────────────
 
 export async function sendDataArrivedEmail(

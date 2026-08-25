@@ -586,7 +586,7 @@ export interface TargetBidUpdatePayload {
 
 // ── Wave 7: Subscription, Billing & Feature Access DTOs ───────────────────────
 
-export type PlanName = 'basic' | 'pro' | 'enterprise';
+export type PlanName = 'starter' | 'growth' | 'scale' | 'unlimited';
 export type BillingInterval = 'month' | 'year';
 export type SubscriptionStatus =
   | 'active'
@@ -644,6 +644,8 @@ export type PlanFeature =
   | 'CUSTOM_INTEGRATIONS';
 
 export interface PlanLimits {
+  /** Connected Amazon marketplaces (Advertising profiles). -1 = unlimited. */
+  max_marketplaces: number;
   max_users: number;
   max_projects: number;
   api_calls_per_day: number;
@@ -751,6 +753,8 @@ export interface CancelSubscriptionRequest {
 /** Plan list item shaped for the React subscription page */
 export interface FormattedPlan {
   id: number;
+  /** Stable tier identifier the client matches its static copy against. */
+  key: PlanName;
   name: string;
   stripe_price_id: string;
   billing_interval: string;
@@ -760,6 +764,8 @@ export interface FormattedPlan {
   currency: string;
   trial_period_days: number;
   has_trial: boolean;
+  /** Marketplaces included in this tier. -1 = unlimited. */
+  max_marketplaces: number;
   features: string[];
 }
 
@@ -798,9 +804,16 @@ export interface UsageSummaryResult {
 
 export interface PlanCapabilitiesResult {
   plan: PlanName;
+  /** Display label for the tier, e.g. 'Growth'. */
+  plan_label: string;
   modules: PlanModule[];
   features: PlanFeature[];
   limits: PlanLimits;
+  usage: {
+    marketplaces_used: number;
+    /** -1 when the tier is unlimited. */
+    marketplaces_remaining: number;
+  };
 }
 
 export interface WebhookHandlerContext {
@@ -1483,6 +1496,20 @@ export interface BudgetRecommendedEventsRequest {
  */
 export interface SubscriptionDetailsResult {
   has_active_plan: boolean;
+  /** Stable tier key ('starter' | 'growth' | …), null when there is no plan. */
+  plan_key: PlanName | null;
+  /**
+   * True when the subscription sits on a price that is no longer sold (the
+   * retired Pro / Management packages). Such an account keeps working, but the
+   * UI prompts it to move to one of the current packages — otherwise it would
+   * renew onto a product we no longer offer.
+   */
+  is_legacy_plan: boolean;
+  /**
+   * Whether Stripe has a card it can charge. False during a no-card trial —
+   * the signal the UI uses to prompt for one before access pauses.
+   */
+  has_payment_method: boolean;
   plan_id: string | null;
   plan_name: string | null;
   description: string | null;

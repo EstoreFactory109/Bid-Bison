@@ -1,22 +1,60 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { CloseOutlined } from "@ant-design/icons";
+import { MakeApiCall } from "../../../apis/make-api-call";
+import { hasAuthToken } from "../../../core/auth/tokenStorage";
+import { safeJsonParse } from "../../../config";
 
-// Bump the suffix if the message ever changes and dismissed users should see it again.
-// Bumped to v2 when the billing date moved from October 1 to September 1 — users who had
-// already dismissed the October version need to see the corrected date.
-const DISMISS_KEY = "announcement_subscription_start_v2";
+// Bump the suffix whenever the message changes and dismissed users should see it
+// again. v3: replaced the fixed "billing begins September 1" notice with a live
+// per-account trial countdown, once real billing went in.
+const DISMISS_KEY = "announcement_trial_countdown_v3";
 const CSS_VAR = "--announcement-banner-height";
+
+interface TrialState {
+  daysLeft: number;
+  hasPaymentMethod: boolean;
+}
 
 const AnnouncementBanner = () => {
   const [dismissed, setDismissed] = useState(
     () => localStorage.getItem(DISMISS_KEY) === "1"
   );
+  const [trial, setTrial] = useState<TrialState | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+
+  // Only signed-in accounts that are actually mid-trial have anything to say
+  // here, so the check is cheap and skipped entirely for everyone else.
+  useEffect(() => {
+    if (dismissed || !hasAuthToken()) return;
+    const userData = safeJsonParse(localStorage.getItem("user_data"));
+    if (String(userData?.stripe_status ?? "").toLowerCase() !== "trialing") return;
+
+    let cancelled = false;
+    (MakeApiCall("subscription/details", "get", null, true) as Promise<any>)
+      .then((res) => {
+        if (cancelled || !res?.status) return;
+        const data = res?.data ?? {};
+        const trialEnd = data?.subscription_details?.trial_end;
+        if (!trialEnd) return;
+        setTrial({
+          daysLeft: Math.max(0, Math.ceil((trialEnd * 1000 - Date.now()) / 86400000)),
+          hasPaymentMethod: data?.has_payment_method === true,
+        });
+      })
+      .catch(() => {
+        /* the banner is informational — silence is the right failure mode */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dismissed]);
+
+  const visible = !dismissed && trial !== null;
 
   useEffect(() => {
     const el = barRef.current;
-    if (dismissed || !el) {
+    if (!visible || !el) {
       document.documentElement.style.setProperty(CSS_VAR, "0px");
       return;
     }
@@ -31,9 +69,16 @@ const AnnouncementBanner = () => {
       observer.disconnect();
       document.documentElement.style.setProperty(CSS_VAR, "0px");
     };
-  }, [dismissed]);
+  }, [visible]);
 
-  if (dismissed) return null;
+  if (!visible || !trial) return null;
+
+  const dayLabel =
+    trial.daysLeft === 0
+      ? "today"
+      : trial.daysLeft === 1
+      ? "tomorrow"
+      : `in ${trial.daysLeft} days`;
 
   return (
     <div
@@ -58,12 +103,20 @@ const AnnouncementBanner = () => {
       }}
     >
       <span>
-        <strong>Heads up:</strong> subscription billing begins{" "}
-        <strong>September 1, 2026</strong>. On a free trial? Add a payment
-        method within 3 months of starting to keep your access.
+        {trial.hasPaymentMethod ? (
+          <>
+            <strong>Your free trial ends {dayLabel}.</strong> Your subscription
+            starts automatically — no action needed.
+          </>
+        ) : (
+          <>
+            <strong>Your free trial ends {dayLabel}.</strong> Add a payment
+            method to keep your access — nothing is charged until then.
+          </>
+        )}
       </span>
       <Link
-        to="/pricing"
+        to="/subscription-plan"
         style={{
           color: "#fff",
           fontWeight: 600,
@@ -71,7 +124,7 @@ const AnnouncementBanner = () => {
           whiteSpace: "nowrap",
         }}
       >
-        View Plans
+        {trial.hasPaymentMethod ? "Manage Plan" : "Add Payment Method"}
       </Link>
       <button
         onClick={() => {

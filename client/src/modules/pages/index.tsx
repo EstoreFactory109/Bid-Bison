@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useLayoutEffect, useContext } from "react";
-import { Modal } from "antd";
 import PageRouter from "../../router";
 import Sidebar from "../layout/sidebar";
 import Header from "../layout/header";
@@ -8,9 +7,15 @@ import { PageJsWrapper } from "./style";
 import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
+import {
+  isSubscriptionBlocked,
+  isUnlockedPath,
+  SUBSCRIPTION_REQUIRED_EVENT,
+} from "../../core/auth/subscriptionAccess";
 import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
+import SubscriptionLocked from "./subscription-locked";
 import AddPhoneModal from "./add-phone-modal";
 
 /**
@@ -37,13 +42,28 @@ function shouldSkipOnboardingCheck(): boolean {
   return userData?.login_source === 'switch_user';
 }
 
+/**
+ * True while a wizard run is still in flight.
+ *
+ * The credentials check passes as soon as the ad profile is saved (step 4), but
+ * the wizard continues to the plan step — which leaves the SPA for Stripe
+ * Checkout and comes back to /onboarding-user. Without this, that return trip
+ * would be bounced straight to the dashboard, skipping the plan step entirely.
+ * `clearOnboardingKeys()` removes the key when the user finishes.
+ */
+function isOnboardingInProgress(): boolean {
+  return localStorage.getItem('onboarding_current_step') !== null;
+}
+
 const PageIndex = () => {
   const [isTokenChecking, setIsTokenChecking] = useState(true);
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarToggle, setSidebarToggle] = useState(false);
-  const [showPlanAlert, setShowPlanAlert] = useState(false);
   const [agencyBlocked, setAgencyBlocked] = useState(() => isAgencyBlocked());
+  const [subscriptionBlocked, setSubscriptionBlocked] = useState(() =>
+    isSubscriptionBlocked()
+  );
   const contextValue = useContext(GlobalContext);
   const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
 
@@ -71,8 +91,11 @@ const PageIndex = () => {
       navigate("/account-setup", { replace: true });
       return;
     }
-    // Treat /onboarding-user like / — connected users should land on dashboard, not onboarding
-    const isOnOnboarding = location.pathname === '/onboarding-user';
+    // Treat /onboarding-user like / — connected users should land on dashboard,
+    // not onboarding. A wizard run still in progress is the exception: it owns
+    // that route until the user finishes or skips out of it.
+    const isOnOnboarding =
+      location.pathname === '/onboarding-user' && !isOnboardingInProgress();
     // Agencies have no dashboard of their own — they land on their client list.
     const homePath =
       userType === "1" ? "/manage-user" : userType === "2" ? "/user-accounts" : "/dashboard";
@@ -133,59 +156,42 @@ const PageIndex = () => {
       });
   }, []);
 
+  // Refresh the session's stripe_status / agency_state once per app load.
+  // Both lockouts read localStorage, which is otherwise only written at login —
+  // so without this a tab opened before the trial ended would stay unlocked
+  // until the next sign-in. POST /user-token returns a freshly sanitized user
+  // row plus a re-resolved agency_state.
   useEffect(() => {
-    if (!isTokenChecking) {
-      if (!hasAuthToken()) {
-        setShowPlanAlert(false);
-        return;
-      }
+    if (isTokenChecking || !hasAuthToken()) return;
+    // Switch/impersonation sessions bypass both lockouts anyway, and refreshing
+    // under a borrowed token has nothing to gain — leave their session alone.
+    if (localStorage.getItem("isAdmin") === "1" || shouldSkipOnboardingCheck()) return;
 
-      const currentPath = location?.pathname || "";
-      const isAuthRoute =
-        currentPath === "/sign-in" ||
-        currentPath === "/sign-up" ||
-        currentPath === "/forgot-password" ||
-        currentPath === "/reset-password";
-      if (isAuthRoute) {
-        setShowPlanAlert(false);
-        return;
-      }
+    let cancelled = false;
+    (MakeApiCall("user-token", "post", null, true) as Promise<any>)
+      .then((res) => {
+        if (cancelled || !res?.status) return;
+        const fresh = res?.data?.user_data ?? res?.data?.data?.user_data;
+        if (!fresh) return;
 
-      const userData = safeJsonParse(localStorage.getItem("user_data"));
+        const stored = safeJsonParse(localStorage.getItem("user_data"), {});
+        // login_source is a client-side concept the server doesn't echo back;
+        // losing it would break the switch-session exemptions.
+        const merged = { ...stored, ...fresh, login_source: stored?.login_source };
+        localStorage.setItem("user_data", JSON.stringify(merged));
+        contextValue?.updateCommonGlobalVal({ user_data: JSON.stringify(merged) });
 
-      // ── Hard suppression: admin accounts and active subscribers must
-      //    NEVER see this modal, regardless of path or any other condition.
-      const userType = String(
-        userData?.user_type ?? localStorage.getItem("user_type") ?? ""
-      ).trim();
-      const stripeStatus = String(userData?.stripe_status || "").toLowerCase();
+        setAgencyBlocked(isAgencyBlocked());
+        setSubscriptionBlocked(isSubscriptionBlocked());
+      })
+      .catch(() => {
+        // Fail open — a transient error must never lock out a valid session.
+      });
 
-      if (userType === "1" || stripeStatus === "active") {
-        setShowPlanAlert(false);
-        return;
-      }
-
-      const isAllowed =
-        stripeStatus === "trialing" ||
-        stripeStatus === "canceling";
-      if (isAllowed) {
-        setShowPlanAlert(false);
-      } else if (
-        location?.pathname === "/subscription-plan" ||
-        location?.pathname === "/subscription/checkout-success" ||
-        location?.pathname === "/setting" ||
-        location?.pathname === "/support" ||
-        location?.pathname === "/book-a-call" ||
-        location?.pathname === "/sample-preview"
-      ) {
-        setShowPlanAlert(false);
-      } else if (currentPath !== "/manage-user" && currentPath !== "/subscription-plan") {
-        setShowPlanAlert(true);
-      } else {
-        setShowPlanAlert(false);
-      }
-    }
-  }, [location.pathname, isTokenChecking]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isTokenChecking]);
 
   // Onboarding guard: redirect to /onboarding-user if SP-API or Ads credentials
   // are not yet connected. Runs on every route change so direct URL access is blocked.
@@ -198,6 +204,10 @@ const PageIndex = () => {
 
     const userType = localStorage.getItem('user_type');
     if (userType === '1' || userType === '2' || shouldSkipOnboardingCheck()) return;
+
+    // A wizard run still in progress owns /onboarding-user — the credentials
+    // check passes from step 4 onward, but the plan step comes after it.
+    if (location.pathname === '/onboarding-user' && isOnboardingInProgress()) return;
 
     const isOnOnboarding = location.pathname === '/onboarding-user';
 
@@ -229,13 +239,21 @@ const PageIndex = () => {
       });
   }, [location.pathname, isTokenChecking]);
 
-  // Agency lockout: re-evaluate on every navigation, and react to a mid-session
-  // 403 AGENCY_INACTIVE surfaced by the axios interceptor (window event).
+  // Lockouts: re-evaluate on every navigation, and react to a mid-session 403
+  // (AGENCY_INACTIVE / SUBSCRIPTION_REQUIRED) surfaced by the axios interceptor.
   useEffect(() => {
     setAgencyBlocked(isAgencyBlocked());
-    const onInactive = () => setAgencyBlocked(true);
-    window.addEventListener("agency-inactive", onInactive);
-    return () => window.removeEventListener("agency-inactive", onInactive);
+    setSubscriptionBlocked(isSubscriptionBlocked());
+
+    const onAgencyInactive = () => setAgencyBlocked(true);
+    const onSubscriptionRequired = () => setSubscriptionBlocked(true);
+
+    window.addEventListener("agency-inactive", onAgencyInactive);
+    window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionRequired);
+    return () => {
+      window.removeEventListener("agency-inactive", onAgencyInactive);
+      window.removeEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionRequired);
+    };
   }, [location.pathname, isTokenChecking]);
 
   useLayoutEffect(() => {
@@ -275,6 +293,11 @@ const PageIndex = () => {
         </PageJsWrapper>
       ) : agencyBlocked ? (
         <AgencyInactive />
+      ) : subscriptionBlocked && !isUnlockedPath(location.pathname) ? (
+        // Unlike the agency lockout, this one keeps the billing, settings and
+        // support routes reachable — otherwise "Choose a Plan" would have
+        // nowhere to land.
+        <SubscriptionLocked />
       ) : (
         <div className="page d-flex flex-row flex-column-fluid">
           <Sidebar
@@ -294,188 +317,6 @@ const PageIndex = () => {
               id="kt_content"
             >
               <AddPhoneModal />
-              {showPlanAlert && (
-                <Modal
-                  open={showPlanAlert}
-                  maskClosable={false}
-                  closable={false}
-                  keyboard={false}
-                  width={500}
-                  centered
-                  className="subscription-required-modal"
-                  styles={{
-                    body: { padding: 0 },
-                    header: { display: "none" },
-                    footer: { display: "none" },
-                  }}
-                >
-                  <div className="subscription-modal-content">
-                    <style>{`
-                      .subscription-required-modal .ant-modal-content {
-                        border-radius: 20px;
-                        overflow: hidden;
-                        box-shadow: 0 25px 50px rgba(0, 0, 0, 0.28);
-                        border: none;
-                      }
-                      .subscription-modal-content {
-                        background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-active) 100%);
-                        color: white;
-                        position: relative;
-                        overflow: hidden;
-                      }
-                      .subscription-modal-content::before {
-                        content: '';
-                        position: absolute;
-                        top: -50%;
-                        right: -50%;
-                        width: 200%;
-                        height: 200%;
-                        background: radial-gradient(circle, rgba(255,255,255,0.1) 0%, transparent 70%);
-                        animation: float 6s ease-in-out infinite;
-                      }
-                      @keyframes float {
-                        0%, 100% { transform: translate(0, 0) rotate(0deg); }
-                        50% { transform: translate(-20px, -20px) rotate(180deg); }
-                      }
-                      @keyframes slideInUp {
-                        0% { transform: translateY(30px); opacity: 0; }
-                        100% { transform: translateY(0); opacity: 1; }
-                      }
-                      @keyframes pulse {
-                        0% { transform: scale(1); }
-                        50% { transform: scale(1.05); }
-                        100% { transform: scale(1); }
-                      }
-                      .modal-icon { animation: pulse 2s ease-in-out infinite; }
-                      .modal-content-inner {
-                        position: relative;
-                        z-index: 2;
-                        animation: slideInUp 0.6s ease-out;
-                      }
-                      .subscription-btn {
-                        background: rgba(255, 255, 255, 0.95);
-                        color: var(--color-primary) !important;
-                        border: none;
-                        border-radius: 50px;
-                        padding: 12px 30px;
-                        font-weight: 600;
-                        transition: all 0.3s ease;
-                        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
-                      }
-                      .subscription-btn:hover {
-                        background: #ffffff;
-                        transform: translateY(-2px);
-                        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.20);
-                      }
-                      .subscription-modal-content .text-success {
-                        color: rgba(255, 255, 255, 0.92) !important;
-                      }
-                      .feature-item {
-                        display: flex;
-                        align-items: center;
-                        margin-bottom: 12px;
-                        animation: slideInUp 0.6s ease-out;
-                        animation-fill-mode: both;
-                      }
-                      .feature-item:nth-child(1) { animation-delay: 0.1s; }
-                      .feature-item:nth-child(2) { animation-delay: 0.2s; }
-                      .feature-item:nth-child(3) { animation-delay: 0.3s; }
-                      .feature-item:nth-child(4) { animation-delay: 0.4s; }
-                    `}</style>
-
-                    {/* Close button */}
-                    <button
-                      onClick={() => setShowPlanAlert(false)}
-                      style={{
-                        position: "absolute",
-                        top: "14px",
-                        right: "14px",
-                        zIndex: 10,
-                        background: "rgba(255,255,255,0.2)",
-                        border: "none",
-                        borderRadius: "50%",
-                        width: "32px",
-                        height: "32px",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        color: "white",
-                        fontSize: "16px",
-                        lineHeight: 1,
-                        transition: "background 0.2s",
-                      }}
-                      onMouseEnter={(e) =>
-                        ((e.currentTarget as HTMLButtonElement).style.background =
-                          "rgba(255,255,255,0.35)")
-                      }
-                      onMouseLeave={(e) =>
-                        ((e.currentTarget as HTMLButtonElement).style.background =
-                          "rgba(255,255,255,0.2)")
-                      }
-                      aria-label="Close"
-                    >
-                      ✕
-                    </button>
-
-                    <div className="modal-content-inner p-6 text-center">
-                      <div className="mb-4">
-                        <div
-                          className="d-inline-flex align-items-center justify-content-center bg-white bg-opacity-20 rounded-circle modal-icon"
-                          style={{ width: "80px", height: "80px" }}
-                        >
-                          <i
-                            className="fas fa-crown text-white"
-                            style={{ fontSize: "2rem" }}
-                          ></i>
-                        </div>
-                      </div>
-
-                      <h3
-                        className="fw-bold mb-3"
-                        style={{ fontSize: "1.75rem" }}
-                      >
-                        Premium Access Required
-                      </h3>
-
-                      <p className="text-white text-opacity-90 mb-4 fs-5">
-                        Access advanced PPC management tools, campaign
-                        analytics, and Amazon advertising features
-                      </p>
-
-                      <div className="text-start mb-5">
-                        <div className="feature-item">
-                          <i className="fas fa-check-circle text-success me-3 fs-5"></i>
-                          <span>Campaign Management & Analytics</span>
-                        </div>
-                        <div className="feature-item">
-                          <i className="fas fa-check-circle text-success me-3 fs-5"></i>
-                          <span>Keyword Research & Targeting</span>
-                        </div>
-                        <div className="feature-item">
-                          <i className="fas fa-check-circle text-success me-3 fs-5"></i>
-                          <span>Amazon SP-API Integration</span>
-                        </div>
-                        <div className="feature-item">
-                          <i className="fas fa-check-circle text-success me-3 fs-5"></i>
-                          <span>Advanced Reporting & Insights</span>
-                        </div>
-                      </div>
-
-                      <button
-                        className="btn subscription-btn text-white px-5 py-3 fw-bold"
-                        onClick={() => {
-                          setShowPlanAlert(false);
-                          navigate("/subscription-plan");
-                        }}
-                      >
-                        <i className="fas fa-rocket me-2"></i>
-                        Choose Your Plan
-                      </button>
-                    </div>
-                  </div>
-                </Modal>
-              )}
               {sidebarToggle && (
                 <div
                   onClick={() => setSidebarToggle(false)}

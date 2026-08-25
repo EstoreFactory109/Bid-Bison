@@ -16,6 +16,10 @@ router.get('/subscription/plans', subscriptionController.getPlans);
 // POST /api/v1/subscription/checkout
 router.post('/subscription/checkout', authMiddleware, subscriptionController.createCheckout);
 
+// POST /api/v1/subscription/payment-method-session
+// Setup-mode Checkout: attach a card to an existing (trialing or paused) subscription.
+router.post('/subscription/payment-method-session', authMiddleware, subscriptionController.createPaymentMethodSession);
+
 // POST /api/v1/subscription/billing-portal
 router.post('/subscription/billing-portal', authMiddleware, subscriptionController.createBillingPortal);
 

@@ -1,34 +1,78 @@
 import { stripeClient } from './stripe.client.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
+import { getPlanLimits } from '../utils/plan-access.util.js';
 import { logger } from '../utils/logger.js';
-import type { FormattedPlan } from '../types/advertising.types.js';
+import type { FormattedPlan, PlanName } from '../types/advertising.types.js';
 
 /**
  * Env-driven plan registry.
  *
- * The two purchasable packages (PRO and MANAGEMENT) are defined by environment
- * variables, not by hand-edited DB rows:
- *   STRIPE_PRO_PRICE_ID / STRIPE_PRO_PRODUCT_ID                 — 14-day free trial
- *   STRIPE_MANAGEMENT_PRICE_ID / STRIPE_MANAGEMENT_PRODUCT_ID   — no trial
+ * The four purchasable packages are defined by environment variables, not by
+ * hand-edited DB rows. Every tier ships the full platform — they are priced on
+ * how many Amazon marketplaces they include:
+ *
+ *   STRIPE_STARTER_PRICE_ID   / STRIPE_STARTER_PRODUCT_ID     $49  — 1 marketplace
+ *   STRIPE_GROWTH_PRICE_ID    / STRIPE_GROWTH_PRODUCT_ID      $79  — 2 marketplaces
+ *   STRIPE_SCALE_PRICE_ID     / STRIPE_SCALE_PRODUCT_ID       $129 — 3 marketplaces
+ *   STRIPE_UNLIMITED_PRICE_ID / STRIPE_UNLIMITED_PRODUCT_ID   $179 — unlimited
+ *
+ * Trial length depends on the admin card-collection mode, not on the tier:
+ * TRIAL_PERIOD_DAYS (card collected) or NO_CARD_TRIAL_DAYS (no card).
  *
  * The registry is still mirrored into the `subscription_plans` table (see
  * ensureDbPlans) so webhook handlers can keep resolving plan_id foreign keys
  * via getPlanByStripePrice without any schema changes.
  */
 
+/**
+ * Trial length, in days, when a card IS collected up front — the admin
+ * "collect card at checkout" toggle is ON. Stripe holds the card and charges
+ * automatically when the trial ends.
+ */
+export const TRIAL_PERIOD_DAYS = 14;
+
+/**
+ * Trial length, in days, when NO card is collected — the toggle is OFF.
+ *
+ * Longer on purpose: without a payment method Stripe cannot charge at trial end,
+ * so it pauses the subscription and the account locks until the user subscribes.
+ * The extra runway is the whole point of the no-card offer.
+ *
+ * This overrides each plan's `trialPeriodDays`; it is not a per-tier value.
+ */
+export const NO_CARD_TRIAL_DAYS = 90;
+
+/** Effective trial length for the current card-collection mode. */
+export function effectiveTrialDays(collectCard: boolean, planTrialDays: number): number {
+  return collectCard ? planTrialDays : NO_CARD_TRIAL_DAYS;
+}
+
+/**
+ * Tier a no-card auto-trial is provisioned on when the admin "collect card at
+ * checkout" toggle is OFF. Cheapest tier — the user upgrades from there.
+ */
+export const DEFAULT_TRIAL_PLAN_KEY: PlanName = 'starter';
+
+/** Tier granted to agency-created clients, who are billed outside Stripe. */
+export const MANAGED_PLAN_KEY: PlanName = 'unlimited';
+
 export interface EnvPlan {
-  key: 'pro' | 'management';
+  key: PlanName;
   name: string;
   priceId: string;
   productId: string;
   trialPeriodDays: number;
   sortOrder: number;
+  /** Connected Amazon marketplaces included. -1 = unlimited. */
+  maxMarketplaces: number;
 }
 
 function buildEnvPlans(): EnvPlan[] {
   const defs: Array<Omit<EnvPlan, 'priceId' | 'productId'> & { priceEnv: string; productEnv: string }> = [
-    { key: 'pro', name: 'Pro', trialPeriodDays: 14, sortOrder: 1, priceEnv: 'STRIPE_PRO_PRICE_ID', productEnv: 'STRIPE_PRO_PRODUCT_ID' },
-    { key: 'management', name: 'Management', trialPeriodDays: 0, sortOrder: 2, priceEnv: 'STRIPE_MANAGEMENT_PRICE_ID', productEnv: 'STRIPE_MANAGEMENT_PRODUCT_ID' },
+    { key: 'starter',   name: 'Starter',   trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 1, maxMarketplaces:  1, priceEnv: 'STRIPE_STARTER_PRICE_ID',   productEnv: 'STRIPE_STARTER_PRODUCT_ID' },
+    { key: 'growth',    name: 'Growth',    trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 2, maxMarketplaces:  2, priceEnv: 'STRIPE_GROWTH_PRICE_ID',    productEnv: 'STRIPE_GROWTH_PRODUCT_ID' },
+    { key: 'scale',     name: 'Scale',     trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 3, maxMarketplaces:  3, priceEnv: 'STRIPE_SCALE_PRICE_ID',     productEnv: 'STRIPE_SCALE_PRODUCT_ID' },
+    { key: 'unlimited', name: 'Unlimited', trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 4, maxMarketplaces: -1, priceEnv: 'STRIPE_UNLIMITED_PRICE_ID', productEnv: 'STRIPE_UNLIMITED_PRODUCT_ID' },
   ];
 
   const plans: EnvPlan[] = [];
@@ -46,6 +90,7 @@ function buildEnvPlans(): EnvPlan[] {
       productId,
       trialPeriodDays: def.trialPeriodDays,
       sortOrder: def.sortOrder,
+      maxMarketplaces: def.maxMarketplaces,
     });
   }
   return plans;
@@ -60,8 +105,45 @@ export function getEnvPlanByPriceId(priceId: string): EnvPlan | null {
   return getEnvPlans().find((p) => p.priceId === priceId) ?? null;
 }
 
+export function getEnvPlanByKey(key: PlanName): EnvPlan | null {
+  return getEnvPlans().find((p) => p.key === key) ?? null;
+}
+
 export function isEnvPlanPrice(priceId: string): boolean {
   return getEnvPlanByPriceId(priceId) !== null;
+}
+
+/**
+ * Retired price IDs (the old Pro / Management packages) that existing customers
+ * may still be subscribed to. They are not purchasable, but they must still
+ * resolve to a tier so a grandfathered subscriber is never under-provisioned.
+ *
+ * Set STRIPE_LEGACY_PRICE_IDS to a comma-separated list; all of them map to the
+ * top tier.
+ */
+function getLegacyPriceIds(): string[] {
+  return (process.env['STRIPE_LEGACY_PRICE_IDS'] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Authoritative tier resolver: a Stripe price ID always identifies exactly one
+ * package. Prefer this over normalizePlanName(), which matches on the Stripe
+ * product's display name and therefore breaks whenever that name is edited.
+ */
+export function resolvePlanKeyByPriceId(priceId: string | null | undefined): PlanName | null {
+  if (!priceId) return null;
+  const envPlan = getEnvPlanByPriceId(priceId);
+  if (envPlan) return envPlan.key;
+  if (getLegacyPriceIds().includes(priceId)) return 'unlimited';
+  return null;
+}
+
+/** Marketplaces included in a tier. -1 = unlimited. */
+export function getMaxMarketplaces(plan: PlanName): number {
+  return getPlanLimits(plan).max_marketplaces;
 }
 
 // ── Formatted plans (client display shape) ────────────────────────────────────
@@ -69,6 +151,17 @@ export function isEnvPlanPrice(priceId: string): boolean {
 const PLAN_CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedPlans: FormattedPlan[] | null = null;
 let cachedAt = 0;
+
+/**
+ * Drop the formatted-plan cache and the ensureDbPlans latch so the next call
+ * re-reads Stripe. Without this a price/product edit takes up to 10 minutes (or
+ * a process restart) to surface.
+ */
+export function invalidatePlanCache(): void {
+  cachedPlans = null;
+  cachedAt = 0;
+  dbPlansSeeded = false;
+}
 
 function billingIntervalDescription(interval: string): string {
   return interval === 'year' ? 'Yearly' : 'Monthly';
@@ -121,6 +214,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
 
       plans.push({
         id: dbPlan?.id ?? 0,
+        key: envPlan.key,
         name: product.name || envPlan.name,
         stripe_price_id: envPlan.priceId,
         billing_interval: interval,
@@ -130,6 +224,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
         currency,
         trial_period_days: envPlan.trialPeriodDays,
         has_trial: envPlan.trialPeriodDays > 0,
+        max_marketplaces: envPlan.maxMarketplaces,
         features: extractFeatures(product),
       });
     } catch (err) {
@@ -143,6 +238,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
         );
         plans.push({
           id: dbPlan.id,
+          key: envPlan.key,
           name: dbPlan.name,
           stripe_price_id: envPlan.priceId,
           billing_interval: interval,
@@ -152,13 +248,19 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
           currency: dbPlan.currency ?? 'USD',
           trial_period_days: envPlan.trialPeriodDays,
           has_trial: envPlan.trialPeriodDays > 0,
+          max_marketplaces: envPlan.maxMarketplaces,
           features: extractFeatures({ metadata: { features: dbPlan.features ?? '' } }),
         });
       }
     }
   }
 
-  if (plans.length > 0) {
+  plans.sort((a, b) => a.price - b.price);
+
+  // Only cache a complete list — a partial result (some tiers failed to load
+  // from Stripe and had no DB row to fall back on) would otherwise be served as
+  // the whole catalogue for the next 10 minutes.
+  if (plans.length === envPlans.length && plans.length > 0) {
     cachedPlans = plans;
     cachedAt = now;
   }
@@ -228,6 +330,7 @@ export async function ensureDbPlans(): Promise<void> {
         logger.warn(`stripe-plans: seeding "${envPlan.name}" without live Stripe data: ${String(err)}`);
       }
 
+      const limits = getPlanLimits(envPlan.key);
       await subscriptionRepository.upsertPlanByStripePrice({
         name,
         stripe_price_id: envPlan.priceId,
@@ -238,10 +341,18 @@ export async function ensureDbPlans(): Promise<void> {
         billing_interval: interval,
         trial_period_days: envPlan.trialPeriodDays,
         features,
+        max_users: limits.max_users,
+        max_projects: limits.max_projects,
         is_active: true,
         sort_order: envPlan.sortOrder,
       });
     }
+
+    // Retire any plan row that is no longer in the registry (the old Pro /
+    // Management packages). Grandfathered subscribers keep their subscription —
+    // the row stays for FK resolution, it just stops being offered.
+    await subscriptionRepository.deactivatePlansNotIn(envPlans.map((p) => p.priceId));
+
     dbPlansSeeded = true;
     logger.info(`stripe-plans: mirrored ${envPlans.length} env plan(s) into subscription_plans`);
   } catch (err) {

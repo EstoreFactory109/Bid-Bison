@@ -94,6 +94,45 @@ export const userSettingRepository = {
     return rows[0] ?? null;
   },
 
+  /**
+   * How many distinct marketplaces currently have a live advertising profile.
+   * This is the quantity the subscription tiers are priced on.
+   */
+  async countActiveAdvertisingMarketplaces(dbName: string): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT marketplace_id) AS total
+         FROM user_credentials
+        WHERE credential_type = 'Advertising-API'
+          AND status = 1
+          AND deleted_at IS NULL
+          AND marketplace_id IS NOT NULL
+          AND marketplace_id <> ''`,
+    );
+    return Number(rows[0]?.['total'] ?? 0);
+  },
+
+  /**
+   * Whether this marketplace already occupies a slot in the plan's allowance.
+   *
+   * Must match `countActiveAdvertisingMarketplaces` exactly (`status = 1 AND
+   * deleted_at IS NULL`) — a soft-deleted row counts as *not* occupying a slot,
+   * because reactivating it increases the active total by one.
+   */
+  async hasActiveAdvertisingMarketplace(dbName: string, marketplaceId: string): Promise<boolean> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT 1 FROM user_credentials
+        WHERE credential_type = 'Advertising-API'
+          AND marketplace_id = ?
+          AND status = 1
+          AND deleted_at IS NULL
+        LIMIT 1`,
+      [marketplaceId],
+    );
+    return rows.length > 0;
+  },
+
   async findSpCredentialBySellerAndMarketplace(
     dbName:           string,
     marketplaceId:    string,

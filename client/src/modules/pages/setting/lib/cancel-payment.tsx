@@ -5,12 +5,6 @@ const CancelPayment = () => {
   const navigate = useNavigate();
   const handleGoToPlans = () =>
     navigate("/subscription-plan", { replace: true });
-  const handleGoToDashboard = () => navigate("/dashboard", { replace: true });
-  const handleContactSupport = () => {
-    window.location.href =
-      "mailto:support@bidbison.com?subject=Checkout%20Cancelled&body=Hi%20Support%2C%0A%0AI cancelled my checkout and need assistance.%20Please%20help.%0A%0AThanks.";
-  };
-
   const sadImageSrc = "/assets/media/sad.png";
 
   return (

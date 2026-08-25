@@ -5,6 +5,7 @@ const STEPS = [
   { label: 'Seller' },
   { label: 'Ads Account' },
   { label: 'Ad Profiles' },
+  { label: 'Plan' },
   { label: 'Complete' },
 ];
 

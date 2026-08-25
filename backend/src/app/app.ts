@@ -30,12 +30,25 @@ import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.j
 import { errorMiddleware } from '../middleware/error.middleware.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { agencyStatusMiddleware } from '../middleware/agency-status.middleware.js';
+import { subscriptionStatusMiddleware } from '../middleware/subscription-status.middleware.js';
 
-// Product/data routes are hard-gated: a suspended agency (or a client of one)
-// is blocked with 403 AGENCY_INACTIVE. authMiddleware must run first so req.user
-// is populated before the agency-status check. The data routers also apply
+// Product/data routes are hard-gated on two independent conditions:
+//   - a suspended agency (or a client of one) → 403 AGENCY_INACTIVE
+//   - a seller without a live subscription    → 403 SUBSCRIPTION_REQUIRED
+//
+// Order matters. authMiddleware runs first so req.user is populated;
+// agencyStatusMiddleware then loads the user row once and hands it to
+// subscriptionStatusMiddleware via req.accessUser, which also skips anyone the
+// agency guard already governs. The data routers additionally apply
 // authMiddleware per-route, which simply re-verifies (idempotent, harmless).
-const agencyGuard = [authMiddleware, agencyStatusMiddleware];
+//
+// IMPORTANT: because these are mounted at the '/api/v1' prefix, Express runs
+// them for every request under that prefix that reaches the mount — including
+// requests handled by routers mounted *after* it. "Un-guarded" therefore means
+// "mounted BEFORE the first dataGuard mount", not "not listed on it". Everything
+// a locked-out user needs to fix their account (subscription, auth, user,
+// user-setting, marketplace, support, onboarding) is mounted above.
+const dataGuard = [authMiddleware, agencyStatusMiddleware, subscriptionStatusMiddleware];
 
 const app = express();
 
@@ -136,44 +149,48 @@ app.use('/api/v1', systemLogRoutes);
 // ── User credentials / settings ───────────────────────────────────────────
 app.use('/api/v1', userSettingRoutes);
 
+// ── Support contact ───────────────────────────────────────────────────────────
+// ── Onboarding status check ───────────────────────────────────────────────────
+// Both MUST stay above the first `app.use('/api/v1', dataGuard, …)` below.
+// Express runs each handler of a prefix mount for *every* request under that
+// prefix, so a guard mounted at '/api/v1' also executes for routers mounted
+// later. A locked-out seller must still be able to read their onboarding state
+// (or the frontend can't route them into the wizard) and contact support.
+app.use('/api/v1', supportRoutes);
+app.use('/api/v1', onboardingRoutes);
+
 // ── Advertising foundation ────────────────────────────────────────────────
-app.use('/api/v1', agencyGuard, advertisingRoutes);
+app.use('/api/v1', dataGuard, advertisingRoutes);
 
 // ── Rule management ───────────────────────────────────────────────────────
-app.use('/api/v1', agencyGuard, ruleRoutes);
+app.use('/api/v1', dataGuard, ruleRoutes);
 
 // ── AI Strategies (ready-made rule presets) — additive, reuses the rule engine ─
-app.use('/api/v1', agencyGuard, rulePresetRoutes);
+app.use('/api/v1', dataGuard, rulePresetRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
-app.use('/api/v1', agencyGuard, recommendationRoutes);
+app.use('/api/v1', dataGuard, recommendationRoutes);
 
 // ── Admin operations (Wave 9) ─────────────────────────────────────────────
 app.use('/api/v1', adminRoutes);
 
 // ── AI optimization (Wave 10) ─────────────────────────────────────────────
-app.use('/api/v1', agencyGuard, aiRoutes);
+app.use('/api/v1', dataGuard, aiRoutes);
 
 // ── Report endpoints (Wave 9) ─────────────────────────────────────────────
-app.use('/api/v1', agencyGuard, reportRoutes);
+app.use('/api/v1', dataGuard, reportRoutes);
 
 // ── Targeting endpoints (Wave 9) ──────────────────────────────────────────
-app.use('/api/v1', agencyGuard, targetingRoutes);
+app.use('/api/v1', dataGuard, targetingRoutes);
 
 // ── Day-Parting legacy endpoints (Wave 9) ────────────────────────────────
-app.use('/api/v1', agencyGuard, dayPartingRoutes);
+app.use('/api/v1', dataGuard, dayPartingRoutes);
 
 // ── Report export endpoints — JWT auth + export rate limit (20 req / 5 min) ─
-app.use('/api/v1', exportLimiter, agencyGuard, reportExportRoutes);
-
-// ── Support contact ───────────────────────────────────────────────────────────
-app.use('/api/v1', supportRoutes);
-
-// ── Onboarding status check ────────────────────────────────────────────────────
-app.use('/api/v1', onboardingRoutes);
+app.use('/api/v1', exportLimiter, dataGuard, reportExportRoutes);
 
 // ── Agency broadcast — agencies apply rules/strategies to all their clients ──
-app.use('/api/v1', agencyGuard, agencyBroadcastRoutes);
+app.use('/api/v1', dataGuard, agencyBroadcastRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

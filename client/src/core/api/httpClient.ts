@@ -2,6 +2,7 @@ import axios, { AxiosRequestConfig, AxiosResponse } from "axios";
 import { API_BASE_URL } from "./endpointConfig";
 import { getAuthToken } from "../auth/tokenStorage";
 import { clearSession } from "../auth/tokenStorage";
+import { SUBSCRIPTION_REQUIRED_EVENT } from "../auth/subscriptionAccess";
 import { normalizeError } from "../errors/normalizeError";
 
 export interface ApiSuccess<T = unknown> {
@@ -54,6 +55,27 @@ axiosInstance.interceptors.response.use(
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("agency-inactive"));
+      }
+    }
+    // Trial ended (or subscription lapsed) mid-session: record the status the
+    // server reported and let the app shell swap to the lockout screen. Without
+    // this, a tab left open past the trial end keeps working until reload.
+    if (
+      error?.response?.status === 403 &&
+      error?.response?.data?.code === "SUBSCRIPTION_REQUIRED"
+    ) {
+      try {
+        const raw = localStorage.getItem("user_data");
+        if (raw) {
+          const ud = JSON.parse(raw);
+          ud.stripe_status = error?.response?.data?.data?.stripe_status ?? "inactive";
+          localStorage.setItem("user_data", JSON.stringify(ud));
+        }
+      } catch {
+        // ignore storage/parse errors
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(SUBSCRIPTION_REQUIRED_EVENT));
       }
     }
     return Promise.reject(error);

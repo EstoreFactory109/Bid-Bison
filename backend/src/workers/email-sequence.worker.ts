@@ -17,6 +17,7 @@ import {
   sendFinalNudgeEmail,
   sendConnectedInsightEmail,
   sendInactiveLoginEmail,
+  sendTrialEndingEmail,
   sendDataArrivedEmail,
   sendReconnectRequiredEmail,
   sendWeeklyReportEmail,
@@ -113,7 +114,7 @@ async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetri
 }
 
 async function processJob(job: Job<EmailJobData>): Promise<void> {
-  const { type, userId, email, name, dbName, followupNumber, alertType, alertMessage, marketplaceId } = job.data;
+  const { type, userId, email, name, dbName, followupNumber, alertType, alertMessage, marketplaceId, trialDaysLeft, hasPaymentMethod } = job.data;
 
   switch (type) {
     // ── Legacy — never enqueued after this deploy (see auth.service.ts's
@@ -325,6 +326,24 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       await sendInactiveLoginEmail(userEmail, userName, userId);
+      break;
+    }
+
+    // Transactional billing notice — deliberately NOT gated on email_subscribed,
+    // since silently losing access is worse than an unwanted email.
+    case 'trial-ending': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      // The trial may have been resolved between enqueue and fire (card added,
+      // plan purchased, subscription cancelled) — only nudge a live trial.
+      if (user?.stripe_status !== 'trialing') {
+        logger.info(`email-worker: skipping trial-ending for userId=${userId} (status=${user?.stripe_status})`);
+        return;
+      }
+
+      await sendTrialEndingEmail(userEmail, userName, trialDaysLeft ?? 3, hasPaymentMethod === true);
       break;
     }
 

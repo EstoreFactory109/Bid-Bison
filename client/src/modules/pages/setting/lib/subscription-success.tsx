@@ -1,46 +1,54 @@
 import React, { useEffect, useState, useContext } from "react";
 import { useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
+import { MakeApiCall } from "../../../../apis/make-api-call";
+import { safeJsonParse } from "../../../../config";
 
 const SubscriptionSuccess = () => {
   const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
   const [countdown, setCountdown] = useState(5);
   const [showConfetti, setShowConfetti] = useState(false);
-  const [allowApi, setAllowApi] = useState(false);
+
+  // This page is the Stripe Checkout landing, so the session's cached
+  // stripe_status is by definition stale here — the user paid seconds ago and
+  // localStorage still says otherwise. Refresh it rather than gating on it:
+  // GET /subscription/details reconciles against Stripe directly when the
+  // webhook hasn't landed yet, and returns a fresh sanitized user_data. Without
+  // this the account stays locked until the next sign-in.
+  useEffect(() => {
+    let cancelled = false;
+
+    (MakeApiCall("subscription/details", "get", null, true) as Promise<any>)
+      .then((res) => {
+        if (cancelled || !res?.status) return;
+        const fresh = res?.data?.user_data;
+        if (!fresh) return;
+
+        const stored = safeJsonParse(localStorage.getItem("user_data"), {});
+        // /subscription/* returns toPublic(user), which carries neither of
+        // these — preserve them or the agency lockout silently clears.
+        const merged = {
+          ...stored,
+          ...fresh,
+          login_source: stored?.login_source,
+          agency_state: stored?.agency_state,
+        };
+        localStorage.setItem("user_data", JSON.stringify(merged));
+        contextValue?.updateCommonGlobalVal({ user_data: JSON.stringify(merged) });
+      })
+      .catch(() => {
+        /* the celebration still runs; the status refreshes on next load */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
-    // Determine if API calls are allowed based on user_data.stripe_status
-    try {
-      const userDataRaw = localStorage.getItem("user_data");
-      const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
-      const stripeStatus = userData?.stripe_status;
-      const isAllowed =
-        stripeStatus === "trialing" ||
-        stripeStatus === "active" ||
-        stripeStatus === "canceling";
-      setAllowApi(isAllowed);
-
-      console.log("Stripe Status:", stripeStatus);
-      console.log("API Calls Allowed:", isAllowed);
-
-      if (!isAllowed) {
-        console.log(
-          "User does not have active subscription. API calls disabled."
-        );
-        // Do not call any API on this page
-        return;
-      }
-    } catch (error) {
-      console.error("Error checking subscription status:", error);
-      setAllowApi(false);
-      return;
-    }
-
-    // Start confetti animation
     setShowConfetti(true);
 
-    // Countdown timer
     const timer = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
@@ -55,42 +63,7 @@ const SubscriptionSuccess = () => {
     return () => clearInterval(timer);
   }, [navigate]);
 
-  // Helper function to check if API calls are allowed
-  const checkSubscriptionStatus = () => {
-    try {
-      const userDataRaw = localStorage.getItem("user_data");
-      const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
-      const stripeStatus = userData?.stripe_status;
-      return (
-        stripeStatus === "trialing" ||
-        stripeStatus === "active" ||
-        stripeStatus === "canceling"
-      );
-    } catch (error) {
-      console.error("Error checking subscription status:", error);
-      return false;
-    }
-  };
-
-  const handleGoToPlans = () => {
-    // Check subscription status before navigation
-    const hasActiveSubscription = checkSubscriptionStatus();
-    console.log(
-      "Navigating to plans. Active subscription:",
-      hasActiveSubscription
-    );
-
-    if (hasActiveSubscription) {
-      // Only allow navigation if user has active subscription
-      navigate("/subscription-plan", { replace: true });
-    } else {
-      console.log(
-        "User does not have active subscription. Navigation blocked."
-      );
-      // You can show a notification or redirect to subscription page
-      navigate("/subscription-plan", { replace: true });
-    }
-  };
+  const handleGoToPlans = () => navigate("/subscription-plan", { replace: true });
 
   return (
     <div id="kt_content_container" className="container-fluid">

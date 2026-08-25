@@ -203,14 +203,46 @@ Total endpoints: 190
 
 ## Stripe subscription contract (env-driven plans)
 
-Two purchasable packages are defined by environment variables (not DB rows):
+Four purchasable packages are defined by environment variables (not DB rows). Every tier ships the full platform; they are priced on how many Amazon marketplaces can be connected. Trial length comes from the card-collection mode, not the tier:
 
-| Plan | Env vars | Trial |
-| --- | --- | --- |
-| Pro | `STRIPE_PRO_PRICE_ID`, `STRIPE_PRO_PRODUCT_ID` | 14 days (card collected & authenticated at checkout, $0 due today, auto-charged at trial end) |
-| Management | `STRIPE_MANAGEMENT_PRICE_ID`, `STRIPE_MANAGEMENT_PRODUCT_ID` | none (charged immediately) |
+| Plan | Key | Price | Marketplaces | Env vars |
+| --- | --- | --- | --- | --- |
+| Starter | `starter` | $49/mo | 1 | `STRIPE_STARTER_PRICE_ID`, `STRIPE_STARTER_PRODUCT_ID` |
+| Growth | `growth` | $79/mo | 2 | `STRIPE_GROWTH_PRICE_ID`, `STRIPE_GROWTH_PRODUCT_ID` |
+| Scale | `scale` | $129/mo | 3 | `STRIPE_SCALE_PRICE_ID`, `STRIPE_SCALE_PRODUCT_ID` |
+| Unlimited | `unlimited` | $179/mo | unlimited | `STRIPE_UNLIMITED_PRICE_ID`, `STRIPE_UNLIMITED_PRODUCT_ID` |
 
-The registry (`src/lib/stripe-plans.ts`) mirrors both plans into the `subscription_plans` table on first use so webhook handlers resolve `plan_id` FKs. Only these two price IDs are accepted by checkout/select-plan/change-plan.
+The registry (`src/lib/stripe-plans.ts`) mirrors all four into the `subscription_plans` table on first use so webhook handlers resolve `plan_id` FKs, and deactivates rows whose price ID is no longer registered. Only these four price IDs are accepted by checkout/select-plan/change-plan. `STRIPE_LEGACY_PRICE_IDS` (comma-separated) lists retired prices — not purchasable, but still resolved to `unlimited` so grandfathered subscribers keep full access.
+
+Tier is resolved from the **price ID** (`resolvePlanKeyByPriceId`), not the Stripe product's display name.
+
+### Trial behaviour and the collect-card toggle
+
+`app_settings.stripe_collect_card` (admin panel) sets **both** the trial length and whether a card is captured:
+
+| Toggle | Trial | Checkout | Trial end with no card |
+| --- | --- | --- | --- |
+| ON (default) | **14 days** (`TRIAL_PERIOD_DAYS`) | `payment_method_collection: 'always'` — card captured, $0 due today | n/a — card is on file, Stripe auto-charges |
+| OFF | **90 days** (`NO_CARD_TRIAL_DAYS`) | signup auto-creates a no-card trial on **Starter** (`startTrialIfNoCardMode`) | Stripe **pauses** the subscription (`end_behavior.missing_payment_method: 'pause'`) → `stripe_status = 'paused'` → account locked |
+
+`effectiveTrialDays(collectCard, planTrialDays)` in `lib/stripe-plans.ts` is the single resolver, used by both `createCheckoutSession` and the signup auto-trial. `GET /subscription/plans` overlays the effective length onto each plan's `trial_period_days`, so clients never hardcode it.
+
+### Grandfathered subscribers
+
+Accounts on a retired price (the old Pro / Management packages, listed in `STRIPE_LEGACY_PRICE_IDS`) resolve to the `unlimited` tier and are reported with `is_legacy_plan: true` on `GET /subscription/details`. They are migrated, not cut off:
+
+| State | What they can do |
+| --- | --- |
+| `trialing` (90-day no-card trial) | `change-plan` to any current package — Stripe preserves `trial_end`, so the original end date stands. Then add a card, and the first charge is on the new package. |
+| `paused` (trial ended, no card) | Locked out, but `/subscription-plan` stays reachable. `change-plan` is allowed in this state; if a card is already on file the subscription is resumed automatically, otherwise `payment-method-session` supplies one and resumes it on the new price. |
+
+`changePlan` therefore accepts any status in `LIVE_SUBSCRIPTION_STATUSES` (`active`, `trialing`, `past_due`, `paused`). Restricting it to active/trialing would leave a paused legacy account able only to resume onto a package that is no longer sold.
+
+To attach a card to a subscription that already exists, use `POST /api/v1/subscription/payment-method-session` — a **setup-mode** Checkout. Regular checkout refuses outright when a live subscription is present. On `checkout.session.completed` with `mode === 'setup'` the backend sets the card as default and resumes the subscription if it was paused.
+
+### Webhook events handled
+
+`checkout.session.completed` (both `subscription` and `setup` modes), `customer.subscription.created`/`.updated`/`.deleted`/`.paused`/`.resumed`/`.trial_will_end`, `invoice.payment_succeeded`, `invoice.payment_failed`, `invoice.payment_action_required`, `checkout.session.expired`. All must be enabled on the endpoint in the Stripe dashboard, and `STRIPE_WEBHOOK_SECRET` must match its signing secret.
 
 ### users.stripe_status (main DB)
 
@@ -218,18 +250,35 @@ Simplified status written from Stripe events (`mapUserStripeStatus` in `src/serv
 
 | Event | stripe_status |
 | --- | --- |
-| Purchase completed (active **or** trialing) | `active` |
+| Trial started | `trialing` |
+| Purchase completed / payment succeeded | `active` |
 | Cancel scheduled at period end | `canceling` |
+| Trial ended with no payment method (Stripe pause) | `paused` |
 | Subscription ended / immediate cancel (e.g. during trial) | `inactive` |
-| Payment failed / unpaid | `past_due` |
+| Payment failed / unpaid / action required | `past_due` |
 
 The tenant-DB `user_subscriptions.status` keeps the raw Stripe status (`trialing`, `active`, `canceled`, …).
 
+### Access gating
+
+Product/data routers run behind `dataGuard = [authMiddleware, agencyStatusMiddleware, subscriptionStatusMiddleware]`:
+
+| Guard | Rejects with | Applies to |
+| --- | --- | --- |
+| `agencyStatusMiddleware` | `403 { code: 'AGENCY_INACTIVE' }` | suspended agencies and their clients |
+| `subscriptionStatusMiddleware` | `403 { code: 'SUBSCRIPTION_REQUIRED', data: { stripe_status } }` | sellers whose status isn't `trialing`/`active`/`canceling` |
+
+Both bypass admin impersonation and fail **open** on DB errors. The subscription guard additionally skips admins, agencies and agency-managed clients. Subscription, auth, user, user-setting, onboarding, marketplace and support routes are deliberately un-guarded so a locked user can still fix their account.
+
+Connecting a *new* Advertising-API marketplace beyond the tier's allowance is rejected with `403 { code: 'MARKETPLACE_LIMIT_REACHED' }` from `user-setting.service.ts`.
+
 ### Endpoint shapes used by the React client (legacy PHP contract)
 
-- `GET /api/v1/subscription/plans` → bare JSON array: `[{ id, name, stripe_price_id, billing_interval, billing_interval_description, price, formatted_price, currency, trial_period_days, has_trial, features[] }]`
+- `GET /api/v1/subscription/plans` → bare JSON array, sorted by price: `[{ id, key, name, stripe_price_id, billing_interval, billing_interval_description, price, formatted_price, currency, trial_period_days, has_trial, max_marketplaces, features[] }]`
+- `POST /api/v1/subscription/payment-method-session` — body `{ success_url?, cancel_url? }` → `{ data: { url, session_id } }`; setup-mode Checkout for attaching a card to an existing subscription
+- `GET /api/v1/subscription/capabilities` → `{ plan, plan_label, modules[], features[], limits{ max_marketplaces, … }, usage{ marketplaces_used, marketplaces_remaining } }`
 - `POST /api/v1/subscription/select-plan` — body `{ plan_id }` (or `price_id`; `success_url`/`cancel_url` optional, default to the requesting origin's `/subscription/checkout-success|cancel` pages) → `{ status, message, checkout_url, session_id }`
-- `GET /api/v1/subscription/details` (alias `/current-subscription`) → top-level `{ has_active_plan, plan_id, plan_name, description, status, price, amount, currency, billing_interval, next_billing_date, cancel_at_period_end, user_data, subscription_details{...} }`
+- `GET /api/v1/subscription/details` (alias `/current-subscription`) → top-level `{ has_active_plan, plan_key, has_payment_method, plan_id, plan_name, description, status, price, amount, currency, billing_interval, next_billing_date, cancel_at_period_end, user_data, subscription_details{...} }`
 - `POST /api/v1/subscription/cancel-subscription` (alias `/cancel`) — body `{ cancel_at_period_end?, reason?, subscription_id? }` (defaults to period-end cancel) → `{ status, message, user_data }`
 - `POST /api/v1/subscription/change-plan` — body `{ new_plan_id }` (or `price_id`), `prorate?` → `{ status, message }`; tenant DB synced inline, no webhook wait
 - `POST /stripe/webhook` and `POST /api/v1/subscription/webhook` — registered **before** `express.json()` so the raw body reaches Stripe signature verification

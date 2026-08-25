@@ -4,6 +4,7 @@ import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
+import { getEnvPlans } from './lib/stripe-plans.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -30,6 +31,25 @@ if (missingEnv.length) {
   logger.error(`Missing required environment variables: ${missingEnv.join(', ')}`);
   logger.error('Set them in .env (see .env.example) before starting the server.');
   process.exit(1);
+}
+
+// ── Subscription-plan configuration check ─────────────────────────────────────
+// Deliberately loud but NOT fatal: an unconfigured catalogue must not take the
+// whole app down, but it silently breaks signup and must never pass unnoticed.
+//
+// With no plans configured: every plan card renders "Unavailable", checkout is
+// impossible, and — worst — the no-card signup trial cannot be created, so with
+// the collect-card toggle OFF every new user lands with stripe_status = null and
+// is locked out of the product immediately.
+if (getEnvPlans().length === 0) {
+  logger.error('=========================================================');
+  logger.error('NO SUBSCRIPTION PLANS CONFIGURED — signup and billing are broken.');
+  logger.error('Set STRIPE_{STARTER,GROWTH,SCALE,UNLIMITED}_{PRICE,PRODUCT}_ID in .env.');
+  logger.error('Until then, new users cannot start a trial or subscribe.');
+  logger.error('=========================================================');
+} else if (getEnvPlans().length < 4) {
+  const configured = getEnvPlans().map((p) => p.key).join(', ');
+  logger.warn(`Only ${getEnvPlans().length}/4 subscription plans configured (${configured}) — the rest are unavailable for purchase.`);
 }
 
 const PORT = Number(process.env['PORT'] ?? '3000');

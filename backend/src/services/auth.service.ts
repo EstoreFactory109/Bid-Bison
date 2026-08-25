@@ -140,17 +140,18 @@ export const authService = {
       schedulerService.registerForUser(String(verifiedUser.id), verifiedUser.db_name).catch(() => {});
     }
 
-    // Launch offer: when the admin "collect card at checkout" toggle is OFF,
-    // start a no-card free trial immediately so the user lands in the app
-    // already trialing. No-op when the toggle is ON. Never blocks signup — the
-    // user can still subscribe via Checkout if this fails.
+    // No-card mode: when the admin "collect card at checkout" toggle is OFF,
+    // start the 90-day no-card free trial immediately so the user lands in the
+    // app already trialing. No-op when the toggle is ON — that flow starts its
+    // (14-day) trial at Checkout instead. Never blocks signup: the user can
+    // still subscribe via Checkout if this fails.
     let finalUser = verifiedUser;
     if (verifiedUser.db_name) {
       try {
         // Dynamic import avoids a static circular dependency
         // (subscription.service imports toPublic from this module).
         const { subscriptionService } = await import('./subscription.service.js');
-        const started = await subscriptionService.startLaunchTrialIfEnabled(
+        const started = await subscriptionService.startTrialIfNoCardMode(
           String(verifiedUser.id),
           verifiedUser.db_name,
           verifiedUser.email,
@@ -160,7 +161,7 @@ export const authService = {
           finalUser = (await userRepository.findById(user.id)) ?? verifiedUser;
         }
       } catch (err) {
-        logger.warn(`completeSignup: launch trial start failed for userId=${verifiedUser.id}: ${String(err)}`);
+        logger.warn(`completeSignup: no-card trial start failed for userId=${verifiedUser.id}: ${String(err)}`);
       }
     }
 

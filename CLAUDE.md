@@ -211,7 +211,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `queue.ts` | All BullMQ queue instances + `QUEUE_NAMES` constants. 13 named queues (see section 5.5). |
 | `amazon-advertising.client.ts` | `AmazonAdvertisingClient` — wraps Amazon Advertising API. LWA token refresh (including 403 force-refresh), chunked bulk updates (100/batch), SP/SB/SD/TV CRUD, keyword/target bid updates, portfolio management, bid suggestions. Regions: na/eu/fe. |
 | `stripe.client.ts` | `StripeClient` — Stripe SDK wrapper. Customers, checkout, subscriptions, billing portal, invoices, prices, products, webhook verification, `createTrialSubscription`. API version `2026-04-22.dahlia`. |
-| `stripe-plans.ts` | `getFormattedPlans()` — builds plan list from Stripe with 10-min cache, fallback to DB. `ensureDbPlans()` — mirrors env-defined plans into `subscription_plans`. Two plans: Pro (14-day trial) and Management (no trial). |
+| `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
 | `ai-provider.ts` | `AiProvider` — Anthropic Claude API (`claude-haiku-4-5-20251001` default, override via `AI_MODEL`). Uses `ANTHROPIC_API_KEY`. Disabled gracefully if key absent. |
 | `redis.ts` (`queues/redis.ts`) | Singleton IORedis with 5s-capped reconnect, throttled error logging (1 log/30s). `REDIS_TLS` env (default true). |
 
@@ -302,8 +302,11 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `ADVERTISING_CLIENT_ID/CLIENT_SECRET/RETURN_URL` | Amazon Advertising API credentials |
 | `AWS_ACCESS_KEY/SECRET_KEY` | AWS credentials for SP-API role assumption |
 | `STRIPE_SECRET_KEY/PUBLISHABLE_KEY/WEBHOOK_SECRET/ENDPOINT_URL` | Stripe |
-| `STRIPE_PRO_PRICE_ID/PRODUCT_ID` | Pro plan (14-day trial) |
-| `STRIPE_MANAGEMENT_PRICE_ID/PRODUCT_ID` | Management plan (no trial) |
+| `STRIPE_STARTER_PRICE_ID/PRODUCT_ID` | Starter package — $49/mo, 1 marketplace |
+| `STRIPE_GROWTH_PRICE_ID/PRODUCT_ID` | Growth package — $79/mo, 2 marketplaces |
+| `STRIPE_SCALE_PRICE_ID/PRODUCT_ID` | Scale package — $129/mo, 3 marketplaces |
+| `STRIPE_UNLIMITED_PRICE_ID/PRODUCT_ID` | Unlimited package — $179/mo, unlimited marketplaces |
+| `STRIPE_LEGACY_PRICE_IDS` | Comma-separated retired price IDs; resolve to `unlimited` |
 | `ANTHROPIC_API_KEY` | Claude AI (optional; AI features disabled if absent) |
 | `AI_MODEL` | Override Claude model (default `claude-haiku-4-5-20251001`) |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
@@ -518,28 +521,54 @@ Every user gets their own MySQL database named `esf_db_<10hex>_<slug>` (e.g. `es
 
 ### 4.4 Subscription / Plan System
 
-Two Stripe plans (driven by env vars):
-- **Pro** (`STRIPE_PRO_PRICE_ID`): 14-day free trial
-- **Management** (`STRIPE_MANAGEMENT_PRICE_ID`): no trial
+Four Stripe packages (driven by env vars, defined in `lib/stripe-plans.ts`). Every tier ships the **full platform** — they are priced purely on how many Amazon marketplaces can be connected. Trial length is set by the card-collection mode, not by the tier (see below):
+
+| Key | Price | Marketplaces | Env vars |
+|---|---|---|---|
+| `starter` | $49/mo | 1 | `STRIPE_STARTER_PRICE_ID` / `_PRODUCT_ID` |
+| `growth` | $79/mo | 2 | `STRIPE_GROWTH_PRICE_ID` / `_PRODUCT_ID` |
+| `scale` | $129/mo | 3 | `STRIPE_SCALE_PRICE_ID` / `_PRODUCT_ID` |
+| `unlimited` | $179/mo | unlimited | `STRIPE_UNLIMITED_PRICE_ID` / `_PRODUCT_ID` |
+
+A tier whose price+product pair is missing from the env is silently dropped from the catalogue. `STRIPE_LEGACY_PRICE_IDS` (comma-separated) lists retired prices (the old Pro/Management packages) so grandfathered subscribers still resolve to `unlimited`.
+
+**Tier resolution:** `resolvePlanKeyByPriceId()` in `stripe-plans.ts` is authoritative — a Stripe price ID identifies exactly one package. `normalizePlanName()` (matches on display name) is a fallback only, for rows whose price left the registry.
 
 **`users.stripe_status` values:**
 - `trialing` — in trial
 - `active` — paid and current
 - `canceling` — active but set to cancel at period end
+- `paused` — trial ended with no card on file (Stripe pauses the subscription) → **locked**
 - `canceled` — ended
 - `past_due` — payment failed
 - `inactive` — manually set by admin for agency accounts
 
-**Launch offer (no-card trial):** When `app_settings.payment_collection = false` (toggled via admin panel), new signups auto-get 90-day Stripe trial with no payment method required. Controlled by `startLaunchTrialIfEnabled()` in `subscription.service.ts`.
+**Collect-card toggle** (`app_settings.stripe_collect_card`, toggled from the admin panel) sets **both** the trial length and whether a card is captured:
+- **ON** (default) — **14-day** trial (`TRIAL_PERIOD_DAYS`). Checkout collects a card (`payment_method_collection: 'always'`) and Stripe auto-charges at trial end.
+- **OFF** — **90-day** trial (`NO_CARD_TRIAL_DAYS`). Signup auto-starts a no-card trial on the **Starter** tier via `startTrialIfNoCardMode()`. With no payment method Stripe cannot charge, so it *pauses* the subscription at trial end (`end_behavior.missing_payment_method: 'pause'`) → `stripe_status = 'paused'` → account locked until a card is added. The longer runway is the point of the no-card offer.
 
-**Agency client plan:** `provisionManagedProPlan()` — agency-created clients get a synthetic active subscription (no real Stripe transaction). Writes `stripe_status = 'active'` directly, creates `user_subscriptions` row with synthetic IDs (`managed_pro_<userId>`).
+`effectiveTrialDays(collectCard, planTrialDays)` in `stripe-plans.ts` is the single resolver. `GET /subscription/plans` overlays the effective length onto `trial_period_days`, so **no UI copy hardcodes a trial length** — the client reads it via `trialDaysFrom()` in `client/src/modules/pages/pricing/plans-data.ts` (`DEFAULT_TRIAL_DAYS` is a loading fallback only).
 
-**Plan tiers** (`plan-access.util.ts`):
-- `basic`: 3 users, 0 automation runs/day
-- `pro`: 10 users, 100 automation runs/day
-- `enterprise`: unlimited
+**Adding a card to an existing subscription:** `POST /subscription/payment-method-session` opens a **setup-mode** Checkout (regular checkout refuses when a live subscription exists). On `checkout.session.completed` with `mode === 'setup'`, the backend attaches the card as the default and calls `resumeSubscription()` if the subscription was paused.
 
-**The frontend gate** (in rule-book, and similar pages): reads `stripe_status` from localStorage `user_data`. Must be trialing/active/canceling to call any API.
+**Grandfathered subscribers (retired Pro / Management prices).** Their price IDs live in `STRIPE_LEGACY_PRICE_IDS`, so `resolvePlanKeyByPriceId` maps them to `unlimited` — no marketplace cap, full capabilities. Their subscription behaves like any other: a 90-day no-card trial pauses at trial end (`stripe_status = 'paused'`) and the account locks.
+
+Migration path, in both the trialing and paused states:
+- `getSubscriptionDetails` returns `is_legacy_plan: true` (price not in the current registry), which makes the billing page render the four packages under **"Move to a Current Plan"** alongside the existing subscription.
+- `changePlan` accepts `paused`/`past_due` (`LIVE_SUBSCRIPTION_STATUSES`), not just active/trialing — otherwise a paused legacy account could only resume onto a retired price. Stripe preserves `trial_end` across a price change, so switching mid-trial keeps the original end date.
+- After the price change, if a card is already on file, `changePlan` calls `resumeSubscription()` so picking a package actually clears the lockout. If there is no card, the account stays paused until `payment-method-session` supplies one — which then resumes it on the **new** price.
+
+**Agency client plan:** `provisionManagedProPlan()` — agency-created clients get a synthetic active subscription on the **`unlimited`** tier (no real Stripe transaction, so they never hit the marketplace cap). Writes `stripe_status = 'active'` directly, creates `user_subscriptions` row with synthetic IDs (`managed_pro_<userId>`).
+
+**Marketplace cap enforcement:** `subscriptionService.assertCanConnectMarketplace()` runs in `user-setting.service.ts` before inserting a *new* Advertising-API credential; over-cap connections get `403 MARKETPLACE_LIMIT_REACHED`. Reconnecting an already-counted marketplace is never blocked. `GET /subscription/capabilities` returns `limits.max_marketplaces` + `usage.marketplaces_used`.
+
+**Access gating.** Two independent guards, both in the `dataGuard` chain (`app.ts`):
+- `agencyStatusMiddleware` → `403 AGENCY_INACTIVE` (loads the user row once, into `req.accessUser`/`req.agencyAccessState`)
+- `subscriptionStatusMiddleware` → `403 SUBSCRIPTION_REQUIRED` for sellers whose status isn't trialing/active/canceling. Skips admins, agencies and agency-managed clients — for those `stripe_status` is a manual admin switch, not a Stripe state.
+
+Both fail **open** on DB errors. Un-guarded (so a locked user can still fix their account): subscription, auth, user, user-setting, onboarding, marketplace, support.
+
+**The frontend gate:** `client/src/core/auth/subscriptionAccess.ts` — `isSubscriptionBlocked()` mirrors the middleware, `isUnlockedPath()` holds the allow-list. `PageIndex` renders `<SubscriptionLocked/>` for blocked sessions, and the axios interceptor listens for `403 SUBSCRIPTION_REQUIRED` to catch a trial expiring mid-session.
 
 **Tenant subscription table:** `user_subscriptions` (per-tenant DB, created by `ensureTenantTables()`). The `stripe_subscriptions` table in tenant DBs is a legacy migration artifact — not used at runtime.
 

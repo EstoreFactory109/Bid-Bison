@@ -1,34 +1,37 @@
-import React, { useMemo } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Collapse } from "antd";
 import { PricingWrapper } from "./style";
-import { SELF_SERVE_PLANS, MANAGED_SERVICE } from "./plans-data";
+import { MakeApiCall } from "../../../apis/make-api-call";
+import { MANAGED_SERVICE, mergePlans, trialDaysFrom } from "./plans-data";
 
-// This informational page retires itself once real billing starts —
-// visitors are sent to the actual subscription-management page instead.
-const SUBSCRIPTION_START_MS = Date.parse("2026-10-01T00:00:00Z");
-
-const FAQ_ITEMS = [
+// Built from the live trial length rather than a constant, because the length
+// depends on whether card collection is currently switched on.
+const buildFaqItems = (trialDays: number) => [
   {
     key: "1",
-    label: "When does billing actually start?",
-    children:
-      "For most accounts, billing begins October 1, 2026. If you signed up on our no-card free trial, your billing start date is individual instead — 3 months from the day your trial began, since no payment method was required to sign up.",
+    label: "How does the free trial work?",
+    children: `Every plan starts with a ${trialDays}-day free trial. You get the complete platform for the whole trial — nothing is held back. If you cancel before the trial ends, you are never charged.`,
   },
   {
     key: "2",
-    label: "Do I need a credit card to start my trial?",
-    children:
-      "No. You can use Bid Bison free for 3 months without adding a card. You'll only need to add one, and choose a plan, once you're ready to continue past your trial.",
+    label: "When am I charged?",
+    children: `Your first payment is taken when the ${trialDays}-day trial ends, and monthly from then on. We email you before the trial runs out, so the first charge is never a surprise.`,
   },
   {
     key: "3",
     label: "What happens if my trial ends and I haven't added a card?",
     children:
-      "Access is paused until you add a payment method and select a plan. Add your card any time before your 3-month trial ends to avoid any interruption.",
+      "Access is paused until you add a payment method and choose a plan. Nothing is deleted — your campaigns, rules and history stay exactly as you left them, and everything resumes the moment you subscribe.",
   },
   {
     key: "4",
+    label: "What counts as a marketplace?",
+    children:
+      "Each Amazon marketplace you connect an advertising account for — Amazon.com, Amazon.co.uk, Amazon.ca and so on. Every plan includes the full platform; the tiers differ only in how many marketplaces you can connect at once.",
+  },
+  {
+    key: "5",
     label: "Can I switch plans or cancel anytime?",
     children:
       "Yes. You can upgrade, downgrade, or cancel directly from your account's subscription settings at any time — no long-term lock-in.",
@@ -37,15 +40,29 @@ const FAQ_ITEMS = [
 
 const Pricing = () => {
   const navigate = useNavigate();
+  const [livePlans, setLivePlans] = useState(null);
 
-  const daysUntilBilling = useMemo(
-    () => Math.max(1, Math.ceil((SUBSCRIPTION_START_MS - Date.now()) / 86400000)),
-    []
-  );
+  // Public endpoint — pricing is authoritative in Stripe, so the page reads it
+  // live rather than shipping hard-coded amounts. Falls back to the static copy
+  // if the call fails, so the page never renders priceless.
+  useEffect(() => {
+    let cancelled = false;
+    (MakeApiCall("subscription/plans", "get", null, false) as Promise<any>)
+      .then((res) => {
+        if (cancelled || !res?.status) return;
+        if (Array.isArray(res.data)) setLivePlans(res.data);
+      })
+      .catch(() => {
+        /* static copy is a fine fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  if (Date.now() >= SUBSCRIPTION_START_MS) {
-    return <Navigate to="/subscription-plan" replace />;
-  }
+  const plans = mergePlans(livePlans);
+  const trialDays = trialDaysFrom(livePlans);
+  const faqItems = buildFaqItems(trialDays);
 
   return (
     <PricingWrapper>
@@ -67,15 +84,15 @@ const Pricing = () => {
         <div className="pr-hero-inner">
           <span className="pr-hero-badge">
             <span className="dot" />
-            Billing starts in {daysUntilBilling} days — October 1, 2026
+            {trialDays}-day free trial on every plan
           </span>
           <h1 className="pr-hero-title">
             Simple pricing for <span>serious</span> Amazon sellers
           </h1>
           <p className="pr-hero-subtitle">
             Run it yourself across as many marketplaces as you need, or let
-            our team run it for you — start free today, and choose the plan
-            that fits before billing begins.
+            our team run it for you — every plan starts with a {trialDays}-day
+            free trial.
           </p>
           <div className="pr-hero-actions">
             <Link to="/sign-up" className="pr-hero-cta-primary">
@@ -95,14 +112,13 @@ const Pricing = () => {
           </div>
           <div>
             <div className="pr-trial-notice-title">
-              On a free trial? No card needed — for now.
+              {trialDays} days free, then pick the plan that fits.
             </div>
             <div className="pr-trial-notice-text">
-              Free trial accounts run for 3 months from the day you signed
-              up, with no payment method required to get started. Before
-              your 3 months are up, add a card and choose a plan below to
-              keep uninterrupted access — otherwise your account access will
-              be paused until you do.
+              Every plan below starts with a {trialDays}-day free trial of the
+              complete platform — nothing held back. We'll remind you before it
+              ends, and you can cancel any time up to then without being
+              charged. Switch tiers whenever your marketplace count changes.
             </div>
           </div>
         </div>
@@ -110,8 +126,8 @@ const Pricing = () => {
 
       <div className="pr-plans" id="plans">
         <div className="row g-4 justify-content-center">
-          {SELF_SERVE_PLANS.map((plan) => (
-            <div key={plan.name} className="col-lg-3 col-md-6">
+          {plans.map((plan) => (
+            <div key={plan.key} className="col-lg-3 col-md-6">
               <div className="pr-plan-card">
                 <div className="pr-plan-icon">
                   <i className={`fas ${plan.icon}`} />
@@ -120,12 +136,17 @@ const Pricing = () => {
                 <h3 className="pr-plan-name">{plan.name}</h3>
                 <p className="pr-plan-desc">{plan.description}</p>
                 <div className="pr-plan-price">
-                  {plan.price}
+                  {plan.displayPrice}
                   <small>/mo</small>
                 </div>
                 <span className="pr-plan-badge-free">
-                  Free until Oct 1, 2026
+                  {trialDays}-day free trial
                 </span>
+                {/* Carry the tier through, so our own pricing page gets the
+                    same no-second-choice flow as the marketing site. */}
+                <Link to={`/sign-up?plan=${plan.key}`} className="pr-plan-cta">
+                  Get Started
+                </Link>
               </div>
             </div>
           ))}
@@ -133,7 +154,8 @@ const Pricing = () => {
         <p className="pr-plans-footnote">
           Every self-serve tier gets the full platform — every strategy,
           playbook, and alert. All plans include Sponsored Products, Brands,
-          Display &amp; TV across US · UK · AU · CA.
+          Display &amp; TV across US · UK · AU · CA. The tiers differ only in
+          how many Amazon marketplaces you can connect.
         </p>
       </div>
 
@@ -197,7 +219,7 @@ const Pricing = () => {
 
       <div className="pr-faq">
         <h2 className="pr-faq-title">Frequently asked questions</h2>
-        <Collapse items={FAQ_ITEMS} defaultActiveKey={["1"]} expandIconPosition="end" />
+        <Collapse items={faqItems} defaultActiveKey={["1"]} expandIconPosition="end" />
       </div>
 
       <div className="pr-footer-cta">

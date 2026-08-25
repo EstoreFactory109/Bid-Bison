@@ -1,13 +1,21 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../../config";
 import ChangePlanModal from "./change-plan-modal";
 import CancelSubscriptionModal from "./cancel-subscription-modal";
 import dayjs from "dayjs";
 import { GlobalContext } from "../../../../commonContext";
-import { SELF_SERVE_PLANS, MANAGED_SERVICE } from "../../pricing/plans-data";
-
-const TRIAL_DAYS = 14;
+import {
+  MANAGED_SERVICE,
+  DEFAULT_TRIAL_DAYS,
+  trialDaysFrom,
+  mergePlans,
+} from "../../pricing/plans-data";
+import {
+  capturePlanFromUrl,
+  consumePendingPlan,
+  peekPendingPlan,
+} from "../../../../core/auth/planSelection";
 
 const SubscriptionPlan = () => {
   const contextValue = useContext(GlobalContext);
@@ -15,25 +23,142 @@ const SubscriptionPlan = () => {
   const [plans, setPlans] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [selectingPlan, setSelectingPlan] = useState(false);
+  const [checkoutPlanKey, setCheckoutPlanKey] = useState(null);
+  const [addingCard, setAddingCard] = useState(false);
   const [activePlanDetails, setActivePlanDetails] = useState(null);
   const [hasActivePlan, setHasActivePlan] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelingSubscription, setCancelingSubscription] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [showChangePlan, setShowChangePlan] = useState(false);
+  const [marketplaceAllowance, setMarketplaceAllowance] = useState(null);
+  // Fires at most once per mount — see the auto-apply effect below.
+  const autoAppliedRef = useRef(false);
 
   const userData = safeJsonParse(localStorage.getItem("user_data"), {});
   const stripeStatus = userData?.stripe_status;
   const isTrialing = stripeStatus === "trialing";
   const isCanceling = stripeStatus === "canceling";
 
+  // Static copy overlaid with live Stripe pricing. A tier missing from the live
+  // catalogue still renders, just without a working CTA.
+  const displayPlans = mergePlans(plans);
+  // 14 days when a card is collected at checkout, 90 when it isn't — the API
+  // reports whichever mode the admin has active, so it is never hardcoded here.
+  const trialDays = plans.length ? trialDaysFrom(plans) : DEFAULT_TRIAL_DAYS;
+
+  const hasPaymentMethod = activePlanDetails?.has_payment_method === true;
+  const currentPlanKey = activePlanDetails?.plan_key ?? null;
+  const trialEnd = activePlanDetails?.subscription_details?.trial_end ?? null;
+  const trialDaysLeft = trialEnd
+    ? Math.max(0, Math.ceil((trialEnd * 1000 - Date.now()) / 86400000))
+    : null;
+
+  const subStatus = String(
+    activePlanDetails?.subscription_details?.status ?? stripeStatus ?? ""
+  ).toLowerCase();
+  const isPaused = subStatus === "paused";
+  const isPastDue = subStatus === "past_due";
+
+  /**
+   * Every state whose remedy is "give Stripe a card", not "pick a plan":
+   *   - trialing with no card  → access pauses when the trial ends
+   *   - paused                 → the trial already ended without one
+   *   - past_due               → the card on file was declined
+   * All three are fixed by the setup-mode session, which also resumes a paused
+   * subscription. Without covering the latter two, a paying customer whose card
+   * declines has no way to update it anywhere in the app.
+   */
+  const needsCard = (isTrialing && !hasPaymentMethod) || isPaused || isPastDue;
+
+  /**
+   * On a retired package (the old Pro / Management prices).
+   *
+   * These accounts keep working, but they must be able to move to a current
+   * package — otherwise they would renew onto a product we no longer sell. The
+   * plan grid is therefore shown to them even though they have a live
+   * subscription, and `handleChangePlan` (not checkout) does the switch.
+   */
+  const isLegacyPlan = activePlanDetails?.is_legacy_plan === true && hasActivePlan;
+
   useEffect(() => {
+    // Honour a deep link (`/subscription-plan?plan=growth`), and pick up a
+    // selection a returning visitor carried in through sign-in.
+    capturePlanFromUrl();
+    // The plan catalogue is needed for the cards, not just the change-plan
+    // modal, so load it alongside the subscription details.
+    GetSubscriptionPlans();
+    GetMarketplaceAllowance();
     CheckCurrentSubscription();
   }, []);
 
+  /**
+   * Act on a package pre-selected from a marketing "Buy Now" link.
+   *
+   * Mirrors the onboarding plan step: subscribe if there is nothing live, switch
+   * tier if there is, and do nothing if they are already on it. Gated on the
+   * details fetch having finished, since which branch is correct depends on it.
+   */
+  useEffect(() => {
+    if (loading || autoAppliedRef.current) return;
+    // activePlanDetails is set for both the "has plan" and "no plan" outcomes,
+    // so a null here means the fetch hasn't landed (or failed) — don't guess.
+    if (!activePlanDetails) return;
+
+    const pending = peekPendingPlan();
+    if (!pending) return;
+
+    autoAppliedRef.current = true;
+    // Consume before the request — see planSelection.ts on the redirect loop.
+    consumePendingPlan();
+
+    const plan = displayPlans.find((p) => p.key === pending);
+    if (!plan?.live?.stripe_price_id) {
+      DisplayNotification(
+        "error",
+        "Unavailable",
+        `The ${pending} plan isn't available right now. Please choose another.`
+      );
+      return;
+    }
+
+    if (hasActivePlan && currentPlanKey === pending) {
+      DisplayNotification("success", "Plan confirmed", `You're on the ${plan.name} plan.`);
+      return;
+    }
+
+    if (hasActivePlan) {
+      handleChangePlan(plan.live);
+    } else {
+      handleStartCheckout(plan);
+    }
+  }, [loading, activePlanDetails, displayPlans, hasActivePlan, currentPlanKey]);
+
+  /** How much of the tier's marketplace allowance is in use. Best-effort. */
+  const GetMarketplaceAllowance = async () => {
+    try {
+      const response = await MakeApiCall(
+        "subscription/capabilities",
+        "get",
+        null,
+        true
+      );
+      const caps = (response as any)?.data?.data ?? (response as any)?.data;
+      if (response?.status && caps?.limits) {
+        setMarketplaceAllowance({
+          limit: caps.limits.max_marketplaces,
+          used: caps.usage?.marketplaces_used ?? 0,
+        });
+      }
+    } catch (error) {
+      console.error("Error fetching plan capabilities:", error);
+    }
+  };
+
+  // Deliberately does not touch the page-level `loading` flag —
+  // CheckCurrentSubscription owns that, and the two run concurrently on mount.
   const GetSubscriptionPlans = async () => {
     try {
-      setLoading(true);
       const response = await MakeApiCall(
         "subscription/plans",
         "get",
@@ -57,8 +182,6 @@ const SubscriptionPlan = () => {
         "Something went wrong while loading subscription plans"
       );
       console.error("Error fetching subscription plans:", error);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -89,6 +212,106 @@ const SubscriptionPlan = () => {
     setShowChangePlan(true);
   };
 
+  /**
+   * Merge a server `user_data` payload into the stored session.
+   *
+   * Spreads over the existing blob rather than replacing it: `/subscription/*`
+   * returns `toPublic(user)`, which carries no `agency_state` or `login_source`.
+   * Replacing outright used to wipe `agency_state`, letting a suspended agency
+   * clear its own lockout just by opening this tab.
+   */
+  const mergeUserData = (fresh) => {
+    if (!fresh) return;
+    const stored = safeJsonParse(localStorage.getItem("user_data"), {});
+    const merged = {
+      ...stored,
+      ...fresh,
+      login_source: stored?.login_source,
+      agency_state: stored?.agency_state,
+    };
+    localStorage.setItem("user_data", JSON.stringify(merged));
+    contextValue?.updateCommonGlobalVal({ user_data: JSON.stringify(merged) });
+  };
+
+  /** Start a subscription for a user who doesn't have one yet. */
+  const handleStartCheckout = async (plan) => {
+    const priceId = plan?.live?.stripe_price_id;
+    if (!priceId) {
+      DisplayNotification(
+        "error",
+        "Unavailable",
+        "This plan isn't available right now. Please contact support."
+      );
+      return;
+    }
+
+    try {
+      setCheckoutPlanKey(plan.key);
+      const origin = window.location.origin;
+      const response = await MakeApiCall(
+        "subscription/checkout",
+        "post",
+        {
+          price_id: priceId,
+          success_url: `${origin}/subscription/checkout-success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${origin}/subscription/checkout-cancel`,
+        },
+        true
+      );
+
+      const url = (response as any)?.data?.data?.url ?? (response as any)?.data?.url;
+      if (response?.status && url) {
+        window.location.assign(url);
+        return; // leaving the SPA — keep the button spinning
+      }
+      DisplayNotification(
+        "error",
+        "Error",
+        response?.message || "Could not start checkout"
+      );
+    } catch (error) {
+      DisplayNotification("error", "Error", "Something went wrong starting checkout");
+      console.error("Error starting checkout:", error);
+    }
+    setCheckoutPlanKey(null);
+  };
+
+  /**
+   * Attach a card to a subscription that already exists — a no-card trial, or
+   * one Stripe paused when the trial ended. Regular checkout refuses outright
+   * when a subscription is present, so this uses a setup-mode session.
+   */
+  const handleAddPaymentMethod = async () => {
+    try {
+      setAddingCard(true);
+      const origin = window.location.origin;
+      const response = await MakeApiCall(
+        "subscription/payment-method-session",
+        "post",
+        {
+          success_url: `${origin}/subscription/checkout-success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${origin}/subscription-plan`,
+        },
+        true
+      );
+
+      const url = (response as any)?.data?.data?.url ?? (response as any)?.data?.url;
+      if (response?.status && url) {
+        window.location.assign(url);
+        return;
+      }
+      DisplayNotification(
+        "error",
+        "Error",
+        response?.message || "Could not open the payment form"
+      );
+    } catch (error) {
+      DisplayNotification("error", "Error", "Something went wrong adding your card");
+      console.error("Error creating setup session:", error);
+    }
+    setAddingCard(false);
+  };
+
   const CheckCurrentSubscription = async () => {
     try {
       setLoading(true);
@@ -100,24 +323,19 @@ const SubscriptionPlan = () => {
       );
 
       if (response?.status) {
-        const data = response?.data || {};
+        const data = (response as any)?.data || {};
         if (!data?.has_active_plan) {
           setHasActivePlan(false);
-          setActivePlanDetails(null);
+          // Still keep the payload: has_payment_method and user_data are
+          // meaningful even with no live plan.
+          setActivePlanDetails(data);
+          mergeUserData(data?.user_data);
           return;
         }
 
         setHasActivePlan(true);
         setActivePlanDetails(data);
-        const localUserData = safeJsonParse(localStorage.getItem("user_data"), {});
-        const mergedUser = {
-          ...(data?.user_data || {}),
-          login_source: localUserData?.login_source,
-        };
-        contextValue?.updateCommonGlobalVal({
-          user_data: JSON.stringify(mergedUser),
-        });
-        localStorage.setItem("user_data", JSON.stringify(mergedUser));
+        mergeUserData(data?.user_data);
         await GetInvoices();
       } else {
         DisplayNotification(
@@ -179,6 +397,7 @@ const SubscriptionPlan = () => {
       console.error("Error changing plan:", error);
     } finally {
       setSelectingPlan(false);
+      setCheckoutPlanKey(null);
     }
   };
 
@@ -215,15 +434,7 @@ const SubscriptionPlan = () => {
           "Success",
           response?.message || "Subscription cancelled successfully"
         );
-        const localUserData = safeJsonParse(localStorage.getItem("user_data"), {});
-        const mergedUser = {
-          ...(response?.data?.user_data || {}),
-          login_source: localUserData?.login_source,
-        };
-        contextValue?.updateCommonGlobalVal({
-          user_data: JSON.stringify(mergedUser),
-        });
-        localStorage.setItem("user_data", JSON.stringify(mergedUser));
+        mergeUserData((response as any)?.data?.user_data);
         setShowCancelModal(false);
         setCancelReason("");
         await CheckCurrentSubscription();
@@ -283,7 +494,11 @@ const SubscriptionPlan = () => {
           </p>
           {isTrialing && (
             <span className="billing-trial-pill">
-              {TRIAL_DAYS} day free trial available
+              {trialDaysLeft != null
+                ? trialDaysLeft === 0
+                  ? "Free trial ends today"
+                  : `${trialDaysLeft} day${trialDaysLeft === 1 ? "" : "s"} left in your free trial`
+                : `${trialDays} day free trial`}
             </span>
           )}
         </div>
@@ -297,6 +512,51 @@ const SubscriptionPlan = () => {
         </div>
       ) : (
         <>
+          {needsCard && (
+            <div
+              className={`alert billing-alert mb-6 ${
+                isPaused || isPastDue ? "alert-danger" : "alert-warning"
+              }`}
+              role="alert"
+            >
+              <div className="d-flex align-items-start gap-3 flex-wrap">
+                <i className="fas fa-credit-card mt-1" />
+                <div className="flex-grow-1">
+                  <div className="fw-bold mb-1">
+                    {isPastDue
+                      ? "Your last payment failed"
+                      : isPaused
+                      ? "Access paused — add a payment method"
+                      : "No payment method on file"}
+                  </div>
+                  <div className="billing-alert-text">
+                    {isPastDue
+                      ? "We couldn't charge the card on file. Update your payment method to restore access — your plan and data are untouched."
+                      : isPaused
+                      ? "Your free trial ended without a payment method, so your subscription is paused. Add a card to pick up right where you left off."
+                      : `${
+                          trialDaysLeft != null
+                            ? `Your free trial ends in ${trialDaysLeft} day${trialDaysLeft === 1 ? "" : "s"}. `
+                            : "Your free trial is running. "
+                        }Add a card to keep uninterrupted access — without one, your account is paused when the trial ends. Nothing is charged until then.`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary billing-btn-secondary"
+                  onClick={handleAddPaymentMethod}
+                  disabled={addingCard}
+                >
+                  {addingCard
+                    ? "Opening…"
+                    : isPastDue
+                    ? "Update payment method"
+                    : "Add payment method"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {isCanceling && hasActivePlan && (
             <div className="alert alert-warning billing-alert mb-6" role="alert">
               <div className="d-flex align-items-start gap-3">
@@ -329,7 +589,9 @@ const SubscriptionPlan = () => {
                       {activePlanDetails?.plan_name || "Active Plan"}
                     </h3>
                     <p className="billing-active-meta mb-0">
-                      {activePlanDetails?.description || "Your current plan"}
+                      {isLegacyPlan
+                        ? "Legacy plan — no longer offered"
+                        : activePlanDetails?.description || "Your current plan"}
                     </p>
                   </div>
                   <span className="billing-status-badge ms-auto">
@@ -370,6 +632,18 @@ const SubscriptionPlan = () => {
                       </span>
                     </div>
                   )}
+                  {currentPlanKey && (
+                    <div>
+                      <span className="billing-label">Marketplaces</span>
+                      <span className="billing-value">
+                        {marketplaceAllowance == null
+                          ? "—"
+                          : marketplaceAllowance.limit === -1
+                          ? `${marketplaceAllowance.used} connected · unlimited`
+                          : `${marketplaceAllowance.used} of ${marketplaceAllowance.limit} used`}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 {!isCanceling && (
                   <div className="billing-active-actions">
@@ -392,50 +666,130 @@ const SubscriptionPlan = () => {
                   </div>
                 )}
               </div>
+
+              {/* Legacy subscribers pick a current package right here — the grid
+                  is normally reserved for accounts with no subscription. */}
+              {isLegacyPlan && (
+                <div className="mt-6">
+                  <h2 className="billing-section-title">
+                    Move to a Current Plan
+                  </h2>
+                  <div className="alert alert-warning billing-alert mb-5" role="alert">
+                    <div className="d-flex align-items-start gap-3">
+                      <i className="fas fa-arrow-up-right-dots mt-1" />
+                      <div>
+                        <div className="fw-bold mb-1">
+                          Your plan is no longer offered
+                        </div>
+                        <div className="billing-alert-text">
+                          {isTrialing
+                            ? "Pick one of the packages below before your trial ends so your subscription starts on a current plan. Your trial end date doesn't change, and you keep every feature until then."
+                            : "Pick one of the packages below to move across. Nothing is interrupted — your campaigns, rules and history carry over exactly as they are."}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="row g-4 justify-content-center">
+                    {displayPlans.map((plan) => {
+                      const purchasable = !!plan.live?.stripe_price_id;
+                      const busy = selectingPlan && checkoutPlanKey === plan.key;
+                      return (
+                        <div key={plan.key} className="col-lg-3 col-md-6">
+                          <div className="billing-plan-card h-100">
+                            <div className="billing-plan-icon-wrap">
+                              <i className={`fas ${plan.icon}`} />
+                            </div>
+                            <div className="billing-plan-tag">{plan.tag}</div>
+                            <h3 className="billing-plan-name">{plan.name}</h3>
+                            <p className="billing-plan-desc">{plan.description}</p>
+                            <div className="billing-plan-price">
+                              {plan.displayPrice}
+                              <span className="fs-6 fw-normal text-muted">/mo</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-primary billing-plan-cta w-100 mt-4"
+                              disabled={!purchasable || selectingPlan}
+                              onClick={() => {
+                                setCheckoutPlanKey(plan.key);
+                                handleChangePlan(plan.live);
+                              }}
+                            >
+                              {!purchasable
+                                ? "Unavailable"
+                                : busy
+                                ? "Switching…"
+                                : `Switch to ${plan.name}`}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </section>
           ) : (
             <section className="billing-section">
               <h2 className="billing-section-title">
                 {isTrialing ? "Upgrade Before Trial Ends" : "Choose Your Plan"}
               </h2>
-              {!hasActivePlan && (
-                <div className="billing-trial-banner mb-5">
-                  <div className="d-flex align-items-center flex-wrap gap-3">
-                    <i className="fas fa-star billing-trial-star" />
-                    <div className="flex-grow-1">
-                      <div className="fw-bold">Try {TRIAL_DAYS} days for free</div>
-                      <div className="billing-trial-banner-sub">
-                        Start your trial and access all premium features.
-                      </div>
+              {/* This whole branch only renders when there is no live plan, so
+                  every card below is a fresh subscribe, never a switch. */}
+              <div className="billing-trial-banner mb-5">
+                <div className="d-flex align-items-center flex-wrap gap-3">
+                  <i className="fas fa-star billing-trial-star" />
+                  <div className="flex-grow-1">
+                    <div className="fw-bold">Try {trialDays} days for free</div>
+                    <div className="billing-trial-banner-sub">
+                      Every plan starts with a {trialDays}-day free trial.
+                      Cancel any time before it ends and you won't be charged.
                     </div>
                   </div>
                 </div>
-              )}
+              </div>
               <div className="row g-4 justify-content-center">
-                {SELF_SERVE_PLANS.map((plan) => (
-                  <div key={plan.name} className="col-lg-3 col-md-6">
-                    <div className="billing-plan-card h-100">
-                      <div className="billing-plan-icon-wrap">
-                        <i className={`fas ${plan.icon}`} />
+                {displayPlans.map((plan) => {
+                  const purchasable = !!plan.live?.stripe_price_id;
+                  const busy = checkoutPlanKey === plan.key;
+                  return (
+                    <div key={plan.key} className="col-lg-3 col-md-6">
+                      <div className="billing-plan-card h-100">
+                        <div className="billing-plan-icon-wrap">
+                          <i className={`fas ${plan.icon}`} />
+                        </div>
+                        <div className="billing-plan-tag">{plan.tag}</div>
+                        <h3 className="billing-plan-name">{plan.name}</h3>
+                        <p className="billing-plan-desc">{plan.description}</p>
+                        <div className="billing-plan-price">
+                          {plan.displayPrice}
+                          <span className="fs-6 fw-normal text-muted">/mo</span>
+                        </div>
+                        <span className="billing-plan-badge-free">
+                          {trialDays}-day free trial
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary billing-plan-cta w-100 mt-4"
+                          disabled={!purchasable || busy}
+                          onClick={() => handleStartCheckout(plan)}
+                        >
+                          {!purchasable
+                            ? "Unavailable"
+                            : busy
+                            ? "Redirecting…"
+                            : `Start ${trialDays}-day free trial`}
+                        </button>
                       </div>
-                      <div className="billing-plan-tag">{plan.tag}</div>
-                      <h3 className="billing-plan-name">{plan.name}</h3>
-                      <p className="billing-plan-desc">{plan.description}</p>
-                      <div className="billing-plan-price">
-                        {plan.price}
-                        <span className="fs-6 fw-normal text-muted">/mo</span>
-                      </div>
-                      <span className="billing-plan-badge-free">
-                        Free until Oct 1, 2026
-                      </span>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <p className="billing-plans-footnote">
                 Every self-serve tier gets the full platform — every
                 strategy, playbook, and alert. All plans include Sponsored
                 Products, Brands, Display &amp; TV across US · UK · AU · CA.
+                Plans differ only in how many Amazon marketplaces they cover.
               </p>
 
               <div className="billing-managed-card mt-6">

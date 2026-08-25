@@ -99,6 +99,44 @@ export const subscriptionController = {
     }
   },
 
+  /**
+   * Start a `setup`-mode Checkout so the user can attach a card to the
+   * subscription they already have. This is how a no-card trialist (or a paused,
+   * trial-expired account) gets back to a chargeable state — `createCheckout`
+   * refuses outright when a live subscription exists.
+   */
+  async createPaymentMethodSession(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const email = req.user!.email;
+      const body = (req.body ?? {}) as { success_url?: string; cancel_url?: string };
+
+      const id = parseUserId(userId);
+      if (!id) {
+        res.status(401).json({ message: 'Invalid user' });
+        return;
+      }
+      const rows = await db
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, id))
+        .limit(1);
+      const name = rows[0]?.name ?? email;
+
+      const base = frontendBaseUrl(req);
+      const result = await subscriptionService.createPaymentMethodSession(
+        userId,
+        email,
+        name,
+        body.success_url || `${base}/subscription/checkout-success?session_id={CHECKOUT_SESSION_ID}`,
+        body.cancel_url || `${base}/subscription/checkout-cancel`,
+      );
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
   async createBillingPortal(req: Request, res: Response): Promise<void> {
     try {
       const userId = req.user!.id;

@@ -693,3 +693,174 @@
     width: 100%;
   }
 }
+
+/* ── Billing step (plan selection) ───────────────────────────────── */
+.onb-billing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.onb-billing-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: var(--color-primary-light, rgba(75, 63, 181, 0.08));
+  border: 1px solid var(--color-primary-light, rgba(75, 63, 181, 0.18));
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-text, #1f1f1f);
+}
+
+.onb-billing-notice i {
+  margin-top: 2px;
+  color: var(--color-primary);
+}
+
+.onb-billing-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  width: 100%;
+}
+
+.onb-billing-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 20px 14px;
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 12px;
+  text-align: center;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.onb-billing-card:hover {
+  border-color: var(--color-primary);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
+}
+
+.onb-billing-card.selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--color-primary-light, rgba(75, 63, 181, 0.18));
+}
+
+.onb-billing-icon {
+  font-size: 20px;
+  color: var(--color-primary);
+}
+
+.onb-billing-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.onb-billing-price {
+  font-size: 24px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.onb-billing-price small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-muted, #64748b);
+}
+
+.onb-billing-meta {
+  font-size: 12px;
+  color: var(--color-text-muted, #64748b);
+  margin-bottom: 10px;
+}
+
+.onb-billing-card-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 1px dashed var(--color-border, #e2e8f0);
+  border-radius: 12px;
+}
+
+.onb-billing-card-cta-title {
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.onb-billing-card-cta-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--color-text-muted, #64748b);
+  max-width: 480px;
+}
+
+@media (max-width: 991px) {
+  .onb-billing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 575px) {
+  .onb-billing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.onb-billing-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: 100%;
+  padding-top: 8px;
+}
+
+.onb-billing-footer .onb-explore-link {
+  margin-top: 0;
+}
+
+.onb-billing-required {
+  font-size: 13px;
+  color: var(--color-text-muted, #64748b);
+}
+
+/* ── Billing step: pre-selected package (marketing deep link) ─────── */
+.onb-billing-auto {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 44px 20px;
+  text-align: center;
+}
+
+.onb-billing-auto-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.onb-billing-auto-meta {
+  font-size: 13px;
+  color: var(--color-text-muted, #64748b);
+}
+
+.onb-billing-notice--warn {
+  background: rgba(232, 160, 32, 0.1);
+  border-color: rgba(232, 160, 32, 0.28);
+}
+
+.onb-billing-notice--warn i {
+  color: #e8a020;
+}

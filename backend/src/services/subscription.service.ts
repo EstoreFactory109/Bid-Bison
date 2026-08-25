@@ -1,9 +1,29 @@
 import { stripeClient } from '../lib/stripe.client.js';
-import { getEnvPlanByPriceId, getEnvPlans, getFormattedPlans, ensureDbPlans } from '../lib/stripe-plans.js';
+import {
+  getEnvPlanByPriceId,
+  getEnvPlanByKey,
+  getEnvPlans,
+  isEnvPlanPrice,
+  getFormattedPlans,
+  ensureDbPlans,
+  resolvePlanKeyByPriceId,
+  effectiveTrialDays,
+  NO_CARD_TRIAL_DAYS,
+  DEFAULT_TRIAL_PLAN_KEY,
+  MANAGED_PLAN_KEY,
+} from '../lib/stripe-plans.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { normalizePlanName, getPlanModules, getPlanFeatures, getPlanLimits } from '../utils/plan-access.util.js';
+import {
+  matchPlanName,
+  getPlanModules,
+  getPlanFeatures,
+  getPlanLimits,
+  PLAN_DISPLAY_NAME,
+} from '../utils/plan-access.util.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
+import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { toPublic } from './auth.service.js';
 import { logger } from '../utils/logger.js';
 import type Stripe from 'stripe';
@@ -24,9 +44,64 @@ import type {
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
 
-// Free-trial length (days) applied to every plan when the admin "collect card"
-// toggle is OFF — i.e. the no-credit-card launch offer (3 months).
-const LAUNCH_OFFER_TRIAL_DAYS = 90;
+/**
+ * Statuses that grant product access. Mirrored by the client-side gate in
+ * `client/src/modules/pages/index.tsx` — keep the two in sync.
+ */
+export const ACTIVE_SUBSCRIPTION_STATUSES = new Set(['trialing', 'active', 'canceling']);
+
+export function isSubscriptionActive(status: string | null | undefined): boolean {
+  return ACTIVE_SUBSCRIPTION_STATUSES.has(String(status ?? '').toLowerCase());
+}
+
+/**
+ * Statuses for a subscription that still *exists* at Stripe, whether or not it
+ * currently grants access.
+ *
+ * Broader than ACTIVE_SUBSCRIPTION_STATUSES on purpose: `paused` and `past_due`
+ * lock the account but must still surface as the user's current plan, so the
+ * billing page offers "add a payment method" (which resumes it) instead of a
+ * fresh Checkout — see the double-subscription guard in createCheckoutSession.
+ */
+const LIVE_SUBSCRIPTION_STATUSES = new Set<string>([
+  'active',
+  'trialing',
+  'past_due',
+  'paused',
+]);
+
+/**
+ * Resolve the tier for a stored plan row.
+ *
+ * Order matters:
+ *  1. The Stripe price ID is authoritative (registry, then legacy list).
+ *  2. Failing that, the display name — catches a row whose price left the
+ *     registry but which is still named after a current tier.
+ *  3. Failing *that*, the top tier — not the entry tier.
+ *
+ * Step 3 is the important one. An unrecognized price on a stored subscription
+ * means a paying customer on a retired package (the old Pro / Management plans)
+ * whose price ID nobody put in STRIPE_LEGACY_PRICE_IDS. Defaulting such an
+ * account to `starter` would retroactively cap it at one marketplace and block
+ * further connections — silently degrading a customer who is paying more, on the
+ * strength of a missing env var. Over-provisioning a grandfathered account is
+ * the safe direction to fail.
+ */
+function planKeyFor(plan: { stripe_price_id?: string | null; name?: string | null } | null): PlanName {
+  const byPrice = resolvePlanKeyByPriceId(plan?.stripe_price_id);
+  if (byPrice) return byPrice;
+
+  const byName = matchPlanName(plan?.name);
+  if (byName) return byName;
+
+  if (plan?.stripe_price_id) {
+    logger.warn(
+      `plan-resolution: unrecognized price ${plan.stripe_price_id} ("${plan.name ?? ''}") — ` +
+        'treating as grandfathered (unlimited). Add it to STRIPE_LEGACY_PRICE_IDS.',
+    );
+  }
+  return 'unlimited';
+}
 
 // Compute the end of a billing period from anchor timestamp + interval
 function computeNextPeriod(anchor: number, interval: BillingInterval): number {
@@ -77,10 +152,23 @@ async function getPublicUserData(userId: string | number): Promise<Record<string
 // ── Plans ─────────────────────────────────────────────────────────────────────
 
 async function getPlans(): Promise<FormattedPlan[]> {
-  // Mirror the env-defined PRO / MANAGEMENT plans into the DB (idempotent),
-  // then serve them with live Stripe pricing.
+  // Mirror the four env-defined packages into the DB (idempotent), then serve
+  // them with live Stripe pricing.
   await ensureDbPlans();
-  return getFormattedPlans();
+  const plans = await getFormattedPlans();
+
+  // Overlay the trial length the user would actually get. The registry carries
+  // the card-collected length; with the toggle OFF the no-card length applies
+  // instead, and every surface that quotes "N-day free trial" reads this field.
+  const collectCard = await appSettingsRepository.getStripeCollectCard();
+  if (collectCard) return plans;
+
+  // New objects — `plans` may be the module-level cache in stripe-plans.ts.
+  return plans.map((plan) => ({
+    ...plan,
+    trial_period_days: NO_CARD_TRIAL_DAYS,
+    has_trial: true,
+  }));
 }
 
 // ── Checkout ──────────────────────────────────────────────────────────────────
@@ -93,7 +181,7 @@ async function createCheckoutSession(
   successUrl: string,
   cancelUrl: string,
 ): Promise<CheckoutSessionResult> {
-  // Only the env-defined packages (PRO / MANAGEMENT) are purchasable
+  // Only the four env-defined packages are purchasable
   const envPlan = getEnvPlanByPriceId(priceId);
   if (!envPlan) {
     throw Object.assign(new Error('Invalid plan selected'), { statusCode: 400 });
@@ -102,7 +190,15 @@ async function createCheckoutSession(
   // Keep the DB plan mirror fresh so webhook FK lookups resolve
   await ensureDbPlans();
 
-  // Guard against double subscriptions
+  // Guard against double subscriptions.
+  //
+  // `paused` and `past_due` matter as much as active/trialing here: Stripe pauses
+  // a subscription when its trial ends with no card on file, and a plain Checkout
+  // would happily issue a *second* subscription with a fresh 14-day trial while
+  // leaving the paused one behind — a free-trial refresh the user could repeat
+  // indefinitely, accruing duplicate Stripe subscriptions. Those states are
+  // resolved by attaching a payment method (payment-method-session), which
+  // resumes the existing subscription, or by change-plan.
   const userRow = await subscriptionRepository.getUserRow(userId);
   const dbName = (userRow?.['db_name'] as string | null) ?? null;
   if (dbName) {
@@ -111,6 +207,12 @@ async function createCheckoutSession(
       throw Object.assign(
         new Error('You already have an active subscription. Use change plan instead.'),
         { statusCode: 400 },
+      );
+    }
+    if (existing && (existing.status === 'paused' || existing.status === 'past_due')) {
+      throw Object.assign(
+        new Error('Add a payment method to restore your existing subscription.'),
+        { statusCode: 400, code: 'PAYMENT_METHOD_REQUIRED' },
       );
     }
   }
@@ -127,40 +229,45 @@ async function createCheckoutSession(
     await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
   }
 
-  // Admin-controlled global toggle (master DB). When ON (default) the card is
-  // collected at checkout and the trial follows the env plan definition
-  // (PRO = 14, MANAGEMENT = 0). When OFF — the no-card launch offer — no card
-  // is collected and every plan gets the LAUNCH_OFFER_TRIAL_DAYS free trial.
+  // Admin-controlled global toggle (master DB), which sets both the trial length
+  // and whether a card is captured:
+  //   ON  — 14-day trial, card collected, Stripe auto-charges at trial end.
+  //   OFF — 90-day trial, no card; Stripe pauses the subscription at trial end,
+  //         which locks the account until a card is added.
   const collectCard = await appSettingsRepository.getStripeCollectCard();
-  const trialPeriodDays = collectCard ? envPlan.trialPeriodDays : LAUNCH_OFFER_TRIAL_DAYS;
 
   const session = await stripeClient.createCheckoutSession({
     customerId: stripeCustomerId,
     priceId,
     successUrl,
     cancelUrl,
-    trialPeriodDays,
+    trialPeriodDays: effectiveTrialDays(collectCard, envPlan.trialPeriodDays),
     collectCard,
   });
 
   return { url: session.url ?? '', session_id: session.id };
 }
 
-// ── Launch offer: auto-start a no-card trial at signup ─────────────────────────
+// ── No-card mode: auto-start a trial at signup ────────────────────────────────
 
 /**
- * When the admin "collect card at checkout" toggle is OFF, start a 90-day
+ * When the admin "collect card at checkout" toggle is OFF, start the 90-day
  * no-card trial for a freshly signed-up user so they land in the app already
- * trialing — no Checkout, no card.
+ * trialing — no Checkout, no card. The trial runs on the entry-level tier; the
+ * user picks a package during onboarding (or later, from the billing page).
+ *
+ * Because no payment method is on file, Stripe cannot charge when the trial
+ * ends — it pauses the subscription instead, which is what trips the
+ * SUBSCRIPTION_REQUIRED lockout.
  *
  * No-op (and never throws to the caller's flow) when:
  *   - the toggle is ON (normal paid flow — user subscribes via Checkout),
- *   - no Pro plan is configured,
+ *   - no plan is configured,
  *   - the user already has a live (active/trialing) subscription.
  *
  * Returns true if a trial was started, false otherwise.
  */
-async function startLaunchTrialIfEnabled(
+async function startTrialIfNoCardMode(
   userId: string,
   dbName: string,
   email: string,
@@ -169,11 +276,9 @@ async function startLaunchTrialIfEnabled(
   const collectCard = await appSettingsRepository.getStripeCollectCard();
   if (collectCard) return false; // normal flow — nothing to auto-provision
 
-  // Use the Pro plan for the launch trial (fall back to the first env plan).
-  const envPlans = getEnvPlans();
-  const plan = envPlans.find((p) => p.key === 'pro') ?? envPlans[0];
+  const plan = getEnvPlanByKey(DEFAULT_TRIAL_PLAN_KEY);
   if (!plan) {
-    logger.warn('launch-trial: no env plan configured — skipping auto-trial');
+    logger.warn(`no-card-trial: ${DEFAULT_TRIAL_PLAN_KEY} plan not configured — skipping auto-trial`);
     return false;
   }
 
@@ -197,30 +302,32 @@ async function startLaunchTrialIfEnabled(
     await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
   }
 
+  // This path only runs with the toggle OFF, so the no-card length applies.
   const stripeSub = await stripeClient.createTrialSubscription(
     stripeCustomerId,
     plan.priceId,
-    LAUNCH_OFFER_TRIAL_DAYS,
+    NO_CARD_TRIAL_DAYS,
   );
 
   await syncSubscriptionFromStripe({ userId, dbName }, stripeSub);
-  logger.info(`launch-trial: started ${LAUNCH_OFFER_TRIAL_DAYS}-day no-card trial userId=${userId} plan=${plan.key}`);
+  logger.info(`no-card-trial: started ${NO_CARD_TRIAL_DAYS}-day trial userId=${userId} plan=${plan.key}`);
   return true;
 }
 
-// ── Managed Pro plan (agency-created clients — no Stripe) ──────────────────────
+// ── Managed plan (agency-created clients — no Stripe) ─────────────────────────
 
 /**
- * Provision an internal Pro subscription for an agency-created client.
+ * Provision an internal top-tier subscription for an agency-created client.
  *
  * Agency billing is handled externally, so clients never go through Stripe
- * Checkout. This writes a self-managed Pro `user_subscriptions` row directly
- * into the client's tenant DB (so `getPlanCapabilities` returns Pro) and marks
- * the master `users.stripe_status` = 'active' (so the frontend gate passes).
+ * Checkout. This writes a self-managed `user_subscriptions` row directly into
+ * the client's tenant DB (so `getPlanCapabilities` returns the unlimited tier —
+ * agency clients must never hit the marketplace cap) and marks the master
+ * `users.stripe_status` = 'active' so both access gates pass.
  *
- * Idempotent and non-fatal: if no Pro plan is configured or the tenant DB is
- * missing, the account is still marked active (capabilities degrade to basic)
- * and the caller's flow is never blocked.
+ * Idempotent and non-fatal: if no plan is configured or the tenant DB is
+ * missing, the account is still marked active and the caller's flow is never
+ * blocked.
  */
 async function provisionManagedProPlan(userId: string): Promise<void> {
   // Always mark active so the client can use the app immediately.
@@ -229,19 +336,22 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
   const userRow = await subscriptionRepository.getUserRow(userId);
   const dbName = (userRow?.['db_name'] as string | null) ?? null;
   if (!dbName) {
-    logger.warn(`managed-pro: no db_name for userId=${userId} — marked active only`);
+    logger.warn(`managed-plan: no db_name for userId=${userId} — marked active only`);
     return;
   }
 
   await ensureDbPlans();
-  const envPlans = getEnvPlans();
-  const plan = envPlans.find((p) => p.key === 'pro') ?? envPlans[0];
+  const plan = getEnvPlanByKey(MANAGED_PLAN_KEY);
   if (!plan) {
-    logger.warn('managed-pro: no env plan configured — marked active only');
+    logger.warn(`managed-plan: ${MANAGED_PLAN_KEY} plan not configured — marked active only`);
     return;
   }
   const dbPlan = await subscriptionRepository.getPlanByStripePrice(plan.priceId);
-  const planId = dbPlan?.id ?? 1;
+  if (!dbPlan) {
+    logger.warn(`managed-plan: no subscription_plans row for ${plan.priceId} — marked active only`);
+    return;
+  }
+  const planId = dbPlan.id;
 
   // Don't double-provision an already-live subscription.
   const existing = await subscriptionRepository.getSubscription(dbName, userId);
@@ -269,9 +379,8 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
     metadata: JSON.stringify({ managed: true, source: 'agency' }),
   });
 
-  // Seed usage rows for the Pro limits so metering works from day one.
-  const planName = normalizePlanName(dbPlan?.name ?? 'pro');
-  const limits = getPlanLimits(planName);
+  // Seed usage rows for the tier's limits so metering works from day one.
+  const limits = getPlanLimits(plan.key);
   const sub = await subscriptionRepository.getSubscription(dbName, userId);
   if (sub) {
     for (const [feature, limit] of Object.entries(limits)) {
@@ -287,7 +396,94 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
     }
   }
 
-  logger.info(`managed-pro: provisioned internal Pro plan for userId=${userId} plan=${plan.key}`);
+  logger.info(`managed-plan: provisioned internal plan for userId=${userId} plan=${plan.key}`);
+}
+
+// ── Add a payment method to an existing subscription ──────────────────────────
+
+/**
+ * Start a `setup`-mode Checkout Session so the user can attach a card to a
+ * subscription they already have.
+ *
+ * This is the path out of no-card mode: `createCheckoutSession` refuses when a
+ * live subscription exists, which is exactly the state a no-card trialist (or a
+ * paused, trial-expired account) is in.
+ */
+async function createPaymentMethodSession(
+  userId: string,
+  email: string,
+  name: string,
+  successUrl: string,
+  cancelUrl: string,
+): Promise<CheckoutSessionResult> {
+  let stripeCustomerId: string;
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  if (stripeInfo?.stripe_id) {
+    stripeCustomerId = stripeInfo.stripe_id;
+  } else {
+    const customer = await stripeClient.createCustomer(email, name);
+    stripeCustomerId = customer.id;
+    await subscriptionRepository.updateUserStripeInfo(userId, stripeCustomerId, 'incomplete');
+  }
+
+  const session = await stripeClient.createSetupCheckoutSession({
+    customerId: stripeCustomerId,
+    successUrl,
+    cancelUrl,
+  });
+  return { url: session.url ?? '', session_id: session.id };
+}
+
+/**
+ * Finish a `setup`-mode Checkout: make the new card the default for the
+ * customer and their subscription, and resume the subscription if Stripe had
+ * paused it for want of a payment method.
+ */
+async function attachPaymentMethodFromSetup(
+  ctx: { userId: string; dbName: string },
+  customerId: string,
+  session: Stripe.Checkout.Session,
+): Promise<void> {
+  const setupIntentId =
+    typeof session.setup_intent === 'string' ? session.setup_intent : session.setup_intent?.id;
+  if (!setupIntentId) {
+    logger.warn(`setup-checkout: no setup_intent on session ${session.id}`);
+    return;
+  }
+
+  const setupIntent = await stripeClient.getSetupIntent(setupIntentId);
+  const paymentMethodId =
+    typeof setupIntent.payment_method === 'string'
+      ? setupIntent.payment_method
+      : setupIntent.payment_method?.id;
+  if (!paymentMethodId) {
+    logger.warn(`setup-checkout: no payment_method on setup_intent ${setupIntentId}`);
+    return;
+  }
+
+  const sub = await subscriptionRepository.getSubscription(ctx.dbName, ctx.userId);
+  const subscriptionId = sub?.stripe_subscription_id;
+  // Synthetic agency-managed subscriptions don't exist in Stripe.
+  const isStripeSub = !!subscriptionId && subscriptionId.startsWith('sub_');
+
+  await stripeClient.setDefaultPaymentMethod(
+    customerId,
+    paymentMethodId,
+    isStripeSub ? subscriptionId : undefined,
+  );
+
+  if (isStripeSub) {
+    // Re-read from Stripe: the tenant row may lag behind a pause that happened
+    // when the trial ended.
+    const stripeSub = await stripeClient.getSubscription(subscriptionId);
+    const resumed =
+      stripeSub.status === 'paused'
+        ? await stripeClient.resumeSubscription(subscriptionId)
+        : stripeSub;
+    await syncSubscriptionFromStripe(ctx, resumed);
+  }
+
+  logger.info(`setup-checkout: payment method attached userId=${ctx.userId}`);
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -325,7 +521,7 @@ async function getSubscriptionStatus(
   }
 
   const plan = await subscriptionRepository.getPlanById(sub.plan_id);
-  const planName = normalizePlanName(plan?.name);
+  const planName = planKeyFor(plan);
 
   return {
     has_subscription: true,
@@ -354,19 +550,86 @@ async function getPlanCapabilities(
   dbName: string,
 ): Promise<PlanCapabilitiesResult> {
   const sub = await subscriptionRepository.getSubscription(dbName, userId);
-  let planName: PlanName = 'basic';
+  let planName: PlanName = DEFAULT_TRIAL_PLAN_KEY;
 
   if (sub) {
     const plan = await subscriptionRepository.getPlanById(sub.plan_id);
-    planName = normalizePlanName(plan?.name);
+    planName = planKeyFor(plan);
   }
+
+  const limits = getPlanLimits(planName);
+  const marketplacesUsed = await userSettingRepository
+    .countActiveAdvertisingMarketplaces(dbName)
+    .catch(() => 0);
 
   return {
     plan: planName,
+    plan_label: PLAN_DISPLAY_NAME[planName],
     modules: getPlanModules(planName),
     features: getPlanFeatures(planName),
-    limits: getPlanLimits(planName),
+    limits,
+    usage: {
+      marketplaces_used: marketplacesUsed,
+      marketplaces_remaining:
+        limits.max_marketplaces === -1
+          ? -1
+          : Math.max(0, limits.max_marketplaces - marketplacesUsed),
+    },
   };
+}
+
+// ── Marketplace allowance ─────────────────────────────────────────────────────
+
+/**
+ * Marketplace allowance for a user's current tier, and how much of it is used.
+ *
+ * `limit` is -1 for unlimited. Agency-managed clients are provisioned on the top
+ * tier, so they always come back unlimited.
+ */
+async function getMarketplaceAllowance(
+  userId: string,
+  dbName: string,
+): Promise<{ plan: PlanName; limit: number; used: number; remaining: number }> {
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  const plan = sub
+    ? planKeyFor(await subscriptionRepository.getPlanById(sub.plan_id))
+    : DEFAULT_TRIAL_PLAN_KEY;
+
+  const limit = getPlanLimits(plan).max_marketplaces;
+  const used = await userSettingRepository.countActiveAdvertisingMarketplaces(dbName);
+  return {
+    plan,
+    limit,
+    used,
+    remaining: limit === -1 ? -1 : Math.max(0, limit - used),
+  };
+}
+
+/**
+ * Throw 403 MARKETPLACE_LIMIT_REACHED if connecting one more marketplace would
+ * exceed the user's tier. Call before persisting a *new* marketplace credential
+ * — reconnecting an existing one is always allowed.
+ */
+async function assertCanConnectMarketplace(userId: string, dbName: string): Promise<void> {
+  // Agency-managed clients are billed outside Stripe, so a per-tier cap is
+  // meaningless for them — exactly as they are exempt from the subscription
+  // lockout. Checked structurally rather than via their provisioned plan, so it
+  // holds even if the plan registry is misconfigured and they have no
+  // subscription row to read a tier from.
+  const { agencyAccessService } = await import('./agency-access.service.js');
+  const agencyState = await agencyAccessService.resolveAccessStateById(userId).catch(() => null);
+  if (agencyState !== null) return;
+
+  const { plan, limit, used } = await getMarketplaceAllowance(userId, dbName);
+  if (limit === -1 || used < limit) return;
+
+  throw Object.assign(
+    new Error(
+      `Your ${PLAN_DISPLAY_NAME[plan]} plan includes ${limit} marketplace${limit === 1 ? '' : 's'}. ` +
+        'Upgrade your plan to connect another one.',
+    ),
+    { statusCode: 403, code: 'MARKETPLACE_LIMIT_REACHED' },
+  );
 }
 
 // ── Cancel / reactivate ───────────────────────────────────────────────────────
@@ -461,11 +724,18 @@ async function handleWebhook(payload: Buffer, signature: string): Promise<void> 
       case 'customer.subscription.resumed':
         await handleSubscriptionStatusChange(event.data.object as Stripe.Subscription, 'active');
         break;
+      case 'customer.subscription.trial_will_end':
+        await handleTrialWillEnd(event.data.object as Stripe.Subscription);
+        break;
       case 'invoice.payment_succeeded':
         await handleInvoicePaid(event.data.object as Stripe.Invoice);
         break;
       case 'invoice.payment_failed':
+      case 'invoice.payment_action_required':
         await handleInvoiceFailed(event.data.object as Stripe.Invoice);
+        break;
+      case 'checkout.session.expired':
+        logger.info(`webhook: checkout session expired id=${(event.data.object as Stripe.Checkout.Session).id}`);
         break;
       default:
         logger.info(`webhook: unhandled event type ${event.type}`);
@@ -500,14 +770,23 @@ async function resolveUserByCustomer(
 
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promise<void> {
   const customerId = session.customer as string;
-  const subscriptionId = session.subscription as string | null;
-  if (!customerId || !subscriptionId) return;
+  if (!customerId) return;
 
   const ctx = await resolveUserByCustomer(customerId);
   if (!ctx) {
     logger.warn(`webhook checkout.session.completed: no user found for customer=${customerId}`);
     return;
   }
+
+  // `setup` mode adds a card to a subscription the user already has — it never
+  // carries a `subscription` field of its own.
+  if (session.mode === 'setup') {
+    await attachPaymentMethodFromSetup(ctx, customerId, session);
+    return;
+  }
+
+  const subscriptionId = session.subscription as string | null;
+  if (!subscriptionId) return;
 
   // Update stripe_status from session
   await subscriptionRepository.updateUserStripeInfo(ctx.userId, customerId, 'active');
@@ -579,8 +858,7 @@ async function syncSubscriptionFromStripe(
 
   // Seed initial usage rows for the new plan
   if (plan) {
-    const planName = normalizePlanName(plan.name);
-    const limits = getPlanLimits(planName);
+    const limits = getPlanLimits(planKeyFor(plan));
     const sub = await subscriptionRepository.getSubscription(ctx.dbName, ctx.userId);
     if (sub) {
       for (const [feature, limit] of Object.entries(limits)) {
@@ -627,6 +905,44 @@ async function handleSubscriptionStatusChange(
   await subscriptionRepository.updateSubscriptionStatus(ctx.dbName, stripeSub.id, status);
   await subscriptionRepository.updateUserStripeStatus(ctx.userId, status);
   logger.info(`webhook: subscription status changed to ${status} userId=${ctx.userId}`);
+}
+
+/**
+ * Stripe fires this ~3 days before a trial ends. Nudge the user — the copy
+ * differs sharply depending on whether a card is on file, because without one
+ * Stripe pauses the subscription and the account locks.
+ */
+async function handleTrialWillEnd(stripeSub: Stripe.Subscription): Promise<void> {
+  const customerId = stripeSub.customer as string;
+  const ctx = await resolveUserByCustomer(customerId);
+  if (!ctx) return;
+
+  const userRow = await subscriptionRepository.getUserRow(ctx.userId);
+  const email = (userRow?.['email'] as string | null) ?? '';
+  if (!email) return;
+  const name = (userRow?.['name'] as string | null) ?? 'there';
+
+  const hasPaymentMethod =
+    stripeSub.default_payment_method != null ||
+    (await stripeClient.hasDefaultPaymentMethod(customerId));
+
+  const trialEnd = stripeSub.trial_end ?? 0;
+  const daysLeft = trialEnd
+    ? Math.max(1, Math.ceil((trialEnd - nowUnix()) / 86400))
+    : 3;
+
+  await emailSequenceQueue
+    .add(
+      'trial-ending',
+      { type: 'trial-ending', userId: ctx.userId, email, name, trialDaysLeft: daysLeft, hasPaymentMethod },
+      // Deterministic per subscription so a webhook retry can't double-send.
+      { jobId: `email-trial-ending-${stripeSub.id}` },
+    )
+    .catch((err: Error) =>
+      logger.warn(`webhook trial_will_end: failed to queue email for userId=${ctx.userId}: ${err.message}`),
+    );
+
+  logger.info(`webhook: trial ending in ${daysLeft}d userId=${ctx.userId} hasCard=${hasPaymentMethod}`);
 }
 
 async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
@@ -679,14 +995,48 @@ async function getSubscriptionDetails(
   // returned from checkout and the webhook hasn't landed yet, or an event was
   // missed), check Stripe directly and sync the result.
   const isLive = (s: typeof sub): boolean =>
-    !!s && (s.status === 'active' || s.status === 'trialing' || s.status === 'past_due');
+    !!s && LIVE_SUBSCRIPTION_STATUSES.has(s.status);
+
+  /**
+   * A local row claiming a live status whose window has already closed.
+   *
+   * This is what a missed `customer.subscription.paused` looks like: the trial
+   * ended at Stripe (subscription paused for want of a card) but our column
+   * still reads `trialing`, so every guard keeps waving the user through. The
+   * ordinary self-heal below can't catch it — the row *looks* live, so it never
+   * runs — and nothing else would ever correct it.
+   */
+  const isStale =
+    !!sub &&
+    isLive(sub) &&
+    ((sub.status === 'trialing' && !!sub.trial_end && sub.trial_end < nowUnix()) ||
+      (!!sub.current_period_end && sub.current_period_end < nowUnix()));
+
+  if (isStale && sub?.stripe_subscription_id?.startsWith('sub_')) {
+    try {
+      const fresh = await stripeClient.getSubscription(sub.stripe_subscription_id);
+      if (fresh.status !== sub.status) {
+        logger.info(
+          `details: reconciling stale status for userId=${userId} local=${sub.status} stripe=${fresh.status}`,
+        );
+        await syncSubscriptionFromStripe({ userId, dbName }, fresh);
+        sub = await subscriptionRepository.getSubscription(dbName, userId);
+      }
+    } catch (err) {
+      logger.warn(`details: stale-status reconcile failed for userId=${userId}: ${String(err)}`);
+    }
+  }
+
   if (!isLive(sub)) {
     const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
     if (stripeInfo?.stripe_id) {
       try {
         const stripeSubs = await stripeClient.listSubscriptions(stripeInfo.stripe_id);
+        // Includes paused/past_due: a paused subscription is still the user's
+        // subscription, and picking it up is what lets the billing page offer
+        // "add a payment method" instead of a fresh Checkout.
         const live = stripeSubs
-          .filter((s) => s.status === 'active' || s.status === 'trialing')
+          .filter((s) => LIVE_SUBSCRIPTION_STATUSES.has(s.status))
           .sort((a, b) => b.created - a.created)[0];
         if (live) {
           logger.info(`details: syncing subscription ${live.id} from Stripe for userId=${userId} (webhook not yet processed)`);
@@ -702,8 +1052,18 @@ async function getSubscriptionDetails(
   // Fetched after the Stripe sync so user_data carries the fresh stripe_status
   const userData = await getPublicUserData(userId);
 
+  // Drives the "add your card" prompts — during a no-card trial the
+  // subscription is live but has nothing Stripe could charge at trial end.
+  const stripeInfoForCard = await subscriptionRepository.getUserStripeInfo(userId);
+  const hasPaymentMethod = stripeInfoForCard?.stripe_id
+    ? await stripeClient.hasDefaultPaymentMethod(stripeInfoForCard.stripe_id)
+    : false;
+
   const emptyResult: SubscriptionDetailsResult = {
     has_active_plan: false,
+    plan_key: null,
+    is_legacy_plan: false,
+    has_payment_method: hasPaymentMethod,
     plan_id: null,
     plan_name: null,
     description: null,
@@ -722,7 +1082,7 @@ async function getSubscriptionDetails(
 
   // Only a live subscription counts as an active plan (a scheduled cancel is
   // still live until the period actually ends)
-  if (sub.status !== 'active' && sub.status !== 'trialing' && sub.status !== 'past_due') {
+  if (!LIVE_SUBSCRIPTION_STATUSES.has(sub.status)) {
     return emptyResult;
   }
 
@@ -742,6 +1102,16 @@ async function getSubscriptionDetails(
 
   return {
     has_active_plan: true,
+    plan_key: planKeyFor(plan),
+    // A retired package: a known price that the current registry doesn't sell.
+    // Both guards matter — without the first, a subscription whose plan row is
+    // missing a price would be mislabelled; without the second, an
+    // unconfigured registry would flag every single subscriber as legacy.
+    is_legacy_plan:
+      !!plan?.stripe_price_id &&
+      getEnvPlans().length > 0 &&
+      !isEnvPlanPrice(plan.stripe_price_id),
+    has_payment_method: hasPaymentMethod,
     plan_id: plan?.stripe_price_id ?? null,
     plan_name: plan?.name ?? null,
     description: plan?.description ?? null,
@@ -802,15 +1172,55 @@ async function changePlan(
 
   const sub = await subscriptionRepository.getSubscription(dbName, userId);
   if (!sub) throw Object.assign(new Error('No active subscription'), { statusCode: 404 });
-  if (sub.status !== 'active' && sub.status !== 'trialing') {
+  // `paused` and `past_due` are deliberately allowed. A subscriber whose trial
+  // ended without a card is paused, and switching packages is exactly what they
+  // need to do — most importantly the grandfathered cohort still on a retired
+  // price, whose only other option would be resuming onto a package we no
+  // longer sell. Stripe accepts a price change on a paused subscription; it
+  // stays paused until a payment method appears (see the resume below).
+  if (!LIVE_SUBSCRIPTION_STATUSES.has(sub.status)) {
     throw Object.assign(new Error('No active subscription to change'), { statusCode: 400 });
   }
 
-  const updated = await stripeClient.updateSubscription(
+  // Downgrades have to respect the marketplace allowance too — the connect-time
+  // check in user-setting.service can't see this path, so without it a user
+  // could move from Unlimited to Starter and keep five marketplaces running.
+  const newLimit = getPlanLimits(envPlan.key).max_marketplaces;
+  if (newLimit !== -1) {
+    const connected = await userSettingRepository
+      .countActiveAdvertisingMarketplaces(dbName)
+      .catch(() => 0);
+    if (connected > newLimit) {
+      throw Object.assign(
+        new Error(
+          `You have ${connected} marketplaces connected, but the ${PLAN_DISPLAY_NAME[envPlan.key]} ` +
+            `plan includes ${newLimit}. Disconnect ${connected - newLimit} before downgrading.`,
+        ),
+        { statusCode: 400, code: 'MARKETPLACE_LIMIT_EXCEEDED' },
+      );
+    }
+  }
+
+  let updated = await stripeClient.updateSubscription(
     sub.stripe_subscription_id,
     priceId,
     body.prorate !== false,
   );
+
+  // A price change leaves a paused subscription paused. If the customer already
+  // has a card on file, the pause has nothing left to wait for — resume so
+  // picking a package actually restores access instead of silently leaving them
+  // on the lockout screen.
+  if (updated.status === 'paused') {
+    const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+    const hasCard = stripeInfo?.stripe_id
+      ? await stripeClient.hasDefaultPaymentMethod(stripeInfo.stripe_id)
+      : false;
+    if (hasCard) {
+      updated = await stripeClient.resumeSubscription(sub.stripe_subscription_id);
+      logger.info(`change-plan: resumed paused subscription userId=${userId} plan=${envPlan.key}`);
+    }
+  }
 
   // Sync immediately so the client's follow-up details fetch reflects the new
   // plan without waiting for the customer.subscription.updated webhook.
@@ -882,13 +1292,16 @@ async function addPlan(data: Parameters<typeof subscriptionRepository.insertPlan
 export const subscriptionService = {
   getPlans,
   createCheckoutSession,
-  startLaunchTrialIfEnabled,
+  createPaymentMethodSession,
+  startTrialIfNoCardMode,
   provisionManagedProPlan,
   createBillingPortalSession,
   getSubscriptionStatus,
   getSubscriptionDetails,
   getUsageSummary,
   getPlanCapabilities,
+  getMarketplaceAllowance,
+  assertCanConnectMarketplace,
   cancelSubscription,
   reactivateSubscription,
   handleWebhook,

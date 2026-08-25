@@ -1,10 +1,15 @@
-import React, { useContext, useState } from "react";
+import React, { useContext, useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
+import {
+  capturePlanFromUrl,
+  peekPendingPlan,
+  withPendingPlan,
+} from "../../../core/auth/planSelection";
 
 type AuthUserData = {
   migration_status?: number;
@@ -30,6 +35,13 @@ function Login() {
   });
 
   const EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
+
+  // A returning visitor can arrive here from a marketing-site "Buy Now" link
+  // (directly, or via the signup page's Sign In link). Stash the package before
+  // login, since the successful-login path calls localStorage.clear().
+  useEffect(() => {
+    capturePlanFromUrl();
+  }, []);
 
   const checkOnboardingAndRedirect = async () => {
     // Admin users skip the onboarding check
@@ -58,6 +70,14 @@ function Login() {
 
       if (backendConfirmed && spOk && adsOk) {
         sessionStorage.setItem("onboarding_credentials_ok", "1");
+        // Already onboarded, but they arrived on a "Buy Now" link — send them to
+        // billing, which acts on the pending package. Landing on the dashboard
+        // instead would leave the selection sitting unused until they happened
+        // to visit billing on their own.
+        if (peekPendingPlan()) {
+          navigate("/subscription-plan");
+          return;
+        }
         setRedirect(true);
       } else if (backendConfirmed) {
         // Backend explicitly confirmed credentials are missing
@@ -287,7 +307,7 @@ function Login() {
             <div className="d-flex flex-stack px-lg-10 justify-content-center ">
               <div className="text-gray-500 text-center fw-semibold fs-5 auth-footer-text">
                 Not a Member yet ?
-                <Link to="/sign-up" className="auth-link">
+                <Link to={withPendingPlan("/sign-up")} className="auth-link">
                   <span className="text-primary fw-bold ms-1">Sign Up</span>
                 </Link>
               </div>

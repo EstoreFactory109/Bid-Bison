@@ -1,0 +1,78 @@
+import { safeJsonParse } from "../../config";
+
+/**
+ * Subscription access rules, in one place.
+ *
+ * Mirrors `ACTIVE_SUBSCRIPTION_STATUSES` in
+ * `backend/src/services/subscription.service.ts` — keep the two in sync. The
+ * backend is the real enforcement (403 SUBSCRIPTION_REQUIRED); this only decides
+ * what the SPA renders, so a stale localStorage value can never grant data.
+ */
+const ACTIVE_STATUSES = new Set(["trialing", "active", "canceling"]);
+
+/** Event fired by the axios interceptor when the API rejects with 403 SUBSCRIPTION_REQUIRED. */
+export const SUBSCRIPTION_REQUIRED_EVENT = "subscription-required";
+
+/**
+ * Routes that stay reachable while an account is locked, so the user can
+ * actually get back to a paying state. `/subscription-plan`, `/setting`,
+ * `/profile` and `/support` all render <Setting/> with a different tab.
+ *
+ * `/callbacksp` and `/callbackads` are load-bearing: with the admin
+ * collect-card toggle ON, a brand-new seller has `stripe_status = null` and is
+ * therefore "blocked" from their very first request. Both OAuth callbacks render
+ * inside PageIndex, so locking them would swap in the lockout screen before the
+ * callback component mounts — and Amazon's single-use authorization code would
+ * be burned without ever being exchanged, making it impossible to connect an
+ * Amazon account at all.
+ *
+ * `/add-amazon-account` is deliberately NOT here: a locked account should not be
+ * connecting additional marketplaces.
+ */
+const UNLOCKED_PATHS = new Set([
+  "/subscription-plan",
+  "/subscription/checkout-success",
+  "/subscription/checkout-cancel",
+  "/setting",
+  "/profile",
+  "/support",
+  "/book-a-call",
+  "/sample-preview",
+  "/onboarding-user",
+  "/callbacksp",
+  "/callbackads",
+]);
+
+export function isSubscriptionActive(status: unknown): boolean {
+  return ACTIVE_STATUSES.has(String(status ?? "").toLowerCase());
+}
+
+export function isUnlockedPath(pathname: string): boolean {
+  return UNLOCKED_PATHS.has(pathname);
+}
+
+/**
+ * True when this session should be shown the subscription lockout.
+ *
+ * Exempt, mirroring subscriptionStatusMiddleware on the backend:
+ *   - admins and admin "Switch Account" impersonation, so support can always
+ *     inspect an account,
+ *   - agency sessions and agency-managed clients, whose access is governed by
+ *     `agency_state` instead — for them `stripe_status` is a manual admin
+ *     switch, not a Stripe subscription state.
+ */
+export function isSubscriptionBlocked(): boolean {
+  if (localStorage.getItem("isAdmin") === "1") return false;
+
+  const userType = localStorage.getItem("user_type");
+  if (userType === "1" || userType === "2") return false;
+
+  const userData = safeJsonParse(localStorage.getItem("user_data"));
+  if (userData?.login_source === "switch_user") return false;
+  if (safeJsonParse(localStorage.getItem("agency_parent_data"))) return false;
+
+  // An agency governs this client — the agency lockout is the relevant gate.
+  if (userData?.agency_state != null && String(userData.agency_state) !== "") return false;
+
+  return !isSubscriptionActive(userData?.stripe_status);
+}

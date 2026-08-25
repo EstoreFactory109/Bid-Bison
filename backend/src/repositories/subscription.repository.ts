@@ -1,6 +1,6 @@
 import { db } from '../config/db.js';
 import { users, subscriptionPlans } from '../db/schema.js';
-import { eq } from 'drizzle-orm';
+import { eq, and, notInArray } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { parseUserId } from '../lib/user-id.js';
 import { logger } from '../utils/logger.js';
@@ -54,6 +54,8 @@ async function upsertPlanByStripePrice(data: {
   billing_interval?: string | null;
   trial_period_days?: number;
   features?: string | null;
+  max_users?: number;
+  max_projects?: number;
   is_active?: boolean;
   sort_order?: number;
 }): Promise<void> {
@@ -71,6 +73,8 @@ async function upsertPlanByStripePrice(data: {
         billing_interval: data.billing_interval ?? null,
         trial_period_days: data.trial_period_days ?? 0,
         features: data.features ?? existing.features,
+        max_users: data.max_users ?? existing.max_users,
+        max_projects: data.max_projects ?? existing.max_projects,
         is_active: data.is_active !== false,
         sort_order: data.sort_order ?? 0,
         updated_at: now,
@@ -78,6 +82,32 @@ async function upsertPlanByStripePrice(data: {
       .where(eq(subscriptionPlans.id, existing.id));
   } else {
     await insertPlan(data);
+  }
+}
+
+/**
+ * Mark every plan row whose price ID is NOT in `activePriceIds` as inactive.
+ *
+ * Retired packages must stop being offered, but the rows themselves are kept so
+ * that grandfathered subscriptions can still resolve their plan_id foreign key.
+ * No-op when the list is empty, so a misconfigured env can never blank the
+ * catalogue.
+ */
+async function deactivatePlansNotIn(activePriceIds: string[]): Promise<void> {
+  const priceIds = activePriceIds.filter(Boolean);
+  if (priceIds.length === 0) return;
+  try {
+    await db
+      .update(subscriptionPlans)
+      .set({ is_active: false, updated_at: Math.floor(Date.now() / 1000) })
+      .where(
+        and(
+          eq(subscriptionPlans.is_active, true),
+          notInArray(subscriptionPlans.stripe_price_id, priceIds),
+        ),
+      );
+  } catch (err) {
+    logger.warn(`[subscription_plans] deactivating retired plans failed: ${String(err)}`);
   }
 }
 
@@ -498,6 +528,7 @@ export const subscriptionRepository = {
   updateUserStripeStatus,
   insertPlan,
   upsertPlanByStripePrice,
+  deactivatePlansNotIn,
   // Tenant DB
   getSubscription,
   upsertSubscription,

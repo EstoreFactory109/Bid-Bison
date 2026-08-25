@@ -51,6 +51,30 @@ export default function AddAmazonAccount() {
   const [spConnected, setSpConnected] = useState(() => !!localStorage.getItem('add_account_sp_connected'));
   const [adsConnected, setAdsConnected] = useState(() => !!localStorage.getItem('add_account_ads_connected'));
 
+  // Subscription tiers are priced on marketplace count. The backend rejects an
+  // over-cap connection outright (403 MARKETPLACE_LIMIT_REACHED); showing the
+  // allowance here just saves the user a pointless OAuth round trip.
+  const [allowance, setAllowance] = useState<{ limit: number; used: number } | null>(null);
+
+  useEffect(() => {
+    (MakeApiCall('subscription/capabilities', 'get', null, true) as Promise<any>)
+      .then((res) => {
+        const caps = (res as any)?.data?.data ?? (res as any)?.data;
+        if (res?.status && caps?.limits) {
+          setAllowance({
+            limit: caps.limits.max_marketplaces,
+            used: caps.usage?.marketplaces_used ?? 0,
+          });
+        }
+      })
+      .catch(() => {
+        /* best-effort — the backend is the real gate */
+      });
+  }, []);
+
+  const atMarketplaceCap =
+    allowance != null && allowance.limit !== -1 && allowance.used >= allowance.limit;
+
   // Load app config and existing SP marketplaces to exclude before showing the flow
   useEffect(() => {
     (MakeApiCall('user-credentials?credential_type=SP-API', 'get', null, true) as Promise<any>)
@@ -206,8 +230,53 @@ export default function AddAmazonAccount() {
     );
   }
 
+  if (atMarketplaceCap) {
+    return (
+      <div style={{ maxWidth: 560, margin: '0 auto', padding: '48px 16px', textAlign: 'center' }}>
+        <div
+          className="d-inline-flex align-items-center justify-content-center rounded-circle mb-4"
+          style={{ width: 72, height: 72, background: 'rgba(232,160,32,0.14)' }}
+        >
+          <i className="fas fa-store" style={{ fontSize: '1.75rem', color: '#E8A020' }} />
+        </div>
+        <h3 className="fw-bold mb-3">Marketplace limit reached</h3>
+        <p className="fs-5 mb-2" style={{ color: '#444' }}>
+          Your plan includes {allowance?.limit} marketplace
+          {allowance?.limit === 1 ? '' : 's'}, and {allowance?.used} {allowance?.used === 1 ? 'is' : 'are'} already
+          connected.
+        </p>
+        <p className="mb-5" style={{ color: '#777', fontSize: '0.95rem' }}>
+          Upgrade to connect another Amazon marketplace. Everything already
+          connected keeps running as normal.
+        </p>
+        <div className="d-flex flex-column flex-sm-row gap-3 justify-content-center">
+          <Button type="primary" size="large" onClick={() => navigate('/subscription-plan')}>
+            Upgrade plan
+          </Button>
+          <Button size="large" onClick={() => navigate('/setting?tab=accounts')}>
+            Back to accounts
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ maxWidth: 740, margin: '0 auto', padding: '32px 16px' }}>
+      {allowance != null && allowance.limit !== -1 && (
+        <div
+          className="alert alert-light d-flex align-items-center gap-2 mb-4"
+          style={{ fontSize: 13 }}
+          role="status"
+        >
+          <i className="fas fa-store" />
+          <span>
+            {allowance.used} of {allowance.limit} marketplace
+            {allowance.limit === 1 ? '' : 's'} used on your current plan.
+          </span>
+        </div>
+      )}
+
       {/* Step indicator */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 36 }}>
         {STEPS.map((label, i) => (

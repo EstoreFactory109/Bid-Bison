@@ -5,6 +5,7 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { Alert, Input, Select } from "antd";
 import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
+import { capturePlanFromUrl, withPendingPlan } from "../../../core/auth/planSelection";
 
 // Derives a display name from the email local-part at submit time (e.g.
 // "john.smith@x.com" -> "John smith") since the signup form no longer collects
@@ -51,6 +52,15 @@ function SignUp() {
   });
   const [resendLoading, setResendLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Capture a package pre-selected from the marketing site's "Buy Now" link
+  // (`/sign-up?plan=growth`) before anything else runs. It is stashed in
+  // sessionStorage, which — unlike localStorage — survives the
+  // `localStorage.clear()` on the auto-login path below, and is acted on at the
+  // plan step of the onboarding wizard.
+  useEffect(() => {
+    capturePlanFromUrl();
+  }, []);
 
   useEffect(() => {
     const raw = localStorage.getItem("verify_user");
@@ -488,7 +498,9 @@ function SignUp() {
             <div className="d-flex flex-stack px-lg-10 justify-content-center ">
               <div className="text-gray-500 text-center fw-semibold fs-5 auth-footer-text">
                 Already have an account ?
-                <Link to="/sign-in" className="auth-link">
+                {/* Carry any pre-selected package across, so a returning
+                    visitor who came from a "Buy Now" link doesn't lose it. */}
+                <Link to={withPendingPlan("/sign-in")} className="auth-link">
                   <span className="text-primary fw-bold ms-1">Sign In</span>
                 </Link>
               </div>

@@ -1,5 +1,19 @@
 import type { Request, Response, NextFunction } from 'express';
 import { agencyAccessService } from '../services/agency-access.service.js';
+import { userManagementRepository } from '../repositories/user-management.repository.js';
+import type { AccessState } from '../services/agency-access.service.js';
+import type { User } from '../models/user.model.js';
+
+declare global {
+  namespace Express {
+    interface Request {
+      /** Main-DB user row, loaded once by agencyStatusMiddleware. */
+      accessUser?: User;
+      /** Agency activation state; null when the account is not agency-governed. */
+      agencyAccessState?: AccessState;
+    }
+  }
+}
 
 /**
  * agencyStatusMiddleware — must run AFTER authMiddleware (which sets req.user).
@@ -33,7 +47,21 @@ export async function agencyStatusMiddleware(
   }
 
   try {
-    const state = await agencyAccessService.resolveAccessStateById(userId);
+    const user = await userManagementRepository.findById(userId);
+    if (!user) {
+      // Fail open — the token verified, so this is a lookup anomaly, not a
+      // suspended account.
+      next();
+      return;
+    }
+
+    const state = await agencyAccessService.resolveAccessStateForUser(user);
+
+    // Hand both to subscriptionStatusMiddleware, which runs next in the chain,
+    // so it doesn't have to re-query the same rows.
+    req.accessUser = user;
+    req.agencyAccessState = state;
+
     if (state === 'inactive') {
       res.status(403).json({
         status: false,

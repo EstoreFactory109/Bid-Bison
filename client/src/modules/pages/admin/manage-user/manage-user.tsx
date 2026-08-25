@@ -393,8 +393,8 @@ const ManageUser = () => {
         "success",
         "Saved",
         next
-          ? "Checkout will now collect a credit card."
-          : "Checkout will not collect a credit card (free-trial launch offer)."
+          ? "New signups add a card up front and are charged when their 14-day trial ends."
+          : "New signups get a 90-day trial with no card. Accounts lock at trial end until one is added."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);
@@ -799,6 +799,9 @@ const ManageUser = () => {
     canceling:          { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
     canceled:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
     inactive:           { label: "Cancel",   dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
+    // Stripe pauses a subscription when a trial ends with no card on file —
+    // the account is locked until one is added.
+    paused:             { label: "Paused",   dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
     past_due:           { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
     incomplete_expired: { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
     unpaid:             { label: "Expired",  dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
@@ -901,7 +904,7 @@ const ManageUser = () => {
                   </div>
 
                   {/* Collect-card-at-checkout toggle (admin-only operational switch, kept as-is) */}
-                  <Tooltip title="When ON, checkout requires a credit card. When OFF, checkout collects no card and applies a 3-month free trial (launch offer).">
+                  <Tooltip title="When ON, checkout collects a card up front and gives a 14-day free trial, then charges automatically when it ends. When OFF, new signups get a 90-day free trial with no card — and their account is locked when it ends unless they add one.">
                     <div className="d-flex align-items-center justify-content-end gap-2">
                       <span className="fw-semibold fs-8 text-gray-700">Collect card at checkout</span>
                       <Switch

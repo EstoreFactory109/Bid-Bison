@@ -393,6 +393,23 @@ export const userSettingService = {
         region,
       });
 
+      // Subscription tiers are priced on marketplace count, so this is the gate.
+      // It keys off whether the marketplace already occupies a slot — NOT off
+      // which branch below runs. The update branch resurrects soft-deleted rows
+      // (updateCredentialById clears deleted_at and sets status = 1), so
+      // reconnecting a previously-disconnected marketplace also increases the
+      // active count and has to be checked. A genuine reconnect of a
+      // still-active marketplace is already counted, so it is never blocked.
+      if (marketplaceId) {
+        const alreadyCounted = await userSettingRepository.hasActiveAdvertisingMarketplace(
+          user.db_name, marketplaceId,
+        );
+        if (!alreadyCounted) {
+          const { subscriptionService } = await import('./subscription.service.js');
+          await subscriptionService.assertCanConnectMarketplace(userId, user.db_name);
+        }
+      }
+
       const existingByProfile = await userSettingRepository.findCredentialByProfileIdAny(user.db_name, profileId);
       if (existingByProfile) {
         // Re-activating/updating a profile row must not step on another active

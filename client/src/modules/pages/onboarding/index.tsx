@@ -6,6 +6,7 @@ import MarketplaceStep from './steps/MarketplaceStep';
 import SellerStep from './steps/SellerStep';
 import AdsStep from './steps/AdsStep';
 import ProfilesStep from './steps/ProfilesStep';
+import BillingStep from './steps/BillingStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
 import { PageJsWrapper } from '../style';
@@ -29,10 +30,18 @@ const STEP_META = [
     desc: 'Choose the advertising profile for your marketplace. Only one profile per marketplace is allowed.',
   },
   {
+    title: 'Choose Your Plan',
+    // No trial length here — it depends on the admin card-collection mode, and
+    // BillingStep quotes the effective one from the API.
+    desc: 'Every plan includes a free trial and the complete platform — they differ only in how many Amazon marketplaces you can connect.',
+  },
+  {
     title: "You're All Set!",
     desc: 'Your accounts are connected. BidBison will start syncing your data — the first sync typically takes a few hours.',
   },
 ];
+
+const LAST_STEP = STEP_META.length; // 6
 
 const clearOnboardingKeys = () => {
   [
@@ -65,6 +74,28 @@ export default function OnboardingUser() {
   // Determine correct step on mount: check return-from-OAuth flags, then DB status
   useEffect(() => {
     const init = async () => {
+      // Returning from Stripe Checkout — Checkout is a full page navigation, so
+      // the wizard remounts here. Land back on the billing step with the fresh
+      // subscription state rather than restarting the flow.
+      //
+      // The param is stripped immediately: leaving it in the URL would drag the
+      // user back to step 5 on every subsequent reload, including from the
+      // "You're All Set!" step they had already advanced to.
+      if (new URLSearchParams(window.location.search).get('billing') === 'done') {
+        window.history.replaceState({}, '', window.location.pathname);
+        localStorage.setItem('onboarding_current_step', '5');
+        setStep(5);
+        setStatusChecked(true);
+        return;
+      }
+      // Past the connection steps already — don't drag the user back to step 4
+      // on a reload just because the ads-connected flag is still set.
+      const savedStep = parseInt(localStorage.getItem('onboarding_current_step') || '0');
+      if (savedStep >= 5) {
+        setStep(savedStep);
+        setStatusChecked(true);
+        return;
+      }
       if (localStorage.getItem('onboarding_ads_connected')) {
         setStep(4);
         setStatusChecked(true);
@@ -265,22 +296,26 @@ export default function OnboardingUser() {
               onComplete={() => saveStep(5)}
             />
           )}
-          {step === 5 && (
+          {step === 5 && <BillingStep onContinue={() => saveStep(6)} />}
+          {step === 6 && (
             <CompleteStep marketplaceName={marketplace?.name ?? ''} marketplaceId={marketplace?.id ?? ''} />
           )}
         </div>
 
-        {/* ── Footer — hidden on step 4 (ProfilesStep manages its own buttons) ── */}
+        {/* ── Footer — hidden on steps 4 and 5, which manage their own buttons ──
+            (ProfilesStep needs a save action; BillingStep's Continue is only
+            offered when a trial is already running, so a generic one would let
+            the user skip into a lockout.) */}
         {/* Onboarding is forward-only: no Back button so users can't revisit
             completed steps and re-trigger account connections. */}
-        {step !== 4 && (
+        {step !== 4 && step !== 5 && (
           <div className="onb-footer">
             <div />
             <div className="onb-footer-right">
-              {step < 5 && (
-                <span className="onb-step-counter">Step {step} of 5</span>
+              {step < LAST_STEP && (
+                <span className="onb-step-counter">Step {step} of {LAST_STEP}</span>
               )}
-              {step === 5 ? (
+              {step === LAST_STEP ? (
                 <Button
                   type="primary"
                   size="large"

@@ -79,6 +79,81 @@ export class StripeClient {
   }
 
   /**
+   * Checkout Session in `setup` mode — collects and authenticates a card without
+   * charging it.
+   *
+   * Used when the user already has a subscription and only needs to attach a
+   * payment method: a no-card trialist adding their card during onboarding, or
+   * an account whose trial ended and paused. `mode: 'subscription'` cannot be
+   * used there, since Stripe would create a second subscription.
+   */
+  async createSetupCheckoutSession(params: {
+    customerId: string;
+    successUrl: string;
+    cancelUrl: string;
+  }): Promise<Stripe.Checkout.Session> {
+    const stripe = getStripe();
+    return stripe.checkout.sessions.create({
+      customer: params.customerId,
+      mode: 'setup',
+      payment_method_types: ['card'],
+      success_url: params.successUrl,
+      cancel_url: params.cancelUrl,
+    });
+  }
+
+  async getSetupIntent(setupIntentId: string): Promise<Stripe.SetupIntent> {
+    const stripe = getStripe();
+    return stripe.setupIntents.retrieve(setupIntentId);
+  }
+
+  /** Whether the customer has any card Stripe could charge. */
+  async hasDefaultPaymentMethod(customerId: string): Promise<boolean> {
+    const stripe = getStripe();
+    try {
+      const customer = await stripe.customers.retrieve(customerId);
+      if (!customer.deleted && customer.invoice_settings?.default_payment_method) return true;
+      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+      return methods.data.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Make `paymentMethodId` the default for both the customer's future invoices
+   * and the given subscription, so the next billing attempt actually has a card
+   * to charge.
+   */
+  async setDefaultPaymentMethod(
+    customerId: string,
+    paymentMethodId: string,
+    subscriptionId?: string,
+  ): Promise<void> {
+    const stripe = getStripe();
+    await stripe.customers.update(customerId, {
+      invoice_settings: { default_payment_method: paymentMethodId },
+    });
+    if (subscriptionId) {
+      await stripe.subscriptions.update(subscriptionId, {
+        default_payment_method: paymentMethodId,
+      });
+    }
+  }
+
+  /**
+   * Resume a subscription Stripe paused when its trial ended with no payment
+   * method on file (`trial_settings.end_behavior.missing_payment_method:
+   * 'pause'`). Billing restarts from now.
+   */
+  async resumeSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.resume(subscriptionId, {
+      billing_cycle_anchor: 'now',
+    });
+  }
+
+  /**
    * Create a subscription directly (no Checkout, no card) that starts in a free
    * trial. Used for the no-card launch offer so a new user is trialing the
    * moment they sign up. With no payment method on file, Stripe cannot charge at
