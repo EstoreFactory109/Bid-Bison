@@ -360,11 +360,24 @@ const ManageUser = () => {
       null,
       true
     );
-    if (response?.status) {
-      setCollectCard(
-        Boolean((response?.data as any)?.collect_card)
+    if (!response?.status) {
+      // Leaving collectCard as null keeps the switch disabled, so say why rather
+      // than letting the admin stare at a spinner that never resolves.
+      DisplayNotification(
+        "error",
+        "Error",
+        response?.message || "Could not load the card-collection setting"
       );
+      return;
     }
+    // The controller replies `{ data: { collect_card } }`, and MakeApiCall wraps
+    // the body again as `{ status, data }` — so the flag sits at data.data.
+    // Reading it one level too shallow yielded undefined → Boolean(undefined) →
+    // false, which pinned the switch to Off on every load no matter what was
+    // stored. The `?? ` fallback tolerates either envelope depth.
+    const body = (response?.data as any) ?? {};
+    const value = body?.data?.collect_card ?? body?.collect_card;
+    setCollectCard(Boolean(value));
   }, []);
 
   useEffect(() => {
