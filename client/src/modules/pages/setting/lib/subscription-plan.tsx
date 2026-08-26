@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../../config";
 import ChangePlanModal from "./change-plan-modal";
@@ -18,6 +19,7 @@ import {
 } from "../../../../core/auth/planSelection";
 
 const SubscriptionPlan = () => {
+  const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [plans, setPlans] = useState([]);
@@ -816,12 +818,13 @@ const SubscriptionPlan = () => {
                     <span className="fs-6 fw-normal">/mo</span>
                   </div>
                   <p className="billing-managed-note">{MANAGED_SERVICE.note}</p>
-                  <a
-                    href="mailto:support@bidbison.com?subject=Managed%20Service%20Inquiry"
+                  <button
+                    type="button"
+                    onClick={() => navigate("/book-a-call")}
                     className="btn btn-primary billing-plan-cta"
                   >
                     Talk to our team
-                  </a>
+                  </button>
                 </div>
               </div>
             </section>

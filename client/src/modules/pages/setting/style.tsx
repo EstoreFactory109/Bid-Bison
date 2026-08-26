@@ -513,9 +513,11 @@ export const Wrapper = styled.div`
     background: #fff;
     color: var(--color-primary-active) !important;
     border: none;
+    transition: transform 0.15s ease;
   }
   .billing-managed-right .billing-plan-cta:hover {
-    background: #f2f2f2;
+    background: #fff;
+    transform: scale(1.08);
   }
 
   .billing-active-card {
