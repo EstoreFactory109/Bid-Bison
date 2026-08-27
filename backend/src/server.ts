@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import './workers/user-db-migration.worker.js';
@@ -87,6 +87,14 @@ mainDbMigrationService.syncSchema()
         .then(() => dayPartingBroadcastMarkerBackfillService.ensureForAllTenants()
           .then(() => logger.info('day_parting broadcast-marker backfill complete'))
           .catch((err: Error) => logger.error(`day_parting broadcast-marker backfill failed: ${err.message}`))
+        )
+        // day_parting_bid_state holds each keyword's pre-day-parting baseline bid. Unlike the
+        // column backfills above this one is load-bearing: dayparting-execution reads the table
+        // first and does not swallow a missing-table error, so day-parting is dead on any tenant
+        // that has not been backfilled. Existing tenants never re-run migrateDatabase().
+        .then(() => dayPartingBidStateBackfillService.ensureForAllTenants()
+          .then(() => logger.info('day_parting_bid_state backfill complete'))
+          .catch((err: Error) => logger.error(`day_parting_bid_state backfill failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing

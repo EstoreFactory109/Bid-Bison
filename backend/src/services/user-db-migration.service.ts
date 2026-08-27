@@ -7,6 +7,7 @@ import { users, subscriptionPlans, agencySellerMapping, emailClickEvents, agency
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
+import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -449,6 +450,50 @@ export const dayPartingBroadcastMarkerBackfillService = {
       }
     }
     logger.info(`dayPartingBroadcastMarkerBackfill: ensured for ${applied}/${tenants.length} tenants`);
+  },
+};
+
+/**
+ * Creates `day_parting_bid_state` on every tenant DB provisioned before the day-parting
+ * baseline rewrite.
+ *
+ * migrateDatabase() applies the full migration set, but it only ever runs at signup
+ * (db-provisioner and the user-db-migration worker) — so a newly added table reaches new
+ * tenants only. Every existing tenant needs an explicit backfill, which is why this file
+ * already carries several.
+ *
+ * This one is NOT optional or gracefully degradable, unlike the column backfills above.
+ * dayparting-execution.worker.ts reads day_parting_bid_state before it does anything else and
+ * deliberately does not swallow the error: without the table, getBidState throws and every
+ * schedule fails. That is the correct failure mode — running without a baseline would capture
+ * wrong original bids and re-create the decay this table exists to prevent — but it means
+ * day-parting is entirely dead on a tenant until this has run.
+ *
+ * Reuses applyTable, scoped to the one table, so it doesn't re-run the whole migration set
+ * against every tenant. Non-blocking and non-fatal per tenant.
+ */
+export const dayPartingBidStateBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        await applyTable(connection, dayPartingBidState as unknown as DrizzleTable);
+        applied += 1;
+      } catch (err) {
+        logger.warn(`dayPartingBidStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
+        connection.release();
+      }
+    }
+    logger.info(`dayPartingBidStateBackfill: ensured for ${applied}/${tenants.length} tenants`);
   },
 };
 
