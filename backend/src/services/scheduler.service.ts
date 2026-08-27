@@ -509,6 +509,38 @@ async function reconcileRuleScheduling(users: UserWithMarketplaces[]): Promise<v
   }
 }
 
+// Detects scheduler bloat in production. Duplicate repeatables accumulated silently for weeks
+// because nothing ever compared what is in Redis against what the tenant set implies; by the time
+// it surfaced it was 40 copies of a daily job and a client inbox full of digests. Each queue's
+// scheduler count is a known function of the tenant snapshot, so an excess is unambiguous.
+// Purely observational — never throws, never mutates.
+async function warnOnSchedulerBloat(users: UserWithMarketplaces[]): Promise<void> {
+  const pairs = users.reduce((n, u) => n + u.marketplaces.length, 0);
+  const expected: Array<[Queue<any>, string, number]> = [
+    [recommendationQueue,   QUEUE_NAMES.RECOMMENDATION,  pairs],
+    [ruleEvaluationQueue,   QUEUE_NAMES.RULE_EVALUATION, pairs],
+    [campaignSyncQueue,     QUEUE_NAMES.CAMPAIGN_SYNC,   pairs],
+    [reportSyncQueue,       QUEUE_NAMES.REPORT_SYNC,     pairs * 4],  // one per ad type
+    [bidSyncQueue,          QUEUE_NAMES.BID_SYNC,        pairs],
+    [tokenRefreshQueue,     QUEUE_NAMES.TOKEN_REFRESH,   pairs * 2],  // SP-API + Advertising-API
+    [targetingSyncQueue,    QUEUE_NAMES.TARGETING_SYNC,  users.length], // per-user, not per-marketplace
+  ];
+
+  for (const [queue, label, want] of expected) {
+    const actual = await queue.getJobSchedulersCount().catch(() => -1);
+    if (actual < 0) continue;
+    if (actual > want) {
+      logger.error(
+        `scheduler: ${label} has ${actual} schedulers but only ${want} are expected ` +
+        `(${actual - want} excess) — duplicate repeatables are accumulating. Check that jobIds are ` +
+        `stable and that purgeStaleRepeatables is actually removing entries.`,
+      );
+    } else {
+      logger.info(`scheduler: ${label} scheduler count ok (${actual}/${want})`);
+    }
+  }
+}
+
 export const schedulerService = {
   async start(): Promise<void> {
     logger.info('scheduler: initialising recurring jobs...');
@@ -561,6 +593,10 @@ export const schedulerService = {
     // C6: flag any active tenant that has rules but received no rule-eval job.
     await reconcileRuleScheduling(users).catch((e) =>
       logger.warn(`scheduler: reconciliation pass failed: ${e instanceof Error ? e.message : String(e)}`));
+
+    // Surface duplicate-repeatable accumulation immediately instead of weeks later via user reports.
+    await warnOnSchedulerBloat(users).catch((e) =>
+      logger.warn(`scheduler: bloat check failed: ${e instanceof Error ? e.message : String(e)}`));
 
     // C7: self-heal — periodically re-ensure rule-eval repeatables exist. A transient Redis
     // failure during boot can drop a marketplace's repeatable until the next full restart;
