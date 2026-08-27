@@ -3054,9 +3054,20 @@ export const advertisingRepository = {
   },
 
   // Day-parting action logs
+  //
+  // Reads `day_parting_history_logs` — the table the dayparting-execution worker writes to
+  // and the one the tenant migrations create. This used to query `day_parting_history_log`
+  // (singular), a table that exists in none of the tenant DBs; because both queries also
+  // swallowed their errors, every request returned an empty page instead of surfacing
+  // ER_NO_SUCH_TABLE, so the Action Log modal showed "no data" for every account no matter
+  // how many rows the worker had written. Errors now propagate — the controller turns them
+  // into a 500 the UI can actually report.
   async getDaypartingActionLogs(
     dbName: string,
-    q: { campaign_name?: string; start_date?: string; end_date?: string },
+    q: {
+      campaign_name?: string; start_date?: string; end_date?: string;
+      date?: string; timing?: string; campaign_ids?: string[]; adv_day_parting_ids?: number[];
+    },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -3065,24 +3076,69 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.campaign_name) { conds.push('campaign_name LIKE ?'); params.push(`%${q.campaign_name}%`); }
-    if (q.start_date)    { conds.push('date >= ?');            params.push(q.start_date); }
-    if (q.end_date)      { conds.push('date <= ?');            params.push(q.end_date); }
+    // `date` is the modal's single-day selector; start_date/end_date remain supported for
+    // range callers. A single date wins when both are supplied.
+    if (q.date)          { conds.push('date = ?');             params.push(q.date); }
+    else {
+      if (q.start_date)  { conds.push('date >= ?');            params.push(q.start_date); }
+      if (q.end_date)    { conds.push('date <= ?');            params.push(q.end_date); }
+    }
+    if (q.timing)        { conds.push('time = ?');             params.push(q.timing); }
+
+    // Scope to one schedule. The worker stamps `day_parting_id` with an `adv_day_parting.id`,
+    // so the caller resolves the UI's `day_parting_data.id` into both key spaces and we match
+    // on either — campaign_id covers rows written before the bridge ids were stable.
+    const scope: string[] = [];
+    if (q.adv_day_parting_ids?.length) { scope.push('day_parting_id IN (?)'); params.push(q.adv_day_parting_ids); }
+    if (q.campaign_ids?.length)        { scope.push('campaign_id IN (?)');    params.push(q.campaign_ids); }
+    if (scope.length) conds.push(`(${scope.join(' OR ')})`);
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM day_parting_history_log ${where}`, params,
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+      `SELECT COUNT(*) AS total FROM day_parting_history_logs ${where}`, params,
+    );
+    const total = Number(countRows[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, date, campaign_name, ad_group_name, keyword_text, target_text,
-              match_type, old_bid, new_bid, time, remark
-       FROM day_parting_history_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      `SELECT id, DATE_FORMAT(date, '%Y-%m-%d') AS date, campaign_name, ad_group_name,
+              keyword_text, target_text, match_type, old_bid, new_bid, time, remark
+       FROM day_parting_history_logs ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    );
 
-    return { rows: rows as RowDataPacket[], total };
+    return { rows, total };
+  },
+
+  /**
+   * Resolves a `day_parting_data.id` (what the UI holds) into the campaign ids it covers and
+   * the `adv_day_parting.id`s the execution worker stamps onto its history rows — the two
+   * things getDaypartingActionLogs can actually filter on.
+   */
+  async resolveDaypartingScope(
+    dbName: string,
+    dayPartingDataId: number,
+  ): Promise<{ campaignIds: string[]; advDaypartingIds: number[] }> {
+    const pool = getTenantPool(dbName);
+
+    const [campRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
+      [dayPartingDataId],
+    );
+    const campaignIds = campRows
+      .map(r => String(r['campaign_id'] ?? ''))
+      .filter(Boolean);
+    if (!campaignIds.length) return { campaignIds: [], advDaypartingIds: [] };
+
+    const [advRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM adv_day_parting WHERE campaign_id IN (?)`,
+      [campaignIds],
+    );
+
+    return {
+      campaignIds,
+      advDaypartingIds: advRows.map(r => Number(r['id'])).filter(n => Number.isFinite(n)),
+    };
   },
 
   // ── Wave 9: Targeting module (all_targeting_list / all_search_term_list) ──

@@ -74,10 +74,13 @@ async function getKeywordsForCampaign(
   campaignId: string,
   marketplaceId: string,
 ): Promise<KeywordBid[]> {
-  // Use all_targeting_list as primary source (aggregated, has keyword_bid)
+  // Use all_targeting_list as primary source (aggregated, has keyword_bid).
+  // COALESCE(keyword, targeting) matches how the rest of the repository reads this table:
+  // `keyword` is NULL for product/audience-targeting rows (in practice for every row on
+  // some tenants), and selecting it bare left keyword_text blank on every history row.
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT keyword_id, keyword, match_type, ad_group_id, ad_group_name,
-            campaign_id, campaign_name, keyword_bid
+    `SELECT keyword_id, COALESCE(keyword, targeting) AS keyword_text, match_type,
+            ad_group_id, ad_group_name, campaign_id, campaign_name, keyword_bid
      FROM all_targeting_list
      WHERE campaign_id = ? AND marketplace_id = ?
        AND ad_keyword_status = 'ENABLED'
@@ -89,7 +92,7 @@ async function getKeywordsForCampaign(
 
   return (rows as RowDataPacket[]).map(r => ({
     keywordId:   String(r['keyword_id'] ?? ''),
-    keywordText: String(r['keyword'] ?? ''),
+    keywordText: String(r['keyword_text'] ?? ''),
     matchType:   String(r['match_type'] ?? ''),
     adGroupId:   String(r['ad_group_id'] ?? ''),
     adGroupName: String(r['ad_group_name'] ?? ''),
@@ -97,6 +100,16 @@ async function getKeywordsForCampaign(
     campaignName:String(r['campaign_name'] ?? ''),
     currentBid:  Math.max(Number(r['keyword_bid'] ?? 0.02), 0.02),
   }));
+}
+
+/**
+ * keywordId → descriptive columns, so the "window change" and revert paths can log the same
+ * campaign / ad-group / keyword detail as the "window start" path instead of blank strings.
+ * The Action Log renders these columns directly; without them every revert row showed up as
+ * a pair of bare numbers.
+ */
+function indexKeywordMeta(keywords: KeywordBid[]): Map<string, KeywordBid> {
+  return new Map(keywords.map(k => [k.keywordId, k]));
 }
 
 // ─── history helpers ──────────────────────────────────────────────────────────
@@ -236,6 +249,7 @@ async function revertBids(
   marketplaceId: string,
   history: HistoryEntry[],
   campaignId: string,
+  meta: Map<string, KeywordBid>,
 ): Promise<void> {
   if (!history.length) return;
 
@@ -256,24 +270,29 @@ async function revertBids(
     ).catch(() => null);
   }
 
-  // Log the revert
-  const now = Math.floor(Date.now() / 1000);
-  const td  = todayDate();
-  const hr  = nowHour();
-  for (const h of history.filter(x => x.originalBid > 0)) {
-    await pool.query(
-      `INSERT INTO day_parting_history_logs
-         (date, day_parting_id, campaign_id, keyword_id,
-          old_bid, new_bid, remark, marketplace_id, time, status, created_at, updated_at)
-       VALUES (?,?,?,?, ?,?,?,?,?,?, ?,?)`,
-      [
-        td, dayPartingId, campaignId, h.keywordId,
-        h.appliedBid, h.originalBid,
-        'window ended — reverted to original bid',
-        marketplaceId, hr, 1, now, now,
-      ],
-    ).catch(() => null);
-  }
+  // Log the revert. Goes through writeHistory so revert rows carry the same campaign /
+  // ad-group / keyword columns as apply rows — the Action Log renders those directly, and
+  // omitting them here is what left every revert row showing only a pair of bids.
+  await writeHistory(
+    pool,
+    dayPartingId,
+    marketplaceId,
+    history.filter(x => x.originalBid > 0).map(h => {
+      const m = meta.get(h.keywordId);
+      return {
+        campaignId:  m?.campaignId   ?? campaignId,
+        campaignName:m?.campaignName ?? '',
+        adGroupId:   m?.adGroupId    ?? '',
+        adGroupName: m?.adGroupName  ?? '',
+        keywordId:   h.keywordId,
+        keywordText: m?.keywordText  ?? '',
+        matchType:   m?.matchType    ?? '',
+        oldBid: h.appliedBid,
+        newBid: h.originalBid,
+        remark: 'window ended — reverted to original bid',
+      };
+    }),
+  );
 
   logger.info(
     `dayparting: reverted ${updates.length} bids to original dpId=${dayPartingId}`,
@@ -303,12 +322,20 @@ async function processSchedule(
 
   // Nothing to do if both sides are neutral
   if (multiplier === 1.0 && !wasActive) return;
+  // Window ongoing at an unchanged multiplier — bids are already where they should be.
+  // Returning here keeps the keyword fetch below off the common no-op path.
+  if (multiplier !== 1.0 && wasActive && multiplier === lastMultiplier) return;
 
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
 
+  // Fetched once and shared by the three acting branches: the "window start" path needs the
+  // live bids, and the other two need the descriptive columns (campaign / ad-group / keyword /
+  // match type) so their log rows are readable in the Action Log rather than blank.
+  const keywords = await getKeywordsForCampaign(pool, campaignId, data.marketplaceId);
+  const meta     = indexKeywordMeta(keywords);
+
   if (multiplier !== 1.0 && !wasActive) {
-    // ── Window starting — fetch keywords and apply multiplier ──
-    const keywords = await getKeywordsForCampaign(pool, campaignId, data.marketplaceId);
+    // ── Window starting — apply multiplier to the live bids ──
     if (!keywords.length) {
       logger.debug(`dayparting: no enabled keywords for campaign=${campaignId} dpId=${dpId}`);
       return;
@@ -317,22 +344,26 @@ async function processSchedule(
 
   } else if (multiplier !== 1.0 && wasActive && multiplier !== lastMultiplier) {
     // ── Multiplier changed (new window slot) — re-apply from ORIGINAL bids ──
-    // Reconstruct original-bid keyword list from history
-    const originalKeywords: KeywordBid[] = history.map(h => ({
-      keywordId:   h.keywordId,
-      keywordText: '',
-      matchType:   '',
-      adGroupId:   '',
-      adGroupName: '',
-      campaignId,
-      campaignName,
-      currentBid:  h.originalBid,   // apply multiplier against the original bid
-    }));
+    // Bids come from history (the pre-window value); everything else comes from `meta` so the
+    // row is self-describing.
+    const originalKeywords: KeywordBid[] = history.map(h => {
+      const m = meta.get(h.keywordId);
+      return {
+        keywordId:   h.keywordId,
+        keywordText: m?.keywordText  ?? '',
+        matchType:   m?.matchType    ?? '',
+        adGroupId:   m?.adGroupId    ?? '',
+        adGroupName: m?.adGroupName  ?? '',
+        campaignId,
+        campaignName: m?.campaignName ?? campaignName,
+        currentBid:  h.originalBid,   // apply multiplier against the original bid
+      };
+    });
     await applyMultiplier(pool, client, dpId, data.marketplaceId, originalKeywords, multiplier, 'window change');
 
   } else if (multiplier === 1.0 && wasActive) {
     // ── Window ended — revert to original bids ──
-    await revertBids(pool, client, dpId, data.marketplaceId, history, campaignId);
+    await revertBids(pool, client, dpId, data.marketplaceId, history, campaignId, meta);
 
   }
   // else: multiplier unchanged and was already active → nothing to do
