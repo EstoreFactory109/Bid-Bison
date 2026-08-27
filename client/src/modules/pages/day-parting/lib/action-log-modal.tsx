@@ -24,12 +24,35 @@ import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 const { Text, Title } = Typography;
 
+// GET /day-parting/action-logs response body. The controller wraps its payload under `data`,
+// and MakeApiCall hands back the body verbatim — so records sit at response.data.data.records.
+type ActionLogRow = {
+    id: number;
+    date: string;
+    time: string;
+    campaign_name: string | null;
+    ad_group_name: string | null;
+    keyword_text: string | null;
+    target_text: string | null;
+    match_type: string | null;
+    old_bid: number | null;
+    new_bid: number | null;
+    remark: string | null;
+};
+
+type ActionLogPayload = {
+    records?: ActionLogRow[];
+    pagination?: { totalCount?: number; page?: number; page_size?: number; page_count?: number };
+};
+
+type ActionLogResponse = ActionLogPayload & { data?: ActionLogPayload };
+
 
 
 export default function (props) {
     const { show, onHide, selectedDaypartingId, currency_sign } = props;
     const [loading, setLoading] = useState(false);
-    const [actionLogList, setActionLogList] = useState([]);
+    const [actionLogList, setActionLogList] = useState<ActionLogRow[]>([]);
     const [totalPage, setTotalPage] = useState(1);
     const [all_filters, set_all_filters] = useState({
         page: 1,
@@ -54,7 +77,7 @@ export default function (props) {
     }, []);
 
     const GetActionLogList = async (filters) => {
-        const response = await MakeApiCall(
+        const response = await MakeApiCall<ActionLogResponse>(
             `day-parting/action-logs${ConvertParams(filters)}`,
             `GET`,
             null,
@@ -63,8 +86,13 @@ export default function (props) {
 
         if (response?.status) {
             setLoading(false);
-            setActionLogList(response?.data?.records);
-            setTotalPage(response?.data?.pagination?.totalCount);
+            // MakeApiCall puts the whole response body in `.data`, and the controller wraps its
+            // payload as { success, message, data: { records, pagination } } — so the records
+            // live one level deeper than `response.data`. Reading `response.data.records` gave
+            // undefined and rendered an empty table even on a successful response.
+            const payload = response?.data?.data ?? response?.data;
+            setActionLogList(payload?.records ?? []);
+            setTotalPage(payload?.pagination?.totalCount ?? 0);
         } else {
             setLoading(false);
             // DisplayNotification("error", "Error", response?.message);

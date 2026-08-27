@@ -1426,6 +1426,15 @@ export interface DaypartingActionLogsQuery extends PaginationQuery {
   campaign_name?: string;
   start_date?: string;
   end_date?: string;
+  // The Action Log modal (client/src/modules/pages/day-parting/lib/action-log-modal.tsx)
+  // sends these four. `day_parting_id` is a `day_parting_data.id` — NOT the
+  // `day_parting_id` column stored in day_parting_history_logs, which holds an
+  // `adv_day_parting.id`. The service resolves one to the other; see
+  // getDaypartingActionLogsList.
+  day_parting_id?: number | string;
+  date?: string;
+  search?: string;
+  timing?: string;
 }
 
 // ── Wave 9: Targeting module ──────────────────────────────────────────────────
