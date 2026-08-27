@@ -8,7 +8,7 @@ import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
 import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
 import { userRepository } from '../repositories/user.repository.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -588,6 +588,16 @@ async function checkAndNotify(
 ): Promise<void> {
   if (!data.userEmail) return;
 
+  // Only send recommendation emails on Monday (1) and Thursday (4) — avoids daily noise.
+  // The job still runs daily so in-app alert counts stay fresh.
+  // Checked first: on the other five days nothing below can have an effect, so there is no reason
+  // to pay for the count/state queries.
+  const dayOfWeek = new Date().getDay(); // 0=Sun 1=Mon … 4=Thu … 6=Sat
+  if (dayOfWeek !== 1 && dayOfWeek !== 4) {
+    logger.info(`recommendation-alert: skipping email for userId=${data.userId} (not Mon/Thu, day=${dayOfWeek})`);
+    return;
+  }
+
   // Current counts for today from recommendation_alerts_history
   const [countRows] = await pool.query<RowDataPacket[]>(
     `SELECT alert_type, COUNT(*) AS cnt
@@ -631,35 +641,77 @@ async function checkAndNotify(
 
   if (!changes.length) return;
 
-  // Only send recommendation emails on Monday (1) and Thursday (4) — avoids daily noise.
-  // The job still runs daily so in-app alert counts stay fresh.
-  const dayOfWeek = new Date().getDay(); // 0=Sun 1=Mon … 4=Thu … 6=Sat
-  if (dayOfWeek !== 1 && dayOfWeek !== 4) {
-    logger.info(`recommendation-alert: skipping email for userId=${data.userId} (not Mon/Thu, day=${dayOfWeek})`);
-    return;
-  }
-
-  // Check subscription before sending
+  // Check subscription before claiming anything, so an unsubscribed user's counts are not consumed.
   const user = await userRepository.findById(data.userId).catch(() => null);
   if (user?.email_subscribed === 0) {
     logger.info(`recommendation-alert: skipping email for userId=${data.userId} (unsubscribed)`);
     return;
   }
 
-  // Send one email listing all changes
-  await sendRecommendationAlertEmail(data.userEmail ?? '', data.userName ?? '', changes, data.userId);
-
-  // Update stored state for every changed type
+  // Claim each increase BEFORE sending, atomically.
+  //
+  // The state write used to happen *after* the email, which made the whole read-compare-send-write
+  // sequence non-atomic: any two runs overlapping for the same marketplace both read the same
+  // last_notified_count, both concluded the count had risen, and both sent — so N concurrent runs
+  // produced N identical digests. Duplicate schedulers made that routine; a retry or the immediate
+  // `_onboard_` one-shot landing alongside the daily job can still do it with a single scheduler.
+  //
+  // The claim is a two-step compare-and-swap. An INSERT .. ON DUPLICATE KEY UPDATE guarded with
+  // IF(new > old, ...) would be tidier, but affectedRows cannot carry the signal: measured against
+  // this stack (MySQL 8.0.45), a no-op upsert reports affectedRows = 1, not the documented 0, so
+  // "I claimed it" and "someone already had it" are indistinguishable. A plain UPDATE's
+  // affectedRows is trustworthy, and its WHERE clause is what actually enforces single ownership.
+  const claimed: AlertChange[] = [];
   for (const change of changes) {
+    // Step 1: guarantee the row exists. INSERT IGNORE never overwrites a live count.
     await pool.query(
-      `INSERT INTO recommendation_alert_state (alert_type, marketplace_id, last_notified_count, updated_at)
-       VALUES (?, ?, ?, UNIX_TIMESTAMP())
-       ON DUPLICATE KEY UPDATE last_notified_count = VALUES(last_notified_count), updated_at = UNIX_TIMESTAMP()`,
-      [change.alertType, data.marketplaceId, change.currentCount],
+      `INSERT IGNORE INTO recommendation_alert_state (alert_type, marketplace_id, last_notified_count, updated_at)
+       VALUES (?, ?, 0, UNIX_TIMESTAMP())`,
+      [change.alertType, data.marketplaceId],
     ).catch(() => null);
+
+    // Step 2: only the run that actually raises the stored count owns this increase. A racing run
+    // arriving with the same or a lower count matches no rows, gets 0, and stays silent.
+    const affected = await pool
+      .query<ResultSetHeader>(
+        `UPDATE recommendation_alert_state
+         SET last_notified_count = ?, updated_at = UNIX_TIMESTAMP()
+         WHERE alert_type = ? AND marketplace_id = ? AND last_notified_count < ?`,
+        [change.currentCount, change.alertType, data.marketplaceId, change.currentCount],
+      )
+      .then(([res]) => res.affectedRows)
+      .catch(() => 0);
+
+    if (affected > 0) claimed.push(change);
   }
 
-  logger.info(`recommendation-alert: email sent to ${data.userEmail} changes=${changes.length} marketplace=${data.marketplaceId}`);
+  if (!claimed.length) {
+    logger.info(
+      `recommendation-alert: another run already notified these changes for userId=${data.userId} ` +
+      `marketplace=${data.marketplaceId} — skipping duplicate email`,
+    );
+    return;
+  }
+
+  try {
+    // Send one email listing every change this run owns.
+    await sendRecommendationAlertEmail(data.userEmail ?? '', data.userName ?? '', claimed, data.userId);
+  } catch (err) {
+    // Release the claims so the next scheduled run can retry instead of losing the alert. The
+    // compare-and-swap guard means a rollback only touches rows still holding our value — if
+    // another run has since claimed a higher count, its state is left alone.
+    for (const change of claimed) {
+      await pool.query(
+        `UPDATE recommendation_alert_state
+         SET last_notified_count = ?, updated_at = UNIX_TIMESTAMP()
+         WHERE alert_type = ? AND marketplace_id = ? AND last_notified_count = ?`,
+        [change.previousCount, change.alertType, data.marketplaceId, change.currentCount],
+      ).catch(() => null);
+    }
+    throw err;
+  }
+
+  logger.info(`recommendation-alert: email sent to ${data.userEmail} changes=${claimed.length} marketplace=${data.marketplaceId}`);
 }
 
 // ── Main job handler ──────────────────────────────────────────────────────────
