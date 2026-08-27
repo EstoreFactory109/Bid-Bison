@@ -73,7 +73,9 @@ export const TIMEZONE_BY_MARKETPLACE: Record<string, string> = {
   'A1AM78C64UM0Y8': 'America/Chicago',
   'A2Q3Y263D00KWC': 'America/Sao_Paulo',
   'A1RKKUPIHCS9HS': 'Europe/Berlin',
-  'A1F83G8C2ARO7P': 'Etc/GMT',
+  // Europe/London, not Etc/GMT: Etc/GMT is fixed at UTC+0 all year, so a UK schedule ran an
+  // hour off for the whole of BST (late March to late October).
+  'A1F83G8C2ARO7P': 'Europe/London',
   'A13V1IB3VIYZZH': 'Europe/Berlin',
   'AMEN7PMS3EDWL':  'Europe/Brussels',
   'A1805IZSGTT6HS': 'Europe/Berlin',

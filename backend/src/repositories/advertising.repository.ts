@@ -1,5 +1,6 @@
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
@@ -64,6 +65,45 @@ function buildAdvDaypartingSchedule(
   }
 
   return JSON.stringify({ timezone, windows });
+}
+
+/**
+ * Rewrites the adv_day_parting bridge rows for a set of campaigns.
+ *
+ * `adv_day_parting` is what the execution worker reads; `day_parting_data.status` is what the
+ * UI shows. They used to drift freely: create/update hardcoded 'ACTIVE' and the toggle only
+ * ever wrote day_parting_data. That meant a schedule the user had switched OFF kept executing,
+ * and — as observed in production — switching one ON did nothing at all. Every write path now
+ * goes through here so the two can only ever agree.
+ */
+async function syncAdvDaypartingRows(
+  pool: Pool,
+  opts: {
+    campaigns: Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string }>;
+    defaultMarketplaceId?: string;
+    config: Array<{ day_name: string; time_value: string; cell_value: number }>;
+    active: boolean;
+  },
+): Promise<void> {
+  const status = opts.active ? 'ACTIVE' : 'PAUSED';
+  for (const c of opts.campaigns) {
+    const mid = c.marketplace_id ?? opts.defaultMarketplaceId ?? null;
+    // Timezone comes from the marketplace, not a hardcoded 'UTC'. The worker prefers the
+    // column, so a UK schedule now evaluates its windows on London time (BST included).
+    // schedule_data is built per campaign with the same zone so the two can't disagree.
+    const timezone = (mid && TIMEZONE_BY_MARKETPLACE[mid]) || 'UTC';
+    const scheduleData = buildAdvDaypartingSchedule(opts.config, timezone);
+    await pool.query(
+      `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
+      [c.campaign_id, mid],
+    ).catch(() => null);
+    await pool.query(
+      `INSERT INTO adv_day_parting
+         (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData],
+    ).catch(() => null);
+  }
 }
 
 export const advertisingRepository = {
@@ -2455,20 +2495,16 @@ export const advertisingRepository = {
       ).catch(() => null);
     }
 
-    // Bridge: write to adv_day_parting so the execution worker picks it up
-    const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
-    for (const c of data.campaign_list) {
-      const mid = c.marketplace_id ?? data.marketplace_id;
-      await pool.query(
-        `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
-        [c.campaign_id, mid],
-      ).catch(() => null);
-      await pool.query(
-        `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-         VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
-        [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
-      ).catch(() => null);
-    }
+    // Bridge: write to adv_day_parting so the execution worker picks it up.
+    // A new schedule is created with day_parting_data.status = 0 (off), so the bridge must be
+    // PAUSED to match — hardcoding 'ACTIVE' here meant every schedule started executing the
+    // moment it was saved, regardless of the toggle the user saw.
+    await syncAdvDaypartingRows(pool, {
+      campaigns: data.campaign_list,
+      defaultMarketplaceId: data.marketplace_id,
+      config: data.dayparting_configuration,
+      active: false,
+    });
 
     return dayPartingId;
   },
@@ -2522,21 +2558,22 @@ export const advertisingRepository = {
         ).catch(() => null);
       }
 
-      // Bridge: keep adv_day_parting in sync if campaigns are also being updated
+      // Bridge: keep adv_day_parting in sync if campaigns are also being updated.
+      // The bridge status is taken from day_parting_data, NOT hardcoded — otherwise saving an
+      // edit to a switched-off schedule silently re-armed the executor. That is exactly how a
+      // remediated account could start decaying bids again an hour after being fixed.
       if (data.campaign_list !== undefined) {
-        const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
-        for (const c of data.campaign_list) {
-          const mid = c.marketplace_id ?? data.marketplace_id ?? null;
-          await pool.query(
-            `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
-            [c.campaign_id, mid],
-          ).catch(() => null);
-          await pool.query(
-            `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-             VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
-            [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
-          ).catch(() => null);
-        }
+        const [statusRows] = await pool.query<RowDataPacket[]>(
+          `SELECT status FROM day_parting_data WHERE id = ?`, [id],
+        ).catch(() => [[] as RowDataPacket[], null]);
+        const isActive = Number((statusRows as RowDataPacket[])[0]?.['status'] ?? 0) === 1;
+
+        await syncAdvDaypartingRows(pool, {
+          campaigns: data.campaign_list,
+          defaultMarketplaceId: data.marketplace_id,
+          config: data.dayparting_configuration,
+          active: isActive,
+        });
       }
     }
   },
@@ -2544,10 +2581,29 @@ export const advertisingRepository = {
   async toggleDaypartingStatus(dbName: string, id: number, status: string): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Date.now();
+    const active = status === '1' || status === 1 as unknown as string || status.toUpperCase?.() === 'ACTIVE';
+
     await pool.query(
       `UPDATE day_parting_data SET status = ?, updated_at = ? WHERE id = ?`,
-      [status, now, id],
+      [active ? 1 : 0, now, id],
     ).catch(() => null);
+
+    // Propagate to the table the executor actually reads. Without this the toggle was purely
+    // cosmetic in BOTH directions: switching a schedule off left it running, and switching one
+    // on did nothing (confirmed in production). Updating in place rather than via
+    // syncAdvDaypartingRows so a toggle never rewrites schedule_data or the campaign set.
+    const [camps] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    for (const c of (camps as RowDataPacket[])) {
+      await pool.query(
+        `UPDATE adv_day_parting SET status = ?, updated_at = NOW()
+         WHERE campaign_id = ? AND marketplace_id = ?`,
+        [active ? 'ACTIVE' : 'PAUSED', c['campaign_id'], c['marketplace_id']],
+      ).catch(() => null);
+    }
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
