@@ -16,7 +16,7 @@ import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { makeDailyJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
+import { makeJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { Queue } from 'bullmq';
@@ -67,10 +67,29 @@ function campaignReportRuleMinute(userId: string, marketplaceId: string): number
 // scheduleTokenRefreshForAll's stale-purge step and scheduleEventSeeding's stale-purge step
 // already exist to prevent — see their inline comments — generalized here so every jittered
 // queue in this file gets the same protection).
+// BullMQ identifies a scheduler by `key`, never by `id`: getJobSchedulers() builds its rows via
+// transformSchedulerData(), which sets { key, name, next, ... } and no `id` field at all. The
+// previous `stale.filter(j => j.id != null)` therefore discarded EVERY row, making all six purge
+// call sites in this file silent no-ops — while still logging `stale.length` as if they had worked.
+// Combined with date-stamped repeatable jobIds (see makeMarketplaceJobId use below), that let one
+// extra scheduler per queue per user+marketplace pile up in Redis every calendar day: ~15.6k live
+// schedulers, up to 40 duplicates of a single daily job, each firing independently. Count real
+// removals (queue.removeJobScheduler resolves true only when it actually removed one) so a
+// regression can never report success again.
 async function purgeStaleRepeatables(queue: Queue<any>, label: string): Promise<void> {
   const stale = await queue.getJobSchedulers().catch(() => []);
-  await Promise.all(stale.filter((j) => j.id != null).map((j) => queue.removeJobScheduler(j.id!).catch(() => {})));
-  if (stale.length) logger.info(`scheduler: removed ${stale.length} stale ${label} repeat jobs`);
+  const results = await Promise.all(
+    stale
+      .filter((j) => j.key != null)
+      .map((j) => queue.removeJobScheduler(j.key).catch(() => false)),
+  );
+  const removed = results.filter(Boolean).length;
+  if (stale.length) {
+    logger.info(`scheduler: removed ${removed}/${stale.length} stale ${label} repeat jobs`);
+    if (removed < stale.length) {
+      logger.warn(`scheduler: ${stale.length - removed} ${label} repeat jobs survived the purge`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -108,9 +127,7 @@ async function scheduleTokenRefreshForAll(
   // Purge every repeat entry that already exists in Redis for this queue.
   // Without this, old hourly entries (added before the jitter change) keep firing
   // indefinitely alongside the new ones, causing burst errors on every server restart.
-  const stale = await tokenRefreshQueue.getJobSchedulers().catch(() => []);
-  await Promise.all(stale.filter(j => j.id != null).map(j => tokenRefreshQueue.removeJobScheduler(j.id!).catch(() => {})));
-  if (stale.length) logger.info(`scheduler: removed ${stale.length} stale token-refresh repeat jobs`);
+  await purgeStaleRepeatables(tokenRefreshQueue, 'token-refresh');
 
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
@@ -161,7 +178,14 @@ async function scheduleRecommendationGeneration(
         'generate-recommendations',
         jobData,
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id),
+          // A repeatable's jobId MUST be stable for the lifetime of the schedule. BullMQ derives
+          // the scheduler key from md5(`${name}:${jobId}:${endDate}:${tz}:${pattern}`), so a jobId
+          // carrying today's date (the old makeDailyJobId) minted a brand-new scheduler every
+          // calendar day while the previous day's kept firing forever — 26 concurrent copies of
+          // this job per user+marketplace in production, each sending its own alert digest on the
+          // Mon/Thu gate in recommendation.worker.ts. Date-stamped ids belong only on the
+          // one-shot `_init_`/`_onboard_` jobs below, never on anything with `repeat`.
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id, 'daily'),
           repeat: { pattern: `${minute} 4 * * *` }, // daily at 4 AM, jittered per user+marketplace
         },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
@@ -204,7 +228,7 @@ async function scheduleRuleEvaluation(
           mode: 'live' as const,
         },
         {
-          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id, 'daily'),
           // Noon, AFTER campaign-sync (09:00) and report-sync (11:00) land, so budget/
           // campaign-state rules read fresh all_campaign_list instead of ~22h-stale data.
           repeat: { pattern: `${minute} 12 * * *` },
@@ -227,7 +251,7 @@ async function scheduleCampaignSync(
 
       // Daily cron at 9 AM, jittered per user+marketplace
       await campaignSyncQueue.add('sync-campaigns', jobData, {
-        jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id),
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id, 'daily'),
         repeat: { pattern: `${minute} 9 * * *` },
       }).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
 
@@ -278,7 +302,7 @@ async function scheduleReportSync(
             reportDate:    '',
           },
           {
-            jobId: makeDailyJobId(QUEUE_NAMES.REPORT_SYNC, user.id, `${marketplace_id}-${adType}`),
+            jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, user.id, marketplace_id, adType),
             repeat: { pattern: `${minute} 11 * * *` }, // daily at 11 AM — after Lambda pipeline
           },
         ).catch((err: Error) =>
@@ -350,7 +374,7 @@ async function scheduleTargetingSync(
     // downloader every 5 min, so data appears in sp_targeting_report within ~2 hours; 4-hour
     // cadence catches it promptly.
     await targetingSyncQueue.add('sync-targeting', jobData, {
-      jobId: makeDailyJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'repeat'),
+      jobId: makeJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'repeat'),
       repeat: { pattern: `${minute} */4 * * *` },
     }).catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
 
@@ -417,15 +441,7 @@ async function scheduleWeeklyEmails(
  * alongside the new one after a server restart.
  */
 async function scheduleEventSeeding(): Promise<void> {
-  const stale = await seederQueue.getJobSchedulers().catch(() => []);
-  await Promise.all(
-    stale
-      .filter((j) => j.id != null)
-      .map((j) => seederQueue.removeJobScheduler(j.id!).catch(() => {})),
-  );
-  if (stale.length) {
-    logger.info(`scheduler: removed ${stale.length} stale event-seeder repeat jobs`);
-  }
+  await purgeStaleRepeatables(seederQueue, 'event-seeder');
 
   await seederQueue
     .add(
@@ -448,15 +464,7 @@ async function scheduleEventSeeding(): Promise<void> {
  * first so a changed cadence never double-fires after a restart.
  */
 async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
-  const stale = await firstAnalysisEmailQueue.getJobSchedulers().catch(() => []);
-  await Promise.all(
-    stale
-      .filter((j) => j.id != null)
-      .map((j) => firstAnalysisEmailQueue.removeJobScheduler(j.id!).catch(() => {})),
-  );
-  if (stale.length) {
-    logger.info(`scheduler: removed ${stale.length} stale first-analysis-email repeat jobs`);
-  }
+  await purgeStaleRepeatables(firstAnalysisEmailQueue, 'first-analysis-email');
 
   await firstAnalysisEmailQueue
     .add(
@@ -511,6 +519,20 @@ export const schedulerService = {
     // DB independently, opening up to 5×N connections simultaneously and
     // exhausting MySQL max_connections before the first token-refresh fired.
     const users = await fetchAllUsersWithMarketplaces();
+
+    // Abort before any purge if the tenant snapshot came back empty. fetchAllUsersWithMarketplaces
+    // swallows DB errors (findActiveWithDb().catch(() => [])), so a transient main-DB failure at
+    // boot yields an empty list. That was harmless only while the purges below were silently
+    // no-ops; now that they actually remove schedulers, purging on an empty snapshot would wipe
+    // every tenant's recurring jobs and re-add nothing, stopping all automation until the next
+    // successful restart. Bailing out leaves the existing schedulers untouched and running.
+    if (!users.length) {
+      logger.error(
+        'scheduler: tenant snapshot is empty — skipping all scheduling and purges to avoid ' +
+        'destroying existing schedules. Check main-DB connectivity, then restart.',
+      );
+      return;
+    }
 
     // One-time migration purge for rule-evaluation: run exactly once here, before the fan-out,
     // using this fresh/complete snapshot — so any pre-existing repeatable whose pattern format
@@ -581,16 +603,16 @@ export const schedulerService = {
           repeat: { pattern: `${adMinute} * * * *` },
         }),
         recommendationQueue.add('generate-recommendations', base, {
-          jobId: makeDailyJobId(QUEUE_NAMES.RECOMMENDATION, userId, marketplace_id),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, userId, marketplace_id, 'daily'),
           repeat: { pattern: `${recMinute} 4 * * *` },
         }),
         ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
-          jobId: makeDailyJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id, 'daily'),
           repeat: { pattern: `${groupBMinute} 12 * * *` }, // noon, after campaign-sync (09:00) + report-sync (11:00)
         }),
         // Daily 9 AM repeat, jittered
         campaignSyncQueue.add('sync-campaigns', base, {
-          jobId: makeDailyJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id),
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id, 'daily'),
           repeat: { pattern: `${groupBMinute} 9 * * *` },
         }),
         // Immediate one-shot so new user sees campaign data without waiting until 9 AM
@@ -619,7 +641,7 @@ export const schedulerService = {
             'sync-report',
             { ...base, adType, reportDate: '' },
             {
-              jobId: makeDailyJobId(QUEUE_NAMES.REPORT_SYNC, userId, `${marketplace_id}-${adType}`),
+              jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, userId, marketplace_id, adType),
               repeat: { pattern: `${groupBMinute} 11 * * *` },
             },
           ),
