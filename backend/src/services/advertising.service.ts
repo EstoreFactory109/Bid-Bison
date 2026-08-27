@@ -2591,12 +2591,13 @@ export const advertisingService = {
     return { message: 'Day-parting schedule updated.' };
   },
 
-  async toggleDaypartingStatus(userId: string, id: number, status: string) {
+  async toggleDaypartingStatus(userId: string, id: number, status: string | number) {
     const { dbName } = await requireDb(userId);
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
-    await advertisingRepository.toggleDaypartingStatus(dbName, id, status);
-    return { message: `Day-parting schedule ${status === '1' || status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
+    await advertisingRepository.toggleDaypartingStatus(dbName, id, String(status));
+    const s = String(status).trim().toUpperCase();
+    return { message: `Day-parting schedule ${s === '1' || s === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
   },
 
   async deleteDayparting(userId: string, id: number) {

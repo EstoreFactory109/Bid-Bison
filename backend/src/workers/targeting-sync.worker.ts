@@ -56,7 +56,14 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
       portfolio_id = VALUES(portfolio_id),
-      keyword_bid = IF(VALUES(keyword_bid) > 0, VALUES(keyword_bid), keyword_bid),
+      -- keyword_bid deliberately NOT refreshed here. The report's keyword_bid is a
+      -- snapshot taken when Amazon generated the report, and re-downloading an older
+      -- report date re-stamps it with the bid current at download time — so this column
+      -- is not a reliable view of the live bid. bid-sync reads the live entity from the
+      -- Advertising API and owns this value; overwriting it here clobbered authoritative
+      -- bids with stale ones every 4 hours (observed reverting a completed bid
+      -- remediation within the hour). New rows still get their initial bid from the
+      -- INSERT column list above, so a tenant that has never run bid-sync is unaffected.
       keyword_type = VALUES(keyword_type), match_type = VALUES(match_type),
       targeting = VALUES(targeting), report_date = VALUES(report_date),
       updated_at = VALUES(updated_at)
@@ -93,7 +100,14 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       keyword = VALUES(keyword), ad_keyword_status = VALUES(ad_keyword_status),
       campaign_name = VALUES(campaign_name), campaign_status = VALUES(campaign_status),
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
-      keyword_bid = IF(VALUES(keyword_bid) > 0, VALUES(keyword_bid), keyword_bid),
+      -- keyword_bid deliberately NOT refreshed here. The report's keyword_bid is a
+      -- snapshot taken when Amazon generated the report, and re-downloading an older
+      -- report date re-stamps it with the bid current at download time — so this column
+      -- is not a reliable view of the live bid. bid-sync reads the live entity from the
+      -- Advertising API and owns this value; overwriting it here clobbered authoritative
+      -- bids with stale ones every 4 hours (observed reverting a completed bid
+      -- remediation within the hour). New rows still get their initial bid from the
+      -- INSERT column list above, so a tenant that has never run bid-sync is unaffected.
       keyword_type = VALUES(keyword_type),
       match_type = VALUES(match_type), report_date = VALUES(report_date),
       updated_at = VALUES(updated_at)

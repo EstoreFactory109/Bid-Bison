@@ -106,6 +106,41 @@ async function syncAdvDaypartingRows(
   }
 }
 
+/**
+ * Propagates a schedule's on/off state to the adv_day_parting rows the executor reads, without
+ * touching schedule_data or the campaign set.
+ *
+ * Must be called from EVERY path that can change day_parting_data.status. The Day-Parting
+ * screen's Status switch does not call the /toggle endpoint — it sends a status-only
+ * `PUT /advertising/day-parting/:id`, i.e. updateDayparting — so fixing only
+ * toggleDaypartingStatus left the switch just as disconnected as before.
+ */
+async function setAdvDaypartingStatus(
+  pool: Pool,
+  dayPartingDataId: number,
+  active: boolean,
+): Promise<void> {
+  const [camps] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
+    [dayPartingDataId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  for (const c of (camps as RowDataPacket[])) {
+    await pool.query(
+      `UPDATE adv_day_parting SET status = ?, updated_at = NOW()
+       WHERE campaign_id = ? AND marketplace_id = ?`,
+      [active ? 'ACTIVE' : 'PAUSED', c['campaign_id'], c['marketplace_id']],
+    ).catch(() => null);
+  }
+}
+
+/** Accepts 1 / '1' / 'ACTIVE' (and their falsy counterparts) as "on". */
+function isActiveStatus(status: unknown): boolean {
+  if (typeof status === 'number') return status === 1;
+  const s = String(status ?? '').trim().toUpperCase();
+  return s === '1' || s === 'ACTIVE';
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -2528,12 +2563,18 @@ export const advertisingRepository = {
     if (data.campaign_type !== undefined) { sets.push('campaign_type = ?'); params.push(data.campaign_type); }
     if (data.days_data !== undefined)    { sets.push('days_data = ?');     params.push(data.days_data); }
     if (data.timing_data !== undefined)  { sets.push('timing_data = ?');   params.push(data.timing_data); }
-    if (data.status !== undefined)       { sets.push('status = ?');        params.push(data.status); }
+    if (data.status !== undefined)       { sets.push('status = ?');        params.push(isActiveStatus(data.status) ? 1 : 0); }
 
     await pool.query(
       `UPDATE day_parting_data SET ${sets.join(', ')} WHERE id = ?`,
       [...params, id],
     ).catch(() => null);
+
+    // The Status switch on the Day-Parting screen lands here, not on /toggle: it sends a
+    // status-only PUT. Propagate to the bridge or the switch controls nothing that runs.
+    if (data.status !== undefined) {
+      await setAdvDaypartingStatus(pool, id, isActiveStatus(data.status));
+    }
 
     if (data.campaign_list !== undefined) {
       await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
@@ -2581,7 +2622,7 @@ export const advertisingRepository = {
   async toggleDaypartingStatus(dbName: string, id: number, status: string): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Date.now();
-    const active = status === '1' || status === 1 as unknown as string || status.toUpperCase?.() === 'ACTIVE';
+    const active = isActiveStatus(status);
 
     await pool.query(
       `UPDATE day_parting_data SET status = ?, updated_at = ? WHERE id = ?`,
@@ -2590,20 +2631,8 @@ export const advertisingRepository = {
 
     // Propagate to the table the executor actually reads. Without this the toggle was purely
     // cosmetic in BOTH directions: switching a schedule off left it running, and switching one
-    // on did nothing (confirmed in production). Updating in place rather than via
-    // syncAdvDaypartingRows so a toggle never rewrites schedule_data or the campaign set.
-    const [camps] = await pool.query<RowDataPacket[]>(
-      `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
-      [id],
-    ).catch(() => [[] as RowDataPacket[], null]);
-
-    for (const c of (camps as RowDataPacket[])) {
-      await pool.query(
-        `UPDATE adv_day_parting SET status = ?, updated_at = NOW()
-         WHERE campaign_id = ? AND marketplace_id = ?`,
-        [active ? 'ACTIVE' : 'PAUSED', c['campaign_id'], c['marketplace_id']],
-      ).catch(() => null);
-    }
+    // on did nothing (confirmed in production).
+    await setAdvDaypartingStatus(pool, id, active);
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
