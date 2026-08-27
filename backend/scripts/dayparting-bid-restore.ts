@@ -241,22 +241,44 @@ for (const adv of advRows) {
   const today = new Date().toISOString().slice(0, 10);
   const hour = `${String(new Date().getUTCHours()).padStart(2, '0')}:00`;
 
-  for (const r of applied) {
+  // Batched: the first version issued two round-trips per keyword (~11k queries for this
+  // tenant), which against a remote RDS is ~18 minutes of pure network wait for a few seconds
+  // of actual work. Chunking the UPDATE into one CASE statement and the audit rows into one
+  // multi-row INSERT brings it to ~20 round-trips.
+  const CHUNK = 500;
+  let synced = 0;
+  for (let i = 0; i < applied.length; i += CHUNK) {
+    const batch = applied.slice(i, i + CHUNK);
+
     await pool.query(
-      `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP()
-       WHERE keyword_id = ? AND marketplace_id = ?`,
-      [r.targetBid, r.keywordId, marketplaceId],
+      `UPDATE all_targeting_list
+       SET keyword_bid = CASE keyword_id ${batch.map(() => 'WHEN ? THEN ?').join(' ')} END,
+           updated_at = UNIX_TIMESTAMP()
+       WHERE marketplace_id = ? AND keyword_id IN (${batch.map(() => '?').join(',')})`,
+      [
+        ...batch.flatMap(r => [r.keywordId, r.targetBid]),
+        marketplaceId,
+        ...batch.map(r => r.keywordId),
+      ],
     );
+
     await pool.query(
       `INSERT INTO day_parting_history_logs
          (date, day_parting_id, campaign_id, campaign_name, ad_group_id, ad_group_name,
           keyword_id, keyword_text, match_type, old_bid, new_bid, remark,
           marketplace_id, time, status, created_at, updated_at)
-       VALUES (?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?)`,
-      [today, 0, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName,
-       r.keywordId, r.keywordText, r.matchType, r.currentBid, r.targetBid, AUDIT_REMARK,
-       marketplaceId, hour, 1, now, now],
+       VALUES ${batch.map(() => '(?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?)').join(',')}`,
+      batch.flatMap(r => [
+        today, 0, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName,
+        r.keywordId, r.keywordText, r.matchType, r.currentBid, r.targetBid, AUDIT_REMARK,
+        marketplaceId, hour, 1, now, now,
+      ]),
     );
+
+    synced += batch.length;
+    // Written to stderr so progress still streams when stdout is piped through a pager or
+    // `tail`, which buffers until the process exits.
+    process.stderr.write(`  synced ${synced}/${applied.length}\n`);
   }
   console.log(`  all_targeting_list + audit log updated for ${applied.length} keywords`);
 }
