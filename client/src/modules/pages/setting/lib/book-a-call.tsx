@@ -2,26 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button } from 'antd';
 import { CalendarOutlined } from '@ant-design/icons';
 import { useTheme } from '../../../../app/theme/ThemeContext';
+import { buildCalendlyUrl } from '../../../../config/calendly';
 
-const CALENDLY_BASE = 'https://calendly.com/bidbison-support/30min';
 const DEFAULT_HEIGHT = 900;
 
-function getUser(): { name?: string; email?: string } {
-  try { return JSON.parse(localStorage.getItem('user_data') || '{}'); } catch { return {}; }
-}
-
-function buildUrl(): string {
-  const user = getUser();
-  const params = new URLSearchParams({
-    embed_type:                'Inline',
-    hide_landing_page_details: '1',
-    hide_gdpr_banner:          '1',
-    primary_color:             'E5484D',
-  });
-  if (user.name)  params.set('name',  user.name);
-  if (user.email) params.set('email', user.email);
-  return `${CALENDLY_BASE}?${params.toString()}`;
-}
+const buildUrl = () => buildCalendlyUrl({ embed_type: 'Inline' });
 
 export default function BookACall() {
   const { mode }                        = useTheme();
