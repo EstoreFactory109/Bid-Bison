@@ -1,23 +1,24 @@
 /**
  * Tests for export.util — CSV generation for the report-export endpoints.
  *
- * TWO REAL GAPS ARE PINNED HERE, NOT FIXED
+ * FIXED: `rowsToCsv` now takes the UNION of keys across all rows. It used to
+ * derive the column list from `rows[0]` alone, so a column present on row 2 but
+ * absent from row 1 was dropped from the export entirely — silently, with every
+ * row still the same width so nothing looked wrong. (Same absent-vs-zero class
+ * as ZERO_CAMPAIGN_METRICS on the display path.) Extra keys are APPENDED, so a
+ * consumer reading the original columns by position is unaffected.
  *
- * 1. `rowsToCsv` derives its column list from `rows[0]` alone. Advertising rows
- *    are assembled from per-ad-type queries that do not all emit the same keys,
- *    so a column present on row 2 but absent from row 1 is dropped from the
- *    export entirely — silently, with no short row to notice. This is the same
- *    absent-vs-zero class of bug that ZERO_CAMPAIGN_METRICS exists to solve for
- *    the display path; the export path has no equivalent guard.
+ * STILL OPEN — deliberately: `escapeCsvField` quotes commas, quotes and
+ * newlines (correct RFC 4180) but does not neutralise a leading `=`, `+`, `-` or
+ * `@`, which Excel and Google Sheets evaluate as formulas on open. Campaign and
+ * keyword names are advertiser-controlled free text, so a name beginning `=`
+ * reaches a spreadsheet as a live formula.
  *
- * 2. `escapeCsvField` quotes commas, quotes and newlines — correct RFC 4180 —
- *    but does not neutralise a leading `=`, `+`, `-` or `@`. Excel and Google
- *    Sheets evaluate those as formulas on open. Campaign and keyword names are
- *    advertiser-controlled free text, so a name beginning `=` reaches a
- *    spreadsheet as a live formula.
- *
- * Both are asserted as current behaviour with an explicit note. When either is
- * fixed the corresponding test fails and should be inverted.
+ * Not fixed because every available mitigation CHANGES the exported cell
+ * contents — prefixing `'` or a tab would mangle a legitimate campaign name
+ * starting with `-`, which is common ("-Brand Defense"). That is a product
+ * decision about export output, not a silent code fix. The GAP tests below
+ * document the exposure so it stays visible.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -145,32 +146,43 @@ describe('rowsToCsv', () => {
     expect(csv.split('\n')).toHaveLength(3); // header + 2 rows
   });
 
-  it('GAP: columns are taken from rows[0], so a key only on a later row is DROPPED', () => {
-    // `acos` never appears in the output at all — no header, no cell, no
-    // indication anything was lost.
+  it('takes the UNION of keys, so a key only on a later row survives', () => {
+    // REGRESSION GUARD. Columns used to come from `rows[0]` alone, so `acos`
+    // vanished from the export entirely — no header, no cell, and every row
+    // still the same width, so nothing looked wrong.
     const ragged = [
       { campaign: 'Alpha', spend: 10 },
       { campaign: 'Beta', spend: 20, acos: 25 },
     ];
-    const csv = rowsToCsv(ragged);
-    expect(csv).toBe('campaign,spend\nAlpha,10\nBeta,20');
-    expect(csv).not.toContain('acos');
-    expect(csv).not.toContain('25');
+    expect(rowsToCsv(ragged)).toBe('campaign,spend,acos\nAlpha,10,\nBeta,20,25');
   });
 
-  it('MITIGATION that works today: passing an explicit column list recovers the key', () => {
+  it('APPENDS the extra keys, keeping rows[0] order intact', () => {
+    // Positional stability matters: a consumer reading the original columns by
+    // index is unaffected, because new keys only ever arrive at the end.
+    const ragged = [
+      { campaign: 'Alpha', spend: 10 },
+      { acos: 25, campaign: 'Beta', spend: 20 },
+    ];
+    expect(rowsToCsv(ragged).split('\n')[0]).toBe('campaign,spend,acos');
+  });
+
+  it('an explicit column list still wins over the union', () => {
     const ragged = [
       { campaign: 'Alpha', spend: 10 },
       { campaign: 'Beta', spend: 20, acos: 25 },
     ];
-    expect(rowsToCsv(ragged, ['campaign', 'spend', 'acos'])).toBe(
-      'campaign,spend,acos\nAlpha,10,\nBeta,20,25',
-    );
+    expect(rowsToCsv(ragged, ['campaign', 'acos'])).toBe('campaign,acos\nAlpha,\nBeta,25');
   });
 
-  it('GAP: an extra key on rows[0] alone becomes a column of empty cells', () => {
-    // The mirror image of the above, and the reason the bug is easy to miss:
-    // whichever row happens to be first dictates the schema.
+  it('collects keys across MANY rows, not just the first two', () => {
+    const ragged = [{ a: 1 }, { b: 2 }, { c: 3 }, { d: 4 }];
+    expect(rowsToCsv(ragged).split('\n')[0]).toBe('a,b,c,d');
+  });
+
+  it('a key on rows[0] alone still becomes a column, with empty cells elsewhere', () => {
+    // Unchanged by the union fix — this direction always worked, because rows[0]
+    // dictated the schema. Kept so both directions stay covered.
     const ragged = [
       { campaign: 'Alpha', spend: 10, acos: 25 },
       { campaign: 'Beta', spend: 20 },

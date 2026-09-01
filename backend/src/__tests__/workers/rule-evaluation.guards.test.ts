@@ -661,29 +661,52 @@ describe('normalizeFormSubRule — filtered_by reshaping', () => {
     expect(out['portfolio_ids']).toEqual(['111', '222']);
   });
 
-  it('GAP: a null in portfolio_list becomes the literal string "null"', () => {
-    // `(Array.isArray(pl) ? pl : [pl]).map(String).filter(Boolean)` —
-    // `String(null)` is the four-character string 'null', which is TRUTHY, so
-    // `.filter(Boolean)` does not remove it. The bogus id then reaches the
-    // portfolio query as a real value and matches nothing.
+  it('DROPS a null in portfolio_list instead of stringifying it to "null"', () => {
+    // REGRESSION GUARD. `.map(String)` turned null into the four-character
+    // string 'null', which is TRUTHY and so survived `.filter(Boolean)`. The
+    // bogus id then reached the portfolio query and matched nothing.
     //
-    // Note the sibling function in keyword-harvesting.worker
-    // (`normalizeCampaignIds`) does `String(v ?? '').trim()`, which handles this
-    // correctly — so the two normalisers disagree on the same input class. The
-    // fix here is the same `?? ''` hop.
+    // Outcome is unchanged either way — no portfolio is named 'null', so no bid
+    // moved — but the id list is now honest, and a rule left with NO valid
+    // portfolios hits executePortfolioBudgetRule's empty-list guard and skips
+    // with a log rather than silently querying nothing.
     const out = normalizeFormSubRule({
       filtered_by: JSON.stringify({ portfolio_list: [111, null, '222'] }),
     });
-    expect(out['portfolio_ids']).toEqual(['111', 'null', '222']);
+    expect(out['portfolio_ids']).toEqual(['111', '222']);
   });
 
-  it('GAP: the same applies to a nested undefined, via JSON round-tripping', () => {
-    // JSON.stringify drops an undefined array element to null, so a form field
-    // left blank arrives here as null and hits the case above.
-    const out = normalizeFormSubRule({
-      filtered_by: { portfolio_list: [undefined, 'p2'] },
-    });
-    expect(out['portfolio_ids']).toEqual(['undefined', 'p2']);
+  it('drops a nested undefined too, however it arrives', () => {
+    // JSON.stringify turns an undefined array element into null, so a form field
+    // left blank reaches here as null and takes the same path.
+    expect(
+      normalizeFormSubRule({ filtered_by: { portfolio_list: [undefined, 'p2'] } })['portfolio_ids'],
+    ).toEqual(['p2']);
+    expect(
+      normalizeFormSubRule({ filtered_by: JSON.stringify({ portfolio_list: [null, 'p2'] }) })['portfolio_ids'],
+    ).toEqual(['p2']);
+  });
+
+  it('trims whitespace and drops blank portfolio ids', () => {
+    expect(
+      normalizeFormSubRule({ filtered_by: { portfolio_list: [' p1 ', '', '   ', 'p2'] } })['portfolio_ids'],
+    ).toEqual(['p1', 'p2']);
+  });
+
+  it('a portfolio_list of only nullish entries yields an EMPTY list, not ["null"]', () => {
+    // The case the empty-list guard downstream depends on.
+    expect(
+      normalizeFormSubRule({ filtered_by: { portfolio_list: [null, undefined] } })['portfolio_ids'],
+    ).toEqual([]);
+  });
+
+  it('now agrees with normalizeCampaignIds on the same input class', () => {
+    // The two normalisers used to disagree: harvesting's handled nullish
+    // elements, this one did not. They match now.
+    const ids = normalizeFormSubRule({ filtered_by: { portfolio_list: [null, '111', ' 222 '] } })[
+      'portfolio_ids'
+    ];
+    expect(ids).toEqual(['111', '222']);
   });
 
   it('does not set portfolio_ids when portfolio_list is absent or empty', () => {

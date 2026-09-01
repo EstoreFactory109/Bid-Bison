@@ -65,7 +65,18 @@ export const NumberWithCommas = (n) => {
       .toString()
       .replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   }
-  return num_;
+  // `if (num_)` is falsy for both 0 and NaN, so this branch used to `return num_`
+  // — leaking the NUMBER 0 (where every other input yields a string) and, worse,
+  // leaking NaN for an unparseable input, which rendered as a literal "NaN" in a
+  // table cell.
+  //
+  // "0" is the right answer for both: `parseFloat(n || 0)` already declares 0 as
+  // the intended fallback for an absent value, and React renders the number 0 and
+  // the string "0" identically — so this changes nothing on screen except turning
+  // a broken "NaN" into "0". Callers that need to distinguish "not applicable"
+  // from a real zero already check the value before calling (see the defaultBid
+  // column in campaign-analytics-details/ad_group.tsx).
+  return "0";
 };
 
 export const ConvertParams = (values) => {
@@ -166,13 +177,12 @@ export const timeSince = (date) => {
   for (let i = 0; i < units.length; i++) {
     const interval = seconds / units[i].seconds;
     if (interval > 1) {
-      return (
-        Math.floor(interval) +
-        " " +
-        units[i].label +
-        (interval > 1 ? "s" : "") +
-        " ago"
-      );
+      // Pluralise on the ROUNDED-DOWN count, not on `interval`. The plural test
+      // used to be `interval > 1`, evaluated inside a branch already guarded by
+      // `interval > 1` — so it was always true and every result read "1 days ago",
+      // "1 hours ago".
+      const count = Math.floor(interval);
+      return count + " " + units[i].label + (count > 1 ? "s" : "") + " ago";
     }
   }
 

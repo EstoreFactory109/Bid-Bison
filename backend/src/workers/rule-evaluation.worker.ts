@@ -687,7 +687,7 @@ async function executePortfolioBudgetRule(
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
-  const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map(String).filter(Boolean);
+  const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean);
   if (!criteria.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no criteria, skipping`); return; }
   if (!portfolioIds.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no portfolios — skipping`); return; }
 
@@ -1418,7 +1418,15 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
     // since the reshaped filtered_by array below drops them.
     const pl = obj['portfolio_list'];
     if (pl != null && pl !== '') {
-      out['portfolio_ids'] = (Array.isArray(pl) ? pl : [pl]).map(String).filter(Boolean);
+      // `String(v ?? '')` rather than `String(v)`: String(null) is the
+      // four-character string 'null', which is TRUTHY and so survived
+      // `.filter(Boolean)`. The bogus id then reached the portfolio query and
+      // matched nothing. (JSON.stringify turns an undefined array element into
+      // null, so a blank form field lands here as null.) Mirrors
+      // normalizeCampaignIds in keyword-harvesting.worker, which already did this.
+      out['portfolio_ids'] = (Array.isArray(pl) ? pl : [pl])
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean);
     }
     const filters: Array<{ field: string; value: string }> = [];
     if (obj['keyword_match_type']) {

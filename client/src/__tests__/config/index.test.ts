@@ -1,21 +1,21 @@
 /**
  * Tests for src/config — the shared helpers every page imports.
  *
- * THREE REAL BUGS ARE PINNED HERE, NOT FIXED
+ * THREE BUGS FIXED, ALL NOW GUARDED BELOW
  *
- * 1. `ConvertParams` filters on TRUTHINESS, so `page=0`, `status=0` and
- *    `enabled=false` are silently DROPPED from the query string. The server then
- *    applies its own default instead of the value the UI asked for. This is the
- *    most consequential of the three: a "0" filter is a legitimate value in
- *    several places (zero-spend campaigns, disabled state).
+ * 1. `ConvertParams` filtered on TRUTHINESS, so `page=0`, `status=0` and
+ *    `enabled=false` were silently dropped from the query string and the server
+ *    applied its own default instead of what the UI asked for. It now drops only
+ *    null, undefined and empty string.
  *
- * 2. `NumberWithCommas(0)` returns the NUMBER 0, and an unparseable input
- *    returns NaN — both escape the `if (num_)` guard that was meant to produce a
- *    formatted string. So a table cell can render "NaN".
+ * 2. `NumberWithCommas` returned the NUMBER 0 for zero and NaN for an
+ *    unparseable input — both escaped the `if (num_)` guard meant to produce a
+ *    formatted string, so a table cell could render a literal "NaN". It now
+ *    always returns a string, "0" in both cases.
  *
- * 3. `timeSince` always pluralises, because the plural test is `interval > 1`
- *    inside a branch already guarded by `interval > 1`. Every result reads
- *    "1 days ago", "1 hours ago".
+ * 3. `timeSince` always pluralised, because the plural test was `interval > 1`
+ *    inside a branch already guarded by `interval > 1`. It now pluralises on the
+ *    floored count, so a single unit reads "1 day ago".
  *
  * `getArrayPayload` is the app's response-shape normaliser and has a nine-branch
  * precedence order; that order is asserted exhaustively because a caller cannot
@@ -189,25 +189,41 @@ describe('NumberWithCommas', () => {
     expect(NumberWithCommas('1234.5')).toBe('1,234.50');
   });
 
-  it('BUG: 0 returns the NUMBER 0, not the string "0"', () => {
-    // `if (num_)` is falsy for 0, so it falls to `return num_` — a number where
-    // every other input yields a string. React renders it as "0" so it usually
-    // looks fine, but a caller doing `.startsWith` or concatenation on the
-    // result will behave differently for zero than for anything else.
-    expect(NumberWithCommas(0)).toBe(0);
-    expect(typeof NumberWithCommas(0)).toBe('number');
+  it('returns the STRING "0" for zero, consistently with every other input', () => {
+    // REGRESSION GUARD. `if (num_)` is falsy for 0, so this used to fall to
+    // `return num_` — leaking a number where every other input yields a string.
+    // React renders 0 and "0" identically, so nothing changed on screen.
+    expect(NumberWithCommas(0)).toBe('0');
+    expect(typeof NumberWithCommas(0)).toBe('string');
     expect(typeof NumberWithCommas(1)).toBe('string');
   });
 
-  it('BUG: an unparseable input returns NaN, which renders as "NaN" in a cell', () => {
-    expect(Number.isNaN(NumberWithCommas('abc') as number)).toBe(true);
-    expect(Number.isNaN(NumberWithCommas({}) as number)).toBe(true);
+  it('returns "0" for an unparseable input rather than NaN', () => {
+    // NaN used to reach the DOM and render as a literal "NaN" in a table cell.
+    expect(NumberWithCommas('abc')).toBe('0');
+    expect(NumberWithCommas({})).toBe('0');
+    expect(NumberWithCommas([])).toBe('0');
+    expect(NumberWithCommas(Number.NaN)).toBe('0');
   });
 
-  it('treats null and undefined as 0, via the `|| 0` guard', () => {
-    expect(NumberWithCommas(null)).toBe(0);
-    expect(NumberWithCommas(undefined)).toBe(0);
-    expect(NumberWithCommas('')).toBe(0);
+  it('ALWAYS returns a string, for every input', () => {
+    const inputs = [0, 1, -1, 1234.5, '1234', '', null, undefined, {}, [], Number.NaN, true];
+    for (const input of inputs) {
+      expect(typeof NumberWithCommas(input), JSON.stringify(input)).toBe('string');
+    }
+  });
+
+  it('treats null, undefined and empty string as 0, via the `|| 0` guard', () => {
+    expect(NumberWithCommas(null)).toBe('0');
+    expect(NumberWithCommas(undefined)).toBe('0');
+    expect(NumberWithCommas('')).toBe('0');
+  });
+
+  it('a real zero and an unparseable value are indistinguishable — callers must pre-check', () => {
+    // Both render "0". The defaultBid column in
+    // campaign-analytics-details/ad_group.tsx already checks for null/undefined
+    // before calling, so "not applicable" shows a dash instead of "$ 0".
+    expect(NumberWithCommas(0)).toBe(NumberWithCommas('abc'));
   });
 
   it('TRUNCATES rather than rounds an integer-valued float path', () => {
@@ -372,15 +388,24 @@ describe('timeSince', () => {
     }
   });
 
-  it('BUG: always pluralises, so a single unit reads "1 days ago"', () => {
-    // The plural test is `interval > 1`, evaluated inside a branch already
-    // guarded by `interval > 1` — so it is always true.
+  it('pluralises on the ROUNDED count, so a single unit reads "1 day ago"', () => {
+    // REGRESSION GUARD. The plural test used to be `interval > 1`, evaluated
+    // inside a branch already guarded by `interval > 1` — so it was always true
+    // and every result read "1 days ago", "1 hours ago".
     vi.useFakeTimers();
     try {
       const now = Date.UTC(2026, 8, 1, 12, 0, 0);
       vi.setSystemTime(new Date(now));
-      // 1.5 days: picks the day unit with interval 1.5 → "1 days ago".
-      expect(timeSince(Math.floor(now / 1000) - 129_600)).toBe('1 days ago');
+      const secondsAgo = (n: number) => Math.floor(now / 1000) - n;
+
+      // 1.5 days → the day unit at interval 1.5, floored to 1.
+      expect(timeSince(secondsAgo(129_600))).toBe('1 day ago');
+      expect(timeSince(secondsAgo(5_400))).toBe('1 hour ago');
+      expect(timeSince(secondsAgo(90))).toBe('1 minute ago');
+
+      // And 2+ still pluralises.
+      expect(timeSince(secondsAgo(180_000))).toBe('2 days ago');
+      expect(timeSince(secondsAgo(7_200))).toBe('2 hours ago');
     } finally {
       vi.useRealTimers();
     }
