@@ -386,6 +386,49 @@ export async function ensureDbPlans(): Promise<void> {
       }
     }
 
+    // Mirror the RETIRED prices too, marked inactive.
+    //
+    // A grandfathered subscription needs a real row to resolve against. Without
+    // one, getPlanByStripePrice returns null, plan_id falls back to the "unknown"
+    // sentinel, and getSubscriptionDetails then computes is_legacy_plan = false —
+    // silently hiding the "move to a current plan" prompt from exactly the
+    // customers it exists for. Inactive keeps them out of the purchasable
+    // catalogue while still resolving.
+    for (const priceId of getLegacyPriceIds()) {
+      let name = 'Legacy plan';
+      let amount = 0;
+      let interval = 'month';
+      let currency = 'USD';
+      let productId = '';
+      try {
+        const price = await stripeClient.getPrice(priceId);
+        interval = price.recurring?.interval ?? 'month';
+        amount = (price.unit_amount ?? 0) / 100;
+        currency = (price.currency ?? 'usd').toUpperCase();
+        productId = typeof price.product === 'string' ? price.product : (price.product?.id ?? '');
+        if (productId) name = (await stripeClient.getProduct(productId)).name || name;
+      } catch (err) {
+        logger.warn(`stripe-plans: legacy price ${priceId} not readable from Stripe: ${String(err)}`);
+      }
+      try {
+        await subscriptionRepository.upsertPlanByStripePrice({
+          name,
+          stripe_price_id: priceId,
+          stripe_product_id: productId || 'unknown',
+          price_monthly: interval === 'month' ? amount.toFixed(2) : '0.00',
+          price_yearly: interval === 'year' ? amount.toFixed(2) : '0.00',
+          currency,
+          billing_interval: interval,
+          trial_period_days: 0,
+          features: null,
+          is_active: false,
+          sort_order: 99,
+        });
+      } catch (err) {
+        logger.error(`stripe-plans: could not mirror legacy price ${priceId}: ${describeDbError(err)}`);
+      }
+    }
+
     // Retire any plan row that is no longer in the registry (the old Pro /
     // Management packages). Grandfathered subscribers keep their subscription —
     // the row stays for FK resolution, it just stops being offered.
