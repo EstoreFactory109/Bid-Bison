@@ -162,29 +162,62 @@ describe('the auth interceptor', () => {
     expect(lastAuthHeader()).toBe('Bearer SECOND');
   });
 
-  it('BUG: withBearer:false does NOT strip the token', () => {
-    // `request()` sets `Authorization: undefined` in the per-request headers,
-    // but the interceptor runs AFTER and calls headers.set(...) whenever a
-    // token exists — putting it straight back.
+  it('withBearer:false STRIPS the token, even when one exists', async () => {
+    // REGRESSION GUARD. `request()` used to express this by setting
+    // `Authorization: undefined` in the per-request headers — but the
+    // interceptor runs AFTER that and called `headers.set(...)` unconditionally,
+    // putting the token straight back. The flag was dead, so every request
+    // carried the JWT including the public pre-auth ones.
     //
-    // The flag is therefore dead. Low impact while every call goes to the app's
-    // own API; it would leak the user's JWT to any third-party origin routed
-    // through this instance.
-    //
-    // Fix: have the interceptor skip when the request opted out (e.g. read a
-    // flag off config). When that lands, this test fails and should be inverted
-    // to assert the header is absent.
+    // The intent is now carried on the config as `skipAuth`, which the
+    // interceptor reads before deciding.
     safeCookie.set(STORAGE_KEYS.TOKEN, 'TKN');
     safeLocal.set(STORAGE_KEYS.USER_TYPE, '3');
 
-    return httpClient.request('public/plans', { method: 'get', withBearer: false }).then(() => {
-      expect(lastAuthHeader()).toBe('Bearer TKN');
-    });
+    await httpClient.request('subscription/plans', { method: 'get', withBearer: false });
+    expect(lastAuthHeader()).toBeUndefined();
   });
 
-  it('withBearer:false is at least harmless when no token exists', async () => {
-    await httpClient.request('public/plans', { method: 'get', withBearer: false });
+  it('request() DEFAULTS to no bearer, which is what the legacy shim relies on', async () => {
+    // `withBearer = false` is the default. The nine MakeApiCall sites that omit
+    // the argument are all public endpoints — sign-up, login, send-otp,
+    // reset-password, countries, subscription/plans, user-token,
+    // check-migration-status — so none of them needs a token.
+    safeCookie.set(STORAGE_KEYS.TOKEN, 'TKN');
+    safeLocal.set(STORAGE_KEYS.USER_TYPE, '3');
+
+    await httpClient.request('sign-up', { method: 'post', data: {} });
     expect(lastAuthHeader()).toBeUndefined();
+  });
+
+  it('a logged-in user no longer leaks their JWT to a public endpoint', async () => {
+    // The concrete case: someone browsing /pricing while signed in used to send
+    // their bearer token to the public plans endpoint.
+    safeCookie.set(STORAGE_KEYS.TOKEN, 'TKN');
+    safeLocal.set(STORAGE_KEYS.USER_TYPE, '3');
+
+    await httpClient.request('subscription/plans', { method: 'get', withBearer: false });
+    expect(JSON.stringify(sent.at(-1))).not.toContain('TKN');
+  });
+
+  it('withBearer:false is harmless when no token exists', async () => {
+    await httpClient.request('subscription/plans', { method: 'get', withBearer: false });
+    expect(lastAuthHeader()).toBeUndefined();
+  });
+
+  it('withBearer:true still attaches the token — the 219 call sites that pass it', async () => {
+    safeCookie.set(STORAGE_KEYS.TOKEN, 'TKN');
+    safeLocal.set(STORAGE_KEYS.USER_TYPE, '3');
+
+    await httpClient.request('campaigns', { method: 'get', withBearer: true });
+    expect(lastAuthHeader()).toBe('Bearer TKN');
+  });
+
+  it('the skipAuth marker does not leak into the outgoing HTTP request', async () => {
+    // It is a config-only flag for the interceptor, not something Amazon or our
+    // own API should ever see as a header or body field.
+    await httpClient.request('subscription/plans', { method: 'get', withBearer: false });
+    expect(JSON.stringify(sent.at(-1)?.['headers'] ?? {})).not.toContain('skipAuth');
   });
 });
 

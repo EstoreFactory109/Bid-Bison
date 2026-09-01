@@ -71,7 +71,11 @@ export const NumberWithCommas = (n) => {
 export const ConvertParams = (values) => {
   return Object.entries(
     Object.entries(values)
-      .filter(([_, value]) => value)
+      // Drop only genuinely absent values. This used to filter on truthiness,
+      // which silently dropped `0` and `false` — both legitimate filter values
+      // (page 0, spend 0, enabled=false). The param never reached the API and
+      // the server applied its own default instead of what the UI asked for.
+      .filter(([, value]) => value !== null && value !== undefined && value !== "")
       .reduce((acc, [key, value]) => {
         acc[key] = encodeURIComponent(value as string | number | boolean);
         return acc;

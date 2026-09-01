@@ -18,9 +18,26 @@ export interface ApiFailure {
 
 export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiFailure;
 
+/**
+ * Marker the request interceptor reads to skip attaching the bearer token.
+ *
+ * `withBearer: false` used to be expressed by setting `Authorization: undefined`
+ * in the per-request headers — but the interceptor runs AFTER that and called
+ * `headers.set("Authorization", ...)` unconditionally, so the token was put
+ * straight back and the flag did nothing. Every request carried the JWT,
+ * including the public pre-auth ones (sign-up, login, send-otp, reset-password,
+ * countries, subscription/plans).
+ *
+ * Carrying the intent on the config instead is what lets the interceptor honour
+ * it, since the interceptor is the last thing to touch the headers.
+ */
+type AuthAwareConfig = AxiosRequestConfig & { skipAuth?: boolean };
+
 const axiosInstance = axios.create({ baseURL: API_BASE_URL });
 
 axiosInstance.interceptors.request.use((config) => {
+  if ((config as AuthAwareConfig).skipAuth) return config;
+
   const { token } = getAuthToken();
   if (token) {
     // config.headers is guaranteed to be AxiosHeaders inside a request interceptor
@@ -90,17 +107,14 @@ async function request<T = unknown>(
   try {
     const { withBearer = false, ...axiosConfig } = config;
 
-    const requestConfig: AxiosRequestConfig = {
+    // `skipAuth` is what the request interceptor actually reads. Setting
+    // `Authorization: undefined` here (as this used to) cannot work: the
+    // interceptor runs afterwards and would overwrite it.
+    const requestConfig: AuthAwareConfig = {
       url,
       ...axiosConfig,
+      ...(withBearer ? {} : { skipAuth: true }),
     };
-
-    if (!withBearer) {
-      requestConfig.headers = {
-        ...requestConfig.headers,
-        Authorization: undefined,
-      };
-    }
 
     const response: AxiosResponse<T> = await axiosInstance(requestConfig);
     return { status: true, data: response.data };

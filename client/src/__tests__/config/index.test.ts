@@ -235,23 +235,36 @@ describe('ConvertParams', () => {
     expect(ConvertParams({ page: 2 })).toBe('?page=2');
   });
 
-  it('BUG: drops 0, false and empty string — they are legitimate filter values', () => {
-    // `.filter(([_, value]) => value)`. So a UI asking for page 0, spend 0 or
-    // enabled=false sends nothing, and the server silently applies its default.
-    expect(ConvertParams({ page: 0 })).toBe('');
-    expect(ConvertParams({ enabled: false })).toBe('');
-    expect(ConvertParams({ search: '' })).toBe('');
-    expect(ConvertParams({ spend: 0, page: 2 })).toBe('?page=2');
+  it('KEEPS 0 and false — they are legitimate filter values', () => {
+    // REGRESSION GUARD. The filter used to test truthiness, so a UI asking for
+    // page 0, spend 0 or enabled=false sent nothing at all and the server
+    // silently applied its own default instead.
+    expect(ConvertParams({ page: 0 })).toBe('?page=0');
+    expect(ConvertParams({ enabled: false })).toBe('?enabled=false');
+    expect(ConvertParams({ spend: 0, page: 2 })).toBe('?spend=0&page=2');
   });
 
-  it('drops null and undefined, which IS the intended behaviour', () => {
+  it('drops null, undefined and empty string, which IS the intended behaviour', () => {
+    // An absent value means "no filter". An empty string is the same thing from
+    // a cleared input box, and the server treats absent and empty alike — so it
+    // stays dropped rather than sending `?search=`.
     expect(ConvertParams({ a: null, b: undefined, c: 1 })).toBe('?c=1');
+    expect(ConvertParams({ search: '' })).toBe('');
   });
 
-  it('keeps a "0" STRING, since a non-empty string is truthy', () => {
-    // The inconsistency in miniature: the number 0 is dropped, the string "0"
-    // survives. A caller can work around the bug by stringifying.
-    expect(ConvertParams({ page: '0' })).toBe('?page=0');
+  it('the number 0 and the string "0" now behave identically', () => {
+    // Before the fix these diverged: `0` was dropped while `'0'` survived,
+    // because only the latter is truthy. A caller had to stringify to work
+    // around it.
+    expect(ConvertParams({ page: 0 })).toBe(ConvertParams({ page: '0' }));
+  });
+
+  it('keeps a falsy value even as the ONLY param, so the leading ? is still emitted', () => {
+    // The index-based `?`/`&` join runs over the FILTERED list, so a dropped
+    // first entry used to shift the separator. Worth pinning now that falsy
+    // values survive.
+    expect(ConvertParams({ page: 0, limit: 10 })).toBe('?page=0&limit=10');
+    expect(ConvertParams({ enabled: false, page: 0 })).toBe('?enabled=false&page=0');
   });
 });
 

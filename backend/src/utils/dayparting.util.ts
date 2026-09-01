@@ -11,22 +11,48 @@ export interface DaypartingSchedule {
   windows:  DaypartingWindow[];
 }
 
+/**
+ * Whether `hour` on `dow` falls inside a window's [start_hour, end_hour) range.
+ *
+ * Handles a window that CROSSES MIDNIGHT (end_hour <= start_hour), e.g. 22:00–02:00
+ * for an overnight bid boost. The naive `hour >= start && hour < end` is
+ * unsatisfiable for such a window at every hour of the day, so "boost bids
+ * overnight" — an obvious thing for a seller to configure — silently did nothing.
+ *
+ * A crossing window is treated as two ranges: [start, 24) on `day_of_week`, and
+ * [0, end) on the FOLLOWING day. That second half is the subtle part: at 01:00 on
+ * Wednesday the active window is the one stored against Tuesday.
+ */
+function windowCovers(w: DaypartingWindow, dow: number, hour: number): boolean {
+  const crossesMidnight = w.end_hour <= w.start_hour;
+
+  if (!crossesMidnight) {
+    return w.day_of_week === dow && hour >= w.start_hour && hour < w.end_hour;
+  }
+
+  // A zero-width window (start === end) is a config error, not a 24-hour window —
+  // treat it as covering nothing rather than everything.
+  if (w.end_hour === w.start_hour) return false;
+
+  // Evening half, on the window's own day.
+  if (w.day_of_week === dow && hour >= w.start_hour) return true;
+  // Morning half, spilling into the next day.
+  const nextDay = (w.day_of_week + 1) % 7;
+  return nextDay === dow && hour < w.end_hour;
+}
+
 export function isCurrentlyActive(schedule: DaypartingSchedule): boolean {
   const local = toLocalTime(new Date(), schedule.timezone);
   const dow    = local.getDay();
   const hour   = local.getHours();
-  return schedule.windows.some(
-    w => w.is_active && w.day_of_week === dow && hour >= w.start_hour && hour < w.end_hour,
-  );
+  return schedule.windows.some(w => w.is_active && windowCovers(w, dow, hour));
 }
 
 export function getCurrentMultiplier(schedule: DaypartingSchedule): number {
   const local = toLocalTime(new Date(), schedule.timezone);
   const dow    = local.getDay();
   const hour   = local.getHours();
-  const match  = schedule.windows.find(
-    w => w.is_active && w.day_of_week === dow && hour >= w.start_hour && hour < w.end_hour,
-  );
+  const match  = schedule.windows.find(w => w.is_active && windowCovers(w, dow, hour));
   return match?.bid_multiplier ?? 1.0;
 }
 

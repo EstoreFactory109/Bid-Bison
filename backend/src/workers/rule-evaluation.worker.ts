@@ -80,7 +80,7 @@ export function resolveSubRuleRange(
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
     const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { start: fmt(firstOfMonth), end: fmt(yesterday) };
+    return periodToDate(fmt(firstOfMonth), fmt(yesterday), 'month_to_date');
   }
 
   if (type === 'week_to_date') {
@@ -89,10 +89,36 @@ export function resolveSubRuleRange(
     yesterday.setDate(yesterday.getDate() - 1);
     const monday = new Date(now);
     monday.setDate(now.getDate() - ((now.getDay() + 6) % 7)); // ISO Monday
-    return { start: fmt(monday), end: fmt(yesterday) };
+    return periodToDate(fmt(monday), fmt(yesterday), 'week_to_date');
   }
 
   return fallback;
+}
+
+/**
+ * A *-to-date window ends YESTERDAY, so on the first day of the period the start
+ * is after the end: on the 1st of a month, month_to_date spans
+ * (1st → last day of the previous month); on a Monday, week_to_date spans
+ * (Monday → Sunday).
+ *
+ * The range is returned UNCHANGED, because the resulting zero-row SQL is the
+ * correct outcome — a period-to-date rule genuinely has no data to judge on the
+ * period's first day, and widening it to the rolling fallback would make the
+ * rule fire on data the user never asked it to consider.
+ *
+ * What was missing is the signal. Previously this happened silently once a month
+ * (and once a week), so an operator asking "why did my rule do nothing today?"
+ * had nothing to go on. The log line is the whole point of this helper.
+ */
+function periodToDate(start: string, end: string, label: string): { start: string; end: string } {
+  if (start > end) {
+    logger.info(
+      `rule-eval: ${label} window is empty today (${start} → ${end}) — the period began ` +
+      `today and *-to-date ends yesterday, so there is no data to evaluate yet. ` +
+      `No entities will match; this is expected on the first day of the period.`,
+    );
+  }
+  return { start, end };
 }
 
 function safeJson<T>(v: unknown, fb: T): T {
@@ -252,7 +278,7 @@ async function writeLog(
 type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
 // A pending change is EITHER a bid change (bid set) OR a state change (state set).
 type PendingApply = { entityId: string; isTarget: boolean; bid?: number; state?: 'ENABLED' | 'PAUSED'; log: LogBase };
-type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; description?: string }>;
+type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; details?: string }>;
 type Appliers = {
   keyword?: (u: Array<{ keywordId: string; bid: number; adGroupId?: string }>) => Promise<BidResp>;
   target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
@@ -272,7 +298,7 @@ export function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason
     const id = String(r?.keywordId ?? r?.targetId ?? r?.campaignId ?? '');
     if (!id) continue;
     const ok = String(r?.code ?? '').toUpperCase() === 'SUCCESS';
-    m.set(id, ok ? { ok: true } : { ok: false, reason: r?.description || r?.code || 'Amazon API error' });
+    m.set(id, ok ? { ok: true } : { ok: false, reason: r?.details || r?.code || 'Amazon API error' });
   }
   return m;
 }

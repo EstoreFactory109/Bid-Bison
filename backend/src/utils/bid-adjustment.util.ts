@@ -31,6 +31,12 @@ export function setFixedBid(bid: number, min?: number, max?: number): number {
 export function enforceBidCap(bid: number, min?: number, max?: number): number {
   const lower = Math.max(min ?? GLOBAL_MIN_BID, GLOBAL_MIN_BID);
   const upper = Math.min(max ?? GLOBAL_MAX_BID, GLOBAL_MAX_BID);
+  // Every clamp below is NaN-blind — Math.max(NaN, x) and Math.min(NaN, x) are
+  // both NaN — so an unparseable bid used to pass straight through all of them.
+  // It then reached the caller as NaN, became `null` on the way to the client
+  // via JSON, and would be rejected outright if sent to Amazon. The floor is the
+  // safe substitute: it is a valid bid, and it is the least-spend option.
+  if (!Number.isFinite(bid)) return lower;
   return Math.round(Math.min(Math.max(bid, lower), upper) * 100) / 100;
 }
 

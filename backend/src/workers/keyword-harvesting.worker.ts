@@ -111,9 +111,15 @@ export function normalizeScope(sub: Record<string, unknown>): {
   } else if (Array.isArray(rawFb)) {
     // Canonical shape: filtered_by is an array of { field, value } — collect every
     // match_type entry rather than just the first, in case more than one is ever stored this way.
-    matchTypes = (rawFb as Array<{ field: string; value: string }>)
-      .filter(f => f.field === 'match_type')
-      .map(f => f.value);
+    // `f?.` and the value guard are load-bearing: a null element (a corrupt
+    // column, or JSON.stringify turning an undefined entry into null) used to
+    // throw a TypeError here and abort the whole harvesting run for the rule,
+    // rather than degrading to "no match-type filter" the way the form branch
+    // above already does.
+    matchTypes = (rawFb as Array<{ field?: unknown; value?: unknown } | null | undefined>)
+      .filter(f => f?.field === 'match_type')
+      .map(f => String(f?.value ?? ''))
+      .filter(Boolean);
   }
 
   return { campaignList, matchTypes };

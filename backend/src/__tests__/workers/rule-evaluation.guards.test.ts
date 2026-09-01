@@ -212,14 +212,26 @@ describe('buildResultMap', () => {
     expect(buildResultMap([{ code: 'success', keywordId: 'kw1' }]).get('kw1')).toEqual({ ok: true });
   });
 
-  it('marks anything else as failed, carrying the description as the reason', () => {
+  it('marks anything else as failed, carrying `details` as the reason', () => {
+    // `details` is the field AdApiUpdateResponse declares and the client emits.
+    // This used to read `description`, which the declared type never had.
     const m = buildResultMap([
-      { code: 'INVALID_ARGUMENT', keywordId: 'kw1', description: 'Bid below minimum' },
+      { code: 'INVALID_ARGUMENT', keywordId: 'kw1', details: 'Bid below minimum' },
     ]);
     expect(m.get('kw1')).toEqual({ ok: false, reason: 'Bid below minimum' });
   });
 
-  it('falls back to the CODE when there is no description', () => {
+  it('IGNORES a stray `description`, so a regression is visible rather than silent', () => {
+    // If a writer ever reintroduces `description`, the reason falls back to the
+    // code — which is exactly the bug this fix removed. Asserting the fallback
+    // here means that regression shows up as a failing test.
+    const m = buildResultMap([
+      { code: 'INVALID_ARGUMENT', keywordId: 'kw1', description: 'Bid below minimum' } as never,
+    ]);
+    expect(m.get('kw1')).toEqual({ ok: false, reason: 'INVALID_ARGUMENT' });
+  });
+
+  it('falls back to the CODE when there are no details', () => {
     expect(buildResultMap([{ code: 'THROTTLED', keywordId: 'kw1' }]).get('kw1')).toEqual({
       ok: false,
       reason: 'THROTTLED',
@@ -235,8 +247,8 @@ describe('buildResultMap', () => {
     });
   });
 
-  it('prefers description over code for the reason', () => {
-    const m = buildResultMap([{ code: 'ERR', keywordId: 'kw1', description: 'the real cause' }]);
+  it('prefers details over code for the reason', () => {
+    const m = buildResultMap([{ code: 'ERR', keywordId: 'kw1', details: 'the real cause' }]);
     expect(m.get('kw1')?.reason).toBe('the real cause');
   });
 
@@ -285,7 +297,7 @@ describe('buildResultMap', () => {
     // at least deterministic rather than accidental.
     const m = buildResultMap([
       { code: 'SUCCESS', keywordId: 'kw1' },
-      { code: 'ERROR', keywordId: 'kw1', description: 'later failure' },
+      { code: 'ERROR', keywordId: 'kw1', details: 'later failure' },
     ]);
     expect(m.get('kw1')).toEqual({ ok: false, reason: 'later failure' });
   });
@@ -294,7 +306,7 @@ describe('buildResultMap', () => {
     // The realistic 100-item batch: some applied, some rejected.
     const m = buildResultMap([
       { code: 'SUCCESS', keywordId: 'kw1' },
-      { code: 'INVALID_ARGUMENT', keywordId: 'kw2', description: 'Bid too low' },
+      { code: 'INVALID_ARGUMENT', keywordId: 'kw2', details: 'Bid too low' },
       { code: 'SUCCESS', targetId: 'tg1' },
     ]);
     expect(m.size).toBe(3);

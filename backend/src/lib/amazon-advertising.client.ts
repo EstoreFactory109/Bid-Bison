@@ -282,7 +282,7 @@ export class AmazonAdvertisingClient {
         out.push({ code: 'SUCCESS', campaignId: s.campaignId ?? s.keywordId ?? s.targetId } as AdApiUpdateResponse);
       }
       for (const e of wrapper.error ?? []) {
-        out.push({ code: e.code || 'ERROR', description: e.details, campaignId: e.campaignId ?? e.keywordId ?? e.targetId } as AdApiUpdateResponse);
+        out.push({ code: e.code || 'ERROR', details: e.details, campaignId: e.campaignId ?? e.keywordId ?? e.targetId });
       }
       return out;
     }
@@ -541,7 +541,10 @@ export class AmazonAdvertisingClient {
         for (const item of batch) {
           // campaignId is the id carrier the response normalizer / caller's result
           // map coalesce on (keywordId ?? targetId ?? campaignId).
-          out.push({ code: 'ERROR', description: reason, campaignId: idOf(item) } as AdApiUpdateResponse);
+          // `details` is the field AdApiUpdateResponse declares and every reader
+          // reads; this used to be `description`, which no reader of the declared
+          // type could see.
+          out.push({ code: 'ERROR', details: reason, campaignId: idOf(item) });
         }
       }
     }

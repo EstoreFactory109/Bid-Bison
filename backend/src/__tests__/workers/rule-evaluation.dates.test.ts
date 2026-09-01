@@ -30,6 +30,7 @@ import {
   resolveSubRuleRange,
   toYmd,
 } from '../../workers/rule-evaluation.worker.js';
+import { logger } from '../../utils/logger.js';
 
 /** 2026-09-15 is a Tuesday. */
 const NOW = '2026-09-15T10:30:00Z';
@@ -37,6 +38,7 @@ const NOW = '2026-09-15T10:30:00Z';
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(NOW));
+  vi.mocked(logger.info).mockClear();
 });
 
 afterEach(() => {
@@ -340,20 +342,32 @@ describe('resolveSubRuleRange — month_to_date', () => {
     expect(resolveSubRuleRange('{"type":"month_to_date"}', fallback).end).toBe('2026-09-14');
   });
 
-  it('GAP: on the 1st of a month the range is INVERTED', () => {
+  it('on the 1st of a month the window is empty, and says so in the log', () => {
     // Start is the 1st; yesterday is the last day of the PREVIOUS month. So on
     // 2026-09-01 the window is 2026-09-01 → 2026-08-31 — start after end, which
     // matches zero rows in SQL.
     //
-    // A month-to-date rule therefore does nothing on the first day of every
-    // month. Real, once-a-month, and invisible: the run succeeds and logs
-    // nothing. Pinned as current behaviour; the fix is to fall back (or clamp
-    // start to end) when the computed start exceeds the end.
+    // That OUTCOME is correct and deliberately unchanged: a month-to-date rule
+    // genuinely has no data to judge on the 1st, and widening the window to the
+    // rolling fallback would make it fire on data the user never asked it to
+    // consider. What was missing was the signal — this happened silently once a
+    // month, so an operator had no way to explain the no-op.
     vi.setSystemTime(new Date('2026-09-01T10:00:00Z'));
     const r = resolveSubRuleRange('{"type":"month_to_date"}', fallback);
 
     expect(r).toEqual({ start: '2026-09-01', end: '2026-08-31' });
     expect(r.start > r.end).toBe(true);
+
+    const logged = vi.mocked(logger.info).mock.calls.map((c) => String(c[0])).join(' ');
+    expect(logged).toContain('month_to_date');
+    expect(logged).toContain('empty');
+  });
+
+  it('does NOT log on a day when the window is non-empty', () => {
+    // The log must stay rare, or it is noise rather than signal.
+    vi.setSystemTime(new Date('2026-09-15T10:00:00Z'));
+    resolveSubRuleRange('{"type":"month_to_date"}', fallback);
+    expect(vi.mocked(logger.info)).not.toHaveBeenCalled();
   });
 
   it('is a single day on the 2nd of the month', () => {
@@ -419,15 +433,18 @@ describe('resolveSubRuleRange — week_to_date', () => {
     });
   });
 
-  it('GAP: on MONDAY the range is INVERTED', () => {
-    // Monday is today; yesterday is Sunday. So the window is
-    // 2026-09-21 → 2026-09-20 — the same once-per-week silent no-op as the
-    // month_to_date case on the 1st.
+  it('on MONDAY the window is empty, and says so in the log', () => {
+    // Monday is today; yesterday is Sunday. Same reasoning as month_to_date on
+    // the 1st: the zero-row outcome is right, only the silence was wrong.
     vi.setSystemTime(new Date('2026-09-21T10:00:00Z')); // Monday
     const r = resolveSubRuleRange('{"type":"week_to_date"}', fallback);
 
     expect(r).toEqual({ start: '2026-09-21', end: '2026-09-20' });
     expect(r.start > r.end).toBe(true);
+
+    const logged = vi.mocked(logger.info).mock.calls.map((c) => String(c[0])).join(' ');
+    expect(logged).toContain('week_to_date');
+    expect(logged).toContain('empty');
   });
 
   it('week_to_date never spans more than 7 days', () => {

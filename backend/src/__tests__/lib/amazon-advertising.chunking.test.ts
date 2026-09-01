@@ -29,24 +29,20 @@ import { AmazonAdvertisingClient } from '../../lib/amazon-advertising.client.js'
 const CHUNK = 100;
 
 /**
- * The RUNTIME shape of an update-response row.
+ * The runtime shape of an update-response row, kept deliberately wide so a
+ * regression that reintroduces `description` is visible rather than a type error.
  *
- * Deliberately declared here rather than importing `AdApiUpdateResponse`: that
- * interface declares `details?: string`, but the client only ever emits
- * `description` — both in `runChunkedUpdate`'s synthetic error rows and in
- * `normalizeUpdateResponse` — each forced through an `as AdApiUpdateResponse`
- * cast that hides the mismatch from the compiler.
- *
- * See the "the declared type and the runtime shape disagree" block at the bottom
- * for what that costs at the call sites.
+ * Both fields are declared, but only `details` should ever be populated — see
+ * the "one field, honestly declared" block at the bottom.
  */
 type UpdateRow = {
   code?: string;
   campaignId?: string;
   keywordId?: string;
   targetId?: string;
-  description?: string;
   details?: string;
+  /** Never set. Present only so the regression guards below can assert its absence. */
+  description?: string;
 };
 
 const rows = (r: unknown): UpdateRow[] => r as UpdateRow[];
@@ -240,7 +236,7 @@ describe('per-batch error isolation', () => {
 
     expect(failed).toHaveLength(50);
     for (const row of failed) {
-      expect(row.description).toBe('400 INVALID_ARGUMENT: bid below minimum');
+      expect(row.details).toBe('400 INVALID_ARGUMENT: bid below minimum');
     }
   });
 
@@ -307,7 +303,7 @@ describe('per-batch error isolation', () => {
       throw 'a bare string';
     });
     const result = rows(await client.bulkUpdateKeywordBids(keywordUpdates(1)));
-    expect(result[0]!.description).toBe('a bare string');
+    expect(result[0]!.details).toBe('a bare string');
   });
 
   it('preserves output ORDER across a partial failure', async () => {
@@ -450,7 +446,7 @@ describe('response normalisation through the chunker', () => {
     const result = rows(await client.bulkUpdateKeywordBids(keywordUpdates(3)));
     expect(result).toHaveLength(3);
     expect(result.filter((r) => r.code === 'SUCCESS')).toHaveLength(2);
-    expect(result.find((r) => r.code === 'INVALID_ARGUMENT')?.description).toBe('bid below minimum');
+    expect(result.find((r) => r.code === 'INVALID_ARGUMENT')?.details).toBe('bid below minimum');
   });
 
   it('CONCATENATES results across batches rather than keeping only the last', async () => {
@@ -488,31 +484,29 @@ describe('response normalisation through the chunker', () => {
   });
 });
 
-describe('the declared type and the runtime shape disagree', () => {
-  it('BUG: every error row carries `description`, but AdApiUpdateResponse declares `details`', async () => {
-    // `AdApiUpdateResponse` (types/advertising.types.ts) declares:
-    //     code: string; details?: string;
-    // The client never sets `details`. Both places that build an error row set
-    // `description` instead, and both use `as AdApiUpdateResponse` to force it
-    // past the compiler:
-    //   - runChunkedUpdate's synthetic per-batch error
-    //   - normalizeUpdateResponse, which maps Amazon's `e.details` INTO
-    //     `description`
-    //
-    // So a caller that trusts the declared type and reads `.details` gets
-    // undefined for every row, and Amazon's human-readable reason is lost.
+describe('one field, honestly declared (regression guard for the details/description fix)', () => {
+  /**
+   * `AdApiUpdateResponse` declares `details`, and the whole client now emits
+   * exactly that — the update path was previously writing `description` behind an
+   * `as AdApiUpdateResponse` cast, so a reader that trusted the declared type saw
+   * undefined for every row and Amazon's human-readable reason was replaced by
+   * the bare code.
+   *
+   * The tests below fail if `description` is ever reintroduced.
+   */
+  it('a synthetic per-batch error carries the reason in `details`', async () => {
     stubPut(() => {
       throw new Error('429 Too Many Requests');
     });
     const [row] = rows(await client.bulkUpdateKeywordBids(keywordUpdates(1)));
 
-    expect(row!.description).toBe('429 Too Many Requests');
-    expect(row!.details).toBeUndefined();
+    expect(row!.details).toBe('429 Too Many Requests');
+    expect(row!.description).toBeUndefined();
   });
 
-  it('BUG: the same holds for an Amazon-reported per-entity error', async () => {
-    // normalizeUpdateResponse reads Amazon's `details` and writes it out as
-    // `description`, so the field is renamed on the way through.
+  it('an Amazon-reported per-entity error carries its reason in `details`', async () => {
+    // normalizeUpdateResponse reads Amazon's own `details` and must pass it
+    // through under the same name rather than renaming it.
     stubPut(() => ({
       keywords: {
         success: [],
@@ -521,13 +515,38 @@ describe('the declared type and the runtime shape disagree', () => {
     }));
     const [row] = rows(await client.bulkUpdateKeywordBids(keywordUpdates(1)));
 
-    expect(row!.description).toBe('bid below minimum');
-    expect(row!.details).toBeUndefined();
+    expect(row!.details).toBe('bid below minimum');
+    expect(row!.description).toBeUndefined();
   });
 
-  it('the rule-evaluation worker reads the RIGHT field, so bid rules log correctly', async () => {
-    // buildResultMap uses its own local BidResp type declaring `description`,
-    // which matches reality. This path is unaffected by the mismatch.
+  it('NO row anywhere in a mixed run carries a `description`', async () => {
+    // The broad sweep: successes, Amazon errors and synthetic batch errors all
+    // in one run, asserting the field is gone from every path.
+    let call = 0;
+    stubPut((body) => {
+      call += 1;
+      if (call === 2) throw new Error('batch blew up');
+      if (call === 3) {
+        return {
+          keywords: {
+            success: [{ keywordId: '201' }],
+            error: [{ keywordId: '202', code: 'INVALID_ARGUMENT', details: 'too low' }],
+          },
+        };
+      }
+      return successWrapper(idsOf(body), 'keywords');
+    });
+
+    const result = rows(await client.bulkUpdateKeywordBids(keywordUpdates(250)));
+    expect(result.length).toBeGreaterThan(0);
+    for (const row of result) {
+      expect(row.description, JSON.stringify(row)).toBeUndefined();
+    }
+  });
+
+  it('the rule-evaluation worker reads the same field, so bid rules log the real reason', async () => {
+    // buildResultMap's local BidResp type now declares `details` too. This is
+    // the end-to-end link: client writes it, worker reads it, audit log shows it.
     const { buildResultMap } = await import('../../workers/rule-evaluation.worker.js');
 
     stubPut(() => {
@@ -538,29 +557,32 @@ describe('the declared type and the runtime shape disagree', () => {
     expect(map.get('1')).toEqual({ ok: false, reason: 'the real reason' });
   });
 
-  it('CONSEQUENCE: a `.details ?? .code` reader silently degrades to the code', () => {
-    // What advertising.service.ts:1923 and ai-optimization.service.ts:356 do.
-    // `details` is always undefined, so the branch always falls through and the
-    // operator sees 'ERROR' instead of '429 Too Many Requests'.
-    const row: UpdateRow = { code: 'ERROR', description: '429 Too Many Requests' };
+  it('a `.details ?? .code` reader now gets the REASON, not the code', async () => {
+    // What advertising.service.ts:1923 does. Before the fix `details` was always
+    // undefined here, so the operator saw 'ERROR' instead of the Amazon message.
+    stubPut(() => {
+      throw new Error('429 Too Many Requests');
+    });
+    const [row] = rows(await client.bulkUpdateKeywordBids(keywordUpdates(1)));
 
-    const unpatched = row.details ?? row.code ?? 'Amazon rejected the update';
-    expect(unpatched).toBe('ERROR');
-    expect(unpatched).not.toBe('429 Too Many Requests');
-
-    // Two OTHER call sites (advertising.service.ts:2141 and :2201) already carry
-    // the workaround, which is the evidence someone hit this in production:
-    //     r.details ?? (r as unknown as { description?: string }).description
-    const patched = row.details ?? row.description;
-    expect(patched).toBe('429 Too Many Requests');
+    const surfaced = row!.details ?? row!.code ?? 'Amazon rejected the update';
+    expect(surfaced).toBe('429 Too Many Requests');
   });
 
-  it('the fix is a one-word rename in the interface, and these tests then flip', () => {
-    // Renaming `details` to `description` in AdApiUpdateResponse (or emitting
-    // both) makes the declared type honest and lets the two patched call sites
-    // drop their casts. When that lands, the `.details` assertions above fail
-    // and should be inverted.
-    const row: UpdateRow = { code: 'ERROR', description: 'reason' };
-    expect(Object.keys(row).includes('details')).toBe(false);
+  it('the create path already used `details`, and still does', async () => {
+    // normalizeCreateResponse was correct all along; the update path has now been
+    // brought into line with it rather than the other way round.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (client as any).post = vi.fn(async () => ({
+      keywords: { success: [], error: [{ index: 0, code: 'DUPLICATE_VALUE', details: 'already exists' }] },
+    }));
+
+    const [row] = rows(
+      await client.createKeywords([
+        { campaignId: '1', adGroupId: '2', keywordText: 'shoes', matchType: 'EXACT', bid: 1 } as never,
+      ]),
+    );
+    expect(row!.details).toBe('already exists');
+    expect(row!.description).toBeUndefined();
   });
 });

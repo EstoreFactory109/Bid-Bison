@@ -397,25 +397,44 @@ describe('normalizeScope — defaults and degradation', () => {
     }
   });
 
-  it('BUG: a NULLISH element in a canonical filtered_by throws a TypeError', () => {
-    // The canonical branch does `.filter(f => f.field === 'match_type')` with no
-    // guard, so a null or undefined element dereferences `.field` and throws —
-    // aborting the whole harvesting run for that rule rather than degrading to
+  it('a NULLISH element in a canonical filtered_by degrades instead of throwing', () => {
+    // REGRESSION GUARD. The canonical branch used to do
+    // `.filter(f => f.field === 'match_type')` with no guard, so a null or
+    // undefined element dereferenced `.field` and threw a TypeError — aborting
+    // the whole harvesting run for that rule instead of degrading to
     // "no match-type filter".
     //
-    // Reachability: `normalizeFormSubRule` never emits a nullish entry, so a
-    // clean round-trip is safe. It is reachable from a corrupt `filtered_by`
-    // TEXT column, and from JSON.stringify turning a sparse or undefined-holding
-    // array into `[null]` before it is stored.
-    //
-    // Contrast the FORM branch, which handles the same input class fine (the
-    // test above proves `{"campaign_list":[null,null]}` degrades cleanly). The
-    // fix is a `f &&` hop in the filter, matching the form branch's `c?.[...]`.
-    expect(() => normalizeScope({ filtered_by: [null] })).toThrow(TypeError);
-    expect(() => normalizeScope({ filtered_by: [undefined] })).toThrow(TypeError);
-    expect(() => normalizeScope({ filtered_by: [{ field: 'match_type', value: 'EXACT' }, null] })).toThrow(
-      TypeError,
-    );
+    // Reachable from a corrupt `filtered_by` TEXT column, and from
+    // JSON.stringify turning a sparse or undefined-holding array into `[null]`
+    // before it is stored. The FORM branch always handled this correctly via
+    // `c?.[...]`; the canonical branch now matches it.
+    for (const filtered_by of [[null], [undefined], [null, undefined]]) {
+      expect(() => normalizeScope({ filtered_by })).not.toThrow();
+      expect(normalizeScope({ filtered_by }).matchTypes).toEqual([]);
+    }
+  });
+
+  it('a nullish element does not discard the VALID entries beside it', () => {
+    // The point of degrading rather than throwing: one corrupt element must not
+    // silently narrow the harvest by dropping the real match types too.
+    const { matchTypes } = normalizeScope({
+      filtered_by: [null, { field: 'match_type', value: 'EXACT' }, undefined, { field: 'match_type', value: 'PHRASE' }],
+    });
+    expect(matchTypes).toEqual(['EXACT', 'PHRASE']);
+  });
+
+  it('drops a match_type entry whose VALUE is nullish or empty', () => {
+    // `String(f?.value ?? '')` then `.filter(Boolean)`. An entry with no value
+    // would otherwise put `undefined` (or the string 'undefined') into the
+    // match-type list, which no search term can match.
+    const { matchTypes } = normalizeScope({
+      filtered_by: [
+        { field: 'match_type', value: null },
+        { field: 'match_type', value: '' },
+        { field: 'match_type', value: 'EXACT' },
+      ],
+    });
+    expect(matchTypes).toEqual(['EXACT']);
   });
 
   it('always returns both keys with the right types', () => {

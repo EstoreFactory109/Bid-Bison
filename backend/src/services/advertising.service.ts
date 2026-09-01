@@ -1837,7 +1837,7 @@ export const advertisingService = {
         } else {
           // Amazon returned a non-SUCCESS code (e.g. INVALID_ARGUMENT, NOT_FOUND)
           event.status = 'failed';
-          event.error = (result as any)?.[0]?.description || (result as any)?.[0]?.code || 'Amazon did not confirm success';
+          event.error = (result as any)?.[0]?.details || (result as any)?.[0]?.code || 'Amazon did not confirm success';
           console.warn('[updateCampaign] Amazon non-success:', JSON.stringify(result));
         }
       } catch (err) {
@@ -2138,8 +2138,7 @@ export const advertisingService = {
           const r = results[i];
           if (r && r.code && String(r.code).toUpperCase() !== 'SUCCESS') {
             event.status = 'failed';
-            const detail = r.details ?? (r as unknown as { description?: string }).description;
-            event.error = `${r.code}${detail ? ': ' + detail : ''}`;
+            event.error = `${r.code}${r.details ? ': ' + r.details : ''}`;
           }
           history.actions.push(event);
         }
@@ -2198,8 +2197,7 @@ export const advertisingService = {
           const r = results[i];
           if (r && r.code && String(r.code).toUpperCase() !== 'SUCCESS') {
             event.status = 'failed';
-            const detail = r.details ?? (r as unknown as { description?: string }).description;
-            event.error = `${r.code}${detail ? ': ' + detail : ''}`;
+            event.error = `${r.code}${r.details ? ': ' + r.details : ''}`;
           }
           history.actions.push(event);
         }

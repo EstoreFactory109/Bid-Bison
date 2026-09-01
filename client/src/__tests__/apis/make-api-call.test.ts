@@ -166,10 +166,15 @@ describe('argument forwarding', () => {
     }
   });
 
-  it('defaults withBearer to FALSE, which is the surprising part', async () => {
-    // Most call sites pass `true` explicitly for exactly this reason. Note the
-    // httpClient interceptor re-adds the token regardless (see its own test), so
-    // this default is currently inert — but it is what the shim declares.
+  it('defaults withBearer to FALSE, and that default is now load-bearing', async () => {
+    // 219 of the 228 call sites pass `true` explicitly. The nine that do not are
+    // all public endpoints — sign-up, login, send-otp, reset-password, countries,
+    // subscription/plans, user-token, check-migration-status — so the default is
+    // correct for every one of them.
+    //
+    // This used to be inert, because the httpClient interceptor re-added the
+    // token regardless. It now genuinely suppresses the bearer, which is why the
+    // nine sites were each checked before that fix landed.
     await MakeApiCall('campaigns');
     expect(request.mock.calls.at(-1)?.[1]).toMatchObject({ withBearer: false });
   });

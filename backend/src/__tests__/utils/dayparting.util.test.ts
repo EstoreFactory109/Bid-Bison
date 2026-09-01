@@ -125,18 +125,54 @@ describe('isCurrentlyActive', () => {
     }
   });
 
-  it('GAP: a window crossing midnight NEVER matches', () => {
-    // 22:00–02:00 — "boost bids overnight". end_hour < start_hour, so
-    // `hour >= 22 && hour < 2` is unsatisfiable at every hour of the day.
-    const overnight = schedule([window({ start_hour: 22, end_hour: 2 })]);
-    for (let hour = 0; hour < 24; hour++) {
-      at(`2026-09-01T${String(hour).padStart(2, '0')}:30:00Z`);
-      expect(isCurrentlyActive(overnight), `hour ${hour}`).toBe(false);
+  it('a window crossing midnight matches BOTH halves', () => {
+    // REGRESSION GUARD. `hour >= 22 && hour < 2` is unsatisfiable at every hour,
+    // so "boost bids overnight" — an obvious thing for a seller to configure —
+    // used to do nothing at all, silently.
+    //
+    // A crossing window is now two ranges: [22, 24) on its own day, and [0, 2)
+    // on the FOLLOWING day. 2026-09-01 is a Tuesday (day 2).
+    const overnight = schedule([window({ day_of_week: 2, start_hour: 22, end_hour: 2 })]);
+
+    // Evening half, Tuesday.
+    for (const hour of [22, 23]) {
+      at(`2026-09-01T${hour}:30:00Z`);
+      expect(isCurrentlyActive(overnight), `Tue ${hour}`).toBe(true);
+    }
+    // Morning half, WEDNESDAY — the subtle part: the active window is the one
+    // stored against Tuesday.
+    for (const hour of [0, 1]) {
+      at(`2026-09-02T0${hour}:30:00Z`);
+      expect(isCurrentlyActive(overnight), `Wed ${hour}`).toBe(true);
     }
   });
 
-  it('WORKAROUND: splitting the overnight window into two does work', () => {
-    // What a seller must do today: 22–24 on Tuesday plus 0–2 on Wednesday.
+  it('a crossing window does NOT match the hours between its two halves', () => {
+    // The window must not become an accidental all-day window.
+    const overnight = schedule([window({ day_of_week: 2, start_hour: 22, end_hour: 2 })]);
+    for (const hour of [2, 3, 9, 12, 18, 21]) {
+      at(`2026-09-01T${String(hour).padStart(2, '0')}:30:00Z`);
+      expect(isCurrentlyActive(overnight), `Tue ${hour}`).toBe(false);
+    }
+    // And Wednesday evening belongs to Wednesday's window, not Tuesday's.
+    at('2026-09-02T23:00:00Z');
+    expect(isCurrentlyActive(overnight)).toBe(false);
+  });
+
+  it('a crossing window wraps from Saturday into Sunday', () => {
+    // `(day_of_week + 1) % 7` — the modulo is what makes day 6 spill into day 0.
+    const overnight = schedule([window({ day_of_week: 6, start_hour: 22, end_hour: 2 })]);
+    at('2026-09-05T23:00:00Z'); // Saturday
+    expect(isCurrentlyActive(overnight)).toBe(true);
+    at('2026-09-06T01:00:00Z'); // Sunday
+    expect(isCurrentlyActive(overnight)).toBe(true);
+    at('2026-09-06T23:00:00Z'); // Sunday evening — not covered
+    expect(isCurrentlyActive(overnight)).toBe(false);
+  });
+
+  it('the manual two-window split still works, so existing configs are unaffected', () => {
+    // What sellers had to do as a workaround. It must keep behaving identically
+    // now that crossing windows are supported natively.
     const split = schedule([
       window({ day_of_week: 2, start_hour: 22, end_hour: 24 }),
       window({ day_of_week: 3, start_hour: 0, end_hour: 2 }),
@@ -147,6 +183,16 @@ describe('isCurrentlyActive', () => {
     expect(isCurrentlyActive(split)).toBe(true);
     at('2026-09-02T03:00:00Z');
     expect(isCurrentlyActive(split)).toBe(false);
+  });
+
+  it('an inactive crossing window is still ignored', () => {
+    const overnight = schedule([
+      window({ day_of_week: 2, start_hour: 22, end_hour: 2, is_active: false }),
+    ]);
+    at('2026-09-01T23:00:00Z');
+    expect(isCurrentlyActive(overnight)).toBe(false);
+    at('2026-09-02T01:00:00Z');
+    expect(isCurrentlyActive(overnight)).toBe(false);
   });
 
   it('GAP: a zero-width window (start === end) never matches', () => {
@@ -194,9 +240,17 @@ describe('getCurrentMultiplier', () => {
     expect(getCurrentMultiplier(schedule([window({ bid_multiplier: 0 })]))).toBe(0);
   });
 
-  it('returns 1.0 for an overnight window, because it never matches', () => {
-    at('2026-09-01T23:00:00Z');
-    expect(getCurrentMultiplier(schedule([window({ start_hour: 22, end_hour: 2, bid_multiplier: 1.5 })]))).toBe(1.0);
+  it('returns the multiplier for an overnight window, in BOTH halves', () => {
+    // Previously always 1.0, because the crossing window never matched.
+    const overnight = schedule([
+      window({ day_of_week: 2, start_hour: 22, end_hour: 2, bid_multiplier: 1.5 }),
+    ]);
+    at('2026-09-01T23:00:00Z'); // Tuesday evening
+    expect(getCurrentMultiplier(overnight)).toBe(1.5);
+    at('2026-09-02T01:00:00Z'); // Wednesday morning
+    expect(getCurrentMultiplier(overnight)).toBe(1.5);
+    at('2026-09-01T12:00:00Z'); // midday — outside both halves
+    expect(getCurrentMultiplier(overnight)).toBe(1.0);
   });
 });
 

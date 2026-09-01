@@ -238,23 +238,46 @@ describe('normalizeSuggestedBid', () => {
     expect(normalizeSuggestedBid({ suggestedBid: '1.75' }).suggested_bid).toBe(1.75);
   });
 
-  it('GAP: an unparseable value propagates NaN straight through the caps', () => {
-    // `Number('abc')` is NaN, and every guard in enforceBidCap is NaN-blind:
-    // Math.max(NaN, 0.02) → NaN, Math.min(NaN, 1000) → NaN, Math.round(NaN)
-    // → NaN. So a malformed Amazon bid-suggestion payload yields
-    // `suggested_bid: NaN`, which JSON.stringify turns into `null` on the way
-    // to the client and would be rejected outright if sent back to Amazon.
+  it('an unparseable value falls back to the FLOOR, not NaN', () => {
+    // REGRESSION GUARD. Every clamp in enforceBidCap is NaN-blind —
+    // Math.max(NaN, 0.02), Math.min(NaN, 1000) and Math.round(NaN) are all NaN —
+    // so a malformed Amazon bid-suggestion payload used to yield
+    // `suggested_bid: NaN`, which JSON.stringify turns into `null` on the way to
+    // the client and which Amazon would reject outright.
     //
-    // Pinned as the current behaviour, NOT as desirable. The fix is a
-    // Number.isFinite check inside enforceBidCap; this test then fails and
-    // should be updated to assert the floor instead.
+    // The floor is the safe substitute: a valid bid, and the least-spend option.
     const result = normalizeSuggestedBid({ suggestedBid: 'abc' });
-    expect(Number.isNaN(result.suggested_bid)).toBe(true);
-    expect(JSON.parse(JSON.stringify(result)).suggested_bid).toBeNull();
+    expect(result.suggested_bid).toBe(GLOBAL_MIN);
+    expect(Number.isNaN(result.suggested_bid)).toBe(false);
+    expect(JSON.parse(JSON.stringify(result)).suggested_bid).toBe(GLOBAL_MIN);
   });
 
-  it('GAP: the same NaN hole exists in enforceBidCap itself', () => {
-    expect(Number.isNaN(enforceBidCap(Number.NaN))).toBe(true);
+  it('substitutes the FLOOR for every non-finite input, including +Infinity', () => {
+    // +Infinity gets the floor, NOT the ceiling. Clamping it to $1000 would be
+    // the arithmetically "natural" reading (Math.min(Infinity, 1000) === 1000),
+    // but an infinite bid is corrupt data rather than a genuine very high bid —
+    // and turning corrupt data into the maximum possible bid is the worst
+    // outcome available for ad spend. The floor is the least-spend option, which
+    // is the same reasoning applied to NaN.
+    expect(enforceBidCap(Number.NaN)).toBe(GLOBAL_MIN);
+    expect(enforceBidCap(Number.POSITIVE_INFINITY)).toBe(GLOBAL_MIN);
+    expect(enforceBidCap(Number.NEGATIVE_INFINITY)).toBe(GLOBAL_MIN);
+  });
+
+  it('a NaN bid respects a tighter caller floor', () => {
+    // The substitute is the EFFECTIVE lower bound, not the global one, so a
+    // caller that set a higher floor still gets a bid it considers valid.
+    expect(enforceBidCap(Number.NaN, 0.5)).toBe(0.5);
+  });
+
+  it('every enforceBidCap result is a finite number, for any input', () => {
+    const inputs = [Number.NaN, Infinity, -Infinity, 0, -5, 0.019, 1.5, 1e9];
+    for (const bid of inputs) {
+      for (const [min, max] of [[undefined, undefined], [0.5, 2], [5, 2]] as Array<[number | undefined, number | undefined]>) {
+        const out = enforceBidCap(bid, min, max);
+        expect(Number.isFinite(out), `bid=${bid} min=${min} max=${max}`).toBe(true);
+      }
+    }
   });
 
   it('caps an absurd suggestion at the global ceiling', () => {

@@ -117,8 +117,10 @@ describe('userTypeFromBody — absent input', () => {
 });
 
 /**
- * The only two Object.prototype members that are already lowercase, and so
- * survive the `raw.toLowerCase()` before the map lookup. See the BUG test below.
+ * The two Object.prototype members that USED to leak through the old
+ * object-literal lookup table (they are already lowercase, so the
+ * `raw.toLowerCase()` did not disguise them). Kept as an explicit regression
+ * list — see the guards below.
  */
 const PROTO_LEAK_KEYS = ['constructor', '__proto__'];
 
@@ -147,42 +149,36 @@ describe('userTypeFromBody — SECURITY: nothing escalates to admin', () => {
     expect(userTypeFromBody('\t1\n')).toBe(USER_TYPE.ROLE_SUPER_ADMIN);
   });
 
-  it('BUG: prototype-chain keys leak Object.prototype members instead of a role', () => {
-    // `map` is an object LITERAL, so `map[key]` resolves up the prototype chain.
-    // `?? ROLE_SELLER` only guards null/undefined, and every one of these is
-    // truthy — so the function returns a function or an object where a numeric
-    // role code is contract.
+  it('prototype-chain keys resolve to ROLE_SELLER, not to Object.prototype members', () => {
+    // REGRESSION GUARD. The alias table used to be an object literal, so
+    // `map[key]` walked the prototype chain: `user_type: "constructor"` returned
+    // the `Object` function and `"__proto__"` returned `Object.prototype`. Both
+    // are truthy, so the `?? ROLE_SELLER` fallback never fired and a non-numeric
+    // value reached the `users.user_type` column — breaking the declared return
+    // type and making every role predicate false for that account.
     //
     // Reachable from the admin user-create endpoint as
-    // `POST /api/v1/user { user_type: "constructor" }`, and the value is then
-    // written to `users.user_type`.
+    // `POST /api/v1/user { user_type: "constructor" }`.
     //
-    // NOT privilege escalation — none of these is 1, and the test above proves
-    // that separately. It is a type-contract break: a non-numeric value reaches
-    // a numeric column, and `isAgencyUserType`/`isSellerOrOrganization` both
-    // return false for it, so the account matches no role branch anywhere.
-    //
-    // Fix is one line — give the map a null prototype
-    // (`Object.create(null)`) or gate on `Object.hasOwn(map, key)`. When that
-    // lands, this test fails and should be replaced by the assertion below it.
-    expect(typeof userTypeFromBody('constructor')).toBe('function');
-    expect(typeof userTypeFromBody('__proto__')).toBe('object');
-
-    // What it SHOULD be, kept next to the bug so the intended contract stays
-    // visible. Flip these to the live assertions once the fix lands.
+    // Fixed by keying the table on a Map, which has no prototype chain to walk.
+    // A revert to an object literal fails these assertions.
     for (const key of PROTO_LEAK_KEYS) {
-      expect(Object.values(USER_TYPE)).not.toContain(userTypeFromBody(key));
+      expect(userTypeFromBody(key), key).toBe(USER_TYPE.ROLE_SELLER);
+      expect(typeof userTypeFromBody(key), key).toBe('number');
+      expect(Object.values(USER_TYPE), key).toContain(userTypeFromBody(key));
     }
   });
 
-  it('the leak is limited to already-lowercase prototype members', () => {
-    // `raw.toLowerCase()` runs BEFORE the lookup, so 'toString' becomes
-    // 'tostring', 'valueOf' becomes 'valueof' and 'hasOwnProperty' becomes
-    // 'hasownproperty' — none of which exist on Object.prototype. The
-    // lowercasing is an accidental mitigation, not a deliberate guard, so it
-    // must not be relied on: only `constructor` and `__proto__` are already
-    // lowercase and therefore still resolve.
-    for (const key of ['toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'toLocaleString']) {
+  it('every Object.prototype member resolves to ROLE_SELLER, whatever its casing', () => {
+    // `raw.toLowerCase()` used to be an ACCIDENTAL mitigation — it turned
+    // 'toString' into 'tostring', which is not a prototype member, so only the
+    // already-lowercase `constructor` and `__proto__` leaked. That is no longer
+    // load-bearing: the Map lookup rejects all of them regardless of casing.
+    for (const key of [
+      'constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty',
+      'isPrototypeOf', 'toLocaleString', 'propertyIsEnumerable',
+      'TOSTRING', 'ToString', 'CONSTRUCTOR', '__PROTO__',
+    ]) {
       expect(userTypeFromBody(key), key).toBe(USER_TYPE.ROLE_SELLER);
     }
   });
@@ -192,11 +188,13 @@ describe('userTypeFromBody — SECURITY: nothing escalates to admin', () => {
     expect(userTypeFromBody('administrator')).toBe(USER_TYPE.ROLE_SELLER);
   });
 
-  it('always returns one of the four known codes for every non-prototype input', () => {
-    const safe = hostile.filter((k) => !PROTO_LEAK_KEYS.includes(k));
-    for (const input of [...safe, undefined, '1', '2', '3', '4']) {
+  it('always returns one of the four known codes, for EVERY input', () => {
+    // No exclusions any more. Before the Map fix this had to skip the two
+    // prototype keys, because they returned a function and an object.
+    for (const input of [...hostile, undefined, '1', '2', '3', '4']) {
       const result = userTypeFromBody(input as never);
       expect(Object.values(USER_TYPE), `input=${String(input)}`).toContain(result);
+      expect(typeof result, `input=${String(input)}`).toBe('number');
     }
   });
 });
