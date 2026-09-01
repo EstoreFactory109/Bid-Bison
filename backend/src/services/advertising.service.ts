@@ -2591,12 +2591,13 @@ export const advertisingService = {
     return { message: 'Day-parting schedule updated.' };
   },
 
-  async toggleDaypartingStatus(userId: string, id: number, status: string) {
+  async toggleDaypartingStatus(userId: string, id: number, status: string | number) {
     const { dbName } = await requireDb(userId);
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
-    await advertisingRepository.toggleDaypartingStatus(dbName, id, status);
-    return { message: `Day-parting schedule ${status === '1' || status === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
+    await advertisingRepository.toggleDaypartingStatus(dbName, id, String(status));
+    const s = String(status).trim().toUpperCase();
+    return { message: `Day-parting schedule ${s === '1' || s === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
   },
 
   async deleteDayparting(userId: string, id: number) {
@@ -2959,8 +2960,33 @@ export const advertisingService = {
 
   async getDaypartingActionLogsList(userId: string, q: DaypartingActionLogsQuery) {
     const { dbName } = await requireDb(userId);
-    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? 20);
-    const { rows, total } = await advertisingRepository.getDaypartingActionLogs(dbName, q, limit, offset);
+    // `per-page` is what ConvertParams serializes the page size as; pageSize is the
+    // programmatic alias. Reading only pageSize pinned every request to the 20-row default.
+    const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize);
+
+    // The modal scopes the log to one schedule by its `day_parting_data.id`. History rows are
+    // keyed by `adv_day_parting.id` + campaign_id, so translate before filtering. An id that
+    // resolves to no campaigns yields an empty page rather than silently listing every
+    // schedule's rows.
+    const filters: Parameters<typeof advertisingRepository.getDaypartingActionLogs>[1] = {
+      campaign_name: q.campaign_name ?? q.search,
+      start_date: q.start_date,
+      end_date: q.end_date,
+      date: q.date,
+      timing: q.timing,
+    };
+
+    const dayPartingDataId = Number(q.day_parting_id);
+    if (Number.isFinite(dayPartingDataId) && dayPartingDataId > 0) {
+      const scope = await advertisingRepository.resolveDaypartingScope(dbName, dayPartingDataId);
+      if (!scope.campaignIds.length) {
+        return { records: [], pagination: buildPaginationMeta(page, limit, 0) };
+      }
+      filters.campaign_ids = scope.campaignIds;
+      filters.adv_day_parting_ids = scope.advDaypartingIds;
+    }
+
+    const { rows, total } = await advertisingRepository.getDaypartingActionLogs(dbName, filters, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
   },
 

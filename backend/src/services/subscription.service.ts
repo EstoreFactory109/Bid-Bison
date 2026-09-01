@@ -827,7 +827,23 @@ async function syncSubscriptionFromStripe(
 
   await ensureDbPlans();
   const plan = await subscriptionRepository.getPlanByStripePrice(priceId);
-  const planId = plan?.id ?? 1;
+  // 0 means "no catalogue row for this price", NOT "plan number 1".
+  //
+  // The old `?? 1` silently attached the subscription to whatever plan happens
+  // to hold id 1 — in practice a retired Pro/Management row, since those were
+  // seeded first. `getSubscriptionDetails` then read that row back and reported
+  // `is_legacy_plan: true`, so a customer who had just started a 14-day trial on
+  // a current package was told their plan was no longer offered.
+  //
+  // A missing row is a catalogue problem (see ensureDbPlans), never evidence
+  // about which tier the customer is on, so it must not masquerade as one.
+  const planId = plan?.id ?? 0;
+  if (!plan) {
+    logger.warn(
+      `sync: no subscription_plans row for price ${priceId} (userId=${ctx.userId}) — ` +
+        'storing plan_id=0. The plan catalogue failed to mirror; see ensureDbPlans errors.',
+    );
+  }
 
   const status = stripeSub.status as SubscriptionStatus;
   const interval = (item?.price?.recurring?.interval ?? 'month') as BillingInterval;

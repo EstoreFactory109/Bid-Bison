@@ -9,8 +9,15 @@ import ProfilesStep from './steps/ProfilesStep';
 import BillingStep from './steps/BillingStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
+import { openCalendly } from '../../../config/calendly';
 import { PageJsWrapper } from '../style';
 import './onboarding.css';
+
+// Steps that show the "Book a Demo" escape hatch: marketplace, seller connect,
+// ads connect and profile selection — the four points where a stuck user is
+// most likely to need a human. Opened in a new tab: the onboarding guard in
+// PageIndex would bounce an in-app navigation straight back here.
+const DEMO_BUTTON_LAST_STEP = 4;
 
 const STEP_META = [
   {
@@ -246,14 +253,22 @@ export default function OnboardingUser() {
           <p className="onb-tagline">
             Complete the setup below to start optimizing your campaigns with BidBison.
           </p>
-          {step <= 1 && (
-            <button
-              type="button"
-              className="onb-explore-link"
-              onClick={() => navigate('/sample-preview')}
-            >
-              Not ready to connect? Explore with sample data &#8594;
-            </button>
+          {step <= DEMO_BUTTON_LAST_STEP && (
+            <div className="onb-header-actions">
+              {step <= 1 && (
+                <button
+                  type="button"
+                  className="onb-explore-link"
+                  onClick={() => navigate('/sample-preview')}
+                >
+                  Not ready to connect? Explore with sample data &#8594;
+                </button>
+              )}
+              <button type="button" className="onb-demo-btn" onClick={openCalendly}>
+                <i className="ki-outline ki-calendar" />
+                Book a Demo
+              </button>
+            </div>
           )}
         </div>
 

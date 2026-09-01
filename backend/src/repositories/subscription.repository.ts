@@ -67,14 +67,14 @@ async function upsertPlanByStripePrice(data: {
       .set({
         name: data.name,
         stripe_product_id: data.stripe_product_id,
-        price_monthly: data.price_monthly ?? null,
-        price_yearly: data.price_yearly ?? null,
+        // Never null — same NOT NULL constraint as on insert.
+        price_monthly: data.price_monthly ?? '0.00',
+        price_yearly: data.price_yearly ?? '0.00',
         currency: data.currency ?? 'USD',
         billing_interval: data.billing_interval ?? null,
         trial_period_days: data.trial_period_days ?? 0,
         features: data.features ?? existing.features,
-        max_users: data.max_users ?? existing.max_users,
-        max_projects: data.max_projects ?? existing.max_projects,
+        // max_users / max_projects intentionally omitted — see insertPlan.
         is_active: data.is_active !== false,
         sort_order: data.sort_order ?? 0,
         updated_at: now,
@@ -502,14 +502,19 @@ async function insertPlan(data: {
     stripe_price_id: data.stripe_price_id ?? null,
     stripe_product_id: data.stripe_product_id ?? null,
     description: data.description ?? null,
-    price_monthly: data.price_monthly ?? null,
-    price_yearly: data.price_yearly ?? null,
+    // Never null: both price columns are NOT NULL in the production table, so a
+    // null here fails the whole insert (ER_BAD_NULL_ERROR). A plan only carries
+    // a price for its own interval; the other one is legitimately zero.
+    price_monthly: data.price_monthly ?? '0.00',
+    price_yearly: data.price_yearly ?? '0.00',
     currency: data.currency ?? 'USD',
     billing_interval: data.billing_interval ?? null,
     trial_period_days: data.trial_period_days ?? 0,
     features: data.features ?? null,
-    max_users: data.max_users ?? 1,
-    max_projects: data.max_projects ?? 10,
+    // max_users / max_projects are deliberately NOT written. They are vestigial:
+    // nothing reads them — the authoritative per-tier limits live in PLAN_LIMITS
+    // (utils/plan-access.util.ts). The columns exist and carry DB defaults, so
+    // leaving them alone keeps this insert independent of dead schema.
     is_active: data.is_active !== false,
     sort_order: data.sort_order ?? 0,
     created_at: now,

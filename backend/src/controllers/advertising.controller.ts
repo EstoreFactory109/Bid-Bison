@@ -1030,8 +1030,10 @@ export const advertisingController = {
   async toggleDayparting(req: Request, res: Response): Promise<void> {
     try {
       const id = Number(req.params['id']);
-      const { status } = req.body as { status?: string };
-      if (!id || !status) {
+      const { status } = req.body as { status?: string | number };
+      // `!status` would reject the perfectly valid "switch it off" values 0 and '0', making
+      // this endpoint able to activate a schedule but never deactivate one.
+      if (!id || status === undefined || status === null || status === '') {
         res.status(400).json({ success: false, message: 'id and status are required' });
         return;
       }

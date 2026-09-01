@@ -1,5 +1,6 @@
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
@@ -64,6 +65,80 @@ function buildAdvDaypartingSchedule(
   }
 
   return JSON.stringify({ timezone, windows });
+}
+
+/**
+ * Rewrites the adv_day_parting bridge rows for a set of campaigns.
+ *
+ * `adv_day_parting` is what the execution worker reads; `day_parting_data.status` is what the
+ * UI shows. They used to drift freely: create/update hardcoded 'ACTIVE' and the toggle only
+ * ever wrote day_parting_data. That meant a schedule the user had switched OFF kept executing,
+ * and — as observed in production — switching one ON did nothing at all. Every write path now
+ * goes through here so the two can only ever agree.
+ */
+async function syncAdvDaypartingRows(
+  pool: Pool,
+  opts: {
+    campaigns: Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string }>;
+    defaultMarketplaceId?: string;
+    config: Array<{ day_name: string; time_value: string; cell_value: number }>;
+    active: boolean;
+  },
+): Promise<void> {
+  const status = opts.active ? 'ACTIVE' : 'PAUSED';
+  for (const c of opts.campaigns) {
+    const mid = c.marketplace_id ?? opts.defaultMarketplaceId ?? null;
+    // Timezone comes from the marketplace, not a hardcoded 'UTC'. The worker prefers the
+    // column, so a UK schedule now evaluates its windows on London time (BST included).
+    // schedule_data is built per campaign with the same zone so the two can't disagree.
+    const timezone = (mid && TIMEZONE_BY_MARKETPLACE[mid]) || 'UTC';
+    const scheduleData = buildAdvDaypartingSchedule(opts.config, timezone);
+    await pool.query(
+      `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
+      [c.campaign_id, mid],
+    ).catch(() => null);
+    await pool.query(
+      `INSERT INTO adv_day_parting
+         (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData],
+    ).catch(() => null);
+  }
+}
+
+/**
+ * Propagates a schedule's on/off state to the adv_day_parting rows the executor reads, without
+ * touching schedule_data or the campaign set.
+ *
+ * Must be called from EVERY path that can change day_parting_data.status. The Day-Parting
+ * screen's Status switch does not call the /toggle endpoint — it sends a status-only
+ * `PUT /advertising/day-parting/:id`, i.e. updateDayparting — so fixing only
+ * toggleDaypartingStatus left the switch just as disconnected as before.
+ */
+async function setAdvDaypartingStatus(
+  pool: Pool,
+  dayPartingDataId: number,
+  active: boolean,
+): Promise<void> {
+  const [camps] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
+    [dayPartingDataId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+
+  for (const c of (camps as RowDataPacket[])) {
+    await pool.query(
+      `UPDATE adv_day_parting SET status = ?, updated_at = NOW()
+       WHERE campaign_id = ? AND marketplace_id = ?`,
+      [active ? 'ACTIVE' : 'PAUSED', c['campaign_id'], c['marketplace_id']],
+    ).catch(() => null);
+  }
+}
+
+/** Accepts 1 / '1' / 'ACTIVE' (and their falsy counterparts) as "on". */
+function isActiveStatus(status: unknown): boolean {
+  if (typeof status === 'number') return status === 1;
+  const s = String(status ?? '').trim().toUpperCase();
+  return s === '1' || s === 'ACTIVE';
 }
 
 export const advertisingRepository = {
@@ -2455,20 +2530,16 @@ export const advertisingRepository = {
       ).catch(() => null);
     }
 
-    // Bridge: write to adv_day_parting so the execution worker picks it up
-    const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
-    for (const c of data.campaign_list) {
-      const mid = c.marketplace_id ?? data.marketplace_id;
-      await pool.query(
-        `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
-        [c.campaign_id, mid],
-      ).catch(() => null);
-      await pool.query(
-        `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-         VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
-        [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
-      ).catch(() => null);
-    }
+    // Bridge: write to adv_day_parting so the execution worker picks it up.
+    // A new schedule is created with day_parting_data.status = 0 (off), so the bridge must be
+    // PAUSED to match — hardcoding 'ACTIVE' here meant every schedule started executing the
+    // moment it was saved, regardless of the toggle the user saw.
+    await syncAdvDaypartingRows(pool, {
+      campaigns: data.campaign_list,
+      defaultMarketplaceId: data.marketplace_id,
+      config: data.dayparting_configuration,
+      active: false,
+    });
 
     return dayPartingId;
   },
@@ -2492,12 +2563,18 @@ export const advertisingRepository = {
     if (data.campaign_type !== undefined) { sets.push('campaign_type = ?'); params.push(data.campaign_type); }
     if (data.days_data !== undefined)    { sets.push('days_data = ?');     params.push(data.days_data); }
     if (data.timing_data !== undefined)  { sets.push('timing_data = ?');   params.push(data.timing_data); }
-    if (data.status !== undefined)       { sets.push('status = ?');        params.push(data.status); }
+    if (data.status !== undefined)       { sets.push('status = ?');        params.push(isActiveStatus(data.status) ? 1 : 0); }
 
     await pool.query(
       `UPDATE day_parting_data SET ${sets.join(', ')} WHERE id = ?`,
       [...params, id],
     ).catch(() => null);
+
+    // The Status switch on the Day-Parting screen lands here, not on /toggle: it sends a
+    // status-only PUT. Propagate to the bridge or the switch controls nothing that runs.
+    if (data.status !== undefined) {
+      await setAdvDaypartingStatus(pool, id, isActiveStatus(data.status));
+    }
 
     if (data.campaign_list !== undefined) {
       await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
@@ -2522,21 +2599,22 @@ export const advertisingRepository = {
         ).catch(() => null);
       }
 
-      // Bridge: keep adv_day_parting in sync if campaigns are also being updated
+      // Bridge: keep adv_day_parting in sync if campaigns are also being updated.
+      // The bridge status is taken from day_parting_data, NOT hardcoded — otherwise saving an
+      // edit to a switched-off schedule silently re-armed the executor. That is exactly how a
+      // remediated account could start decaying bids again an hour after being fixed.
       if (data.campaign_list !== undefined) {
-        const scheduleData = buildAdvDaypartingSchedule(data.dayparting_configuration);
-        for (const c of data.campaign_list) {
-          const mid = c.marketplace_id ?? data.marketplace_id ?? null;
-          await pool.query(
-            `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
-            [c.campaign_id, mid],
-          ).catch(() => null);
-          await pool.query(
-            `INSERT INTO adv_day_parting (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-             VALUES (?, ?, ?, 'UTC', 'ACTIVE', ?, NOW(), NOW())`,
-            [mid, c.campaign_id, c.campaign_name ?? null, scheduleData],
-          ).catch(() => null);
-        }
+        const [statusRows] = await pool.query<RowDataPacket[]>(
+          `SELECT status FROM day_parting_data WHERE id = ?`, [id],
+        ).catch(() => [[] as RowDataPacket[], null]);
+        const isActive = Number((statusRows as RowDataPacket[])[0]?.['status'] ?? 0) === 1;
+
+        await syncAdvDaypartingRows(pool, {
+          campaigns: data.campaign_list,
+          defaultMarketplaceId: data.marketplace_id,
+          config: data.dayparting_configuration,
+          active: isActive,
+        });
       }
     }
   },
@@ -2544,10 +2622,17 @@ export const advertisingRepository = {
   async toggleDaypartingStatus(dbName: string, id: number, status: string): Promise<void> {
     const pool = getTenantPool(dbName);
     const now = Date.now();
+    const active = isActiveStatus(status);
+
     await pool.query(
       `UPDATE day_parting_data SET status = ?, updated_at = ? WHERE id = ?`,
-      [status, now, id],
+      [active ? 1 : 0, now, id],
     ).catch(() => null);
+
+    // Propagate to the table the executor actually reads. Without this the toggle was purely
+    // cosmetic in BOTH directions: switching a schedule off left it running, and switching one
+    // on did nothing (confirmed in production).
+    await setAdvDaypartingStatus(pool, id, active);
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
@@ -3054,9 +3139,20 @@ export const advertisingRepository = {
   },
 
   // Day-parting action logs
+  //
+  // Reads `day_parting_history_logs` — the table the dayparting-execution worker writes to
+  // and the one the tenant migrations create. This used to query `day_parting_history_log`
+  // (singular), a table that exists in none of the tenant DBs; because both queries also
+  // swallowed their errors, every request returned an empty page instead of surfacing
+  // ER_NO_SUCH_TABLE, so the Action Log modal showed "no data" for every account no matter
+  // how many rows the worker had written. Errors now propagate — the controller turns them
+  // into a 500 the UI can actually report.
   async getDaypartingActionLogs(
     dbName: string,
-    q: { campaign_name?: string; start_date?: string; end_date?: string },
+    q: {
+      campaign_name?: string; start_date?: string; end_date?: string;
+      date?: string; timing?: string; campaign_ids?: string[]; adv_day_parting_ids?: number[];
+    },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -3065,24 +3161,69 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.campaign_name) { conds.push('campaign_name LIKE ?'); params.push(`%${q.campaign_name}%`); }
-    if (q.start_date)    { conds.push('date >= ?');            params.push(q.start_date); }
-    if (q.end_date)      { conds.push('date <= ?');            params.push(q.end_date); }
+    // `date` is the modal's single-day selector; start_date/end_date remain supported for
+    // range callers. A single date wins when both are supplied.
+    if (q.date)          { conds.push('date = ?');             params.push(q.date); }
+    else {
+      if (q.start_date)  { conds.push('date >= ?');            params.push(q.start_date); }
+      if (q.end_date)    { conds.push('date <= ?');            params.push(q.end_date); }
+    }
+    if (q.timing)        { conds.push('time = ?');             params.push(q.timing); }
+
+    // Scope to one schedule. The worker stamps `day_parting_id` with an `adv_day_parting.id`,
+    // so the caller resolves the UI's `day_parting_data.id` into both key spaces and we match
+    // on either — campaign_id covers rows written before the bridge ids were stable.
+    const scope: string[] = [];
+    if (q.adv_day_parting_ids?.length) { scope.push('day_parting_id IN (?)'); params.push(q.adv_day_parting_ids); }
+    if (q.campaign_ids?.length)        { scope.push('campaign_id IN (?)');    params.push(q.campaign_ids); }
+    if (scope.length) conds.push(`(${scope.join(' OR ')})`);
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM day_parting_history_log ${where}`, params,
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+      `SELECT COUNT(*) AS total FROM day_parting_history_logs ${where}`, params,
+    );
+    const total = Number(countRows[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, date, campaign_name, ad_group_name, keyword_text, target_text,
-              match_type, old_bid, new_bid, time, remark
-       FROM day_parting_history_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      `SELECT id, DATE_FORMAT(date, '%Y-%m-%d') AS date, campaign_name, ad_group_name,
+              keyword_text, target_text, match_type, old_bid, new_bid, time, remark
+       FROM day_parting_history_logs ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    );
 
-    return { rows: rows as RowDataPacket[], total };
+    return { rows, total };
+  },
+
+  /**
+   * Resolves a `day_parting_data.id` (what the UI holds) into the campaign ids it covers and
+   * the `adv_day_parting.id`s the execution worker stamps onto its history rows — the two
+   * things getDaypartingActionLogs can actually filter on.
+   */
+  async resolveDaypartingScope(
+    dbName: string,
+    dayPartingDataId: number,
+  ): Promise<{ campaignIds: string[]; advDaypartingIds: number[] }> {
+    const pool = getTenantPool(dbName);
+
+    const [campRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id, marketplace_id FROM day_parting_campaign WHERE day_parting_id = ?`,
+      [dayPartingDataId],
+    );
+    const campaignIds = campRows
+      .map(r => String(r['campaign_id'] ?? ''))
+      .filter(Boolean);
+    if (!campaignIds.length) return { campaignIds: [], advDaypartingIds: [] };
+
+    const [advRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM adv_day_parting WHERE campaign_id IN (?)`,
+      [campaignIds],
+    );
+
+    return {
+      campaignIds,
+      advDaypartingIds: advRows.map(r => Number(r['id'])).filter(n => Number.isFinite(n)),
+    };
   },
 
   // ── Wave 9: Targeting module (all_targeting_list / all_search_term_list) ──

@@ -269,6 +269,24 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
 
 // ── DB mirroring ──────────────────────────────────────────────────────────────
 
+/**
+ * Unwrap a database error into something diagnosable.
+ *
+ * Drizzle wraps driver errors and its `message` shows only the SQL text — so a
+ * log line tells you a query failed but never why. The mysql2 error hangs off
+ * `cause` and carries the fields that actually identify the problem
+ * (`ER_BAD_FIELD_ERROR`, `ER_DUP_ENTRY`, `ER_NO_DEFAULT_FOR_FIELD`, …).
+ */
+function describeDbError(err: unknown): string {
+  const cause = (err as { cause?: unknown })?.cause as
+    | { code?: string; errno?: number; sqlMessage?: string }
+    | undefined;
+  if (cause?.sqlMessage || cause?.code) {
+    return `${cause.code ?? 'DB_ERROR'}${cause.errno ? ` (${cause.errno})` : ''}: ${cause.sqlMessage ?? ''}`.trim();
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 let dbPlansSeeded = false;
 
 /**
@@ -282,6 +300,8 @@ export async function ensureDbPlans(): Promise<void> {
 
   const envPlans = getEnvPlans();
   if (envPlans.length === 0) return;
+
+  let seeded = 0;
 
   try {
     // Self-provision the main-DB table — startup schema sync is not wired in,
@@ -331,21 +351,82 @@ export async function ensureDbPlans(): Promise<void> {
       }
 
       const limits = getPlanLimits(envPlan.key);
-      await subscriptionRepository.upsertPlanByStripePrice({
-        name,
-        stripe_price_id: envPlan.priceId,
-        stripe_product_id: envPlan.productId,
-        price_monthly: interval === 'month' ? amount.toFixed(2) : null,
-        price_yearly: interval === 'year' ? amount.toFixed(2) : null,
-        currency,
-        billing_interval: interval,
-        trial_period_days: envPlan.trialPeriodDays,
-        features,
-        max_users: limits.max_users,
-        max_projects: limits.max_projects,
-        is_active: true,
-        sort_order: envPlan.sortOrder,
-      });
+      // Per-plan try/catch: one bad row must not abort the other three. The old
+      // shared try meant a single failure left the catalogue completely empty,
+      // which in turn made every new subscription fall back to a wrong plan_id.
+      try {
+        await subscriptionRepository.upsertPlanByStripePrice({
+          name,
+          stripe_price_id: envPlan.priceId,
+          stripe_product_id: envPlan.productId,
+          // 0.00 rather than null for the unused interval: both columns are
+          // NOT NULL in the production table (created by the legacy PHP app),
+          // even though the Drizzle model declares them nullable. Since every
+          // package is monthly, passing null for price_yearly failed every
+          // insert with ER_BAD_NULL_ERROR and left the catalogue empty.
+          price_monthly: interval === 'month' ? amount.toFixed(2) : '0.00',
+          price_yearly: interval === 'year' ? amount.toFixed(2) : '0.00',
+          currency,
+          billing_interval: interval,
+          trial_period_days: envPlan.trialPeriodDays,
+          features,
+          max_users: limits.max_users,
+          max_projects: limits.max_projects,
+          is_active: true,
+          sort_order: envPlan.sortOrder,
+        });
+        seeded++;
+      } catch (err) {
+        // Drizzle wraps the driver error and its message shows only the SQL, so
+        // unwrap `cause` for the MySQL code/message that says what's actually
+        // wrong (unknown column, duplicate key, bad default…).
+        logger.error(
+          `stripe-plans: could not mirror "${envPlan.name}" (${envPlan.priceId}): ${describeDbError(err)}`,
+        );
+      }
+    }
+
+    // Mirror the RETIRED prices too, marked inactive.
+    //
+    // A grandfathered subscription needs a real row to resolve against. Without
+    // one, getPlanByStripePrice returns null, plan_id falls back to the "unknown"
+    // sentinel, and getSubscriptionDetails then computes is_legacy_plan = false —
+    // silently hiding the "move to a current plan" prompt from exactly the
+    // customers it exists for. Inactive keeps them out of the purchasable
+    // catalogue while still resolving.
+    for (const priceId of getLegacyPriceIds()) {
+      let name = 'Legacy plan';
+      let amount = 0;
+      let interval = 'month';
+      let currency = 'USD';
+      let productId = '';
+      try {
+        const price = await stripeClient.getPrice(priceId);
+        interval = price.recurring?.interval ?? 'month';
+        amount = (price.unit_amount ?? 0) / 100;
+        currency = (price.currency ?? 'usd').toUpperCase();
+        productId = typeof price.product === 'string' ? price.product : (price.product?.id ?? '');
+        if (productId) name = (await stripeClient.getProduct(productId)).name || name;
+      } catch (err) {
+        logger.warn(`stripe-plans: legacy price ${priceId} not readable from Stripe: ${String(err)}`);
+      }
+      try {
+        await subscriptionRepository.upsertPlanByStripePrice({
+          name,
+          stripe_price_id: priceId,
+          stripe_product_id: productId || 'unknown',
+          price_monthly: interval === 'month' ? amount.toFixed(2) : '0.00',
+          price_yearly: interval === 'year' ? amount.toFixed(2) : '0.00',
+          currency,
+          billing_interval: interval,
+          trial_period_days: 0,
+          features: null,
+          is_active: false,
+          sort_order: 99,
+        });
+      } catch (err) {
+        logger.error(`stripe-plans: could not mirror legacy price ${priceId}: ${describeDbError(err)}`);
+      }
     }
 
     // Retire any plan row that is no longer in the registry (the old Pro /
@@ -353,9 +434,18 @@ export async function ensureDbPlans(): Promise<void> {
     // the row stays for FK resolution, it just stops being offered.
     await subscriptionRepository.deactivatePlansNotIn(envPlans.map((p) => p.priceId));
 
-    dbPlansSeeded = true;
-    logger.info(`stripe-plans: mirrored ${envPlans.length} env plan(s) into subscription_plans`);
+    // Only latch when every plan actually landed. Latching on a partial result
+    // would freeze the broken catalogue in place until the next restart.
+    if (seeded === envPlans.length) {
+      dbPlansSeeded = true;
+      logger.info(`stripe-plans: mirrored ${seeded} env plan(s) into subscription_plans`);
+    } else {
+      logger.error(
+        `stripe-plans: only ${seeded}/${envPlans.length} plans mirrored — subscriptions on the ` +
+          'missing plans cannot resolve a plan_id. Will retry on the next call.',
+      );
+    }
   } catch (err) {
-    logger.error(`stripe-plans: failed to mirror plans into DB: ${String(err)}`);
+    logger.error(`stripe-plans: failed to mirror plans into DB: ${describeDbError(err)}`);
   }
 }
