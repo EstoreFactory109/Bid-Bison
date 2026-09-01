@@ -33,7 +33,7 @@ async function getActiveMarketplaces(
 }
 
 // Deterministic jitter: spreads jobs across [0,59] minutes based on userId+marketplaceId hash
-function jitterMinute(seed: string, offset = 0): number {
+export function jitterMinute(seed: string, offset = 0): number {
   let h = 0;
   for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
   return ((Math.abs(h) + offset) % 60);
@@ -47,7 +47,7 @@ function jitterMinute(seed: string, offset = 0): number {
 // tenant — sharing the seed makes the relative offset between the two queues identical to
 // today's (unjittered) gap, for every tenant, by construction. Keyed by userId only,
 // matching targeting-sync's own per-user (not per-marketplace) execution granularity.
-function targetingBidSyncMinute(userId: string): number {
+export function targetingBidSyncMinute(userId: string): number {
   return jitterMinute(userId);
 }
 
@@ -55,7 +55,7 @@ function targetingBidSyncMinute(userId: string): number {
 // share this per-user+marketplace minute so their documented freshness margins stay exactly
 // as wide as today, just shifted together by the same per-tenant offset for every queue in
 // the chain.
-function campaignReportRuleMinute(userId: string, marketplaceId: string): number {
+export function campaignReportRuleMinute(userId: string, marketplaceId: string): number {
   return jitterMinute(`${userId}:${marketplaceId}`);
 }
 

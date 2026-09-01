@@ -13,7 +13,7 @@ function tenantDbPoolLimit(): number {
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : d;
 }
 
-function assertSafeDbName(name: string): void {
+export function assertSafeDbName(name: string): void {
   if (!/^[a-z0-9_]+$/.test(name)) {
     throw new Error(`Unsafe tenant database name: ${name}`);
   }

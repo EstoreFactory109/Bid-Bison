@@ -5,7 +5,7 @@ import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { userDbMigrationService } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
 
-function buildDbName(userName: string): string {
+export function buildDbName(userName: string): string {
   const random = randomBytes(5).toString('hex'); // 10 hex chars
   const slug = userName
     .toLowerCase()

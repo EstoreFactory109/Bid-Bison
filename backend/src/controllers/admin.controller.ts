@@ -1,23 +1,26 @@
-import type { Request, Response } from 'express';
-import type { RowDataPacket } from 'mysql2/promise';
-import { adminService } from '../services/admin.service.js';
-import { getTenantPool } from '../lib/tenant-db.js';
-import { userRepository } from '../repositories/user.repository.js';
-import { userManagementRepository } from '../repositories/user-management.repository.js';
-import { stripeClient } from '../lib/stripe.client.js';
-import { logger } from '../utils/logger.js';
-import type { AdminSyncTriggerRequest } from '../types/advertising.types.js';
+import type { Request, Response } from "express";
+import type { RowDataPacket } from "mysql2/promise";
+import { adminService } from "../services/admin.service.js";
+import { getTenantPool } from "../lib/tenant-db.js";
+import { userRepository } from "../repositories/user.repository.js";
+import { userManagementRepository } from "../repositories/user-management.repository.js";
+import { stripeClient } from "../lib/stripe.client.js";
+import { logger } from "../utils/logger.js";
+import type { AdminSyncTriggerRequest } from "../types/advertising.types.js";
 
 export class AdminController {
-
   // GET /api/v1/admin/queues
   async getQueueHealth(req: Request, res: Response): Promise<void> {
     try {
       const health = await adminService.getQueueHealth();
       res.json(health);
     } catch (err) {
-      logger.error('admin: getQueueHealth failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve queue health' });
+      logger.error(
+        "admin: getQueueHealth failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve queue health" });
     }
   }
 
@@ -25,38 +28,54 @@ export class AdminController {
   async getFailedJobs(req: Request, res: Response): Promise<void> {
     try {
       const { queueName } = req.params as { queueName: string };
-      const limit = Math.min(Number(req.query['limit'] ?? 50), 200);
+      const limit = Math.min(Number(req.query["limit"] ?? 50), 200);
       const jobs = await adminService.getFailedJobs(queueName, limit);
       res.json({ queue: queueName, count: jobs.length, jobs });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.error('admin: getFailedJobs failed', { error: msg }, req.correlationId);
-      res.status(msg.includes('Unknown queue') ? 400 : 500).json({ error: msg });
+      logger.error(
+        "admin: getFailedJobs failed",
+        { error: msg },
+        req.correlationId,
+      );
+      res
+        .status(msg.includes("Unknown queue") ? 400 : 500)
+        .json({ error: msg });
     }
   }
 
   // POST /api/v1/admin/queues/:queueName/jobs/:jobId/replay
   async replayJob(req: Request, res: Response): Promise<void> {
     try {
-      const { queueName, jobId } = req.params as { queueName: string; jobId: string };
+      const { queueName, jobId } = req.params as {
+        queueName: string;
+        jobId: string;
+      };
       await adminService.replayJob(queueName, jobId);
       res.json({ success: true, queue: queueName, jobId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.error('admin: replayJob failed', { error: msg }, req.correlationId);
-      res.status(msg.includes('not found') ? 404 : 500).json({ error: msg });
+      logger.error(
+        "admin: replayJob failed",
+        { error: msg },
+        req.correlationId,
+      );
+      res.status(msg.includes("not found") ? 404 : 500).json({ error: msg });
     }
   }
 
   // GET /api/v1/admin/queues/:queueName/jobs/:jobId
   async getJobDetails(req: Request, res: Response): Promise<void> {
     try {
-      const { queueName, jobId } = req.params as { queueName: string; jobId: string };
+      const { queueName, jobId } = req.params as {
+        queueName: string;
+        jobId: string;
+      };
       const details = await adminService.getJobDetails(queueName, jobId);
       res.json(details);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(msg.includes('not found') ? 404 : 500).json({ error: msg });
+      res.status(msg.includes("not found") ? 404 : 500).json({ error: msg });
     }
   }
 
@@ -65,10 +84,12 @@ export class AdminController {
     try {
       const { queueName } = req.params as { queueName: string };
       await adminService.pauseQueue(queueName);
-      res.json({ success: true, queue: queueName, action: 'paused' });
+      res.json({ success: true, queue: queueName, action: "paused" });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(msg.includes('Unknown queue') ? 400 : 500).json({ error: msg });
+      res
+        .status(msg.includes("Unknown queue") ? 400 : 500)
+        .json({ error: msg });
     }
   }
 
@@ -77,10 +98,12 @@ export class AdminController {
     try {
       const { queueName } = req.params as { queueName: string };
       await adminService.resumeQueue(queueName);
-      res.json({ success: true, queue: queueName, action: 'resumed' });
+      res.json({ success: true, queue: queueName, action: "resumed" });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(msg.includes('Unknown queue') ? 400 : 500).json({ error: msg });
+      res
+        .status(msg.includes("Unknown queue") ? 400 : 500)
+        .json({ error: msg });
     }
   }
 
@@ -89,10 +112,12 @@ export class AdminController {
     try {
       const { queueName } = req.params as { queueName: string };
       await adminService.drainQueue(queueName);
-      res.json({ success: true, queue: queueName, action: 'drained' });
+      res.json({ success: true, queue: queueName, action: "drained" });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(msg.includes('Unknown queue') ? 400 : 500).json({ error: msg });
+      res
+        .status(msg.includes("Unknown queue") ? 400 : 500)
+        .json({ error: msg });
     }
   }
 
@@ -100,31 +125,53 @@ export class AdminController {
   async triggerSync(req: Request, res: Response): Promise<void> {
     try {
       const body = req.body as Partial<AdminSyncTriggerRequest>;
-      if (!body.userId || !body.marketplaceId || !body.dbName || !body.syncType) {
-        res.status(400).json({ error: 'userId, marketplaceId, dbName, syncType are required' });
+      if (
+        !body.userId ||
+        !body.marketplaceId ||
+        !body.dbName ||
+        !body.syncType
+      ) {
+        res
+          .status(400)
+          .json({
+            error: "userId, marketplaceId, dbName, syncType are required",
+          });
         return;
       }
-      const result = await adminService.triggerSync(body as AdminSyncTriggerRequest);
+      const result = await adminService.triggerSync(
+        body as AdminSyncTriggerRequest,
+      );
       res.status(202).json({ success: true, ...result });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.error('admin: triggerSync failed', { error: msg }, req.correlationId);
-      res.status(msg.includes('Unknown') ? 400 : 500).json({ error: msg });
+      logger.error(
+        "admin: triggerSync failed",
+        { error: msg },
+        req.correlationId,
+      );
+      res.status(msg.includes("Unknown") ? 400 : 500).json({ error: msg });
     }
   }
 
   // GET /api/v1/admin/tenants/health
   async getTenantHealth(req: Request, res: Response): Promise<void> {
     try {
-      const raw = req.query['userIds'];
+      const raw = req.query["userIds"];
       const userIds = raw
-        ? String(raw).split(',').map(Number).filter((n) => !isNaN(n))
+        ? String(raw)
+            .split(",")
+            .map(Number)
+            .filter((n) => !isNaN(n))
         : undefined;
       const report = await adminService.getTenantHealthReport(userIds);
       res.json({ count: report.length, tenants: report });
     } catch (err) {
-      logger.error('admin: getTenantHealth failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve tenant health' });
+      logger.error(
+        "admin: getTenantHealth failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve tenant health" });
     }
   }
 
@@ -136,7 +183,7 @@ export class AdminController {
       res.json(stats);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      res.status(msg.includes('Unsafe') ? 400 : 500).json({ error: msg });
+      res.status(msg.includes("Unsafe") ? 400 : 500).json({ error: msg });
     }
   }
 
@@ -146,8 +193,12 @@ export class AdminController {
       const snapshot = await adminService.getSystemMetrics();
       res.json(snapshot);
     } catch (err) {
-      logger.error('admin: getMetrics failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve metrics' });
+      logger.error(
+        "admin: getMetrics failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve metrics" });
     }
   }
 
@@ -157,8 +208,14 @@ export class AdminController {
       const statuses = await adminService.getCircuitBreakerStatus();
       res.json({ circuitBreakers: statuses });
     } catch (err) {
-      logger.error('admin: getCircuitBreakers failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve circuit breaker status' });
+      logger.error(
+        "admin: getCircuitBreakers failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to retrieve circuit breaker status" });
     }
   }
 
@@ -168,8 +225,12 @@ export class AdminController {
       const status = await adminService.getWorkerStatus();
       res.json(status);
     } catch (err) {
-      logger.error('admin: getWorkerStatus failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve worker status' });
+      logger.error(
+        "admin: getWorkerStatus failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve worker status" });
     }
   }
 
@@ -179,8 +240,14 @@ export class AdminController {
       const collectCard = await adminService.getStripeCollectCard();
       res.json({ data: { collect_card: collectCard } });
     } catch (err) {
-      logger.error('admin: getPaymentCollection failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve payment collection setting' });
+      logger.error(
+        "admin: getPaymentCollection failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to retrieve payment collection setting" });
     }
   }
 
@@ -188,37 +255,58 @@ export class AdminController {
   async setPaymentCollection(req: Request, res: Response): Promise<void> {
     try {
       const { collect_card } = req.body as { collect_card?: unknown };
-      if (typeof collect_card !== 'boolean') {
-        res.status(400).json({ error: 'collect_card (boolean) is required' });
+      if (typeof collect_card !== "boolean") {
+        res.status(400).json({ error: "collect_card (boolean) is required" });
         return;
       }
       await adminService.setStripeCollectCard(collect_card);
-      logger.info(`admin: stripe collect_card set to ${collect_card} by user=${req.user?.id}`);
+      logger.info(
+        `admin: stripe collect_card set to ${collect_card} by user=${req.user?.id}`,
+      );
       res.json({
         status: true,
         message: collect_card
-          ? 'Card collection enabled — checkout will require a credit card.'
-          : 'Card collection disabled — checkout will not require a credit card.',
+          ? "Card collection enabled — checkout will require a credit card."
+          : "Card collection disabled — checkout will not require a credit card.",
         data: { collect_card },
       });
     } catch (err) {
-      logger.error('admin: setPaymentCollection failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to update payment collection setting' });
+      logger.error(
+        "admin: setPaymentCollection failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to update payment collection setting" });
     }
   }
 
   // GET /api/v1/admin/users/connection-status?user_ids=1,2,3
   async getUserConnectionStatus(req: Request, res: Response): Promise<void> {
     try {
-      const raw = String(req.query['user_ids'] ?? '');
-      const ids = raw.split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
+      const raw = String(req.query["user_ids"] ?? "");
+      const ids = raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 100);
 
       if (ids.length === 0) {
         res.json({ status: true, data: {} });
         return;
       }
 
-      const result: Record<string, { sp_connected: boolean; ads_connected: boolean; amz_seller_type: string | null; card_connected: boolean; brand_name: string | null }> = {};
+      const result: Record<
+        string,
+        {
+          sp_connected: boolean;
+          ads_connected: boolean;
+          amz_seller_type: string | null;
+          card_connected: boolean;
+          brand_name: string | null;
+        }
+      > = {};
 
       await Promise.all(
         ids.map(async (id) => {
@@ -226,19 +314,29 @@ export class AdminController {
             const user = await userRepository.findById(id);
 
             // Card connected: check Stripe for a real payment method
+            // Card connected: use the same Stripe helper used by the rest of the app.
+            // This checks the customer's default payment method and falls back to
+            // attached card payment methods when no customer-level default is set.
             let card_connected = false;
+
             if (user?.stripe_id) {
               try {
-                const customer = await stripeClient.getCustomer(user.stripe_id);
-                if (customer && !('deleted' in customer)) {
-                  const c = customer as import('stripe').default.Customer;
-                  card_connected = !!(c.invoice_settings?.default_payment_method || c.default_source);
-                }
-              } catch { /* Stripe unavailable or test-mode customer — leave false */ }
+                card_connected = await stripeClient.hasDefaultPaymentMethod(
+                  user.stripe_id,
+                );
+              } catch {
+                // Stripe unavailable or test-mode customer — leave false
+              }
             }
 
             if (!user?.db_name) {
-              result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected, brand_name: null };
+              result[id] = {
+                sp_connected: false,
+                ads_connected: false,
+                amz_seller_type: null,
+                card_connected,
+                brand_name: null,
+              };
               return;
             }
             const pool = getTenantPool(user.db_name);
@@ -249,41 +347,60 @@ export class AdminController {
               `SELECT credential_type,
                       JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_type')) AS seller_type,
                       JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_name')) AS brand_seller_name
-               FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`
+               FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`,
             );
-            const types = new Set(rows.map((r) => String(r['credential_type'])));
-            const advRow = (rows as RowDataPacket[]).find((r) => String(r['credential_type']) === 'Advertising-API');
+            const types = new Set(
+              rows.map((r) => String(r["credential_type"])),
+            );
+            const advRow = (rows as RowDataPacket[]).find(
+              (r) => String(r["credential_type"]) === "Advertising-API",
+            );
             // Prefer the Advertising-API credential's brand name (matches the
             // Settings > Accounts page), falling back to the SP-API credential's.
             // A user with multiple connected marketplaces/brands only shows one here.
             const brandRow =
-              (rows as RowDataPacket[]).find((r) => String(r['credential_type']) === 'Advertising-API' && !!r['brand_seller_name']) ??
-              (rows as RowDataPacket[]).find((r) => !!r['brand_seller_name']);
+              (rows as RowDataPacket[]).find(
+                (r) =>
+                  String(r["credential_type"]) === "Advertising-API" &&
+                  !!r["brand_seller_name"],
+              ) ??
+              (rows as RowDataPacket[]).find((r) => !!r["brand_seller_name"]);
             result[id] = {
-              sp_connected:    types.has('SP-API'),
-              ads_connected:   types.has('Advertising-API'),
-              amz_seller_type: (advRow?.['seller_type'] as string) ?? null,
+              sp_connected: types.has("SP-API"),
+              ads_connected: types.has("Advertising-API"),
+              amz_seller_type: (advRow?.["seller_type"] as string) ?? null,
               card_connected,
-              brand_name:      (brandRow?.['brand_seller_name'] as string) ?? null,
+              brand_name: (brandRow?.["brand_seller_name"] as string) ?? null,
             };
           } catch {
-            result[id] = { sp_connected: false, ads_connected: false, amz_seller_type: null, card_connected: false, brand_name: null };
+            result[id] = {
+              sp_connected: false,
+              ads_connected: false,
+              amz_seller_type: null,
+              card_connected: false,
+              brand_name: null,
+            };
           }
-        })
+        }),
       );
 
       res.json({ status: true, data: result });
     } catch (err) {
-      logger.error('admin: getUserConnectionStatus failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve connection status' });
+      logger.error(
+        "admin: getUserConnectionStatus failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve connection status" });
     }
   }
 
   // GET /api/v1/admin/agency-clients/:agencyId
   async getAgencyClients(req: Request, res: Response): Promise<void> {
     try {
-      const agencyId = String(req.params['agencyId']);
-      const sellerIds = await userManagementRepository.getSellerIdsForAgency(agencyId);
+      const agencyId = String(req.params["agencyId"]);
+      const sellerIds =
+        await userManagementRepository.getSellerIdsForAgency(agencyId);
       if (sellerIds.length === 0) {
         res.json({ status: true, data: [] });
         return;
@@ -291,7 +408,9 @@ export class AdminController {
       const users = await userManagementRepository.findSellersByIds(sellerIds);
       const data = users.map((u) => {
         const { password, db_name, verification_code, ...rest } = u as any;
-        void password; void db_name; void verification_code;
+        void password;
+        void db_name;
+        void verification_code;
         return {
           ...rest,
           password: null,
@@ -308,8 +427,12 @@ export class AdminController {
       });
       res.json({ status: true, data });
     } catch (err) {
-      logger.error('admin: getAgencyClients failed', { error: String(err) }, req.correlationId);
-      res.status(500).json({ error: 'Failed to retrieve agency clients' });
+      logger.error(
+        "admin: getAgencyClients failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve agency clients" });
     }
   }
 }

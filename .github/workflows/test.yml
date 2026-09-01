@@ -1,0 +1,83 @@
+name: Tests
+
+# Runs on every push and every pull request, so a regression is caught on
+# GitHub before it can reach main — not only at deploy time.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: ['**']
+  workflow_dispatch:
+
+# A new push to the same branch cancels the previous run rather than queueing
+# behind it.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: backend/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Tests live in backend/src/__tests__, which the base tsconfig already
+      # includes — so this type-checks the suite and the app together. It also
+      # mirrors what `pnpm build` does inside the Dockerfile, so a type error in
+      # a test is caught here rather than as a failed image build.
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+  client:
+    name: Client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # NOTE: `pnpm typecheck` is deliberately NOT run for the client. Its
+      # tsconfig documents ~1600 implicit-any and ~1100 null-check violations
+      # left over from the CRA migration, with `noImplicitAny` and
+      # `strictNullChecks` explicitly disabled because of them — so `tsc
+      # --noEmit` is red on main today and would fail every run for reasons
+      # unrelated to the change under test. The test files themselves are
+      # type-clean; add this gate once the page components are cleaned up.
+      - name: Test
+        run: pnpm test

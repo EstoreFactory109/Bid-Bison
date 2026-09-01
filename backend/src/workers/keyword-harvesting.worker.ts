@@ -43,7 +43,7 @@ function safeJson<T>(v: unknown, fb: T): T {
  * match-type support existed) or a JSON-stringified array (rules saved after) into a plain
  * string array. Unlike safeJson, a JSON.parse failure means "this is an old single value" —
  * it gets wrapped into a 1-element array, never silently dropped. */
-function toStringArray(v: unknown): string[] {
+export function toStringArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.map(String);
   if (v === null || v === undefined || v === '') return [];
   if (typeof v === 'string') {
@@ -58,7 +58,7 @@ function toStringArray(v: unknown): string[] {
   return [String(v)];
 }
 
-function lookback(days = 30): { start: string; end: string } {
+export function lookback(days = 30): { start: string; end: string } {
   const end   = new Date();
   end.setDate(end.getDate() - 1);
   const start = new Date(end);
@@ -75,7 +75,7 @@ function today(): string { return new Date().toISOString().slice(0, 10); }
 // normalizeFormSubRule in rule-evaluation.worker.ts). Canonical shapes pass through unchanged.
 
 /** Coerce each criteria condition's `value` to a number (form stores it as a string). */
-function coerceCriteria(raw: unknown): unknown[] {
+export function coerceCriteria(raw: unknown): unknown[] {
   const arr = safeJson<unknown[]>(raw, []);
   if (!Array.isArray(arr)) return [];
   return arr.map((c) => {
@@ -87,7 +87,7 @@ function coerceCriteria(raw: unknown): unknown[] {
 /** Extract { campaignIds map, match types } from a form-shaped OR canonical filtered_by.
  * `matchTypes` is always an array — one element for a legacy single-select rule, one-or-more
  * for a rule saved after multi-select match-type support shipped. */
-function normalizeScope(sub: Record<string, unknown>): {
+export function normalizeScope(sub: Record<string, unknown>): {
   campaignList: Record<string, string>;
   matchTypes: string[];
 } {
@@ -120,7 +120,7 @@ function normalizeScope(sub: Record<string, unknown>): {
 }
 
 /** Normalize a list of campaign ids that may arrive as strings or as { campaign_id } objects. */
-function normalizeCampaignIds(raw: unknown): string[] {
+export function normalizeCampaignIds(raw: unknown): string[] {
   const arr = safeJson<unknown[]>(raw, []);
   if (!Array.isArray(arr)) return [];
   return arr

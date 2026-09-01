@@ -10,10 +10,74 @@ env:
   ECR_REGISTRY: 698869861001.dkr.ecr.us-east-1.amazonaws.com
 
 jobs:
+  # ── Tests ───────────────────────────────────────────────────────────────────
+  # Gates the build: a failing test or a backend type error stops the deploy
+  # before any image is pushed to ECR. The same jobs also run on every push and
+  # pull request via test.yml; this re-run is the guarantee that whatever is
+  # about to ship was actually green.
+  test-backend:
+    name: Test Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: backend/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Mirrors the `pnpm build` step inside the Dockerfile, so a type error in
+      # a test file surfaces here rather than as an opaque image-build failure.
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+  test-client:
+    name: Test Client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # No typecheck gate here — see the note in test.yml.
+      - name: Test
+        run: pnpm test
+
   # ── Build & Push all images to ECR ─────────────────────────────────────────
   build:
     name: Build Images
     runs-on: ubuntu-latest
+    needs: [test-backend, test-client]
     outputs:
       sha: ${{ steps.tag.outputs.sha }}
     steps:

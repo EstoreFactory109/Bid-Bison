@@ -104,7 +104,7 @@ function planKeyFor(plan: { stripe_price_id?: string | null; name?: string | nul
 }
 
 // Compute the end of a billing period from anchor timestamp + interval
-function computeNextPeriod(anchor: number, interval: BillingInterval): number {
+export function computeNextPeriod(anchor: number, interval: BillingInterval): number {
   const d = new Date(anchor * 1000);
   if (interval === 'year') {
     d.setFullYear(d.getFullYear() + 1);
@@ -122,7 +122,7 @@ function computeNextPeriod(anchor: number, interval: BillingInterval): number {
  *  - ended / immediately cancelled       → 'canceled'
  *  - payment problems                    → 'past_due'
  */
-function mapUserStripeStatus(stripeSub: Pick<Stripe.Subscription, 'status' | 'cancel_at_period_end'>): string {
+export function mapUserStripeStatus(stripeSub: Pick<Stripe.Subscription, 'status' | 'cancel_at_period_end'>): string {
   if (stripeSub.cancel_at_period_end && (stripeSub.status === 'active' || stripeSub.status === 'trialing')) {
     return 'canceling';
   }

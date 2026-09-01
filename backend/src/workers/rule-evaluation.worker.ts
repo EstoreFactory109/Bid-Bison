@@ -34,7 +34,7 @@ import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
 /** Returns YYYY-MM-DD for a rolling window ending (yesterday - delayDays). */
-function lookbackRange(days = 30, delayDays = 0): { start: string; end: string } {
+export function lookbackRange(days = 30, delayDays = 0): { start: string; end: string } {
   const end   = new Date();
   end.setDate(end.getDate() - 1 - delayDays); // yesterday minus any delay offset
   const start = new Date(end);
@@ -49,7 +49,7 @@ function lookbackRange(days = 30, delayDays = 0): { start: string; end: string }
  * AI-strategy sub-rules (which store [] for time_periods) and any legacy rules working
  * exactly as before.
  */
-function resolveSubRuleRange(
+export function resolveSubRuleRange(
   rawTimePeriods: unknown,
   fallback: { start: string; end: string },
 ): { start: string; end: string } {
@@ -106,7 +106,7 @@ function today(): string { return new Date().toISOString().slice(0, 10); }
 // Normalize a value that may be a JS Date (mysql2 returns DATE columns as Date objects — the
 // tenant pool has no dateStrings), an ISO string, or a YYYY-MM-DD string into YYYY-MM-DD.
 // Returns undefined for empty/invalid input.
-function toYmd(v: unknown): string | undefined {
+export function toYmd(v: unknown): string | undefined {
   if (v == null || v === '') return undefined;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v.toISOString().slice(0, 10);
   const s = String(v);
@@ -118,7 +118,7 @@ function toYmd(v: unknown): string | undefined {
 // ─── dedup / retry guard ────────────────────────────────────────────────────
 
 // Stop retrying an entity after this many failed days (with no success in between).
-const GIVE_UP_AFTER_FAILED_DAYS = 3;
+export const GIVE_UP_AFTER_FAILED_DAYS = 3;
 
 /**
  * Returns the set of `keywordId|campaignId` entities to SKIP this run for a sub-rule.
@@ -262,11 +262,11 @@ type Appliers = {
 
 // Auto-targeting ("close-match" etc.) and manual product/category targets report a
 // match_type of TARGETING_EXPRESSION*; everything else is a real keyword.
-function isTargetingClause(matchType: unknown): boolean {
+export function isTargetingClause(matchType: unknown): boolean {
   return /TARGETING_EXPRESSION/i.test(String(matchType ?? ''));
 }
 
-function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason?: string }> {
+export function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason?: string }> {
   const m = new Map<string, { ok: boolean; reason?: string }>();
   for (const r of resp ?? []) {
     const id = String(r?.keywordId ?? r?.targetId ?? r?.campaignId ?? '');
@@ -339,7 +339,7 @@ async function applyAndLog(
 // empty is either genuinely empty or a truncated/corrupt TEXT column — either way, skip it.
 // (executeBudgetRule / executeCampaignStateRule already bail on empty campaignIds inline.)
 // AI strategies always carry a non-empty campaign_list, so this never affects them.
-function shouldSkipUnscoped(sub: Record<string, unknown>, campaignIds: string[], ruleId: number): boolean {
+export function shouldSkipUnscoped(sub: Record<string, unknown>, campaignIds: string[], ruleId: number): boolean {
   if (campaignIds.length) return false;
   // Truncation/corruption is only detectable when campaign_list is still a raw JSON STRING that
   // parsed to nothing (presets store it as a string). A normalized custom rule has already been
@@ -783,7 +783,7 @@ async function executePortfolioBudgetRule(
 // ─── state rule: pause / enable (Rule Book custom rules — SP) ────────────────────
 // Maps a sub-rule action of 'paused'/'enabled' to a state change. Returns the target
 // state, or null when the action is not a state action (bid/budget/do_nothing/etc.).
-function stateActionOf(sub: Record<string, unknown>): 'ENABLED' | 'PAUSED' | null {
+export function stateActionOf(sub: Record<string, unknown>): 'ENABLED' | 'PAUSED' | null {
   const a = String(sub['bid_change_type'] ?? '').toLowerCase();
   if (a === 'paused')  return 'PAUSED';
   if (a === 'enabled') return 'ENABLED';
@@ -1330,7 +1330,7 @@ const FORM_PORTFOLIO_ACTIONS: Record<string, { type: string; valueType: string }
   set_budget_caps:              { type: 'SET_TO',   valueType: 'FIXED' },
 };
 
-function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unknown> {
+export function normalizeFormSubRule(sub: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...sub };
 
   // 1) Criteria — coerce each threshold to a number. The form stores it as a string,

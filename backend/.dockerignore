@@ -8,3 +8,11 @@ dist
 .gitignore
 *.md
 coverage
+
+# Tests live in src/__tests__ so the base tsconfig type-checks them and editors
+# give full IntelliSense. Excluding them here keeps the compiled output (and the
+# runtime image) free of test code, which would otherwise be dead weight that
+# imports vitest — a devDependency the --prod runtime stage does not install.
+# Type-checking is not lost: CI runs `pnpm typecheck` explicitly before building.
+src/__tests__
+vitest.config.ts
