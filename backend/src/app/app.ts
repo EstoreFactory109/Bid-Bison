@@ -97,11 +97,19 @@ app.use(
 
 // ── Stripe webhooks — MUST be registered before express.json() ───────────────
 // Signature verification needs the raw request body; the global JSON parser
-// would consume it first. `/stripe/webhook` matches the endpoint configured in
-// the Stripe dashboard (STRIPE_ENDPOINT_URL); the /api/v1 path is kept too.
+// would consume it first.
+//
+// All three spellings are accepted on purpose. The endpoint registered in the
+// live Stripe dashboard uses the plural `/webhooks`, and a path that doesn't
+// match here does not 404 — it falls through to the routers below and is
+// answered by the catch-all auth middleware with a 401. Stripe then records a
+// failed delivery, so trial-end charges and payment failures silently never
+// reach the database. Accepting the alias is cheaper and safer than depending
+// on a dashboard URL staying exactly right.
 const stripeWebhookRaw = express.raw({ type: 'application/json' });
 app.post('/stripe/webhook', stripeWebhookRaw, subscriptionController.webhook);
 app.post('/api/v1/subscription/webhook', stripeWebhookRaw, subscriptionController.webhook);
+app.post('/api/v1/subscription/webhooks', stripeWebhookRaw, subscriptionController.webhook);
 
 // 16 MB body limit guards against oversized payloads that could spike memory or cause OOM.
 app.use(express.json({ limit: '16mb' }));
