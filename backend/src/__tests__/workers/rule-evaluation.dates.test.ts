@@ -116,7 +116,7 @@ describe('lookbackRange', () => {
 
   it('crosses a YEAR boundary correctly', () => {
     vi.setSystemTime(new Date('2026-01-03T10:00:00Z'));
-    expect(lookbackRange(7)).toEqual({ start: '2025-12-28', end: '2026-01-02' });
+    expect(lookbackRange(7)).toEqual({ start: '2025-12-27', end: '2026-01-02' });
   });
 
   it('handles a leap day without skidding to an invalid date', () => {
