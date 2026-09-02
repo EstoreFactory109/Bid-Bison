@@ -24,11 +24,11 @@ const KEY_MAP: Record<string, string> = {
   attributedUnitsOrdered30dOtherSKU: 'attributed_units_ordered30d_other_sku',
 };
 
-function camelToSnake(s: string): string {
+export function camelToSnake(s: string): string {
   return s.replace(/(?<!^)(?=[A-Z])/g, '_').toLowerCase();
 }
 
-function toColumnName(key: string): string {
+export function toColumnName(key: string): string {
   return KEY_MAP[key] ?? camelToSnake(key);
 }
 
@@ -36,7 +36,7 @@ function toColumnName(key: string): string {
 
 type SqlValue = string | number | boolean | null | Date | Buffer;
 
-function toSql(v: unknown): SqlValue {
+export function toSql(v: unknown): SqlValue {
   if (v === null || v === undefined) return null;
   if (typeof v === 'string')  return v;
   if (typeof v === 'number')  return v;
@@ -64,7 +64,7 @@ const AD_PRODUCT_MAP: Record<string, string> = {
   SPONSORED_TELEVISION: 'SPONSORED_TV',
 };
 
-function getTableConfig(campaignType: string, recordType: string): TableConfig | null {
+export function getTableConfig(campaignType: string, recordType: string): TableConfig | null {
   const adProduct = AD_PRODUCT_MAP[campaignType];
   if (!adProduct) return null;
 
@@ -121,7 +121,7 @@ function getTableConfig(campaignType: string, recordType: string): TableConfig |
 
 // ─── Transform a single raw Amazon record into a DB row ───────────────────────
 
-function transformRecord(
+export function transformRecord(
   raw: Record<string, unknown>,
   eventId: number,
   marketplaceName: string,

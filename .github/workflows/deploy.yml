@@ -73,11 +73,42 @@ jobs:
       - name: Test
         run: pnpm test
 
+  test-ts-pipeline:
+    name: Test TS Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ts_pipeline
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ts_pipeline/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Mirrors the `pnpm build` step inside the Dockerfile, so a type error in
+      # a test file surfaces here rather than as an opaque image-build failure.
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
   # ── Build & Push all images to ECR ─────────────────────────────────────────
   build:
     name: Build Images
     runs-on: ubuntu-latest
-    needs: [test-backend, test-client]
+    needs: [test-backend, test-client, test-ts-pipeline]
     outputs:
       sha: ${{ steps.tag.outputs.sha }}
     steps:

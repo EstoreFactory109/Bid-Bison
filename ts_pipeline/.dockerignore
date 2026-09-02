@@ -2,3 +2,11 @@ node_modules
 dist
 .env
 *.log
+
+# Tests live in src/__tests__ so the base tsconfig type-checks them and editors
+# give full IntelliSense. Excluding them from the image keeps the compiled output
+# free of test code — which matters more here than in backend/, because this
+# Dockerfile is single-stage and therefore has vitest installed at runtime.
+# Type-checking is not lost: CI runs `pnpm typecheck` explicitly before building.
+src/__tests__
+vitest.config.ts

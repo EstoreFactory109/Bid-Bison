@@ -5,7 +5,7 @@ import type { SpCredentials } from '../types';
 
 type SqlValue = string | number | boolean | null | Date | Buffer;
 
-function toSql(v: unknown): SqlValue {
+export function toSql(v: unknown): SqlValue {
   if (v === null || v === undefined) return null;
   if (typeof v === 'string')  return v;
   if (typeof v === 'number')  return v;
@@ -17,7 +17,7 @@ function toSql(v: unknown): SqlValue {
 
 // ─── report_name (lowercase) → table mapping ─────────────────────────────────
 
-const SP_TABLE_MAP: Record<string, string> = {
+export const SP_TABLE_MAP: Record<string, string> = {
   get_flat_file_all_orders_data_by_order_date_general:       'order_report_data',
   get_flat_file_all_orders_data_by_last_update_general:      'get_flat_file_all_orders_data_by_last_update_general',
   get_fba_myi_all_inventory_data:                            'get_fba_myi_all_inventory_data',
@@ -64,7 +64,7 @@ const SP_TABLE_MAP: Record<string, string> = {
 
 // ─── TSV parser ───────────────────────────────────────────────────────────────
 
-function parseTsv(
+export function parseTsv(
   content: string,
 ): Record<string, string>[] {
   const lines = content.split('\n').filter(l => l.trim() !== '');

@@ -81,3 +81,37 @@ jobs:
       # type-clean; add this gate once the page components are cleaned up.
       - name: Test
         run: pnpm test
+
+  ts_pipeline:
+    name: TS Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ts_pipeline
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ts_pipeline/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Tests live in ts_pipeline/src/__tests__, which the base tsconfig's
+      # `include: ["src/**/*"]` already covers — so this type-checks the suite
+      # and the daemon together. It also mirrors what `pnpm build` does inside
+      # the Dockerfile, so a type error in a test surfaces here rather than as a
+      # failed image build.
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
