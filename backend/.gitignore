@@ -11,3 +11,6 @@ dist/
 dump/
 
 scripts
+
+# Coverage output from `pnpm test:coverage`
+coverage/
