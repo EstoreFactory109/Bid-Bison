@@ -9,6 +9,9 @@ const CancelSubscriptionModal = ({
   canceling,
   onSubmit,
   cancelReasons,
+  // True while the subscription is still in trial: cancelling ends it outright,
+  // because there is no paid period left for the customer to use up.
+  revokesNow,
 }) => {
   return (
     <Modal
@@ -50,11 +53,20 @@ const CancelSubscriptionModal = ({
             }))}
           />
         </div>
-        <div className="alert alert-warning">
-          <i className="fas fa-exclamation-triangle me-2"></i>
-          <strong>Note:</strong> Your subscription will remain active until the
-          end of your current billing period.
-        </div>
+        {revokesNow ? (
+          <div className="alert alert-danger">
+            <i className="fas fa-exclamation-triangle me-2"></i>
+            <strong>Heads up:</strong> You are still on a free trial, so there is
+            no paid period left to use. Cancelling ends your trial and removes
+            access to Bid Bison immediately. You will not be charged.
+          </div>
+        ) : (
+          <div className="alert alert-warning">
+            <i className="fas fa-exclamation-triangle me-2"></i>
+            <strong>Note:</strong> Your subscription will remain active until the
+            end of your current billing period.
+          </div>
+        )}
       </div>
     </Modal>
   );

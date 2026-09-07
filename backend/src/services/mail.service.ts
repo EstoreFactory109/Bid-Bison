@@ -1632,7 +1632,7 @@ export interface SubscriptionCancellationNotice {
   name: string;
   email: string;
   userId: string | number;
-  /** Display name of the plan being cancelled, e.g. "Growth". */
+  /** Package being cancelled, e.g. "Growth" — or "Trial" when it was never billed. */
   plan: string;
   /** Reason picked in the cancel modal; the API allows omitting it. */
   reason?: string | null;
@@ -1642,8 +1642,8 @@ export interface SubscriptionCancellationNotice {
   immediate: boolean;
   /** Human-readable date access stops, or null when it stopped immediately. */
   accessEndsAt: string | null;
-  /** Formatted recurring price, e.g. "$79.00 / month". */
-  price: string;
+  /** Formatted recurring price, e.g. "USD 79.00 / month". Null for a trial, which was never billed. */
+  price: string | null;
 }
 
 export async function sendSubscriptionCancelledNotification(
@@ -1685,7 +1685,9 @@ function cancellationEmailHtml(
     ['Name',            escHtml(notice.name)],
     ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['User ID',         escHtml(String(notice.userId))],
-    ['Plan',            `${escHtml(notice.plan)} &mdash; ${escHtml(notice.price)}`],
+    ['Plan',            notice.price
+      ? `${escHtml(notice.plan)} &mdash; ${escHtml(notice.price)}`
+      : escHtml(notice.plan)],
     ['Stage',           stage],
     ['Access ends',     timing],
     ['Cancelled at',    escHtml(cancelledAt)],

@@ -52,6 +52,12 @@ const SubscriptionPlan = () => {
   const hasPaymentMethod = activePlanDetails?.has_payment_method === true;
   const currentPlanKey = activePlanDetails?.plan_key ?? null;
   const trialEnd = activePlanDetails?.subscription_details?.trial_end ?? null;
+  // A trial is cancelled outright — there is no paid period left to run out, so
+  // access stops the moment the customer confirms. Anything else keeps its
+  // remaining paid period. Derived once so the request payload and the warning
+  // shown in the cancel dialog can never disagree about which one happens.
+  const cancelRevokesNow =
+    activePlanDetails?.subscription_details?.status === "trialing";
   const trialDaysLeft = trialEnd
     ? Math.max(0, Math.ceil((trialEnd * 1000 - Date.now()) / 86400000))
     : null;
@@ -421,10 +427,7 @@ const SubscriptionPlan = () => {
         {
           subscription_id:
             activePlanDetails?.subscription_details?.stripe_subscription_id,
-          cancel_at_period_end:
-            activePlanDetails?.subscription_details?.status === "trialing"
-              ? false
-              : true,
+          cancel_at_period_end: !cancelRevokesNow,
           reason: cancelReason,
         },
         true
@@ -924,6 +927,7 @@ const SubscriptionPlan = () => {
         canceling={cancelingSubscription}
         onSubmit={handleCancelSubscription}
         cancelReasons={cancelReasons}
+        revokesNow={cancelRevokesNow}
       />
     </div>
   );

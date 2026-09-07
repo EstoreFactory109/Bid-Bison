@@ -656,7 +656,11 @@ async function cancelSubscription(
   // stored status and this is what tells a churned trial from a lost customer.
   const wasTrialing = sub.status === 'trialing';
 
-  await stripeClient.cancelSubscription(sub.stripe_subscription_id, atPeriodEnd);
+  // The returned subscription is the authoritative record of what the customer
+  // was actually on. The stored plan_id can point at a retired catalogue row
+  // (the old `?? 1` fallback left ~126 of them pointing at 'BidBison Yearly
+  // Subscription'), so the package name must be resolved from this price, not that row.
+  const canceled = await stripeClient.cancelSubscription(sub.stripe_subscription_id, atPeriodEnd);
 
   if (atPeriodEnd) {
     // Access continues until the paid period ends; the webhook flips the user
@@ -681,7 +685,7 @@ async function cancelSubscription(
 
   // Fire-and-forget: the cancellation itself has already succeeded, so neither a
   // dead SMTP host nor a failed insert may turn it into a 500 the customer sees.
-  void recordCancellation(userId, sub, wasTrialing, atPeriodEnd, reason).catch((err) => {
+  void recordCancellation(userId, sub, canceled, wasTrialing, atPeriodEnd, reason).catch((err) => {
     logger.error(`cancel: recording cancellation failed for userId=${userId}: ${String(err)}`);
   });
 
@@ -700,6 +704,7 @@ async function cancelSubscription(
 async function recordCancellation(
   userId: string,
   sub: UserSubscriptionRecord,
+  canceled: Stripe.Subscription,
   wasTrialing: boolean,
   atPeriodEnd: boolean,
   reason?: string,
@@ -712,16 +717,26 @@ async function recordCancellation(
 
   const name = String(user?.['name'] ?? user?.['seller_name'] ?? '').trim() || 'Unknown';
   const email = String(user?.['email'] ?? '');
-  const planName = plan?.name?.trim() || PLAN_DISPLAY_NAME[planKeyFor(plan)];
-  const canceledAt = nowUnix();
-  // An immediate cancel ends access now; otherwise the paid period runs out first.
-  const accessEndsAt = atPeriodEnd && sub.current_period_end ? sub.current_period_end : canceledAt;
 
-  // `amount` is stored in the smallest currency unit, exactly as Stripe reports
-  // `unit_amount` — 9900 is $99.00, not $9,900.
-  const amountCents = Math.round(Number(sub.amount ?? 0)) || 0;
-  const currency = (sub.currency ?? 'usd').toLowerCase();
-  const interval = sub.billing_interval ?? 'month';
+  // Everything billing-related comes off the live Stripe item, falling back to the
+  // stored row only if Stripe returned an item-less subscription.
+  const item = canceled.items?.data?.[0];
+  const priceId = item?.price?.id ?? plan?.stripe_price_id ?? null;
+  // planKeyFor resolves by price first and only then by name, so a stale plan row
+  // can no longer mislabel the package.
+  const planName = PLAN_DISPLAY_NAME[planKeyFor({ stripe_price_id: priceId, name: plan?.name ?? null })];
+
+  const canceledAt = nowUnix();
+  const periodEnd = item?.current_period_end ?? sub.current_period_end;
+  // An immediate cancel ends access now; otherwise the paid period runs out first.
+  const accessEndsAt = atPeriodEnd && periodEnd ? periodEnd : canceledAt;
+
+  // Stripe reports `unit_amount` in the smallest currency unit — 9900 is $99.00.
+  // The trailing || 0 coerces a NaN from a non-numeric stored amount; a Stripe
+  // unit_amount of 0 (agency-managed plans) is a real value and must survive.
+  const amountCents = item?.price?.unit_amount ?? (Math.round(Number(sub.amount ?? 0)) || 0);
+  const currency = (item?.price?.currency ?? sub.currency ?? 'usd').toLowerCase();
+  const interval = item?.price?.recurring?.interval ?? sub.billing_interval ?? 'month';
 
   // Falls back to 0 rather than NaN: a row with an unresolvable user id still
   // carries the reason, and the reason is the whole point of the record.
@@ -750,7 +765,8 @@ async function recordCancellation(
       name,
       email,
       userId,
-      plan: planName,
+      // A trial reads as "Trial", not as a package it was never billed for.
+      plan: wasTrialing ? 'Trial' : planName,
       reason,
       wasTrialing,
       immediate: !atPeriodEnd,
@@ -760,7 +776,9 @@ async function recordCancellation(
             dateStyle: 'long',
           })
         : null,
-      price: `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)} / ${interval}`,
+      price: wasTrialing
+        ? null
+        : `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)} / ${interval}`,
     }),
   ]);
 
