@@ -1617,6 +1617,161 @@ export async function sendNewUserNotification(name: string, email: string, phone
   }
 }
 
+// ─── Subscription-cancelled notification (sent to NOTIFY_EMAILS list) ────────
+
+/** Escape values interpolated into the cancellation template — `reason` arrives over HTTP. */
+function escHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export interface SubscriptionCancellationNotice {
+  name: string;
+  email: string;
+  userId: string | number;
+  /** Display name of the plan being cancelled, e.g. "Growth". */
+  plan: string;
+  /** Reason picked in the cancel modal; the API allows omitting it. */
+  reason?: string | null;
+  /** True when the subscription was still in its trial — i.e. never paid a cent. */
+  wasTrialing: boolean;
+  /** False when access continues until the paid period ends. */
+  immediate: boolean;
+  /** Human-readable date access stops, or null when it stopped immediately. */
+  accessEndsAt: string | null;
+  /** Formatted recurring price, e.g. "$79.00 / month". */
+  price: string;
+}
+
+export async function sendSubscriptionCancelledNotification(
+  notice: SubscriptionCancellationNotice,
+): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const cancelledAt = new Date().toLocaleString('en-IN', {
+    timeZone:  'Asia/Kolkata',
+    dateStyle: 'long',
+    timeStyle: 'short',
+  }) + ' IST';
+  const reason = notice.reason?.trim() || 'Not provided';
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `Subscription cancelled — ${notice.name} (${notice.email}) — ${reason}`,
+      html:    cancellationEmailHtml(notice, reason, cancelledAt),
+    });
+    console.log(`[mail] Cancellation notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send cancellation notification:`, err);
+    throw err;
+  }
+}
+
+function cancellationEmailHtml(
+  notice: SubscriptionCancellationNotice,
+  reason: string,
+  cancelledAt: string,
+): string {
+  const stage = notice.wasTrialing ? 'Trial &mdash; never billed' : 'Paying customer';
+  const timing = notice.immediate
+    ? 'Immediately &mdash; access already revoked'
+    : `At period end${notice.accessEndsAt ? ` &mdash; ${escHtml(notice.accessEndsAt)}` : ''}`;
+
+  // Zebra-striped rows, matching the other admin notifications in this file.
+  const rows: Array<[string, string]> = [
+    ['Name',            escHtml(notice.name)],
+    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['User ID',         escHtml(String(notice.userId))],
+    ['Plan',            `${escHtml(notice.plan)} &mdash; ${escHtml(notice.price)}`],
+    ['Stage',           stage],
+    ['Access ends',     timing],
+    ['Cancelled at',    escHtml(cancelledAt)],
+  ];
+
+  const rowHtml = rows
+    .map(
+      ([label, value], i, all) => `
+              <tr>
+                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                </td>
+              </tr>`,
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Subscription Cancelled — Bid Bison</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+
+        <!-- Header -->
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+
+        <!-- Body -->
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+
+            <!-- Badge -->
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:#FEE2E2;color:#991B1B;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                &#8722; Subscription Cancelled
+              </td></tr>
+            </table>
+
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A subscription was cancelled</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">The reason below is what the customer selected in the cancellation dialog.</p>
+
+            <!-- Reason (the point of this email) -->
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;margin-bottom:28px;">
+              <tr>
+                <td style="padding:18px 24px;">
+                  <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason for cancelling</div>
+                  <div style="font-size:17px;font-weight:700;color:#0F1923;line-height:1.5;">${escHtml(reason)}</div>
+                </td>
+              </tr>
+            </table>
+
+            <!-- Info card -->
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
+            </table>
+
+          </td>
+        </tr>
+
+        <!-- Footer -->
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+          </td>
+        </tr>
+
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
 // ─── Next-step admin notification ────────────────────────────────────────────
 
 export async function sendNextStepAdminNotification(

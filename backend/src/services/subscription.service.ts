@@ -25,6 +25,7 @@ import { userSettingRepository } from '../repositories/user-setting.repository.j
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { toPublic } from './auth.service.js';
+import { sendSubscriptionCancelledNotification } from './mail.service.js';
 import { logger } from '../utils/logger.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
@@ -41,6 +42,7 @@ import type {
   SubscriptionPlan,
   SubscriptionDetailsResult,
   ChangePlanRequest,
+  UserSubscriptionRecord,
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
 
@@ -650,6 +652,10 @@ async function cancelSubscription(
     logger.info(`subscription cancel: userId=${userId} reason="${reason}"`);
   }
 
+  // Captured before the cancel call, because the branches below overwrite the
+  // stored status and this is what tells a churned trial from a lost customer.
+  const wasTrialing = sub.status === 'trialing';
+
   await stripeClient.cancelSubscription(sub.stripe_subscription_id, atPeriodEnd);
 
   if (atPeriodEnd) {
@@ -673,7 +679,97 @@ async function cancelSubscription(
     await subscriptionRepository.updateUserStripeStatus(userId, 'inactive');
   }
 
+  // Fire-and-forget: the cancellation itself has already succeeded, so neither a
+  // dead SMTP host nor a failed insert may turn it into a 500 the customer sees.
+  void recordCancellation(userId, sub, wasTrialing, atPeriodEnd, reason).catch((err) => {
+    logger.error(`cancel: recording cancellation failed for userId=${userId}: ${String(err)}`);
+  });
+
   return { user_data: await getPublicUserData(userId) };
+}
+
+/**
+ * Persist the cancellation to the main DB and tell the team about it.
+ *
+ * The reason the customer picks in the cancel dialog is captured nowhere else —
+ * not in the tenant `user_subscriptions` row, not at Stripe — so these two sinks
+ * are its only record. They are deliberately independent: one failing must not
+ * suppress the other, and neither may fail the cancellation, which has already
+ * been committed at Stripe by the time this runs.
+ */
+async function recordCancellation(
+  userId: string,
+  sub: UserSubscriptionRecord,
+  wasTrialing: boolean,
+  atPeriodEnd: boolean,
+  reason?: string,
+): Promise<void> {
+  const user = await subscriptionRepository.getUserRow(userId).catch(() => null);
+  // plan_id is 0 when no catalogue row matched the price (see syncSubscriptionFromStripe).
+  const plan = sub.plan_id
+    ? await subscriptionRepository.getPlanById(sub.plan_id).catch(() => null)
+    : null;
+
+  const name = String(user?.['name'] ?? user?.['seller_name'] ?? '').trim() || 'Unknown';
+  const email = String(user?.['email'] ?? '');
+  const planName = plan?.name?.trim() || PLAN_DISPLAY_NAME[planKeyFor(plan)];
+  const canceledAt = nowUnix();
+  // An immediate cancel ends access now; otherwise the paid period runs out first.
+  const accessEndsAt = atPeriodEnd && sub.current_period_end ? sub.current_period_end : canceledAt;
+
+  // `amount` is stored in the smallest currency unit, exactly as Stripe reports
+  // `unit_amount` — 9900 is $99.00, not $9,900.
+  const amountCents = Math.round(Number(sub.amount ?? 0)) || 0;
+  const currency = (sub.currency ?? 'usd').toLowerCase();
+  const interval = sub.billing_interval ?? 'month';
+
+  // Falls back to 0 rather than NaN: a row with an unresolvable user id still
+  // carries the reason, and the reason is the whole point of the record.
+  const numericUserId = Number(user?.['id'] ?? userId) || 0;
+
+  const [stored, mailed] = await Promise.allSettled([
+    subscriptionRepository.insertCancellation({
+      user_id: numericUserId,
+      name,
+      email,
+      contact_no: String(user?.['contact_no'] ?? '') || null,
+      user_type: Number(user?.['user_type'] ?? 0) || null,
+      plan: planName,
+      amount_cents: amountCents,
+      currency,
+      billing_interval: interval,
+      stripe_subscription_id: sub.stripe_subscription_id,
+      reason: reason?.trim() || null,
+      was_trialing: wasTrialing,
+      cancel_at_period_end: atPeriodEnd,
+      access_ends_at: accessEndsAt,
+      joined_at: Number(user?.['created_at'] ?? 0) || null,
+      canceled_at: canceledAt,
+    }),
+    sendSubscriptionCancelledNotification({
+      name,
+      email,
+      userId,
+      plan: planName,
+      reason,
+      wasTrialing,
+      immediate: !atPeriodEnd,
+      accessEndsAt: atPeriodEnd
+        ? new Date(accessEndsAt * 1000).toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            dateStyle: 'long',
+          })
+        : null,
+      price: `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)} / ${interval}`,
+    }),
+  ]);
+
+  if (stored.status === 'rejected') {
+    logger.error(`cancel: recording row failed for userId=${userId}: ${String(stored.reason)}`);
+  }
+  if (mailed.status === 'rejected') {
+    logger.error(`cancel: team notification failed for userId=${userId}: ${String(mailed.reason)}`);
+  }
 }
 
 async function reactivateSubscription(userId: string, dbName: string): Promise<void> {

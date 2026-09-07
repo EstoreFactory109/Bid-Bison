@@ -155,3 +155,47 @@ export const agencyBroadcastStatus = mysqlTable('agency_broadcast_status', {
   idxLookup: index('idx-agency_broadcast_status-lookup').on(t.agency_id, t.broadcast_type, t.broadcast_key, t.client_id),
   idxClient: index('idx-agency_broadcast_status-client_id').on(t.client_id),
 }));
+
+/**
+ * One row per subscription cancellation, written by subscriptionService.cancelSubscription.
+ *
+ * The reason the customer picks in the cancel dialog is not persisted anywhere else —
+ * not in the tenant `user_subscriptions` row, not at Stripe — so without this table it
+ * survived only in the application log. Lives in the main DB rather than the tenant DB
+ * so churn can be read across all accounts in one query.
+ *
+ * Append-only: never updated, never deleted. A user who cancels twice gets two rows.
+ */
+export const subscriptionCancellations = mysqlTable('subscription_cancellations', {
+  id:         int('id').primaryKey().autoincrement(),
+  user_id:    int('user_id').notNull(),
+  // Denormalised on purpose: the point is to keep a readable record even after
+  // the user row is soft-deleted or the email is changed.
+  name:       varchar('name', { length: 255 }),
+  email:      varchar('email', { length: 255 }),
+  contact_no: varchar('contact_no', { length: 50 }),
+  user_type:  int('user_type'),
+  // Plan display name as it stood at cancellation time.
+  plan:       varchar('plan', { length: 255 }),
+  // Recurring price in the smallest currency unit, as Stripe reports unit_amount
+  // (7900 = $79.00). Stored as an integer so there is no decimal ambiguity.
+  amount_cents: int('amount_cents'),
+  currency:   varchar('currency', { length: 10 }),
+  billing_interval: varchar('billing_interval', { length: 20 }),
+  stripe_subscription_id: varchar('stripe_subscription_id', { length: 100 }),
+  // What the customer picked in the cancel dialog. NULL when the API was called
+  // without one (the UI always sends one).
+  reason:     varchar('reason', { length: 255 }),
+  // True when the subscription was still in trial — i.e. never billed.
+  was_trialing: boolean('was_trialing').notNull().default(false),
+  // False when access was revoked immediately instead of at period end.
+  cancel_at_period_end: boolean('cancel_at_period_end').notNull().default(false),
+  // When access actually stops (Unix seconds); equals canceled_at for immediate cancels.
+  access_ends_at: bigint('access_ends_at', { mode: 'number' }),
+  // users.created_at — copied so churn-by-cohort needs no join.
+  joined_at:  bigint('joined_at', { mode: 'number' }),
+  canceled_at: bigint('canceled_at', { mode: 'number' }).notNull(),
+}, (t) => ({
+  idxUserId:     index('idx-subscription_cancellations-user_id').on(t.user_id),
+  idxCanceledAt: index('idx-subscription_cancellations-canceled_at').on(t.canceled_at),
+}));

@@ -1,5 +1,5 @@
 import { db } from '../config/db.js';
-import { users, subscriptionPlans } from '../db/schema.js';
+import { users, subscriptionPlans, subscriptionCancellations } from '../db/schema.js';
 import { eq, and, notInArray } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { parseUserId } from '../lib/user-id.js';
@@ -14,6 +14,16 @@ import type {
 } from '../types/advertising.types.js';
 
 // ── Main DB (Drizzle) ────────────────────────────────────────────────────────
+
+/**
+ * Append one cancellation record. Never updates or deletes: a user who cancels,
+ * resubscribes and cancels again is two rows, which is what churn reporting wants.
+ */
+async function insertCancellation(
+  data: typeof subscriptionCancellations.$inferInsert,
+): Promise<void> {
+  await db.insert(subscriptionCancellations).values(data);
+}
 
 async function getPlans(): Promise<SubscriptionPlan[]> {
   const rows = await db
@@ -534,6 +544,7 @@ export const subscriptionRepository = {
   insertPlan,
   upsertPlanByStripePrice,
   deactivatePlansNotIn,
+  insertCancellation,
   // Tenant DB
   getSubscription,
   upsertSubscription,
