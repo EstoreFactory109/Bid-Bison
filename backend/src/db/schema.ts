@@ -195,7 +195,11 @@ export const subscriptionCancellations = mysqlTable('subscription_cancellations'
   // users.created_at — copied so churn-by-cohort needs no join.
   joined_at:  bigint('joined_at', { mode: 'number' }),
   canceled_at: bigint('canceled_at', { mode: 'number' }).notNull(),
-}, (t) => ({
-  idxUserId:     index('idx-subscription_cancellations-user_id').on(t.user_id),
-  idxCanceledAt: index('idx-subscription_cancellations-canceled_at').on(t.canceled_at),
-}));
+}, (t) => [
+  // Array form, not the object form. getTableIndexes() in user-db-migration.service.ts
+  // bails with `if (!Array.isArray(indexes)) return []`, so an object here is silently
+  // dropped and the table ships with only its PRIMARY key — which is exactly what
+  // happened to agency_broadcast_status on the live DB.
+  index('idx-subscription_cancellations-user_id').on(t.user_id),
+  index('idx-subscription_cancellations-canceled_at').on(t.canceled_at),
+]);
