@@ -58,6 +58,12 @@ export interface DaysOfStockInput {
   outOfStockDates?: ReadonlySet<string>;
   /** Days (YYYY-MM-DD) on which this guard already had the ads paused. */
   pausedDates?: ReadonlySet<string>;
+  /** Where stockQty came from, for the explanation text only (e.g. "FBA inventory report"). */
+  stockSource?: string;
+  /** Why stockQty is null, when the caller knows more than "no row" (explanation only). */
+  stockUnknownReason?: string;
+  /** Which report the daily units came from, for the explanation text only. */
+  salesSource?: string;
   /** Length of the lookback window, for the explanation text only. */
   windowDays?: number;
   /** Fewest usable days required; below this the result is inconclusive. */
@@ -163,7 +169,8 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
 
   const windowDays = input.windowDays ?? byDate.size;
   const skipped = excludedOutOfStockDays + excludedPausedDays;
-  const sample = `${validDays} of ${windowDays} days counted` + (skipped
+  const from = input.salesSource ? ` from the ${input.salesSource}` : '';
+  const sample = `${validDays} of ${windowDays} days counted${from}` + (skipped
     ? ` (${skipped} skipped: ${[
         excludedOutOfStockDays ? `${excludedOutOfStockDays} out of stock` : '',
         excludedPausedDays ? `${excludedPausedDays} ads paused` : '',
@@ -177,7 +184,11 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       ok: false,
       reason: 'no_stock_data',
       ...counts,
-      explain: `no inventory record found for this product — cannot judge days of cover (${sample})`,
+      explain:
+        (input.stockUnknownReason
+          ? `no usable stock figure: ${input.stockUnknownReason}`
+          : 'no inventory record found for this product') +
+        ` — cannot judge days of cover (${sample})`,
     };
   }
 
@@ -192,7 +203,9 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       avgDailyUnits: validDays > 0 ? round2(totalUnits / validDays) : 0,
       totalUnits,
       ...counts,
-      explain: `out of stock now (0 fulfillable units) — 0 days of cover`,
+      explain:
+        `out of stock now (0 fulfillable units${input.stockSource ? `, per the ${input.stockSource}` : ''})` +
+        ` — 0 days of cover`,
     };
   }
 
@@ -218,7 +231,9 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       avgDailyUnits: 0,
       totalUnits,
       ...counts,
-      explain: `${stockQty} units in stock with no sales over ${sample} — cover treated as unlimited`,
+      explain:
+        `${stockQty} units in stock${input.stockSource ? ` (${input.stockSource})` : ''} ` +
+        `with no sales over ${sample} — cover treated as unlimited`,
     };
   }
 
@@ -233,8 +248,8 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
     totalUnits,
     ...counts,
     explain:
-      `stock ${stockQty} ÷ ${avgDailyUnits} units/day = ${daysRemaining} days of cover ` +
-      `(${sample})`,
+      `stock ${stockQty}${input.stockSource ? ` (${input.stockSource})` : ''} ` +
+      `÷ ${avgDailyUnits} units/day = ${daysRemaining} days of cover (${sample})`,
   };
 }
 

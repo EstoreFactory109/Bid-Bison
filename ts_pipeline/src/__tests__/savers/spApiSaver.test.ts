@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SP_TABLE_MAP, parseTsv, toSql } from '../../savers/spApiSaver';
+import { SP_TABLE_MAP, parseTsv, saveSalesTrafficReport, toSql } from '../../savers/spApiSaver';
 
 const tsv = (...lines: string[]) => lines.join('\n');
 
@@ -352,3 +352,62 @@ describe('SP_TABLE_MAP', () => {
     expect(SP_TABLE_MAP['GET_SALES_AND_TRAFFIC_REPORT']).toBeUndefined();
   });
 });
+
+describe('saveSalesTrafficReport — an unrecognised payload must not look like success', () => {
+  /**
+   * THE BUG THIS PINS. The function used to return void and bail silently when the
+   * payload held neither salesAndTrafficByAsin nor salesAndTrafficByDate, while
+   * saveSpApiReport reported success anyway — so the event was marked DONE with
+   * nothing stored. getExistingEventDates never re-seeds a DONE date, so one
+   * unexpected payload lost that day's sales data permanently, with nothing in the
+   * log to say so. fba_sales_and_traffic_report can sit empty for months this way
+   * while every other report loads fine.
+   *
+   * A connection stub is enough: both paths tested here return before any SQL.
+   */
+  const conn = () => {
+    const calls: string[] = []
+    return {
+      calls,
+      beginTransaction: async () => { calls.push('begin') },
+      execute: async (sql: string) => { calls.push(sql); return [{}] },
+      commit: async () => { calls.push('commit') },
+      rollback: async () => { calls.push('rollback') },
+    }
+  }
+
+  it('reports 0 rows for a payload with neither expected key, and touches no SQL', async () => {
+    const c = conn()
+    const raw = Buffer.from(JSON.stringify({ reportSpecification: {}, somethingElse: [] }))
+
+    const stored = await saveSalesTrafficReport(c as never, raw, 1, 'ATVPDKIKX0DER')
+
+    expect(stored).toBe(0)
+    expect(c.calls).toEqual([])
+  })
+
+  it('reports 0 rows for an empty array rather than claiming a save', async () => {
+    const c = conn()
+    const raw = Buffer.from(JSON.stringify({ salesAndTrafficByAsin: [] }))
+
+    expect(await saveSalesTrafficReport(c as never, raw, 1, 'ATVPDKIKX0DER')).toBe(0)
+    expect(c.calls).toEqual([])
+  })
+
+  it('THROWS when the body is not JSON, so the event is retried instead of marked done', async () => {
+    const c = conn()
+    // What a gzip that was never decompressed, or an Amazon error page, looks like.
+    const raw = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+    await expect(saveSalesTrafficReport(c as never, raw, 1, 'ATVPDKIKX0DER')).rejects.toThrow(/not JSON/)
+    expect(c.calls).toEqual([])
+  })
+
+  it('includes a sample of the body in the error, so the real cause is visible', async () => {
+    const c = conn()
+    const raw = Buffer.from('<html><body>Access Denied</body></html>')
+
+    await expect(saveSalesTrafficReport(c as never, raw, 1, 'ATVPDKIKX0DER'))
+      .rejects.toThrow(/Access Denied/)
+  })
+})

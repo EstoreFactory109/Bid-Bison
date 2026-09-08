@@ -1046,6 +1046,16 @@ type GuardStateRow = {
   pausedDates: string[];
 };
 
+/** Every YYYY-MM-DD from `from` to `to` inclusive, or [] if the range is empty. */
+function datesBetween(from: string, to: string): string[] {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return [];
+  const out: string[] = [];
+  for (let t = a; t <= b; t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+
 function chunked<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -1358,62 +1368,45 @@ async function loadProductAds(
   return out;
 }
 
+/** A stock figure and where it came from, or why there isn't one. */
+type StockReading = { qty: number; source: string };
+
 /**
- * Current fulfillable units per ASIN.
+ * Current fulfillable units per ASIN, and which report said so.
  *
- * product_report_data.stock_quantity is the one column that covers BOTH
- * fulfilment channels: the merchant-listings save writes it for seller-fulfilled
- * SKUs, and syncFbaStockAfterReport overlays it for FBA SKUs from the latest
- * inventory snapshot. fba_fulfilled_inventory is consulted only where that column
- * has nothing to say — a tenant whose merchant-listings report has not landed yet.
+ * ORDER MATTERS, and it is the opposite of what it looks like it should be.
  *
- * Both are read at the latest row per SKU and then summed per ASIN, because one
- * ASIN can be sold under several SKUs and the stock of all of them is available
- * to the same ad.
+ * fba_fulfilled_inventory is read FIRST because it is the report itself: a row
+ * there is Amazon's own count, and a 0 in it genuinely means nothing is
+ * fulfillable. product_report_data.stock_quantity is a derived copy — the
+ * merchant-listings save writes it for seller-fulfilled SKUs, and
+ * syncFbaStockAfterReport overlays it for FBA SKUs — and it carries a trap:
+ * the column is `int DEFAULT 0`, so an FBA row whose overlay has not run yet
+ * reads 0 while the product is fully stocked.
  *
- * A missing ASIN is left absent from the map rather than defaulted to 0: the
- * caller must be able to tell "no inventory record" from "out of stock", or a
- * product missing from the report would have its ads pulled.
+ * Acting on that 0 would pause the ads of a product that has plenty of stock,
+ * which is the worst thing this rule could do. So an FBA row is trusted only when
+ * its stock_quantity is POSITIVE (the overlay demonstrably ran); an FBA 0 or NULL
+ * is reported as unknown, and the caller then leaves the product alone and says
+ * why in the log. A merchant-fulfilled 0 is trusted, because for those rows the
+ * quantity is written directly from the listings report.
+ *
+ * Several SKUs of one ASIN are summed, and the sum is only offered when EVERY one
+ * of them was trustworthy — half a figure is not a figure.
  */
 async function loadStockByAsin(
   pool: Pool,
   marketplaceId: string,
   asins: string[],
-): Promise<Map<string, number>> {
-  const stock = new Map<string, number>();
+): Promise<{ stock: Map<string, StockReading>; unknown: Map<string, string> }> {
+  const stock = new Map<string, StockReading>();
+  const unknown = new Map<string, string>();
 
   for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
     const holes = batch.map(() => '?').join(',');
 
-    const [primary] = await pool.query<RowDataPacket[]>(
-      `SELECT p.asin1 AS asin, SUM(p.stock_quantity) AS stock
-       FROM product_report_data p
-       JOIN (
-         SELECT seller_sku, MAX(id) AS max_id
-         FROM product_report_data
-         WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> ''
-         GROUP BY seller_sku
-       ) latest ON latest.max_id = p.id
-       WHERE p.marketplace_id = ? AND p.asin1 IN (${holes})
-       GROUP BY p.asin1`,
-      [marketplaceId, marketplaceId, ...batch],
-    ).catch((err) => {
-      logger.warn(`rule-eval: inventory guard stock query (product_report_data) failed: ${err instanceof Error ? err.message : String(err)}`);
-      return [[] as RowDataPacket[], null];
-    });
-
-    for (const r of primary as RowDataPacket[]) {
-      const asin = String(r['asin'] ?? '').toUpperCase();
-      // SUM() is NULL only when every contributing row was NULL — i.e. the overlay
-      // has not run for any of this ASIN's SKUs. That is no data, not zero stock.
-      if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      stock.set(asin, Number(r['stock']));
-    }
-
-    const missing = batch.filter(a => !stock.has(a));
-    if (!missing.length) continue;
-
-    const [fallback] = await pool.query<RowDataPacket[]>(
+    // 1. The FBA inventory report — the authoritative source, where 0 means 0.
+    const [fbaRows] = await pool.query<RowDataPacket[]>(
       `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock
        FROM fba_fulfilled_inventory i
        JOIN (
@@ -1422,26 +1415,89 @@ async function loadStockByAsin(
          WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
          GROUP BY sku
        ) latest ON latest.max_id = i.id
-       WHERE i.marketplace_id = ? AND i.asin IN (${missing.map(() => '?').join(',')})
+       WHERE i.marketplace_id = ? AND i.asin IN (${holes})
        GROUP BY i.asin`,
-      [marketplaceId, marketplaceId, ...missing],
+      [marketplaceId, marketplaceId, ...batch],
     ).catch((err) => {
       logger.warn(`rule-eval: inventory guard stock query (fba_fulfilled_inventory) failed: ${err instanceof Error ? err.message : String(err)}`);
       return [[] as RowDataPacket[], null];
     });
 
-    for (const r of fallback as RowDataPacket[]) {
+    for (const r of fbaRows as RowDataPacket[]) {
       const asin = String(r['asin'] ?? '').toUpperCase();
       if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      stock.set(asin, Number(r['stock']));
+      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report' });
+    }
+
+    // 2. Whatever is left: the listings table, one row per SKU, with the channel
+    //    so an untrustworthy FBA zero can be told from a real merchant zero.
+    const missing = batch.filter(a => !stock.has(a));
+    if (!missing.length) continue;
+
+    const [listingRows] = await pool.query<RowDataPacket[]>(
+      `SELECT p.asin1 AS asin, p.stock_quantity AS qty, p.fulfillment_channel AS channel
+       FROM product_report_data p
+       JOIN (
+         SELECT seller_sku, MAX(id) AS max_id
+         FROM product_report_data
+         WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> ''
+         GROUP BY seller_sku
+       ) latest ON latest.max_id = p.id
+       WHERE p.marketplace_id = ? AND p.asin1 IN (${missing.map(() => '?').join(',')})`,
+      [marketplaceId, marketplaceId, ...missing],
+    ).catch((err) => {
+      logger.warn(`rule-eval: inventory guard stock query (product_report_data) failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    const perAsin = new Map<string, { total: number; trusted: boolean; sawFbaZero: boolean; rows: number }>();
+    for (const r of listingRows as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      if (!asin) continue;
+      const raw = r['qty'];
+      const qty = raw === null || raw === undefined ? null : Number(raw);
+      const isFba = String(r['channel'] ?? '').toUpperCase().startsWith('AMAZON');
+
+      const entry = perAsin.get(asin) ?? { total: 0, trusted: true, sawFbaZero: false, rows: 0 };
+      entry.rows++;
+
+      if (qty === null || !Number.isFinite(qty)) {
+        entry.trusted = false;
+      } else if (isFba && qty <= 0) {
+        // The default-0 trap. Not read as "out of stock".
+        entry.trusted = false;
+        entry.sawFbaZero = true;
+      } else {
+        entry.total += qty;
+      }
+      perAsin.set(asin, entry);
+    }
+
+    for (const [asin, entry] of perAsin) {
+      if (entry.trusted) {
+        stock.set(asin, { qty: entry.total, source: 'listings report' });
+      } else {
+        unknown.set(
+          asin,
+          entry.sawFbaZero
+            ? 'the FBA inventory report has no row for this product, and its listing shows 0 — which is also what an un-synced FBA listing shows, so it is not read as out of stock'
+            : 'the FBA inventory report has no row for this product and its listing carries no stock figure',
+        );
+      }
+    }
+
+    for (const asin of missing) {
+      if (!stock.has(asin) && !unknown.has(asin)) {
+        unknown.set(asin, 'neither the FBA inventory report nor the listings report has a row for this product');
+      }
     }
   }
 
-  return stock;
+  return { stock, unknown };
 }
 
 /**
- * Units ordered per ASIN per day over the window.
+ * Units ordered per ASIN per day over the window, plus what the table actually held.
  *
  * MAX(units_ordered) per (asin, date), never SUM: fba_sales_and_traffic_report has
  * no unique key on that pair, its saver deletes only by system_event_process_id,
@@ -1449,6 +1505,30 @@ async function loadStockByAsin(
  * does sit in the table several times. Summing the copies would multiply demand,
  * inflate the sales rate, and delay every pause past the stockout it exists to
  * prevent.
+ *
+ * MATCHED ON child_asin OR parent_asin. The report is requested at SKU
+ * granularity, so a row's child_asin is the specific ASIN — which is what an ad
+ * normally advertises. But an ad placed on a PARENT asin has no child row of its
+ * own: its demand is the sum of its children, and matching only on child_asin
+ * found nothing for it at all. Child rows win where they exist; the parent sum is
+ * the fallback, so a variation is never counted twice.
+ *
+ * FALLS BACK TO order_report_data. The sales & traffic report is the metric the
+ * feature was specified against — Amazon's own daily units-ordered rollup — but it
+ * is not always there: a tenant can have a full advertising history and an empty
+ * fba_sales_and_traffic_report, which leaves the guard unable to judge anything.
+ * The all-orders flat file carries asin, quantity and purchase date, so units per
+ * ASIN per day is a straight aggregation of it, and it is the same table the
+ * dashboard already trusts for total sales and TACoS. Cancelled lines are excluded:
+ * a cancelled order consumes no stock, so counting it would overstate demand.
+ *
+ * One source per ASIN, never merged — child rows, then parent rows, then orders —
+ * so nothing is ever counted twice.
+ *
+ * The returned `diagnostics` exist because "no sales rows" is the single most
+ * common reason this rule does nothing, and the causes — an empty table, a window
+ * past the end of the data, and an ASIN key that does not match — are
+ * indistinguishable from the outside.
  */
 async function loadDailyUnitsByAsin(
   pool: Pool,
@@ -1456,35 +1536,136 @@ async function loadDailyUnitsByAsin(
   asins: string[],
   start: string,
   end: string,
-): Promise<Map<string, DailyUnitsRow[]>> {
-  const out = new Map<string, DailyUnitsRow[]>();
+): Promise<{
+  units: Map<string, DailyUnitsRow[]>;
+  sources: Map<string, string>;
+  diagnostics: {
+    rowsInWindow: number; latestDate: string | null;
+    matchedByChild: number; matchedByParent: number; matchedByOrders: number;
+    ordersLatestDate: string | null;
+  };
+}> {
+  const byChild = new Map<string, Map<string, number>>();
+  const byParent = new Map<string, Map<string, number>>();
+  const byOrders = new Map<string, Map<string, number>>();
+  let rowsInWindow = 0;
+
+  const add = (into: Map<string, Map<string, number>>, asin: string, date: string, units: number, sum: boolean) => {
+    if (!asin || !date) return;
+    let dates = into.get(asin);
+    if (!dates) { dates = new Map(); into.set(asin, dates); }
+    const seen = dates.get(date);
+    // Child rows are de-duplicated (keep the largest); parent rows are summed,
+    // because several children legitimately contribute to one parent-day.
+    if (seen === undefined) dates.set(date, units);
+    else dates.set(date, sum ? seen + units : Math.max(seen, units));
+  };
 
   for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const holes = batch.map(() => '?').join(',');
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT child_asin AS asin,
+      `SELECT child_asin, parent_asin,
               DATE_FORMAT(date, '%Y-%m-%d') AS d,
               MAX(units_ordered) AS units
        FROM fba_sales_and_traffic_report
        WHERE marketplace_id = ? AND date BETWEEN ? AND ?
-         AND child_asin IN (${batch.map(() => '?').join(',')})
-       GROUP BY child_asin, date`,
-      [marketplaceId, start, end, ...batch],
+         AND (child_asin IN (${holes}) OR parent_asin IN (${holes}))
+       GROUP BY child_asin, parent_asin, date`,
+      [marketplaceId, start, end, ...batch, ...batch],
     ).catch((err) => {
       logger.warn(`rule-eval: inventory guard sales query failed: ${err instanceof Error ? err.message : String(err)}`);
       return [[] as RowDataPacket[], null];
     });
 
+    const wanted = new Set(batch);
     for (const r of rows as RowDataPacket[]) {
-      const asin = String(r['asin'] ?? '').toUpperCase();
+      rowsInWindow++;
       const date = String(r['d'] ?? '');
-      if (!asin || !date) continue;
-      const list = out.get(asin);
-      const row: DailyUnitsRow = { date, units: Number(r['units'] ?? 0) };
-      if (list) list.push(row); else out.set(asin, [row]);
+      const units = Number(r['units'] ?? 0);
+      const child = String(r['child_asin'] ?? '').trim().toUpperCase();
+      const parent = String(r['parent_asin'] ?? '').trim().toUpperCase();
+
+      if (child && wanted.has(child)) add(byChild, child, date, units, false);
+      // A row counts towards its parent only when the parent is the ASIN being
+      // watched AND is not the child itself (single-variation products repeat it).
+      if (parent && wanted.has(parent) && parent !== child) add(byParent, parent, date, units, true);
     }
   }
 
-  return out;
+  // Only the ASINs the sales & traffic report could not account for are looked up
+  // in the orders report, so an account with a healthy report pays nothing for the
+  // fallback existing.
+  const stillMissing = asins.filter(a => !byChild.get(a)?.size && !byParent.get(a)?.size);
+  if (stillMissing.length) {
+    for (const batch of chunked(stillMissing, ASIN_QUERY_CHUNK)) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT asin,
+                DATE_FORMAT(purchase_date_n, '%Y-%m-%d') AS d,
+                SUM(quantity) AS units
+         FROM order_report_data
+         WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
+           AND asin IN (${batch.map(() => '?').join(',')})
+           AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+         GROUP BY asin, purchase_date_n`,
+        [marketplaceId, start, end, ...batch],
+      ).catch((err) => {
+        logger.warn(`rule-eval: inventory guard orders-fallback query failed: ${err instanceof Error ? err.message : String(err)}`);
+        return [[] as RowDataPacket[], null];
+      });
+
+      for (const r of rows as RowDataPacket[]) {
+        const asin = String(r['asin'] ?? '').trim().toUpperCase();
+        const date = String(r['d'] ?? '');
+        if (!asin || !date) continue;
+        // Already one row per (asin, date) from the GROUP BY, so it is set, not summed.
+        let dates = byOrders.get(asin);
+        if (!dates) { dates = new Map(); byOrders.set(asin, dates); }
+        dates.set(date, Number(r['units'] ?? 0));
+      }
+    }
+  }
+
+  const units = new Map<string, DailyUnitsRow[]>();
+  const sources = new Map<string, string>();
+  let matchedByChild = 0;
+  let matchedByParent = 0;
+  let matchedByOrders = 0;
+
+  const take = (asin: string, dates: Map<string, number>, source: string) => {
+    units.set(asin, [...dates].map(([date, u]) => ({ date, units: u })));
+    sources.set(asin, source);
+  };
+
+  for (const asin of asins) {
+    const child = byChild.get(asin);
+    if (child?.size) { matchedByChild++; take(asin, child, 'sales & traffic report'); continue; }
+
+    const parent = byParent.get(asin);
+    if (parent?.size) { matchedByParent++; take(asin, parent, 'sales & traffic report (parent ASIN)'); continue; }
+
+    const orders = byOrders.get(asin);
+    if (orders?.size) { matchedByOrders++; take(asin, orders, 'orders report'); }
+  }
+
+  // How current the table is, independent of the window — this is what tells a
+  // lagging report pipeline from an ASIN key that simply does not match.
+  const [freshRows] = await pool.query<RowDataPacket[]>(
+    `SELECT MAX(date) AS latest FROM fba_sales_and_traffic_report WHERE marketplace_id = ?`,
+    [marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const latestDate = toYmd((freshRows as RowDataPacket[])[0]?.['latest']) ?? null;
+
+  const [orderFresh] = await pool.query<RowDataPacket[]>(
+    `SELECT MAX(purchase_date_n) AS latest FROM order_report_data WHERE marketplace_id = ?`,
+    [marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const ordersLatestDate = toYmd((orderFresh as RowDataPacket[])[0]?.['latest']) ?? null;
+
+  return {
+    units,
+    sources,
+    diagnostics: { rowsInWindow, latestDate, matchedByChild, matchedByParent, matchedByOrders, ordersLatestDate },
+  };
 }
 
 /**
@@ -1545,6 +1726,16 @@ async function executeInventoryGuardRule(
   end: string,
 ): Promise<void> {
   const ruleId = Number(sub['id']);
+
+  // Logged on ENTRY, before any early return. Every other line this function can
+  // emit is conditional, so "nothing in the log" was ambiguous between "the guard
+  // never ran" and "it ran and bailed" — and those need completely different
+  // things looking at.
+  logger.info(
+    `rule-eval: inventory guard entered rule=${ruleId} master=${masterId} ` +
+    `mode=${data.mode} marketplace=${data.marketplaceId} window=${start}..${end}`,
+  );
+
   const criteria = safeJson<unknown[]>(sub['criteria'], []);
   if (!criteria.length) {
     logger.info(`rule-eval: inventory guard rule=${ruleId} has no criteria, skipping`);
@@ -1609,11 +1800,73 @@ async function executeInventoryGuardRule(
     return;
   }
 
-  const [stockByAsin, unitsByAsin, oosByAsin] = await Promise.all([
+  const [stockResult, salesResult, oosByAsin] = await Promise.all([
     loadStockByAsin(pool, data.marketplaceId, universe),
     loadDailyUnitsByAsin(pool, data.marketplaceId, universe, start, end),
     loadOutOfStockDates(pool, data.marketplaceId, universe, start, end),
   ]);
+  const stockByAsin = stockResult.stock;
+  const stockUnknownByAsin = stockResult.unknown;
+  const unitsByAsin = salesResult.units;
+  const diag0 = salesResult.diagnostics;
+  const salesSourceByAsin = salesResult.sources;
+
+  // How far a usable demand source actually reaches into the window. This is the
+  // line between "the source covered that day and the product sold nothing" and
+  // "there is no data to have an opinion about", and the difference is the whole
+  // accuracy of the sales rate.
+  const sourceEnds = [diag0.latestDate, diag0.ordersLatestDate].filter(Boolean) as string[];
+  const coverageEnd = sourceEnds.length
+    ? [...sourceEnds].sort().reverse()[0]!
+    : null;
+  // Clamped to the window, so a source that runs past `end` does not invent days.
+  const coveredDays = coverageEnd && coverageEnd >= start
+    ? datesBetween(start, coverageEnd < end ? coverageEnd : end)
+    : [];
+
+  // One line per run saying what the two SP-API reports actually provided. Without
+  // it, "the rule did nothing" has three indistinguishable causes: the sales table
+  // is empty, its data ends before the window, or its ASIN keys do not match the
+  // ones the advertising reports use.
+  const diag = diag0;
+  logger.info(
+    `rule-eval: inventory guard rule=${ruleId} inputs — asins=${universe.length} ` +
+    `stockKnown=${stockByAsin.size} stockUnknown=${stockUnknownByAsin.size} ` +
+    `salesRowsInWindow=${diag.rowsInWindow} salesLatestDate=${diag.latestDate ?? 'none'} ` +
+    `ordersLatestDate=${diag.ordersLatestDate ?? 'none'} window=${start}..${end} ` +
+    `matchedByChildAsin=${diag.matchedByChild} matchedByParentAsin=${diag.matchedByParent} ` +
+    `matchedByOrdersReport=${diag.matchedByOrders} oosHistoryAsins=${oosByAsin.size}`,
+  );
+  const anyMatched = diag.matchedByChild + diag.matchedByParent + diag.matchedByOrders;
+  if (anyMatched > 0 && diag.matchedByOrders > 0 && !diag.latestDate) {
+    logger.info(
+      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report is empty for ` +
+      `this marketplace, so demand for ${diag.matchedByOrders} product(s) was taken from the ` +
+      `orders report instead. Days of cover is still measured; the sales & traffic report is ` +
+      `the preferred source and is worth fixing.`,
+    );
+  } else if (diag.latestDate && diag.latestDate < start) {
+    logger.warn(
+      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report ends at ` +
+      `${diag.latestDate}, before the window start ${start}, so no product has usable sales ` +
+      `history. The sales & traffic report is not syncing; days of cover cannot be judged ` +
+      `until it does.`,
+    );
+  } else if (!diag.latestDate) {
+    logger.warn(
+      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report holds no rows ` +
+      `at all for marketplace ${data.marketplaceId}, and the orders report ` +
+      `${diag.ordersLatestDate ? `ends at ${diag.ordersLatestDate}` : 'is empty too'}. ` +
+      `Check that the 'get_sales_and_traffic_report' and ` +
+      `'get_flat_file_all_orders_data_by_order_date_general' SP-API events are scheduled and downloading.`,
+    );
+  } else if (diag.rowsInWindow > 0 && anyMatched === 0) {
+    logger.warn(
+      `rule-eval: inventory guard rule=${ruleId} — the sales report has ${diag.rowsInWindow} rows ` +
+      `in ${start}..${end} but none of them match any advertised ASIN. The advertising and ` +
+      `SP-API reports are keyed differently for this account.`,
+    );
+  }
 
   const td = today();
   const windowDays = Math.max(
@@ -1656,9 +1909,34 @@ async function executeInventoryGuardRule(
     if (data.mode === 'live' && state.lastEvalDate === td) { alreadyEvaluated++; continue; }
 
     const sku = adsByAsin.get(asin)?.find(a => a.sku)?.sku ?? state.sku;
+    const reading = stockByAsin.get(asin);
+    const unknownReason = stockUnknownByAsin.get(asin);
+
+    // EVERY covered day counts, including the ones with no row.
+    //
+    // A day the source covered on which this product has no sales row sold nothing
+    // — that is data, not a gap. Averaging over only the days that HAVE rows was
+    // the single worst error here: a product with 6 units across 4 order-days out
+    // of 14 came out at 1.5/day instead of 0.43/day, so its days of cover read
+    // 1.3 instead of 4.7 and it would have been paused three days early. Filling
+    // the covered days with explicit zeros also turns "sold nothing at all" from
+    // "not enough history" into what it really is — unlimited cover.
+    //
+    // Days beyond the source's reach are left out entirely, so a report that is
+    // behind narrows the sample instead of diluting it with false zeros.
+    const own = unitsByAsin.get(asin) ?? [];
+    const ownByDate = new Map(own.map(r => [r.date, r.units]));
+    const sampleDays = [...new Set([...coveredDays, ...ownByDate.keys()])].sort();
+    const dailyUnits = sampleDays.map(date => ({ date, units: ownByDate.get(date) ?? 0 }));
+    const salesSource = salesSourceByAsin.get(asin)
+      ?? (coveredDays.length ? 'orders report' : undefined);
+
     const result = computeDaysOfStock({
-      stockQty: stockByAsin.has(asin) ? stockByAsin.get(asin)! : null,
-      dailyUnits: unitsByAsin.get(asin) ?? [],
+      stockQty: reading ? reading.qty : null,
+      ...(reading && { stockSource: reading.source }),
+      ...(unknownReason && { stockUnknownReason: unknownReason }),
+      dailyUnits,
+      ...(salesSource && { salesSource }),
       ...(oosByAsin.has(asin) && { outOfStockDates: oosByAsin.get(asin)! }),
       pausedDates: new Set(state.pausedDates),
       windowDays,
@@ -1726,6 +2004,30 @@ async function executeInventoryGuardRule(
   // freely. One row per ASIN (not per ad) with the arithmetic behind the verdict:
   // the point of a preview here is the number, not the ad list.
   if (data.mode !== 'live') {
+    // A preview answers "what would this rule do right now?", so the previous
+    // answer is noise. Without this, every run stacked another row per product on
+    // the same day and the newest verdict was indistinguishable from the one
+    // before it.
+    //
+    // Scoped by MASTER rule id, not by sub-rule id. updateRule deletes and
+    // re-creates a master's sub-rules on every save, so each edit gives the rule a
+    // new sub-rule id — and rows written under the previous ids are exactly the
+    // stale ones still on screen, which a rule_id-scoped delete could never reach.
+    // The log modal reads by master for the same reason. A stock rule has one
+    // sub-rule by construction, so this cannot touch a sibling's rows.
+    //
+    // dry_run only: nothing that records a real change is ever removed.
+    await pool.query(
+      `DELETE FROM adv_applied_rule_logs
+       WHERE master_rule_id = ? AND marketplace_id = ? AND date = ? AND status = 'dry_run'`,
+      [masterId, data.marketplaceId, td],
+    ).catch((err) => {
+      logger.warn(
+        `rule-eval: inventory guard rule=${ruleId} could not clear the previous preview — ` +
+        `older rows will remain alongside this one: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+
     for (const p of planned) {
       await writeLog(pool, {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
@@ -1743,7 +2045,9 @@ async function executeInventoryGuardRule(
                 // Paused, and stock has not reached the resume level yet.
                 ? `Would stay paused until the resume level: ${coverOf(p)}`
                 : `No change: ${coverOf(p)}`,
-        remark: `${p.explain}; ${p.decision.reason}`,
+        // An inconclusive verdict sets decision.reason TO the explanation, so
+        // printing both repeated the same sentence twice in the log.
+        remark: p.inconclusive ? p.explain : `${p.explain}; ${p.decision.reason}`,
         marketplace_id: data.marketplaceId, status: 'dry_run',
       });
     }

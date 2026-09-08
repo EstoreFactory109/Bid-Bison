@@ -437,3 +437,154 @@ describe('decideGuardAction — two thresholds, and an asymmetric wait', () => {
     expect(DEFAULT_MIN_VALID_DAYS).toBe(3);
   });
 });
+
+describe('computeDaysOfStock — the explanation names its source', () => {
+  /**
+   * The log line is the only place a seller can see WHY their ads went off, and
+   * "0 fulfillable units" reads very differently depending on which report said
+   * so. The FBA inventory report's 0 is Amazon's own count; a 0 in the listings
+   * table can just be an un-synced FBA row (that column is `int DEFAULT 0`), which
+   * is why the worker refuses to read it as out of stock at all.
+   */
+  it('names the source on a normal verdict', () => {
+    const r = ok(computeDaysOfStock({
+      stockQty: 100,
+      stockSource: 'FBA inventory report',
+      dailyUnits: daysFrom([10, 10, 10]),
+    }));
+
+    expect(r.explain).toContain('stock 100 (FBA inventory report)');
+  });
+
+  it('names the source when it reports zero stock', () => {
+    const r = ok(computeDaysOfStock({ stockQty: 0, stockSource: 'FBA inventory report', dailyUnits: [] }));
+
+    expect(r.daysRemaining).toBe(0);
+    expect(r.explain).toContain('per the FBA inventory report');
+  });
+
+  it('gives the caller-supplied reason when the figure is unusable', () => {
+    const r = skipped(computeDaysOfStock({
+      stockQty: null,
+      stockUnknownReason: 'its listing shows 0, which is also what an un-synced FBA listing shows',
+      dailyUnits: daysFrom([10, 10, 10]),
+    }));
+
+    expect(r.reason).toBe('no_stock_data');
+    expect(r.explain).toContain('no usable stock figure');
+    expect(r.explain).toContain('un-synced FBA listing');
+  });
+
+  it('falls back to the plain wording when no reason is supplied', () => {
+    const r = skipped(computeDaysOfStock({ stockQty: null, dailyUnits: daysFrom([10, 10, 10]) }));
+    expect(r.explain).toContain('no inventory record found');
+  });
+
+  it('works with no source at all — it is explanation only, never a condition', () => {
+    const withSource = ok(computeDaysOfStock({ stockQty: 60, stockSource: 'listings report', dailyUnits: daysFrom([10, 10, 10]) }));
+    const without = ok(computeDaysOfStock({ stockQty: 60, dailyUnits: daysFrom([10, 10, 10]) }));
+
+    expect(withSource.daysRemaining).toBe(without.daysRemaining);
+    expect(withSource.avgDailyUnits).toBe(without.avgDailyUnits);
+  });
+});
+
+describe('computeDaysOfStock — the explanation names the sales source', () => {
+  /**
+   * Demand can come from Amazon's sales & traffic rollup or, when that report is
+   * missing for an account, from the all-orders flat file. The two are not equally
+   * authoritative, so the log has to say which one a verdict rests on.
+   */
+  it('names the source in the sample text', () => {
+    const r = ok(computeDaysOfStock({
+      stockQty: 100,
+      dailyUnits: daysFrom([10, 10, 10, 10]),
+      salesSource: 'orders report',
+      windowDays: 4,
+    }));
+
+    expect(r.explain).toContain('4 of 4 days counted from the orders report');
+  });
+
+  it('keeps the excluded-day note alongside the source', () => {
+    const r = ok(computeDaysOfStock({
+      stockQty: 100,
+      dailyUnits: daysFrom([10, 0, 10, 10]),
+      outOfStockDates: new Set(['2026-01-02']),
+      salesSource: 'sales & traffic report',
+      windowDays: 4,
+    }));
+
+    expect(r.explain).toContain('from the sales & traffic report');
+    expect(r.explain).toContain('1 out of stock');
+  });
+
+  it('reads the same without a source — it is explanation only', () => {
+    const withSource = ok(computeDaysOfStock({ stockQty: 90, dailyUnits: daysFrom([10, 10, 10]), salesSource: 'orders report' }));
+    const without = ok(computeDaysOfStock({ stockQty: 90, dailyUnits: daysFrom([10, 10, 10]) }));
+
+    expect(withSource.daysRemaining).toBe(without.daysRemaining);
+    expect(without.explain).not.toContain('from the');
+  });
+});
+
+describe('computeDaysOfStock — a sparse-selling product', () => {
+  /**
+   * THE ERROR THIS GUARDS AGAINST. Most products do not sell every day. If the
+   * average is taken over only the days that HAVE a sales row, a product with 6
+   * units across 4 days of a 14-day window reads 1.5/day instead of 0.43/day —
+   * so 2 units in stock look like 1.3 days of cover rather than 4.7, and its ads
+   * come down three days early.
+   *
+   * The caller is responsible for handing over every day the sales source covered,
+   * zeros included; these tests pin the arithmetic that depends on it.
+   */
+  const sparse = [0, 0, 2, 0, 0, 0, 1, 0, 0, 3, 0, 0, 0, 0]; // 6 units over 14 days
+
+  it('averages over all supplied days, not just the selling ones', () => {
+    const r = ok(computeDaysOfStock({ stockQty: 2, dailyUnits: daysFrom(sparse), windowDays: 14 }));
+
+    expect(r.validDays).toBe(14);
+    expect(r.totalUnits).toBe(6);
+    expect(r.avgDailyUnits).toBeCloseTo(0.43, 2);
+    expect(r.daysRemaining).toBeCloseTo(4.65, 1);
+  });
+
+  it('reads 3.5x faster — and pauses far too early — if only the selling days are given', () => {
+    const onlySellingDays = [
+      { date: '2026-01-03', units: 2 },
+      { date: '2026-01-07', units: 1 },
+      { date: '2026-01-10', units: 3 },
+    ];
+    const wrong = ok(computeDaysOfStock({ stockQty: 2, dailyUnits: onlySellingDays, windowDays: 14 }));
+    const right = ok(computeDaysOfStock({ stockQty: 2, dailyUnits: daysFrom(sparse), windowDays: 14 }));
+
+    expect(wrong.avgDailyUnits).toBe(2);
+    expect(wrong.daysRemaining).toBe(1);
+    expect(right.daysRemaining).toBeGreaterThan(wrong.daysRemaining * 4);
+  });
+
+  it('still drops an explained zero, so an out-of-stock day is not mistaken for slow selling', () => {
+    const r = ok(computeDaysOfStock({
+      stockQty: 2,
+      dailyUnits: daysFrom(sparse),
+      outOfStockDates: new Set(['2026-01-01', '2026-01-02']),
+      windowDays: 14,
+    }));
+
+    expect(r.validDays).toBe(12);
+    expect(r.excludedOutOfStockDays).toBe(2);
+    expect(r.avgDailyUnits).toBeCloseTo(0.5, 2);
+  });
+
+  it('treats a product that sold nothing across a covered window as unlimited cover', () => {
+    const r = ok(computeDaysOfStock({
+      stockQty: 40,
+      dailyUnits: daysFrom(new Array(14).fill(0)),
+      windowDays: 14,
+    }));
+
+    expect(r.infinite).toBe(true);
+    expect(r.explain).toContain('unlimited');
+  });
+});

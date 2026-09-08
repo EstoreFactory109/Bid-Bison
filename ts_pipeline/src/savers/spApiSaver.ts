@@ -188,16 +188,37 @@ async function saveTsv(
 
 // ─── Sales & Traffic JSON parser ──────────────────────────────────────────────
 
-async function saveSalesTrafficReport(
+/**
+ * Returns the number of rows stored, so the caller can tell a genuinely empty
+ * report from one whose shape it failed to recognise.
+ *
+ * It used to return void and bail silently on an unrecognised payload, while the
+ * caller reported success regardless — so the event was marked DONE with nothing
+ * saved. A DONE date is never re-seeded (getExistingEventDates blocks it), which
+ * turned one unexpected payload into that day's sales data being lost for good.
+ * Reporting 0 lets the event be marked NO_DATA instead, and logs the keys Amazon
+ * actually sent so an unrecognised shape is visible rather than silent.
+ */
+export async function saveSalesTrafficReport(
   conn: mysql.Connection,
   raw: Buffer,
   eventId: number,
   marketplaceId: string,
-): Promise<void> {
-  const parsed = JSON.parse(raw.toString('utf8')) as {
+): Promise<number> {
+  const text = raw.toString('utf8');
+  let parsed: {
     salesAndTrafficByAsin?: Array<Record<string, unknown>>;
     salesAndTrafficByDate?: Array<Record<string, unknown>>;
   };
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    // Not JSON at all — a gzip that was not decompressed, or an error document.
+    // Thrown, not swallowed: the event must be retried, not marked DONE.
+    throw new Error(
+      `sales & traffic report is not JSON (first 120 chars: ${JSON.stringify(text.slice(0, 120))})`,
+    );
+  }
 
   const now = Math.floor(Date.now() / 1000);
 
@@ -206,7 +227,15 @@ async function saveSalesTrafficReport(
     parsed.salesAndTrafficByDate ??
     [];
 
-  if (!source.length) return;
+  if (!source.length) {
+    logger.warn('SP sales+traffic report had no usable rows', {
+      action: 'sp_save',
+      eventId,
+      payloadKeys: Object.keys(parsed ?? {}).join(',') || 'none',
+      bytes: raw.length,
+    });
+    return 0;
+  }
 
   await conn.beginTransaction();
   try {
@@ -254,6 +283,8 @@ async function saveSalesTrafficReport(
     await conn.rollback();
     throw err;
   }
+
+  return source.length;
 }
 
 // ─── Public entry point ───────────────────────────────────────────────────────
@@ -275,8 +306,14 @@ export async function saveSpApiReport(
   }
 
   if (key === 'get_sales_and_traffic_report') {
-    await saveSalesTrafficReport(conn, raw, eventId, marketplaceId);
-    logger.info('SP sales+traffic report saved', { action: 'sp_save', eventId });
+    const stored = await saveSalesTrafficReport(conn, raw, eventId, marketplaceId);
+    if (!stored) {
+      // false → the caller marks the event NO_DATA rather than DONE. DONE would
+      // block this date from ever being seeded again, losing the day silently.
+      logger.info('SP sales+traffic report stored no rows (NO_DATA)', { action: 'sp_save', eventId });
+      return false;
+    }
+    logger.info('SP sales+traffic report saved', { action: 'sp_save', eventId, rows: stored });
     return true;
   }
 

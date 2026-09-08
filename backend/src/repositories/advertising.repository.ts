@@ -1445,7 +1445,10 @@ export const advertisingRepository = {
               match_type, asin, old_bid, new_bid, old_budget, new_budget, display_change_text,
               remark, marketplace_id, profile_id, marketplace_name, status, created_at
        FROM adv_applied_rule_logs ${where}
-       ORDER BY id DESC LIMIT ? OFFSET ?`,
+       -- Newest run first. created_at leads so the ordering still holds if ids
+       -- ever stop tracking insertion order (a restored table, a second writer);
+       -- id breaks the tie, since every row of one run shares a timestamp.
+       ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
     return { rows: rows as RowDataPacket[], total };
