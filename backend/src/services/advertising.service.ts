@@ -1124,7 +1124,20 @@ export const advertisingService = {
         { key: 'total_sales',         label: 'Total Sales' },
         { key: 'total_orders',        label: 'Total Orders' },
         { key: 'total_acos',          label: 'Total ACoS' },
+        // Inventory guard — only computed for a 'products'-scoped rule, so these
+        // are gated by `scoped_attributes` below rather than offered everywhere.
+        { key: 'days_of_stock',       label: 'Days of Stock Remaining' },
+        { key: 'stock_qty',           label: 'Units in Stock' },
+        { key: 'avg_daily_units',     label: 'Avg Units Sold / Day' },
       ],
+      // Which attributes belong to one scope only. An attribute listed here is
+      // offered ONLY for that scope; everything unlisted is offered for all of
+      // them. Keeping the mapping here rather than in the form means the rule
+      // builder can never drift into offering a metric no executor computes —
+      // which would look like a rule that silently never fires.
+      scoped_attributes: {
+        products: ['days_of_stock', 'stock_qty', 'avg_daily_units'],
+      } as Record<string, string[]>,
       operators:        ['>=', '<=', '>', '<', '='],
       rule_types:       ['bid', 'search_term', 'budget'],
       bid_change_types: ['INCREASE', 'DECREASE', 'SET_TO'],
@@ -1140,7 +1153,7 @@ export const advertisingService = {
     const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
     const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total } = await advertisingRepository.listMasterRules(
-      dbName, { marketplace_id: q.marketplace_id, rule_type: q.rule_type, rule_status: q.rule_status, search: q.search, rule_mode: q.rule_mode, rule_mode_not: q.rule_mode_not },
+      dbName, { marketplace_id: q.marketplace_id, rule_type: q.rule_type, rule_type_not: q.rule_type_not, rule_status: q.rule_status, search: q.search, rule_mode: q.rule_mode, rule_mode_not: q.rule_mode_not },
       limit, offset,
     );
 
@@ -1338,6 +1351,12 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const rows = await advertisingRepository.getTargetingList(dbName, marketplaceId);
     return rows;
+  },
+
+  /** Advertised ASINs for the inventory-guard rule form's product picker. */
+  async getAdvertisedAsinList(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    return advertisingRepository.getAdvertisedAsinList(dbName, marketplaceId);
   },
 
   // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────

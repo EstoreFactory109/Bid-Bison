@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
 import { marketplaceService } from '../services/marketplace.service.js';
+import { describeError } from '../utils/error-cause.util.js';
 
 export const marketplaceController = {
   // GET /api/v1/marketplaces/get-marketplace-by-credential
@@ -17,7 +18,11 @@ export const marketplaceController = {
       res.status(200).json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error('[marketplace] getByCredential failed:', msg);
+      // describeError, not err.message: a Drizzle failure puts the SQL in the
+      // message and the real driver error in `cause`, so the message alone reads
+      // the same whether a column was missing, the table was absent or the pool
+      // had run dry.
+      console.error('[marketplace] getByCredential failed:', describeError(err));
       res.status(500).json({ message: `Failed to load marketplace credentials: ${msg}` });
     }
   },

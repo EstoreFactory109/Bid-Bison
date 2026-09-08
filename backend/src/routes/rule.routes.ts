@@ -43,6 +43,10 @@ router.get("/rule-management/get-action-logs", authMiddleware, (req, res) =>
 router.get("/rule-management/get-target-list", authMiddleware, (req, res) =>
   advertisingController.getTargetList(req, res),
 );
+// Feeds the product picker on a 'products'-scoped (inventory guard) sub-rule.
+router.get("/rule-management/get-advertised-asins", authMiddleware, (req, res) =>
+  advertisingController.getAdvertisedAsinList(req, res),
+);
 
 router.post("/rule-management/budget/get-recommended-events", authMiddleware, (req, res) =>
   advertisingController.getBudgetRecommendedEvents(req, res),

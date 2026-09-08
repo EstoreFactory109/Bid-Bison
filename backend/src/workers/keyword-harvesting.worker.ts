@@ -24,7 +24,8 @@ import { Worker }                          from 'bullmq';
 import type { Pool, RowDataPacket }         from 'mysql2/promise';
 import { redisConnection }                  from '../queues/redis.js';
 import { getTenantPool }                    from '../lib/tenant-db.js';
-import { ensureAppliedRuleLogStatusType }   from '../lib/applied-rule-log-schema.js';
+import { ensureAppliedRuleLogSchema }   from '../lib/applied-rule-log-schema.js';
+import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                      from '../lib/queue.js';
 import { evaluateRule }                     from '../utils/rule-engine.util.js';
@@ -187,7 +188,7 @@ async function writeLog(
 ): Promise<void> {
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
-  await ensureAppliedRuleLogStatusType(pool);
+  await ensureAppliedRuleLogSchema(pool);
   await pool.query(
     `INSERT INTO adv_applied_rule_logs
        (date, rule_type, rule_id, master_rule_id, advertising_type,
@@ -433,7 +434,10 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
     : [data.marketplaceId];
 
   const [masterRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, name FROM master_rule_data WHERE ${masterWhere}`,
+    `SELECT id, name,
+            schedule_type, schedule_day, schedule_day_name, schedule_week_days,
+            created_at, previous_execution_time
+     FROM master_rule_data WHERE ${masterWhere}`,
     masterParams,
   ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -442,6 +446,21 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
 
   for (const master of masters) {
     const masterId = Number(master['id']);
+
+    // Same schedule check as rule-evaluation, from the same shared predicate. A
+    // search-term rule set to "Mondays only" has to mean that here too, or the
+    // schedule would be honoured for some rule types and ignored for others —
+    // worse than ignoring it everywhere, because nothing on screen says which.
+    if (!data.masterRuleId) {
+      const verdict = isRuleDueToday(master as Record<string, unknown>, today());
+      if (!verdict.due) {
+        logger.info(
+          `keyword-harvest: skipping master=${masterId} today — ${verdict.reason} ` +
+          `(userId=${data.userId} marketplace=${data.marketplaceId})`,
+        );
+        continue;
+      }
+    }
 
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria, negative_criteria,
@@ -463,6 +482,28 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
           `keyword-harvest: sub-rule ${sub['id']} failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+    }
+
+    // Anchors an "every N days" schedule, and records the next due date from the
+    // same predicate the skip above uses. Only the scheduled sweep stamps it — a
+    // "Run now" is an extra run, and moving the anchor would push the next
+    // scheduled run back by the seller's whole gap.
+    if (!data.masterRuleId) {
+      const ranAt = today();
+      const next = nextDueDate(master as Record<string, unknown>, ranAt);
+      await pool.query(
+        `UPDATE master_rule_data
+         SET previous_execution_time = UNIX_TIMESTAMP(?),
+             next_execution_time = ${next ? 'UNIX_TIMESTAMP(?)' : 'NULL'},
+             updated_at = UNIX_TIMESTAMP()
+         WHERE id = ?`,
+        next ? [ranAt, next, masterId] : [ranAt, masterId],
+      ).catch((err) => {
+        logger.warn(
+          `keyword-harvest: could not stamp execution time for master=${masterId}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
   }
 }

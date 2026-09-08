@@ -8,6 +8,8 @@ import { spAdvertisedProductReport } from '../migration/user_migrations/advertis
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
+import { advInventoryGuardState } from '../migration/user_migrations/adv_inventory_guard_state.js';
+import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -46,6 +48,44 @@ function isDrizzleTable(value: unknown): value is DrizzleTable {
 
 function quoteIdentifier(name: string): string {
   return `\`${name.replace(/`/g, '``')}\``;
+}
+
+/**
+ * Put a borrowed main-pool connection back on the main database, and hand it back
+ * to the pool only if that worked.
+ *
+ * Every per-tenant backfill below borrows a connection from the MAIN pool and
+ * runs `USE <tenant_db>` on it. mysql2 does not reset the selected schema on
+ * release, so the restore is the only thing standing between that connection and
+ * the next caller — and the next caller is usually a request querying `users`,
+ * which does not exist in a tenant database.
+ *
+ * The restore used to be `.catch(() => {})` followed by an unconditional
+ * `release()`: if it ever failed, a connection still pointing at a tenant DB went
+ * straight back into the pool, and requests that happened to draw it failed with
+ * an error naming only the SQL. A connection that cannot be restored is destroyed
+ * instead — the pool simply opens a fresh one, which costs a handshake and is the
+ * cheapest possible price for not corrupting other callers.
+ */
+async function releaseOnMainDb(
+  connection: PoolConnection,
+  mainDb: string,
+  label: string,
+): Promise<void> {
+  try {
+    await connection.query(`USE ${quoteIdentifier(mainDb)}`);
+    connection.release();
+  } catch (err) {
+    logger.error(
+      `${label}: could not restore a pooled connection to ${mainDb} — destroying it ` +
+      `rather than returning it to the pool: ${(err as Error).message}`,
+    );
+    // Swallowed on purpose. This runs in a `finally` inside a loop over every
+    // tenant, so an error escaping here would abandon the remaining tenants — and
+    // destroy() on an already-dead connection is exactly the case where it could
+    // throw. The connection is being discarded either way.
+    try { connection.destroy(); } catch { /* already gone */ }
+  }
 }
 
 function toSqlDefault(value: unknown): string {
@@ -322,8 +362,7 @@ export const credentialConstraintService = {
       } catch (err) {
         logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       } finally {
-        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
-        connection.release();
+        await releaseOnMainDb(connection, mainDb, 'credentialConstraint');
       }
     }
     logger.info(`credentialConstraint: uniqueness enforced for ${applied}/${tenants.length} tenants`);
@@ -362,8 +401,7 @@ export const schemaIndexBackfillService = {
       } catch (err) {
         logger.warn(`schemaIndexBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       } finally {
-        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
-        connection.release();
+        await releaseOnMainDb(connection, mainDb, 'schemaIndexBackfill');
       }
     }
     logger.info(`schemaIndexBackfill: indexes ensured for ${applied}/${tenants.length} tenants`);
@@ -406,8 +444,7 @@ export const negativeCriteriaBackfillService = {
       } catch (err) {
         logger.warn(`negativeCriteriaBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       } finally {
-        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
-        connection.release();
+        await releaseOnMainDb(connection, mainDb, 'negativeCriteriaBackfill');
       }
     }
     logger.info(`negativeCriteriaBackfill: column added to ${applied} tenants (${skipped} already had it)`);
@@ -445,8 +482,7 @@ export const dayPartingBroadcastMarkerBackfillService = {
       } catch (err) {
         logger.warn(`dayPartingBroadcastMarkerBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       } finally {
-        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
-        connection.release();
+        await releaseOnMainDb(connection, mainDb, 'dayPartingBroadcastMarkerBackfill');
       }
     }
     logger.info(`dayPartingBroadcastMarkerBackfill: ensured for ${applied}/${tenants.length} tenants`);
@@ -489,11 +525,63 @@ export const dayPartingBidStateBackfillService = {
       } catch (err) {
         logger.warn(`dayPartingBidStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
       } finally {
-        await connection.query(`USE ${quoteIdentifier(mainDb)}`).catch(() => {});
-        connection.release();
+        await releaseOnMainDb(connection, mainDb, 'dayPartingBidStateBackfill');
       }
     }
     logger.info(`dayPartingBidStateBackfill: ensured for ${applied}/${tenants.length} tenants`);
+  },
+};
+
+/**
+ * Creates `adv_inventory_guard_state` on every tenant DB provisioned before the
+ * inventory guard shipped.
+ *
+ * Load-bearing, like dayPartingBidStateBackfillService and for the same reason:
+ * the table holds the only record of which product ads the guard paused, so
+ * executeInventoryGuardRule reads it first and does not swallow a missing-table
+ * error. Running without it could pause a product and then never re-enable it.
+ * Until this has run, a 'products'-scoped rule fails (logged, isolated to that
+ * sub-rule) and no other rule is affected.
+ *
+ * Existing tenants never re-run migrateDatabase() — it only runs at signup — so a
+ * newly added table reaches new tenants only without an explicit backfill.
+ *
+ * The adv_applied_rule_logs.asin column that the same feature needs is NOT handled
+ * here: it sits in front of every log write instead (ensureAppliedRuleLogSchema),
+ * because a missing column there would reject the log inserts of every rule, and a
+ * startup backfill could still be outrun by a schedule firing first.
+ */
+export const inventoryGuardStateBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      const connection = await pool.getConnection();
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        await applyTable(connection, advInventoryGuardState as unknown as DrizzleTable);
+        applied += 1;
+
+        // The (marketplace_id, asin) index the guard's two inventory reads need.
+        // Kept in its own try/catch: CREATE INDEX on a table that has accumulated a
+        // row per SKU per day for months can be slow or lock-contended, and a
+        // missing index only makes those reads slower — it must never cost this
+        // tenant the state table above, which the guard cannot run without.
+        await applyTable(connection, fbaFulfilledInventory as unknown as DrizzleTable)
+          .catch((err: Error) => logger.warn(
+            `inventoryGuardStateBackfill: fba_fulfilled_inventory index skipped for ${tenant.db_name} — ${err.message}`,
+          ));
+      } catch (err) {
+        logger.warn(`inventoryGuardStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      } finally {
+        await releaseOnMainDb(connection, mainDb, 'inventoryGuardStateBackfill');
+      }
+    }
+    logger.info(`inventoryGuardStateBackfill: ensured for ${applied}/${tenants.length} tenants`);
   },
 };
 

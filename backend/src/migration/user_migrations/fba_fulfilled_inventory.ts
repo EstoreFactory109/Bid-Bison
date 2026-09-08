@@ -32,5 +32,11 @@ export const fbaFulfilledInventory = mysqlTable(
     index('idx_afn_inv_sku').on(table.sku),
     index('idx_afn_inv_mp').on(table.marketplace_id),
     index('idx_afn_inv_event').on(table.system_event_process_id),
+    // The inventory guard reads this table by (marketplace, ASIN): once for current
+    // stock and once for the out-of-stock day history. Nothing deletes from it — the
+    // generic TSV saver only prunes by date columns this table does not have — so it
+    // grows by one row per SKU per day and an ASIN lookup without this index degrades
+    // into a marketplace-wide scan that gets slower every day.
+    index('idx_afn_inv_mp_asin').on(table.marketplace_id, table.asin),
   ],
 );

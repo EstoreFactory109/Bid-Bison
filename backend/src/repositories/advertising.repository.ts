@@ -2,7 +2,7 @@ import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
-import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
+import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
@@ -1209,7 +1209,7 @@ export const advertisingRepository = {
 
   async listMasterRules(
     dbName: string,
-    q: { marketplace_id?: string; rule_type?: string; rule_status?: string; search?: string; rule_mode?: string; rule_mode_not?: string },
+    q: { marketplace_id?: string; rule_type?: string; rule_type_not?: string; rule_status?: string; search?: string; rule_mode?: string; rule_mode_not?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1219,6 +1219,10 @@ export const advertisingRepository = {
 
     if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
     if (q.rule_type)      { conds.push('rule_type = ?');      params.push(q.rule_type); }
+    // COALESCE so rows with a NULL rule_type are kept: "not inventory" has to
+    // include the rules that never recorded a type, or the Rule Book tab would
+    // hide them from the only list that shows them.
+    if (q.rule_type_not)  { conds.push("COALESCE(rule_type, '') != ?"); params.push(q.rule_type_not); }
     if (q.rule_status)    { conds.push('rule_status = ?');    params.push(q.rule_status); }
     if (q.search)         { conds.push('name LIKE ?');        params.push(`%${q.search}%`); }
     if (q.rule_mode)      { conds.push('rule_mode = ?');      params.push(q.rule_mode); }
@@ -1412,6 +1416,11 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
+    // The SELECT below names `asin`, a newer column. On a tenant that has not had
+    // it added yet the query would fail, be swallowed by the .catch, and the log
+    // modal would show "no data" for every rule — so the same guard the writers use
+    // runs here too. Memoized per pool, so this is a no-op after the first call.
+    await ensureAppliedRuleLogSchema(pool);
     const conds: string[] = [];
     const params: unknown[] = [];
 
@@ -1433,7 +1442,7 @@ export const advertisingRepository = {
       `SELECT id, date, rule_type, rule_id, master_rule_id, advertising_type,
               campaign_id, campaign_name, ad_group_id, ad_group_name, target_id, target_text,
               targeting_expression_type, targeting_expression_value, keyword_id, keyword_text,
-              match_type, old_bid, new_bid, old_budget, new_budget, display_change_text,
+              match_type, asin, old_bid, new_bid, old_budget, new_budget, display_change_text,
               remark, marketplace_id, profile_id, marketplace_name, status, created_at
        FROM adv_applied_rule_logs ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
@@ -1456,10 +1465,21 @@ export const advertisingRepository = {
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const [rows] = await pool.query<RowDataPacket[]>(
+      // Classified from `status` alone. The previous version OR'd in a
+      // "display_change_text NOT LIKE '%Error%'" test, which made every dry_run row
+      // satisfy BOTH arms and get counted as a success AND a failure at once; with
+      // 'skipped' rows now written by the inventory guard it would have miscounted
+      // those the same way. dry_run and skipped belong in neither column — one is a
+      // preview, the other an explicit no-action.
+      //
+      // Legacy rows (status stored as int 0, or NULL, before the column was widened
+      // to VARCHAR) count as successes: the old writers logged before calling Amazon,
+      // so those rows recorded an applied change, and that is also the column they
+      // already appeared in.
       `SELECT date,
               COUNT(*) AS total_executions,
-              SUM(CASE WHEN status = 'success' OR display_change_text NOT LIKE '%Error%' THEN 1 ELSE 0 END) AS success_count,
-              SUM(CASE WHEN status != 'success' OR display_change_text LIKE '%Error%' THEN 1 ELSE 0 END) AS failed_count
+              SUM(CASE WHEN status = 'success' OR status IS NULL OR status IN ('0', '') THEN 1 ELSE 0 END) AS success_count,
+              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_count
        FROM adv_applied_rule_logs ${where}
        GROUP BY date ORDER BY date DESC`,
       params,
@@ -1481,6 +1501,100 @@ export const advertisingRepository = {
       [marketplaceId],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
+  },
+
+  /**
+   * Distinct advertised ASINs, for the stock rule's product picker.
+   *
+   * Read from the advertising reports — the same tables the guard itself uses to
+   * discover what is advertised — so the picker can only offer products the rule
+   * could actually act on. A general product list would include listings that have
+   * never been advertised, and picking one would produce a rule that quietly never
+   * matches anything.
+   *
+   * NOT windowed by report_date. It was, by 60 days, and that was wrong twice over:
+   * an ad that has been paused (by this rule, or by the seller) stops being
+   * reported at all, and an account whose report sync is behind by more than the
+   * window returned an empty picker while the Product Ads page — reading the very
+   * same table without a date filter — showed a full list. This is a catalogue of
+   * what has ever been advertised, not a performance view, and GROUP BY + LIMIT
+   * bound it regardless.
+   */
+  async getAdvertisedAsinList(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+
+    // Sponsored Products and Sponsored Display, matching what a stock rule can
+    // actually act on. Read as two plain queries and merged below rather than as
+    // one UNION with a join: the two reports name their ASIN column differently
+    // and SD carries two generations of it.
+    const [spRows] = await pool.query<RowDataPacket[]>(
+      `SELECT advertised_asin AS asin, MAX(advertised_sku) AS sku
+       FROM sp_advertised_product_report
+       WHERE marketplace_id = ?
+         AND advertised_asin IS NOT NULL AND advertised_asin <> ''
+       GROUP BY advertised_asin
+       ORDER BY advertised_asin
+       LIMIT 5000`,
+      [marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`getAdvertisedAsinList: SP query failed for marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    const sdAsin = `COALESCE(NULLIF(asin, ''), NULLIF(promoted_asin, '0'))`;
+    const sdSku = `COALESCE(NULLIF(sku, ''), NULLIF(promoted_sku, '0'))`;
+    const [sdRows] = await pool.query<RowDataPacket[]>(
+      `SELECT ${sdAsin} AS asin, MAX(${sdSku}) AS sku
+       FROM sd_product_ads_report
+       WHERE marketplace_id = ?
+         AND ${sdAsin} IS NOT NULL AND ${sdAsin} <> ''
+       GROUP BY ${sdAsin}
+       ORDER BY 1
+       LIMIT 5000`,
+      [marketplaceId],
+    ).catch((err: Error) => {
+      logger.warn(`getAdvertisedAsinList: SD query failed for marketplace=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    const byAsin = new Map<string, { asin: string; sku: string | null; title: string | null }>();
+    for (const r of [...(spRows as RowDataPacket[]), ...(sdRows as RowDataPacket[])]) {
+      const asin = String(r['asin'] ?? '').trim().toUpperCase();
+      if (!asin) continue;
+      const existing = byAsin.get(asin);
+      const sku = r['sku'] ? String(r['sku']) : null;
+      if (existing) { if (!existing.sku && sku) existing.sku = sku; continue; }
+      byAsin.set(asin, { asin, sku, title: null });
+    }
+
+    if (!byAsin.size) return [];
+
+    // Titles are a separate lookup so a missing or unsynced listings report cannot
+    // reduce the ASIN list — the ASIN alone is a poor label, but no label at all is
+    // better than no product.
+    const asins = [...byAsin.keys()];
+    for (let i = 0; i < asins.length; i += 500) {
+      const batch = asins.slice(i, i + 500);
+      const [titleRows] = await pool.query<RowDataPacket[]>(
+        `SELECT asin1 AS asin, MAX(item_name) AS title
+         FROM product_report_data
+         WHERE marketplace_id = ? AND asin1 IN (${batch.map(() => '?').join(',')})
+         GROUP BY asin1`,
+        [marketplaceId, ...batch],
+      ).catch((err: Error) => {
+        logger.warn(`getAdvertisedAsinList: title lookup failed for marketplace=${marketplaceId}: ${err.message}`);
+        return [[] as RowDataPacket[], null];
+      });
+      for (const r of titleRows as RowDataPacket[]) {
+        const entry = byAsin.get(String(r['asin'] ?? '').trim().toUpperCase());
+        if (entry && r['title']) entry.title = String(r['title']);
+      }
+    }
+
+    return [...byAsin.values()].sort((a, b) => a.asin.localeCompare(b.asin)) as unknown as RowDataPacket[];
   },
 
   // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
@@ -1952,7 +2066,7 @@ export const advertisingRepository = {
   ): Promise<void> {
     if (!rows.length) return;
     const pool = getTenantPool(dbName);
-    await ensureAppliedRuleLogStatusType(pool);
+    await ensureAppliedRuleLogSchema(pool);
     const today = new Date().toISOString().slice(0, 10);
     const values = rows.map(() =>
       `(?, 'search_term', 0, 0, 'SPONSORED_PRODUCTS', ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,

@@ -97,6 +97,9 @@ function AddRuleBookModal(props) {
         value: null,
       },
     ],
+    // Carried through so editing a rule cannot drop it. Set by the Stock Rules
+    // tab, which is where a product-scoped rule is created.
+    asin_included: [] as string[],
     // search_term (keyword harvesting) fields
     negative_criteria: [] as any[],
     move_to_negative_targeting_type: [] as string[], // multi-select: one or more NEGATIVE_EXACT/NEGATIVE_PHRASE
@@ -132,7 +135,60 @@ function AddRuleBookModal(props) {
     ? details.advertising_types.some((t) => t !== "SPONSORED_PRODUCTS")
     : details.advertising_type !== "SPONSORED_PRODUCTS";
 
+  /**
+   * Metrics offered for a sub-rule scope.
+   *
+   * The API marks any attribute that only one scope can compute (`scoped_attributes`).
+   * A scope with its own list gets exactly that list and nothing else; every other
+   * scope gets the attributes no scope has claimed. Offering a metric the executor
+   * for that scope never computes would let someone build a rule that looks valid
+   * and then silently never fires — the hardest kind of bug for a seller to see.
+   *
+   * An older backend sends no `scoped_attributes`, in which case nothing is claimed
+   * and every scope sees the full list, exactly as before.
+   */
+  const attributeOptionsFor = (scope) => {
+    const all = dropdownList?.attributes || [];
+    const scoped = dropdownList?.scoped_attributes || {};
+    const own = scoped?.[scope];
+    if (own?.length) return all.filter((a) => own.includes(a?.key));
+    const claimed = new Set(Object.values(scoped).flat());
+    return all.filter((a) => !claimed.has(a?.key));
+  };
+
   const [basicInfo, setBasicInfo] = useState([defaultData]);
+  /**
+   * What the chosen schedule actually does, in words, under the fields.
+   *
+   * These options were stored but never acted on for a long time; the sentence is
+   * here so the promise on screen and the behaviour can be checked against each
+   * other at a glance.
+   */
+  const scheduleSummary = () => {
+    if (details?.schedule_type === "daily") {
+      return "Runs once a day, after the daily Amazon data sync.";
+    }
+    if (details?.schedule_type !== "custom_schedule") return "";
+
+    const n = Number(details?.schedule_day);
+    const unit = details?.schedule_day_name;
+
+    if (unit === "days") {
+      if (!n || n <= 1) return "Runs once a day.";
+      return `Runs once every ${n} days — counted from its last run.`;
+    }
+    if (unit === "weeks") {
+      const days = (details?.schedule_week_days as string[] | null) || [];
+      if (!days.length) return "Pick at least one day, or it will run every day.";
+      const named = days
+        .map((day) => String(day).charAt(0).toUpperCase() + String(day).slice(1))
+        .join(", ");
+      if (!n || n <= 1) return `Runs on ${named}, every week.`;
+      return `Runs on ${named}, every ${n} weeks — counted from the week the rule is created.`;
+    }
+    return "";
+  };
+
   useEffect(() => {
     const newArray = campaign_list.map((d) => {
       return {
@@ -196,6 +252,7 @@ function AddRuleBookModal(props) {
           bid_value: d?.bid_value, // then section
           max_bid: d?.max_bid, // then section
           criteria: parseMaybe(d?.criteria, []),
+          asin_included: parseMaybe(d?.asin_included, []),
           // search_term (keyword harvesting) fields
           negative_criteria: parseMaybe(d?.negative_criteria, []),
           move_to_negative_targeting_type: toArray(d?.move_to_negative_targeting_type),
@@ -545,6 +602,7 @@ function AddRuleBookModal(props) {
       for (const bi of basicInfo) {
         if (!bi?.rule_name) return showError("Please enter sub rule name");
         if (!bi?.rule_type) return showError(`Please enter sub rule type`);
+
         if (!isAgencyBroadcast && !bi?.filtered_by?.campaign_list?.length)
           return showError(
             `Please select campaign of sub rule - ${bi?.rule_name}`
@@ -925,6 +983,9 @@ function AddRuleBookModal(props) {
                   }}
                   getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
+                {scheduleSummary() && (
+                  <div className="text-muted fs-8 mt-1">{scheduleSummary()}</div>
+                )}
               </div>
             </div>
             {details?.schedule_type !== "daily" && (
@@ -1175,6 +1236,23 @@ function AddRuleBookModal(props) {
                               ...campaignData,
                             };
 
+                            // Each scope offers a different action list, so an action
+                            // carried over from the previous scope can be one this one
+                            // does not support — a portfolio budget action left on a
+                            // keyword scope, for instance, which the engine has no
+                            // executor for and silently drops.
+                            updatedBasicInfo[i].bid_change_type = null;
+                            updatedBasicInfo[i].bid_value = "";
+                            updatedBasicInfo[i].max_bid = "";
+
+                            // Restore the default window if a previous scope left it
+                            // cleared, so the period picker always has something to show.
+                            if (!updatedBasicInfo[i].time_periods?.type) {
+                              updatedBasicInfo[i].time_periods = {
+                                ...defaultData.time_periods,
+                              };
+                            }
+
                             // Update the state with the new array
                             setBasicInfo(updatedBasicInfo);
                             // if (
@@ -1208,8 +1286,8 @@ function AddRuleBookModal(props) {
                             This sub-rule's scope decides which selected campaign types it
                             runs on — <strong>Keywords</strong> also applies to Sponsored
                             Brands, <strong>Targets</strong> also applies to Sponsored
-                            Display, and <strong>Campaigns/Portfolios</strong> apply to
-                            Sponsored Products only. It's automatically skipped for any
+                            Display, and <strong>Campaigns/Portfolios/Products</strong> apply
+                            to Sponsored Products only. It's automatically skipped for any
                             selected type it doesn't match.
                           </div>
                         )}
@@ -1228,7 +1306,6 @@ function AddRuleBookModal(props) {
                       </button>
                     </div>
                     )}
-
                     {/* {d?.rule_type === "ad_groups" && (
                       <div className="col-4">
                         <div className="position-relative">
@@ -2082,8 +2159,8 @@ function AddRuleBookModal(props) {
                                       triggerNode.parentNode as HTMLElement
                                     }
                                     value={s?.attribute}
-                                    options={(
-                                      dropdownList?.attributes || []
+                                    options={attributeOptionsFor(
+                                      d?.rule_type
                                     )?.map((a) => ({
                                       label: a?.label,
                                       value: a?.key,
@@ -2367,8 +2444,8 @@ function AddRuleBookModal(props) {
                                         triggerNode.parentNode as HTMLElement
                                       }
                                       value={s?.attribute}
-                                      options={(
-                                        dropdownList?.attributes || []
+                                      options={attributeOptionsFor(
+                                        d?.rule_type
                                       )?.map((a) => ({
                                         label: a?.label,
                                         value: a?.key,

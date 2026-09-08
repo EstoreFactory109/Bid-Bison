@@ -19,6 +19,13 @@ const ATTR_MAP: Record<string, string> = {
   // SB/SD AI Strategy signals — only present when the SB/SD bid workers compute them.
   ntb_order_share:     'ntb_order_share',
   cost_per_dpv:        'cost_per_dpv',
+  // Inventory-guard signals — only present for a 'products'-scoped rule, which the
+  // rule-evaluation worker computes from the stock and sales reports. Listed
+  // explicitly even though the names already match their metric keys, so the set of
+  // attributes the engine understands can be read off in one place.
+  days_of_stock:       'days_of_stock',
+  stock_qty:           'stock_qty',
+  avg_daily_units:     'avg_daily_units',
 };
 
 export function evaluateOperator(actual: number, operator: string, threshold: number): boolean {

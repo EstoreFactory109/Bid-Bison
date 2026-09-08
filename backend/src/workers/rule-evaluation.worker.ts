@@ -22,10 +22,12 @@ import { Worker }                       from 'bullmq';
 import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
-import { ensureAppliedRuleLogStatusType } from '../lib/applied-rule-log-schema.js';
+import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
+import { PAUSE_STREAK_DAYS, computeDaysOfStock, decideGuardAction, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { logger }                       from '../utils/logger.js';
@@ -223,6 +225,11 @@ async function writeLog(
     campaign_id?: string; campaign_name?: string;
     ad_group_id?: string; ad_group_name?: string;
     keyword_id?: string;  keyword_text?: string; match_type?: string;
+    // Product-scoped rules (the inventory guard) identify their entity by ASIN and
+    // carry the SP product-ad id in target_id. target_text stays empty for them:
+    // there is no keyword or target involved, and repeating the ASIN there would
+    // print the same value twice in the log table.
+    target_id?: string;   target_text?: string;  asin?: string;
     old_bid?: number;   new_bid?: number;
     old_budget?: number; new_budget?: number;
     display_change_text?: string; remark?: string;
@@ -231,20 +238,22 @@ async function writeLog(
 ): Promise<void> {
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
-  await ensureAppliedRuleLogStatusType(pool);
+  await ensureAppliedRuleLogSchema(pool);
   const sql =
     `INSERT INTO adv_applied_rule_logs
        (date, rule_type, rule_id, master_rule_id, advertising_type,
         campaign_id, campaign_name, ad_group_id, ad_group_name,
         keyword_id, keyword_text, match_type,
+        target_id, target_text, asin,
         old_bid, new_bid, old_budget, new_budget,
         display_change_text, remark, marketplace_id, status, created_at, updated_at)
-     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`;
+     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`;
   const params = [
     p.date, p.rule_type, p.rule_id, p.master_rule_id, p.advertising_type ?? null,
     p.campaign_id ?? null, p.campaign_name ?? null,
     p.ad_group_id ?? null, p.ad_group_name ?? null,
     p.keyword_id ?? null, p.keyword_text ?? null, p.match_type ?? null,
+    p.target_id ?? null, p.target_text ?? null, p.asin ?? null,
     p.old_bid ?? null, p.new_bid ?? null,
     p.old_budget ?? null, p.new_budget ?? null,
     p.display_change_text ?? null, p.remark ?? null,
@@ -278,7 +287,7 @@ async function writeLog(
 type LogBase = Omit<Parameters<typeof writeLog>[1], 'status' | 'remark'>;
 // A pending change is EITHER a bid change (bid set) OR a state change (state set).
 type PendingApply = { entityId: string; isTarget: boolean; bid?: number; state?: 'ENABLED' | 'PAUSED'; log: LogBase };
-type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; details?: string }>;
+type BidResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; adId?: string; details?: string }>;
 type Appliers = {
   keyword?: (u: Array<{ keywordId: string; bid: number; adGroupId?: string }>) => Promise<BidResp>;
   target?: (u: Array<{ targetId: string; bid: number }>) => Promise<BidResp>;
@@ -295,7 +304,11 @@ export function isTargetingClause(matchType: unknown): boolean {
 export function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason?: string }> {
   const m = new Map<string, { ok: boolean; reason?: string }>();
   for (const r of resp ?? []) {
-    const id = String(r?.keywordId ?? r?.targetId ?? r?.campaignId ?? '');
+    // adId before campaignId: a product-ad response carries both, and the ad is the
+    // entity the caller looked up. normalizeUpdateResponse also mirrors the ad id
+    // into campaignId, so either would work today — reading the real field means
+    // this keeps working if that mirroring ever goes away.
+    const id = String(r?.keywordId ?? r?.targetId ?? r?.adId ?? r?.campaignId ?? '');
     if (!id) continue;
     const ok = String(r?.code ?? '').toUpperCase() === 'SUCCESS';
     m.set(id, ok ? { ok: true } : { ok: false, reason: r?.details || r?.code || 'Amazon API error' });
@@ -978,6 +991,1018 @@ async function executeCampaignStateRule(
   logger.info(`rule-eval: campaign-state(${targetState}) rule=${ruleId} matched=${matched} applied=${ok} mode=${data.mode} userId=${data.userId}`);
 }
 
+// ─── inventory guard: pause a product's ads before it runs out of stock ──────
+//
+// Scope 'products' + action Pause. Unlike every other executor here the entity is
+// an ASIN, and the lever is the SP product ad — the narrowest thing that can take
+// one product out of a campaign without silencing the other ASINs beside it.
+//
+// The decision is days of COVER (stock ÷ average units/day), not a unit count,
+// and it is deliberately asymmetric: pausing waits for two consecutive breaches,
+// resuming happens on the first run that clears. See inventory-guard.util.ts.
+//
+// Resume re-enables ONLY the ads recorded in adv_inventory_guard_state. A paused
+// ad serves nothing, so it disappears from sp_advertised_product_report the next
+// day — recording the ads is what makes resume possible at all, and it is also
+// what stops us from switching on ads the seller paused for their own reasons.
+
+/** Sub-rule scope that routes to the inventory guard. */
+export const INVENTORY_GUARD_SCOPE = 'products';
+
+/** Default sales window. Overridden per rule by an explicit time_periods. */
+export const INVENTORY_GUARD_LOOKBACK_DAYS = 14;
+
+/** How many paused-day stamps to keep per ASIN — comfortably more than any lookback. */
+const PAUSED_DATES_KEEP = 45;
+
+/** Ids per IN(...) clause when fanning the per-ASIN queries out. */
+const ASIN_QUERY_CHUNK = 500;
+
+/** Ad types the inventory guard can switch off. */
+export type GuardAdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_DISPLAY';
+
+type PausedAd = {
+  adId: string;
+  /**
+   * Which API this ad belongs to. Recorded because SP and SD are switched through
+   * different endpoints, and a resume has only this row to go on — by then the ad
+   * has stopped appearing in the reports. Absent on rows written before the guard
+   * covered SD, so readers default it to Sponsored Products.
+   */
+  adType?: GuardAdType;
+  campaignId?: string;
+  campaignName?: string;
+  adGroupId?: string;
+  adGroupName?: string;
+};
+
+type GuardStateRow = {
+  asin: string;
+  sku?: string;
+  consecutiveBelowDays: number;
+  isPaused: boolean;
+  lastEvalDate?: string;
+  pausedAds: PausedAd[];
+  pausedDates: string[];
+};
+
+function chunked<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/**
+ * ASINs a sub-rule was scoped to. Accepts every shape the form and the older rows
+ * have produced: a JSON array of strings, an array of objects carrying the ASIN
+ * under one of the names the various listings use, or a map keyed by ASIN.
+ * Upper-cased because ASINs are compared against report columns that are not.
+ */
+export function normalizeAsinList(raw: unknown): string[] {
+  const parsed = safeJson<unknown>(raw, []);
+  const values: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object'
+      ? Object.keys(parsed as Record<string, unknown>)
+      : [];
+
+  const out = new Set<string>();
+  for (const v of values) {
+    const raw2 = v && typeof v === 'object'
+      ? (v as Record<string, unknown>)['asin']
+        ?? (v as Record<string, unknown>)['asin1']
+        ?? (v as Record<string, unknown>)['advertised_asin']
+        ?? (v as Record<string, unknown>)['child_asin']
+      : v;
+    const asin = String(raw2 ?? '').trim().toUpperCase();
+    if (asin) out.add(asin);
+  }
+  return [...out];
+}
+
+function safeJsonArray<T>(raw: unknown): T[] {
+  const parsed = safeJson<unknown>(raw, []);
+  return Array.isArray(parsed) ? (parsed as T[]) : [];
+}
+
+async function loadGuardStates(
+  pool: Pool,
+  ruleId: number,
+  marketplaceId: string,
+): Promise<Map<string, GuardStateRow>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT asin, sku, consecutive_below_days, is_paused,
+            DATE_FORMAT(last_eval_date, '%Y-%m-%d') AS last_eval_date,
+            paused_ads, paused_dates
+     FROM adv_inventory_guard_state
+     WHERE rule_id = ? AND marketplace_id = ?`,
+    [ruleId, marketplaceId],
+  ).catch((err) => {
+    // Losing the state means losing the streak AND the record of which ads we
+    // paused. Continuing would risk re-pausing and, worse, resuming nothing.
+    // Surface it and let the caller abandon this run.
+    throw new Error(`adv_inventory_guard_state read failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
+
+  const out = new Map<string, GuardStateRow>();
+  for (const r of rows as RowDataPacket[]) {
+    const asin = String(r['asin'] ?? '').trim().toUpperCase();
+    if (!asin) continue;
+    const lastEvalDate = r['last_eval_date'] ? String(r['last_eval_date']) : undefined;
+    const sku = r['sku'] ? String(r['sku']) : undefined;
+    out.set(asin, {
+      asin,
+      ...(sku && { sku }),
+      consecutiveBelowDays: Number(r['consecutive_below_days'] ?? 0),
+      isPaused: Number(r['is_paused'] ?? 0) === 1,
+      ...(lastEvalDate && { lastEvalDate }),
+      pausedAds: safeJsonArray<PausedAd>(r['paused_ads']),
+      pausedDates: safeJsonArray<string>(r['paused_dates']),
+    });
+  }
+  return out;
+}
+
+async function saveGuardState(
+  pool: Pool,
+  ruleId: number,
+  masterId: number,
+  marketplaceId: string,
+  row: GuardStateRow & {
+    stockQty: number | null;
+    avgDailyUnits: number | null;
+    validDays: number | null;
+    daysRemaining: number | null;
+    pausedAt?: number;
+    resumedAt?: number;
+    evalDate: string;
+  },
+): Promise<void> {
+  // days_remaining is a FLOAT column: Infinity has no representation there, so
+  // unlimited cover is stored as NULL. The decision never reads this back — every
+  // run recomputes it — so NULL costs nothing but honesty in the diagnostics.
+  const days = row.daysRemaining !== null && Number.isFinite(row.daysRemaining) ? row.daysRemaining : null;
+  const dates = row.pausedDates.slice(-PAUSED_DATES_KEEP);
+
+  await pool.query(
+    `INSERT INTO adv_inventory_guard_state
+       (rule_id, master_rule_id, marketplace_id, asin, sku,
+        consecutive_below_days, last_eval_date,
+        stock_qty, avg_daily_units, valid_days, days_remaining,
+        is_paused, paused_at, resumed_at, paused_ads, paused_dates,
+        created_at, updated_at)
+     VALUES (?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
+     ON DUPLICATE KEY UPDATE
+       master_rule_id         = VALUES(master_rule_id),
+       sku                    = COALESCE(VALUES(sku), sku),
+       consecutive_below_days = VALUES(consecutive_below_days),
+       last_eval_date         = VALUES(last_eval_date),
+       stock_qty              = VALUES(stock_qty),
+       avg_daily_units        = VALUES(avg_daily_units),
+       valid_days             = VALUES(valid_days),
+       days_remaining         = VALUES(days_remaining),
+       is_paused              = VALUES(is_paused),
+       paused_at              = COALESCE(VALUES(paused_at), paused_at),
+       resumed_at             = COALESCE(VALUES(resumed_at), resumed_at),
+       paused_ads             = VALUES(paused_ads),
+       paused_dates           = VALUES(paused_dates),
+       updated_at             = UNIX_TIMESTAMP()`,
+    [
+      ruleId, masterId, marketplaceId, row.asin, row.sku ?? null,
+      row.consecutiveBelowDays, row.evalDate,
+      row.stockQty, row.avgDailyUnits, row.validDays, days,
+      row.isPaused ? 1 : 0, row.pausedAt ?? null, row.resumedAt ?? null,
+      JSON.stringify(row.pausedAds), JSON.stringify(dates),
+    ],
+  );
+}
+
+/** One advertised ad, from whichever report described it. */
+type AdvertisedAd = PausedAd & { asin: string; adType: GuardAdType; sku?: string };
+
+/**
+ * The ASINs this rule watches.
+ *
+ * Three cases, in order of precedence:
+ *
+ *   an explicit ASIN list  — exactly those products;
+ *   selected campaigns     — the products advertised in them;
+ *   neither                — every advertised product in the marketplace.
+ *
+ * None of it is windowed by report_date. An ad that is paused — by this rule or by
+ * the seller — stops appearing in the reports, so a window would drop exactly the
+ * products the guard still has to watch; and on an account whose report sync is
+ * behind, a window silently reduces the rule to doing nothing at all. What makes a
+ * wide catalogue safe is the live-state check before any pause: an ad id that no
+ * longer exists, or is already off, is simply absent from Amazon's answer and is
+ * never touched.
+ *
+ * In all three, the scope only chooses WHICH PRODUCTS are watched. Once a product
+ * is in scope, `loadProductAds` below finds every ad for it, in any campaign and
+ * of either ad type — a product that has run out of stock should not keep being
+ * advertised somewhere the rule was not pointed, since paying for clicks that
+ * cannot convert is the whole thing being prevented.
+ */
+async function resolveGuardAsins(
+  pool: Pool,
+  marketplaceId: string,
+  campaignIds: string[],
+  explicitAsins: string[],
+): Promise<string[]> {
+  if (explicitAsins.length) return explicitAsins;
+
+  const params: unknown[] = [marketplaceId];
+  let campaignFilter = '';
+  if (campaignIds.length) {
+    campaignFilter = ` AND campaign_id IN (${campaignIds.map(() => '?').join(',')})`;
+    params.push(...campaignIds);
+  }
+
+  // Unscoped means the whole marketplace, which for THIS rule is the sensible
+  // default rather than a dangerous one. Every other scope treats an empty
+  // campaign list as a fault (shouldSkipUnscoped) because a bid rule that escapes
+  // its campaigns re-bids an entire account. A stock rule cannot: it only ever
+  // acts on a product that has actually run low, and running out of stock is not
+  // something that happens only inside the campaigns someone remembered to tick.
+  //
+  // Both reports are read, so a product advertised only through Sponsored Display
+  // is watched too — the ads exist and are spending either way.
+  const [spRows] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT advertised_asin AS asin
+     FROM sp_advertised_product_report
+     WHERE marketplace_id = ?
+       AND advertised_asin IS NOT NULL AND advertised_asin <> ''${campaignFilter}`,
+    params,
+  ).catch((err) => {
+    logger.error(`rule-eval: inventory guard SP ASIN-scope query failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [[] as RowDataPacket[], null];
+  });
+
+  const sdAsin = `COALESCE(NULLIF(asin, ''), NULLIF(promoted_asin, '0'))`;
+  const [sdRows] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT ${sdAsin} AS asin
+     FROM sd_product_ads_report
+     WHERE marketplace_id = ?
+       AND ${sdAsin} IS NOT NULL AND ${sdAsin} <> ''${campaignFilter}`,
+    params,
+  ).catch((err) => {
+    // Degrades to the Sponsored Products catalogue rather than abandoning the run.
+    logger.warn(`rule-eval: inventory guard SD ASIN-scope query failed — SD-only products will not be watched: ${err instanceof Error ? err.message : String(err)}`);
+    return [[] as RowDataPacket[], null];
+  });
+
+  return [...new Set(
+    [...(spRows as RowDataPacket[]), ...(sdRows as RowDataPacket[])]
+      .map(r => String(r['asin'] ?? '').trim().toUpperCase())
+      .filter(Boolean),
+  )];
+}
+
+/**
+ * Every ad for these ASINs, Sponsored Products and Sponsored Display alike.
+ *
+ * Sponsored Brands is absent because it has nothing to switch off at this level:
+ * an SB ad is one creative carrying a brand headline and a set of products, with
+ * no per-ASIN entity. Removing one product from it would mean editing the creative
+ * (and re-moderation by Amazon), and pausing the ad would silence the brand and
+ * every other product in it — a far worse outcome than the stockout being avoided.
+ *
+ * No campaign filter and no date window here, by design: see resolveGuardAsins.
+ */
+async function loadProductAds(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+): Promise<AdvertisedAd[]> {
+  if (!asins.length) return [];
+  const out: AdvertisedAd[] = [];
+
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const holes = batch.map(() => '?').join(',');
+
+    // Sponsored Products. No UPPER() on the column: the tenant tables are
+    // utf8mb4_unicode_ci, so the comparison is already case-insensitive, and
+    // wrapping the column in a function would stop its index being used.
+    const [spRows] = await pool.query<RowDataPacket[]>(
+      `SELECT advertised_asin AS asin, MAX(advertised_sku) AS sku, ad_id,
+              campaign_id, MAX(campaign_name) AS campaign_name,
+              ad_group_id, MAX(ad_group_name) AS ad_group_name
+       FROM sp_advertised_product_report
+       WHERE marketplace_id = ?
+         AND ad_id IS NOT NULL AND ad_id <> ''
+         AND advertised_asin IN (${holes})
+       GROUP BY advertised_asin, ad_id, campaign_id, ad_group_id`,
+      [marketplaceId, ...batch],
+    ).catch((err) => {
+      logger.error(`rule-eval: inventory guard SP ad query failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of spRows as RowDataPacket[]) {
+      const sku = r['sku'] ? String(r['sku']) : undefined;
+      out.push({
+        asin: String(r['asin'] ?? '').toUpperCase(),
+        adType: 'SPONSORED_PRODUCTS',
+        adId: String(r['ad_id'] ?? ''),
+        campaignId: String(r['campaign_id'] ?? ''),
+        campaignName: String(r['campaign_name'] ?? ''),
+        adGroupId: String(r['ad_group_id'] ?? ''),
+        adGroupName: String(r['ad_group_name'] ?? ''),
+        ...(sku && { sku }),
+      });
+    }
+
+    // Sponsored Display. Its columns come in two generations: `asin`/`sku` and
+    // `ad_group_id`/`ad_group_name` were added later and default to '0', while
+    // `promoted_asin`/`promoted_sku` and `group_id`/`group_name` are the originals.
+    // COALESCE over both so a row from either era resolves.
+    const sdAsin = `COALESCE(NULLIF(asin, ''), NULLIF(promoted_asin, '0'))`;
+    const sdSku = `COALESCE(NULLIF(sku, ''), NULLIF(promoted_sku, '0'))`;
+    const sdGroupId = `COALESCE(NULLIF(ad_group_id, '0'), group_id)`;
+    const sdGroupName = `COALESCE(NULLIF(ad_group_name, '0'), group_name)`;
+
+    const [sdRows] = await pool.query<RowDataPacket[]>(
+      `SELECT ${sdAsin} AS asin, MAX(${sdSku}) AS sku, ad_id,
+              campaign_id, MAX(campaign_name) AS campaign_name,
+              ${sdGroupId} AS ad_group_id, MAX(${sdGroupName}) AS ad_group_name
+       FROM sd_product_ads_report
+       WHERE marketplace_id = ?
+         AND ad_id IS NOT NULL AND ad_id <> ''
+         AND ${sdAsin} IN (${holes})
+       GROUP BY ${sdAsin}, ad_id, campaign_id, ${sdGroupId}`,
+      [marketplaceId, ...batch],
+    ).catch((err) => {
+      // Degrades to Sponsored Products only rather than abandoning the run: half a
+      // pause still stops half the wasted spend, and the log says which half.
+      logger.warn(`rule-eval: inventory guard SD ad query failed — SD ads will not be paused: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of sdRows as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      if (!asin) continue;
+      const sku = r['sku'] ? String(r['sku']) : undefined;
+      out.push({
+        asin,
+        adType: 'SPONSORED_DISPLAY',
+        adId: String(r['ad_id'] ?? ''),
+        campaignId: String(r['campaign_id'] ?? ''),
+        campaignName: String(r['campaign_name'] ?? ''),
+        adGroupId: String(r['ad_group_id'] ?? ''),
+        adGroupName: String(r['ad_group_name'] ?? ''),
+        ...(sku && { sku }),
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Current fulfillable units per ASIN.
+ *
+ * product_report_data.stock_quantity is the one column that covers BOTH
+ * fulfilment channels: the merchant-listings save writes it for seller-fulfilled
+ * SKUs, and syncFbaStockAfterReport overlays it for FBA SKUs from the latest
+ * inventory snapshot. fba_fulfilled_inventory is consulted only where that column
+ * has nothing to say — a tenant whose merchant-listings report has not landed yet.
+ *
+ * Both are read at the latest row per SKU and then summed per ASIN, because one
+ * ASIN can be sold under several SKUs and the stock of all of them is available
+ * to the same ad.
+ *
+ * A missing ASIN is left absent from the map rather than defaulted to 0: the
+ * caller must be able to tell "no inventory record" from "out of stock", or a
+ * product missing from the report would have its ads pulled.
+ */
+async function loadStockByAsin(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+): Promise<Map<string, number>> {
+  const stock = new Map<string, number>();
+
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const holes = batch.map(() => '?').join(',');
+
+    const [primary] = await pool.query<RowDataPacket[]>(
+      `SELECT p.asin1 AS asin, SUM(p.stock_quantity) AS stock
+       FROM product_report_data p
+       JOIN (
+         SELECT seller_sku, MAX(id) AS max_id
+         FROM product_report_data
+         WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> ''
+         GROUP BY seller_sku
+       ) latest ON latest.max_id = p.id
+       WHERE p.marketplace_id = ? AND p.asin1 IN (${holes})
+       GROUP BY p.asin1`,
+      [marketplaceId, marketplaceId, ...batch],
+    ).catch((err) => {
+      logger.warn(`rule-eval: inventory guard stock query (product_report_data) failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of primary as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      // SUM() is NULL only when every contributing row was NULL — i.e. the overlay
+      // has not run for any of this ASIN's SKUs. That is no data, not zero stock.
+      if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
+      stock.set(asin, Number(r['stock']));
+    }
+
+    const missing = batch.filter(a => !stock.has(a));
+    if (!missing.length) continue;
+
+    const [fallback] = await pool.query<RowDataPacket[]>(
+      `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock
+       FROM fba_fulfilled_inventory i
+       JOIN (
+         SELECT sku, MAX(id) AS max_id
+         FROM fba_fulfilled_inventory
+         WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
+         GROUP BY sku
+       ) latest ON latest.max_id = i.id
+       WHERE i.marketplace_id = ? AND i.asin IN (${missing.map(() => '?').join(',')})
+       GROUP BY i.asin`,
+      [marketplaceId, marketplaceId, ...missing],
+    ).catch((err) => {
+      logger.warn(`rule-eval: inventory guard stock query (fba_fulfilled_inventory) failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of fallback as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
+      stock.set(asin, Number(r['stock']));
+    }
+  }
+
+  return stock;
+}
+
+/**
+ * Units ordered per ASIN per day over the window.
+ *
+ * MAX(units_ordered) per (asin, date), never SUM: fba_sales_and_traffic_report has
+ * no unique key on that pair, its saver deletes only by system_event_process_id,
+ * and the daily job re-fetches a rolling multi-day window — so the same day really
+ * does sit in the table several times. Summing the copies would multiply demand,
+ * inflate the sales rate, and delay every pause past the stockout it exists to
+ * prevent.
+ */
+async function loadDailyUnitsByAsin(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+  start: string,
+  end: string,
+): Promise<Map<string, DailyUnitsRow[]>> {
+  const out = new Map<string, DailyUnitsRow[]>();
+
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT child_asin AS asin,
+              DATE_FORMAT(date, '%Y-%m-%d') AS d,
+              MAX(units_ordered) AS units
+       FROM fba_sales_and_traffic_report
+       WHERE marketplace_id = ? AND date BETWEEN ? AND ?
+         AND child_asin IN (${batch.map(() => '?').join(',')})
+       GROUP BY child_asin, date`,
+      [marketplaceId, start, end, ...batch],
+    ).catch((err) => {
+      logger.warn(`rule-eval: inventory guard sales query failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of rows as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      const date = String(r['d'] ?? '');
+      if (!asin || !date) continue;
+      const list = out.get(asin);
+      const row: DailyUnitsRow = { date, units: Number(r['units'] ?? 0) };
+      if (list) list.push(row); else out.set(asin, [row]);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Days on which an ASIN had nothing fulfillable, from the accumulated inventory
+ * snapshots — the only table in the tenant DB that keeps a stock history (its
+ * saver never deletes, because the generic TSV path only prunes by the date
+ * columns this table does not have).
+ *
+ * `LEFT(snapshot_date, 10)` because the column is a VARCHAR holding whatever the
+ * flat file carried: plain 'YYYY-MM-DD' for some marketplaces, a full ISO
+ * timestamp for others.
+ */
+async function loadOutOfStockDates(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+  start: string,
+  end: string,
+): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT asin, LEFT(snapshot_date, 10) AS d,
+              MAX(afn_fulfillable_quantity) AS qty
+       FROM fba_fulfilled_inventory
+       WHERE marketplace_id = ? AND snapshot_date IS NOT NULL
+         AND LEFT(snapshot_date, 10) BETWEEN ? AND ?
+         AND asin IN (${batch.map(() => '?').join(',')})
+       GROUP BY asin, LEFT(snapshot_date, 10)
+       HAVING MAX(afn_fulfillable_quantity) <= 0`,
+      [marketplaceId, start, end, ...batch],
+    ).catch((err) => {
+      // Without this the guard simply counts those zero-sale days as demand,
+      // which understates the sales rate and delays a pause. Degraded, not wrong.
+      logger.warn(`rule-eval: inventory guard out-of-stock-history query failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    for (const r of rows as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      const date = String(r['d'] ?? '');
+      if (!asin || !date) continue;
+      const set = out.get(asin);
+      if (set) set.add(date); else out.set(asin, new Set([date]));
+    }
+  }
+
+  return out;
+}
+
+async function executeInventoryGuardRule(
+  pool: Pool,
+  data: RuleEvaluationJobData,
+  masterId: number,
+  sub: Record<string, unknown>,
+  start: string,
+  end: string,
+): Promise<void> {
+  const ruleId = Number(sub['id']);
+  const criteria = safeJson<unknown[]>(sub['criteria'], []);
+  if (!criteria.length) {
+    logger.info(`rule-eval: inventory guard rule=${ruleId} has no criteria, skipping`);
+    return;
+  }
+
+  // The seller's RESUME condition, stored in negative_criteria.
+  //
+  // negative_criteria is the column for "the condition that reverses this rule's
+  // action", which is exactly what a resume level is; for a search_term rule the
+  // same column carries the terms to negate. Scoping one column's meaning to the
+  // rule type is the existing convention here (see parseSubRule's note on
+  // filtered_by.keyword_match_type), and it is what lets the resume level ship
+  // without a new column: rule_management already has this one on every tenant
+  // (negativeCriteriaBackfillService), whereas a new column would be missing until
+  // its backfill completed — and this SELECT failing takes down EVERY rule for that
+  // tenant, not just this one.
+  //
+  // Empty means the seller never set a separate level, including every rule saved
+  // before this existed: the resume then mirrors the pause condition, which is the
+  // single-threshold behaviour those rules were written under.
+  const resumeCriteria = safeJson<unknown[]>(sub['negative_criteria'], []);
+
+  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  const scopedCampaignIds = Object.keys(campaignList).filter(Boolean);
+  const scopedAsins = normalizeAsinList(sub['asin_included']);
+  // No campaigns and no ASINs is not an error here — it is the default, and means
+  // every advertised product in the marketplace. See resolveGuardAsins.
+
+  const states = await loadGuardStates(pool, ruleId, data.marketplaceId);
+
+  // Two steps, and the order is the whole behaviour: the scope chooses WHICH
+  // PRODUCTS the rule watches — an ASIN list, some campaigns, or by default the
+  // whole marketplace — and then every ad for those products is collected,
+  // Sponsored Products and Sponsored Display, in any campaign. A product with no
+  // stock left should not still be advertised somewhere the rule happened not to
+  // be pointed.
+  const watchedAsins = await resolveGuardAsins(
+    pool, data.marketplaceId, scopedCampaignIds, scopedAsins,
+  );
+  const advertised = await loadProductAds(pool, data.marketplaceId, watchedAsins);
+
+  const adsByAsin = new Map<string, AdvertisedAd[]>();
+  for (const ad of advertised) {
+    if (!ad.asin || !ad.adId) continue;
+    const list = adsByAsin.get(ad.asin);
+    if (list) list.push(ad); else adsByAsin.set(ad.asin, [ad]);
+  }
+
+  // An ASIN this rule already paused MUST stay in the sweep even though it has
+  // dropped out of the advertised-product report: a paused ad serves nothing, so
+  // it stops being reported the day after we pause it. Without this union the
+  // product would never be resumed.
+  const pausedAsins = [...states.values()].filter(s => s.isPaused).map(s => s.asin);
+  const universe = [...new Set([...adsByAsin.keys(), ...pausedAsins])];
+
+  if (!universe.length) {
+    logger.info(
+      `rule-eval: inventory guard rule=${ruleId} found no advertised products in scope — ` +
+      `the advertising reports hold no rows for this marketplace`,
+    );
+    return;
+  }
+
+  const [stockByAsin, unitsByAsin, oosByAsin] = await Promise.all([
+    loadStockByAsin(pool, data.marketplaceId, universe),
+    loadDailyUnitsByAsin(pool, data.marketplaceId, universe, start, end),
+    loadOutOfStockDates(pool, data.marketplaceId, universe, start, end),
+  ]);
+
+  const td = today();
+  const windowDays = Math.max(
+    1,
+    Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1,
+  );
+
+  type Planned = {
+    asin: string;
+    state: GuardStateRow;
+    decision: ReturnType<typeof decideGuardAction>;
+    metrics: { stockQty: number | null; avgDailyUnits: number | null; validDays: number | null; daysRemaining: number | null };
+    explain: string;
+    /** Set when the numbers could not be established; no action is ever taken then. */
+    inconclusive?: 'no_stock_data' | 'insufficient_history';
+    /** Set when the pause was abandoned because Amazon's ad states could not be read. */
+    deferred?: boolean;
+    /** True when this ASIN had no state row before this run. */
+    firstSighting: boolean;
+  };
+
+  const planned: Planned[] = [];
+  let alreadyEvaluated = 0;
+
+  for (const asin of universe) {
+    const prior = states.get(asin);
+    const state: GuardStateRow = prior ?? {
+      asin,
+      consecutiveBelowDays: 0,
+      isPaused: false,
+      pausedAds: [],
+      pausedDates: [],
+    };
+
+    // One LIVE evaluation per ASIN per day: a manual "Run now" after the scheduled
+    // sweep must not advance the streak twice and pause a day early. A preview is
+    // exempt — it writes no state, so it cannot double-advance anything, and
+    // skipping it here would show an empty preview to anyone who looked after the
+    // day's scheduled run had already gone through.
+    if (data.mode === 'live' && state.lastEvalDate === td) { alreadyEvaluated++; continue; }
+
+    const sku = adsByAsin.get(asin)?.find(a => a.sku)?.sku ?? state.sku;
+    const result = computeDaysOfStock({
+      stockQty: stockByAsin.has(asin) ? stockByAsin.get(asin)! : null,
+      dailyUnits: unitsByAsin.get(asin) ?? [],
+      ...(oosByAsin.has(asin) && { outOfStockDates: oosByAsin.get(asin)! }),
+      pausedDates: new Set(state.pausedDates),
+      windowDays,
+    });
+
+    if (sku) state.sku = sku;
+
+    if (!result.ok) {
+      planned.push({
+        asin,
+        state,
+        // Nothing is decided from an unusable figure: the streak and the paused
+        // flag are carried through untouched.
+        decision: { action: 'hold', consecutiveBelowDays: state.consecutiveBelowDays, reason: result.explain },
+        metrics: { stockQty: null, avgDailyUnits: null, validDays: result.validDays, daysRemaining: null },
+        explain: result.explain,
+        inconclusive: result.reason,
+        firstSighting: !prior,
+      });
+      continue;
+    }
+
+    const metrics = {
+      days_of_stock: result.daysRemaining,
+      stock_qty: result.stockQty,
+      avg_daily_units: result.avgDailyUnits,
+      valid_days: result.validDays,
+    };
+
+    const pauseMatched = evaluateRule({ criteria: criteria as never }, metrics).passed;
+    // With no resume level configured, "recovered" is simply "no longer matching
+    // the pause condition" — the one-threshold behaviour, preserved for rules that
+    // predate the setting.
+    const resumeMatched = resumeCriteria.length
+      ? evaluateRule({ criteria: resumeCriteria as never }, metrics).passed
+      : !pauseMatched;
+
+    planned.push({
+      asin,
+      state,
+      decision: decideGuardAction(
+        { consecutiveBelowDays: state.consecutiveBelowDays, isPaused: state.isPaused },
+        { pauseMatched, resumeMatched },
+      ),
+      metrics: {
+        stockQty: result.stockQty,
+        avgDailyUnits: result.avgDailyUnits,
+        validDays: result.validDays,
+        daysRemaining: result.infinite ? null : result.daysRemaining,
+      },
+      explain: result.explain,
+      firstSighting: !prior,
+    });
+  }
+
+  // daysRemaining is null in two very different situations, and telling a seller
+  // "unknown" when the truth is "this will never run out" would be misleading.
+  const coverOf = (p: Planned) =>
+    p.metrics.daysRemaining !== null
+      ? `${p.metrics.daysRemaining} days of cover`
+      : p.inconclusive ? 'stock unknown' : 'unlimited cover';
+
+  // ── preview ────────────────────────────────────────────────────────────────
+  // No Amazon calls and no state writes, so a "Run now" preview can be repeated
+  // freely. One row per ASIN (not per ad) with the arithmetic behind the verdict:
+  // the point of a preview here is the number, not the ad list.
+  if (data.mode !== 'live') {
+    for (const p of planned) {
+      await writeLog(pool, {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+        asin: p.asin,
+        display_change_text: p.decision.action === 'pause'
+          ? `Would pause ads (low stock): ${coverOf(p)}`
+          : p.decision.action === 'resume'
+            ? `Would re-enable ads (stock recovered): ${coverOf(p)}`
+            : !p.inconclusive && !p.state.isPaused && p.decision.consecutiveBelowDays > 0
+              // A preview of a rule that has never run live starts from a streak of
+              // zero, so a breaching product shows up here rather than as a pause.
+              // Saying only "no change" would read as if the rule had missed it.
+              ? `Would pause once low for ${PAUSE_STREAK_DAYS} days running: ${coverOf(p)}`
+              : !p.inconclusive && p.state.isPaused
+                // Paused, and stock has not reached the resume level yet.
+                ? `Would stay paused until the resume level: ${coverOf(p)}`
+                : `No change: ${coverOf(p)}`,
+        remark: `${p.explain}; ${p.decision.reason}`,
+        marketplace_id: data.marketplaceId, status: 'dry_run',
+      });
+    }
+    logger.info(
+      `rule-eval: inventory guard rule=${ruleId} preview asins=${planned.length} ` +
+      `pause=${planned.filter(p => p.decision.action === 'pause').length} ` +
+      `resume=${planned.filter(p => p.decision.action === 'resume').length} userId=${data.userId}`,
+    );
+    return;
+  }
+
+  // ── live ───────────────────────────────────────────────────────────────────
+  const toPause = planned.filter(p => p.decision.action === 'pause' && !p.inconclusive);
+  const toResume = planned.filter(p => p.decision.action === 'resume' && !p.inconclusive);
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+
+  // Which ads to pause has to come from Amazon, not from the report: an ad the
+  // seller paused themselves must not be recorded as ours, or resume would later
+  // switch it back on against their wishes. If that lookup fails we pause nothing
+  // rather than pausing blind.
+  const enabledByAsin = new Map<string, AdvertisedAd[]>();
+  if (toPause.length) {
+    const wanted = toPause.flatMap(p => adsByAsin.get(p.asin) ?? []);
+    // Only the ads of the products actually being paused are looked up — never a
+    // whole campaign — so the request stays proportional to the handful of
+    // products whose stock has run low.
+    const spIds = [...new Set(wanted.filter(a => a.adType === 'SPONSORED_PRODUCTS').map(a => a.adId).filter(Boolean))];
+    const sdIds = new Set(wanted.filter(a => a.adType === 'SPONSORED_DISPLAY').map(a => a.adId).filter(Boolean));
+
+    try {
+      const liveEnabled = new Set<string>();
+
+      if (spIds.length) {
+        const live = await client.listSpProductAds({ adIds: spIds, states: ['ENABLED'] });
+        // Re-checked client-side: if Amazon ignored the stateFilter, an ad the
+        // seller paused would otherwise be recorded as ours and re-enabled later.
+        for (const a of live) if (a.state === 'ENABLED') liveEnabled.add(a.adId);
+      }
+
+      if (sdIds.size) {
+        // Sponsored Display cannot be asked about specific ads (its v2 listing
+        // takes only a state filter), so the account's enabled ads are paged and
+        // narrowed here.
+        const live = await client.listSdProductAds({ states: ['enabled'] });
+        for (const a of live) if (a.state === 'ENABLED' && sdIds.has(a.adId)) liveEnabled.add(a.adId);
+      }
+
+      for (const p of toPause) {
+        const ads = (adsByAsin.get(p.asin) ?? []).filter(a => liveEnabled.has(a.adId));
+        if (ads.length) enabledByAsin.set(p.asin, ads);
+      }
+    } catch (err) {
+      // Deferred as a whole product, not per ad type. A product paused on one ad
+      // type and left running on the other keeps spending on clicks that cannot
+      // convert, and `paused_ads` would then hold half the story — so the resume
+      // would only ever restore half of it. Better to act tomorrow, completely.
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.error(
+        `rule-eval: inventory guard rule=${ruleId} could not read live product-ad states — ` +
+        `pausing nothing this run: ${reason}`,
+      );
+      for (const p of toPause) {
+        await writeLog(pool, {
+          date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+          asin: p.asin,
+          display_change_text: `Pause deferred: ${coverOf(p)}`,
+          remark: `${p.explain}; could not confirm which ads are live (${reason}) — nothing paused`,
+          marketplace_id: data.marketplaceId, status: 'failed',
+        });
+      }
+      // Marked rather than dropped: the loop below would otherwise still see
+      // action 'pause' with no ads to pause and write a second, contradictory
+      // "nothing to pause" row for the same ASIN. The streak is still saved, so
+      // tomorrow's run acts immediately once Amazon answers again.
+      for (const p of toPause) p.deferred = true;
+      toPause.length = 0;
+    }
+  }
+
+  // Grouped by ad type because the two go through different endpoints: SP is v3
+  // (a wrapper body and a media type), SD is still v2 (a bare array).
+  const adTypeOf = (a: PausedAd): GuardAdType => a.adType ?? 'SPONSORED_PRODUCTS';
+  const byAdType = (ads: PausedAd[], state: string) => {
+    const out = new Map<GuardAdType, { adId: string; state: string }[]>();
+    for (const a of ads) {
+      if (!a.adId) continue;
+      const key = adTypeOf(a);
+      const list = out.get(key);
+      if (list) list.push({ adId: a.adId, state });
+      else out.set(key, [{ adId: a.adId, state }]);
+    }
+    return out;
+  };
+
+  const pauseUpdates = byAdType(toPause.flatMap(p => enabledByAsin.get(p.asin) ?? []), 'PAUSED');
+  const resumeUpdates = byAdType(toResume.flatMap(p => p.state.pausedAds), 'ENABLED');
+
+  const results = new Map<string, { ok: boolean; reason?: string }>();
+  const runUpdate = async (adType: GuardAdType, updates: { adId: string; state: string }[]) => {
+    if (!updates.length) return;
+    try {
+      const resp = adType === 'SPONSORED_DISPLAY'
+        ? await client.bulkUpdateSdProductAdStates(updates)
+        : await client.bulkUpdateProductAdStates(updates);
+      const map = buildResultMap(resp);
+      for (const u of updates) {
+        results.set(u.adId, map.get(u.adId) ?? { ok: false, reason: 'No response from Amazon for this ad' });
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      for (const u of updates) results.set(u.adId, { ok: false, reason });
+    }
+  };
+
+  for (const [adType, updates] of pauseUpdates) await runUpdate(adType, updates);
+  for (const [adType, updates] of resumeUpdates) await runUpdate(adType, updates);
+
+  let paused = 0, resumed = 0, held = 0, failed = 0;
+
+  for (const p of planned) {
+    const action = p.inconclusive || p.deferred ? 'hold' : p.decision.action;
+    let isPaused = p.state.isPaused;
+    let pausedAds = p.state.pausedAds;
+    let pausedAt: number | undefined;
+    let resumedAt: number | undefined;
+    const pausedDates = [...p.state.pausedDates];
+
+    if (action === 'pause') {
+      const ads = enabledByAsin.get(p.asin) ?? [];
+      const okAds: PausedAd[] = [];
+
+      for (const ad of ads) {
+        const r = results.get(ad.adId) ?? { ok: false, reason: 'Not attempted' };
+        if (r.ok) okAds.push({ adId: ad.adId, adType: ad.adType, campaignId: ad.campaignId, campaignName: ad.campaignName, adGroupId: ad.adGroupId, adGroupName: ad.adGroupName });
+        else failed++;
+        await writeLog(pool, {
+          date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+          advertising_type: adTypeOf(ad),
+          campaign_id: ad.campaignId, campaign_name: ad.campaignName,
+          ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
+          target_id: ad.adId, asin: p.asin,
+          display_change_text: `Pause ad (low stock): ${coverOf(p)}`,
+          remark: r.ok ? `${p.explain}; ${p.decision.reason}` : r.reason,
+          marketplace_id: data.marketplaceId, status: r.ok ? 'success' : 'failed',
+        });
+      }
+
+      if (okAds.length) {
+        isPaused = true;
+        pausedAds = okAds;
+        pausedAt = Math.floor(Date.now() / 1000);
+        if (!pausedDates.includes(td)) pausedDates.push(td);
+        paused++;
+      } else if (!ads.length && p.state.consecutiveBelowDays < PAUSE_STREAK_DAYS) {
+        // Nothing was live to pause — every ad for this ASIN is already off.
+        // Recording it as ours would let a later resume switch on ads the seller
+        // turned off themselves, so the flag stays false.
+        //
+        // Logged only on the first attempt: because the flag stays false the rule
+        // keeps qualifying to pause every single day afterwards, and without this
+        // condition it would file the same row daily for every product whose ads
+        // the seller had already switched off.
+        await writeLog(pool, {
+          date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+          asin: p.asin,
+          display_change_text: `Nothing to pause: ${coverOf(p)}`,
+          remark: `${p.explain}; ${p.decision.reason}, but none of this product's ads are currently enabled`,
+          marketplace_id: data.marketplaceId, status: 'skipped',
+        });
+      }
+    } else if (action === 'resume') {
+      const stillPaused: PausedAd[] = [];
+
+      for (const ad of p.state.pausedAds) {
+        const r = results.get(ad.adId) ?? { ok: false, reason: 'Not attempted' };
+        if (!r.ok) { stillPaused.push(ad); failed++; }
+        await writeLog(pool, {
+          date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+          advertising_type: adTypeOf(ad),
+          campaign_id: ad.campaignId, campaign_name: ad.campaignName,
+          ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
+          target_id: ad.adId, asin: p.asin,
+          display_change_text: `Re-enable ad (stock recovered): ${coverOf(p)}`,
+          remark: r.ok ? `${p.explain}; ${p.decision.reason}` : r.reason,
+          marketplace_id: data.marketplaceId, status: r.ok ? 'success' : 'failed',
+        });
+      }
+
+      // Only the ads that failed stay on the books, so the next run retries
+      // exactly those and nothing else.
+      pausedAds = stillPaused;
+      isPaused = stillPaused.length > 0;
+      if (!isPaused) resumedAt = Math.floor(Date.now() / 1000);
+      // The ads were off for most of today, so today's sales are not a clean
+      // demand signal either.
+      if (!pausedDates.includes(td)) pausedDates.push(td);
+      if (stillPaused.length < p.state.pausedAds.length) resumed++;
+    } else {
+      held++;
+      if (isPaused && !pausedDates.includes(td)) pausedDates.push(td);
+
+      // A hold is logged only when it carries information. Logging every quiet
+      // hold would add a row per product per day and bury the rows that matter.
+      const pausePending = !isPaused && !p.deferred && p.decision.consecutiveBelowDays > 0;
+      const blindHold = Boolean(p.inconclusive) && (isPaused || p.firstSighting);
+      // A paused product whose stock has climbed out of the pause level but not yet
+      // reached the seller's resume level. Logged on the day it crosses in — the
+      // streak clearing while still paused is exactly that moment — and not again
+      // while it waits. Without it the only visible record would be the pause,
+      // leaving "stock is back up, why are the ads still off?" unanswered.
+      const enteredResumeWait =
+        isPaused && !p.inconclusive && !p.deferred &&
+        p.state.consecutiveBelowDays > 0 && p.decision.consecutiveBelowDays === 0;
+
+      if (pausePending || blindHold || enteredResumeWait) {
+        await writeLog(pool, {
+          date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+          asin: p.asin,
+          display_change_text: pausePending
+            ? `Pause pending: ${coverOf(p)}`
+            : enteredResumeWait
+              ? `Waiting for the resume level: ${coverOf(p)}`
+              : isPaused ? 'Still paused — stock unknown' : 'Not evaluated — stock unknown',
+          remark: p.inconclusive ? p.explain : `${p.explain}; ${p.decision.reason}`,
+          marketplace_id: data.marketplaceId, status: 'skipped',
+        });
+      }
+    }
+
+    try {
+      await saveGuardState(pool, ruleId, masterId, data.marketplaceId, {
+        ...p.state,
+        consecutiveBelowDays: p.decision.consecutiveBelowDays,
+        isPaused,
+        pausedAds,
+        pausedDates,
+        ...p.metrics,
+        ...(pausedAt !== undefined && { pausedAt }),
+        ...(resumedAt !== undefined && { resumedAt }),
+        evalDate: td,
+      });
+    } catch (err) {
+      // The state row is the streak AND the record of which ads are ours. Losing
+      // the write means tomorrow re-evaluates from stale numbers, so it must be
+      // loud rather than swallowed.
+      logger.error(
+        `rule-eval: inventory guard rule=${ruleId} failed to save state for asin=${p.asin}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  logger.info(
+    `rule-eval: inventory guard rule=${ruleId} asins=${planned.length} paused=${paused} resumed=${resumed} ` +
+    `held=${held} adFailures=${failed} skippedAlreadyEvaluated=${alreadyEvaluated} ` +
+    `mode=${data.mode} userId=${data.userId} marketplace=${data.marketplaceId}`,
+  );
+}
+
 // ─── Sponsored Brands bid rule (AI Strategies — SB) ─────────────────────────────
 // Mirrors executeBidRule but reads sb_targeting_report (populated by the 'SB Targeting'
 // /sbTargeting report), computes the SB-specific NTB order-share signal, and pushes via
@@ -1361,13 +2386,23 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
 
   // 1) Criteria — coerce each threshold to a number. The form stores it as a string,
   //    which breaks the engine's strict '=' comparison (e.g. 0 === "0" is false).
-  const criteria = safeJson<unknown[]>(sub['criteria'], []);
-  if (Array.isArray(criteria) && criteria.length) {
-    out['criteria'] = criteria.map((c) => {
+  //    Applied to negative_criteria too: it carries the inventory guard's resume
+  //    level and the search-term rule's wasteful-term thresholds, and both are
+  //    evaluated by the same comparator, so both need the same coercion.
+  const coerceThresholds = (raw: unknown): unknown[] | undefined => {
+    const conds = safeJson<unknown[]>(raw, []);
+    if (!Array.isArray(conds) || !conds.length) return undefined;
+    return conds.map((c) => {
       const cond = (c ?? {}) as Record<string, unknown>;
       return { ...cond, value: Number(cond['value']) };
     });
-  }
+  };
+
+  const criteria = coerceThresholds(sub['criteria']);
+  if (criteria) out['criteria'] = criteria;
+
+  const negativeCriteria = coerceThresholds(sub['negative_criteria']);
+  if (negativeCriteria) out['negative_criteria'] = negativeCriteria;
 
   // 2) Bid action — map the form's action token to {bid_change_type, bid_value_type}.
   //    Canonical tokens (INCREASE/DECREASE/SET_TO) and non-bid actions
@@ -1475,7 +2510,10 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
     : [data.marketplaceId];
 
   const [masterRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, name, description, rule_type, rule_mode FROM master_rule_data WHERE ${masterWhere}`,
+    `SELECT id, name, description, rule_type, rule_mode,
+            schedule_type, schedule_day, schedule_day_name, schedule_week_days,
+            created_at, previous_execution_time
+     FROM master_rule_data WHERE ${masterWhere}`,
     masterParams,
   ).catch((err) => {
     // If this fails the whole job silently does nothing (masters=[] → early return) and looks
@@ -1493,6 +2531,24 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
 
   for (const master of masters) {
     const masterId = Number(master['id']);
+
+    // Honour the schedule the rule's author set. The sweep fires daily, so this is
+    // what turns "every 3 days" or "Mondays only" from a stored preference into
+    // actual behaviour — those columns used to be written by the form, shown on the
+    // View Rule screen, and read by nothing.
+    //
+    // An on-demand "Run now" ignores the schedule: the user asked for it today.
+    if (!data.masterRuleId) {
+      const verdict = isRuleDueToday(master as Record<string, unknown>, today());
+      if (!verdict.due) {
+        logger.info(
+          `rule-eval: skipping master=${masterId} today — ${verdict.reason} ` +
+          `(userId=${data.userId} marketplace=${data.marketplaceId})`,
+        );
+        continue;
+      }
+    }
+
     // Ad type comes from the master's description metadata (existing column).
     // Every SP/custom rule resolves to SPONSORED_PRODUCTS → unchanged behavior.
     const adType = parseStrategyAdType((master as Record<string, unknown>)['description']);
@@ -1515,9 +2571,9 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
       ? 'master_rule_id = ? AND deleted_at IS NULL'
       : 'master_rule_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"';
     const [subRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, rule_type, criteria,
+      `SELECT id, rule_type, criteria, negative_criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,
-              campaign_list, filtered_by, time_periods,
+              campaign_list, asin_included, filtered_by, time_periods,
               budget_rule_type, increase_by_percentage, increased_budget_amount
        FROM rule_management
        WHERE ${subWhere}`,
@@ -1549,6 +2605,54 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
       // Pause/enable (state) actions take priority over the bid/budget action class —
       // they're a state change, not a bid/budget change. SP-only (custom Rule Book rules).
       const stateAction = stateActionOf(normSub);
+
+      // A products-scoped sub-rule is the inventory guard, and it is handled here —
+      // BEFORE the ad-type branches below — because it is the one rule that is not
+      // about an ad type at all. Its subject is the product: once that product is
+      // out of stock, every ad for it comes down, Sponsored Products and Sponsored
+      // Display alike. Reaching the ad-type guard below would have it skipped for
+      // anything but Sponsored Products, which is the opposite of the intent.
+      if (String(sub['rule_type'] ?? '') === INVENTORY_GUARD_SCOPE) {
+        if (!stateAction) {
+          // A stale or missing action (a scope switched in the form, 'do_nothing')
+          // must not fall through to the bid branch: executeBidRule would run the
+          // KEYWORD bid path over this rule's campaigns — an entirely different
+          // rule from the one the seller wrote.
+          logger.info(
+            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId} — ` +
+            `its action is not a pause, so there is nothing for the inventory guard to do`,
+          );
+          continue;
+        }
+        if (stateAction !== 'PAUSED') {
+          // The guard owns both directions of the switch: the same rule pauses a
+          // product and re-enables what it paused, so an ENABLED action here would
+          // be a second, conflicting owner of the same ads.
+          logger.info(
+            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId} — ` +
+            `the inventory guard re-enables its own paused ads, so only a Pause action is supported`,
+          );
+          continue;
+        }
+
+        totalStateRules++;
+        try {
+          // Days of cover is a 14-day measure by default, not the 30-day window the
+          // ad-performance rules use. An explicit time_periods still wins.
+          const guardRange = resolveSubRuleRange(
+            sub['time_periods'],
+            lookbackRange(INVENTORY_GUARD_LOOKBACK_DAYS, delayDays),
+          );
+          await executeInventoryGuardRule(pool, data, masterId, normSub, guardRange.start, guardRange.end);
+        } catch (err) {
+          logger.error(
+            `rule-eval: products sub-rule ${sub['id']} master=${masterId} failed: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        continue;
+      }
+
       if (stateAction && adType !== 'SPONSORED_PRODUCTS') {
         // State (pause/enable) execution reads sp_targeting_report and applies via the SP
         // state endpoints, so it is SP-only. Rule Book is SP-only by design and presets never
@@ -1630,6 +2734,35 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
         }
       }
       // 'search_term' handled by keyword harvesting (separate feature)
+    }
+
+    // Stamp the run. previous_execution_time is what anchors an "every N days"
+    // schedule, so without this write such a rule would be due every day forever;
+    // next_execution_time is derived from the same predicate the skip above uses,
+    // so the stored date cannot disagree with what will actually happen.
+    //
+    // Only the scheduled sweep stamps it. An on-demand "Run now" is an extra run
+    // outside the schedule, and letting it move the anchor would silently push the
+    // next scheduled run back by however long the seller's gap is.
+    if (!data.masterRuleId) {
+      const ranAt = today();
+      const next = nextDueDate(master as Record<string, unknown>, ranAt);
+      await pool.query(
+        `UPDATE master_rule_data
+         SET previous_execution_time = UNIX_TIMESTAMP(?),
+             next_execution_time = ${next ? 'UNIX_TIMESTAMP(?)' : 'NULL'},
+             updated_at = UNIX_TIMESTAMP()
+         WHERE id = ?`,
+        next ? [ranAt, next, masterId] : [ranAt, masterId],
+      ).catch((err) => {
+        // A lost stamp makes an every-N-days rule run again tomorrow rather than
+        // waiting — an extra evaluation, not a missed one. Worth surfacing, not
+        // worth failing the run over.
+        logger.warn(
+          `rule-eval: could not stamp execution time for master=${masterId}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
   }
 

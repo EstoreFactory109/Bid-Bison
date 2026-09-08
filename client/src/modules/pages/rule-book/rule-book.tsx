@@ -21,10 +21,18 @@ import DateWiseActionlogModal from "./lib/date-wise-actionlog-modal";
 import ActionLogModal from "./lib/action-log-modal";
 import ViewRule from "./lib/view-rule";
 import AiStrategies from "../ai-strategies/ai-strategies";
+import InventoryGuard from "../inventory-guard/inventory-guard";
 
 const TABS = [
   { key: "ai-strategies", label: "AI Strategies" },
   { key: "rule-book", label: "Rule Book" },
+  // Stock rules get their own tab rather than a scope inside Rule Book: that form
+  // asks for an ad type, a rule type, a schedule and a time period, and a stock
+  // rule has exactly one valid answer for each, so it had to grey out a third of
+  // itself to show this one thing.
+  // "(Beta)" the same way the Search Term rule type marks itself — the SD half of
+  // the pause path has not been exercised against a live account yet.
+  { key: "stock-rules", label: "Stock Rules (Beta)" },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 
@@ -157,7 +165,10 @@ const RuleBook = () => {
 
   const GetRuleManagementList = async (filters) => {
     const response = await MakeApiCall(
-      `rule-management/get-rules${ConvertParams(filters)}&rule_mode_not=AI_STRATEGY`,
+      // rule_type_not=inventory keeps the stock rules in their own tab. Without it
+      // they would appear here too, as rules whose ad type, schedule and action the
+      // Rule Book form cannot edit.
+      `rule-management/get-rules${ConvertParams(filters)}&rule_mode_not=AI_STRATEGY&rule_type_not=inventory`,
       `get`,
       null,
       true
@@ -893,7 +904,15 @@ const RuleBook = () => {
       true
     );
     if (response?.status) {
-      const data = (response?.data as any[])?.map((d) => {
+      // get-ad-group-list returns { success, message, data: [...] }, and MakeApiCall
+      // unwraps only one level — so response.data is that OBJECT, not the array.
+      // Calling .map on it threw "response?.data?.map is not a function" on every
+      // campaign selection, which killed the ad-group dropdown. Same normalisation
+      // as GetPortfolioList above, and it still accepts the bare array older builds
+      // returned.
+      const raw = response?.data as any;
+      const list: any[] = Array.isArray(raw) ? raw : raw?.data || [];
+      const data = list.map((d) => {
         const newObj = d?.ad_group_list?.map((al) => {
           return {
             ...al,
@@ -974,6 +993,8 @@ const RuleBook = () => {
         </div>
 
         {activeTab === "ai-strategies" && <AiStrategies embedded />}
+
+        {activeTab === "stock-rules" && <InventoryGuard embedded />}
 
         {activeTab === "rule-book" && <div className="row gy-5 g-xl-5">
           <div className="col-xxl-12">

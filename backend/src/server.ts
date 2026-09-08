@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import './workers/user-db-migration.worker.js';
@@ -95,6 +95,14 @@ mainDbMigrationService.syncSchema()
         .then(() => dayPartingBidStateBackfillService.ensureForAllTenants()
           .then(() => logger.info('day_parting_bid_state backfill complete'))
           .catch((err: Error) => logger.error(`day_parting_bid_state backfill failed: ${err.message}`))
+        )
+        // adv_inventory_guard_state records which product ads the inventory guard
+        // paused. Load-bearing for the same reason as day_parting_bid_state: without
+        // it a 'products'-scoped rule cannot run at all, and running blind could pause
+        // a product with no way to re-enable it.
+        .then(() => inventoryGuardStateBackfillService.ensureForAllTenants()
+          .then(() => logger.info('adv_inventory_guard_state backfill complete'))
+          .catch((err: Error) => logger.error(`adv_inventory_guard_state backfill failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing

@@ -12,6 +12,7 @@ import type {
   CreateNegativeKeywordItem,
   ProductTargetItem,
   CategoryTargetItem,
+  ProductAdRow,
 } from '../types/advertising.types.js';
 
 const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
@@ -36,6 +37,12 @@ const BULK_UPDATE_CHUNK = 100;
 const SP_KEYWORDS_MAX_PAGES = 1000; // 500/page → up to 500,000 keywords
 const SB_KEYWORDS_MAX_PAGES = 1000; // 100/page → up to 100,000 keywords
 const SD_TARGETS_MAX_PAGES  = 1000; // 100/page → up to 100,000 targets
+const SP_PRODUCT_ADS_MAX_PAGES = 500; // 500/page — a bounded loop if nextToken never clears
+const SD_PRODUCT_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SD product ads
+
+// Max ids per SP v3 list-filter array. The filters are validated separately from the
+// update arrays, so this is kept independent of BULK_UPDATE_CHUNK.
+const LIST_FILTER_CHUNK = 100;
 
 export class AmazonAdvertisingClient {
   constructor(
@@ -275,14 +282,27 @@ export class AmazonAdvertisingClient {
     const w = raw as any;
     // Pick whichever v3 wrapper key is present. SP auto/product targets return a
     // `targetingClauses` wrapper (not `targets`) — include it or applied bids look failed.
-    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets ?? w?.targetingClauses;
+    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets ?? w?.targetingClauses ?? w?.productAds;
     if (wrapper) {
       const out: AdApiUpdateResponse[] = [];
+      // `adId` is read FIRST: a product-ad entry carries campaignId too, so any
+      // other order puts the campaign id where the caller looks for the ad id and
+      // every entity then logs as failed. No other wrapper carries adId, so this
+      // is inert for keywords/targets/campaigns.
       for (const s of wrapper.success ?? []) {
-        out.push({ code: 'SUCCESS', campaignId: s.campaignId ?? s.keywordId ?? s.targetId } as AdApiUpdateResponse);
+        out.push({
+          code: 'SUCCESS',
+          campaignId: s.adId ?? s.campaignId ?? s.keywordId ?? s.targetId,
+          ...(s.adId && { adId: s.adId }),
+        } as AdApiUpdateResponse);
       }
       for (const e of wrapper.error ?? []) {
-        out.push({ code: e.code || 'ERROR', details: e.details, campaignId: e.campaignId ?? e.keywordId ?? e.targetId });
+        out.push({
+          code: e.code || 'ERROR',
+          details: e.details,
+          campaignId: e.adId ?? e.campaignId ?? e.keywordId ?? e.targetId,
+          ...(e.adId && { adId: e.adId }),
+        });
       }
       return out;
     }
@@ -582,6 +602,45 @@ export class AmazonAdvertisingClient {
     return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
       const targetingClauses = batch.map(u => ({ targetId: u.targetId, state: u.state }));
       const raw = await this.put('/sp/targets', { targetingClauses }, 'application/vnd.spTargetingClause.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
+  }
+
+  /**
+   * Enable/pause SP product ads — one advertised ASIN inside one ad group.
+   *
+   * This is the narrowest lever available for taking a single product out of a
+   * campaign: pausing the ad group or the campaign would also silence every other
+   * ASIN sharing it. Used by the inventory guard, which pauses a product whose
+   * stock cover has run low and re-enables it once restocked.
+   *
+   * Same media type as createProductAds (`spProductAd.v3`), which is the verified
+   * one for this resource; the response is a `{ productAds: { success, error } }`
+   * wrapper that normalizeUpdateResponse reads by adId.
+   */
+  async bulkUpdateProductAdStates(updates: { adId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    return this.runChunkedUpdate(updates, u => String(u.adId), async (batch) => {
+      const productAds = batch.map(u => ({ adId: u.adId, state: u.state }));
+      const raw = await this.put('/sp/productAds', { productAds }, 'application/vnd.spProductAd.v3+json');
+      return this.normalizeUpdateResponse(raw);
+    });
+  }
+
+  /**
+   * Enable/pause Sponsored Display product ads.
+   *
+   * SD is still on the v2 shape, like bulkUpdateSdTargetStates just above: a bare
+   * array in and a bare array of `{code, adId}` out, no vendor media type. The
+   * inventory guard needs it because a stocked-out product is usually advertised
+   * in both SP and SD, and pausing only the SP side would leave it selling — or
+   * failing to sell — through the other.
+   *
+   * NOTE: verify the SD productAds endpoint against the current Amazon SD API
+   * before relying on live results — same caveat class as listAllSdTargets.
+   */
+  async bulkUpdateSdProductAdStates(updates: { adId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+    return this.runChunkedUpdate(updates, u => String(u.adId), async (batch) => {
+      const raw = await this.put('/sd/productAds', batch.map(u => ({ adId: u.adId, state: u.state })));
       return this.normalizeUpdateResponse(raw);
     });
   }
@@ -962,6 +1021,143 @@ export class AmazonAdvertisingClient {
       logger.warn(
         `ad-client: listAllSdTargets hit MAX_PAGES=${SD_TARGETS_MAX_PAGES} — ` +
         `returning ${all.length} targets, possibly truncated`,
+      );
+    }
+
+    return all;
+  }
+
+  /**
+   * The LIVE state of specific SP product ads.
+   *
+   * Live state is the reason this exists. sp_advertised_product_report already maps
+   * ASIN → ad id, but carries no ad state, and the inventory guard must not pause an
+   * ad the seller already paused: doing so would record that ad as "paused by us"
+   * and re-enable it later, overriding a deliberate decision. So the guard pauses
+   * only ads Amazon reports as ENABLED right now.
+   *
+   * Filtered by ad id, not by campaign: the caller already knows exactly which ads
+   * it cares about, and asking by campaign would page through every ad in those
+   * campaigns — tens of thousands on a large account — to use a handful.
+   *
+   * `states` is passed as a stateFilter AND re-checked by the caller, so a filter
+   * Amazon ignores cannot quietly widen what gets paused.
+   */
+  async listSpProductAds(opts: { adIds: string[]; states?: string[] }): Promise<ProductAdRow[]> {
+    const adIds = [...new Set(opts.adIds.map(id => String(id ?? '').trim()).filter(Boolean))];
+    if (!adIds.length) return [];
+
+    const out: ProductAdRow[] = [];
+    const seen = new Set<string>();
+
+    // Chunked because the filter array has its own size limit; each chunk paginates
+    // independently. A chunk normally returns in one page.
+    for (let i = 0; i < adIds.length; i += LIST_FILTER_CHUNK) {
+      const chunk = adIds.slice(i, i + LIST_FILTER_CHUNK);
+      let nextToken: string | undefined;
+      let page = 0;
+
+      do {
+        const body: Record<string, unknown> = {
+          maxResults: 500,
+          adIdFilter: { include: chunk },
+          ...(opts.states?.length && { stateFilter: { include: opts.states } }),
+          ...(nextToken && { nextToken }),
+        };
+
+        const resp = await this.post<{
+          nextToken?: string;
+          productAds?: Array<Record<string, unknown>>;
+        }>('/sp/productAds/list', body, 'application/vnd.spProductAd.v3+json');
+
+        for (const ad of resp.productAds ?? []) {
+          const adId = String(ad['adId'] ?? '').trim();
+          // A duplicate can only arrive from overlapping pages; dropping it here
+          // keeps the caller's per-ASIN counts honest.
+          if (!adId || seen.has(adId)) continue;
+          seen.add(adId);
+          const asin = String(ad['asin'] ?? '').trim().toUpperCase();
+          const sku  = String(ad['sku']  ?? '').trim();
+          out.push({
+            adId,
+            campaignId: String(ad['campaignId'] ?? ''),
+            adGroupId:  String(ad['adGroupId'] ?? ''),
+            state:      String(ad['state'] ?? '').toUpperCase(),
+            ...(asin && { asin }),
+            ...(sku  && { sku }),
+          });
+        }
+
+        nextToken = resp.nextToken;
+        page++;
+      } while (nextToken && page < SP_PRODUCT_ADS_MAX_PAGES);
+
+      if (nextToken) {
+        logger.warn(
+          `ad-client: listSpProductAds hit MAX_PAGES=${SP_PRODUCT_ADS_MAX_PAGES} for an ad-id chunk ` +
+          `— returning ${out.length} ads so far, possibly truncated`,
+        );
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * Sponsored Display product ads with their live state.
+   *
+   * Unlike the SP listing this one cannot ask for specific ad ids: SD is on the
+   * v2 shape, which pages the whole account through startIndex/count and offers
+   * only a stateFilter. So the caller filters the returned rows down to the ads it
+   * cares about. That is acceptable here because the guard reads this list only on
+   * a day when some product actually has to be paused, which is rare — but it is
+   * the reason the SP path uses an id filter and this one does not.
+   *
+   * NOTE: verify the endpoint and response shape against the current Amazon SD API
+   * before relying on live results — same caveat class as listAllSdTargets.
+   */
+  async listSdProductAds(opts?: { states?: string[] }): Promise<ProductAdRow[]> {
+    const all: ProductAdRow[] = [];
+    const seen = new Set<string>();
+    const PAGE = 100;
+    const stateFilter = (opts?.states?.length ? opts.states : ['enabled', 'paused'])
+      .map(s => s.toLowerCase())
+      .join(',');
+
+    let startIndex = 0;
+    let pageNum = 0;
+
+    while (pageNum < SD_PRODUCT_ADS_MAX_PAGES) {
+      const resp = await this.get<Array<Record<string, unknown>>>(
+        `/sd/productAds?startIndex=${startIndex}&count=${PAGE}&stateFilter=${stateFilter}`,
+      );
+      const page = Array.isArray(resp) ? resp : [];
+
+      for (const ad of page) {
+        const adId = String(ad['adId'] ?? '').trim();
+        if (!adId || seen.has(adId)) continue;
+        seen.add(adId);
+        const asin = String(ad['asin'] ?? '').trim().toUpperCase();
+        const sku = String(ad['sku'] ?? '').trim();
+        all.push({
+          adId,
+          campaignId: String(ad['campaignId'] ?? ''),
+          adGroupId: String(ad['adGroupId'] ?? ''),
+          state: String(ad['state'] ?? '').toUpperCase(),
+          ...(asin && { asin }),
+          ...(sku && { sku }),
+        });
+      }
+
+      pageNum++;
+      if (page.length < PAGE) break;
+      startIndex += PAGE;
+    }
+
+    if (pageNum >= SD_PRODUCT_ADS_MAX_PAGES) {
+      logger.warn(
+        `ad-client: listSdProductAds hit MAX_PAGES=${SD_PRODUCT_ADS_MAX_PAGES} — ` +
+        `returning ${all.length} ads, possibly truncated`,
       );
     }
 

@@ -238,7 +238,13 @@ export interface CampaignsListQuery extends PaginationQuery, DateRangeQuery {
 
 // ── Wave 5: Rule Management & Recommendations ──────────────────────────────
 
-export type RuleType = 'bid' | 'search_term' | 'budget';
+/**
+ * Master rule type. Drives which executor a rule's sub-rules reach — except
+ * 'inventory', which exists only to tell the two Automation tabs apart: an
+ * inventory rule is routed by its sub-rule scope ('products'), which the
+ * rule-evaluation worker reads before it ever looks at this field.
+ */
+export type RuleType = 'bid' | 'search_term' | 'budget' | 'inventory';
 export type RuleStatus = 'ACTIVE' | 'INACTIVE';
 export type BidChangeType = 'INCREASE' | 'DECREASE' | 'SET_TO';
 export type BidValueType = 'PERCENTAGE' | 'FIXED';
@@ -251,7 +257,9 @@ export type RuleAttribute =
   | 'unit_ordered' | 'clicks' | 'impressions' | 'ctr'
   | 'ad_sales_percentage' | 'total_sales' | 'total_orders' | 'total_acos'
   // SB/SD AI Strategy signals (computed only by the SB/SD bid workers)
-  | 'ntb_order_share' | 'cost_per_dpv';
+  | 'ntb_order_share' | 'cost_per_dpv'
+  // Inventory guard signals (computed only for a 'products'-scoped rule)
+  | 'days_of_stock' | 'stock_qty' | 'avg_daily_units';
 
 export interface RuleCondition {
   attribute: RuleAttribute;
@@ -342,6 +350,8 @@ export interface RuleListQuery extends PaginationQuery {
   search?: string;
   rule_mode?: string;
   rule_mode_not?: string;
+  /** Excludes a rule type. Lets the Rule Book tab hide the stock rules, which have their own tab. */
+  rule_type_not?: string;
 }
 
 export interface RuleLogsQuery extends PaginationQuery, DateRangeQuery {
@@ -559,8 +569,29 @@ export interface AdApiUpdateResponse {
   campaignId?: string;
   keywordId?: string;
   targetId?: string;
+  /**
+   * SP product-ad id. Its own field rather than being folded into campaignId,
+   * because a product-ad response carries BOTH — so a shared field would make
+   * the campaign id shadow the ad id and every result lookup miss.
+   */
+  adId?: string;
   code: string;
   details?: string;
+}
+
+/**
+ * One product ad and its live state. Shared by Sponsored Products
+ * (POST /sp/productAds/list) and Sponsored Display (GET /sd/productAds), which
+ * differ in how they are fetched but describe the same thing: one advertised ASIN
+ * inside one ad group, with an id that can be switched on or off by itself.
+ */
+export interface ProductAdRow {
+  adId: string;
+  campaignId: string;
+  adGroupId: string;
+  state: string;
+  asin?: string;
+  sku?: string;
 }
 
 export interface CampaignUpdatePayload {

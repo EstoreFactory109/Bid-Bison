@@ -16,6 +16,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
+import { describeError } from '../utils/error-cause.util.js';
 
 interface AppError extends Error {
   /** HTTP status code — set by libraries like http-errors. */
@@ -43,6 +44,10 @@ export function errorMiddleware(
   console.error('[ErrorMiddleware] Unhandled error:', {
     status,
     message: err.message,
+    // The wrapped driver error, which `message` alone does not show — see
+    // describeError. Without it a failing DB query logs its SQL and nothing about
+    // why it failed.
+    cause:   describeError(err),
     stack:   err.stack,
   });
 

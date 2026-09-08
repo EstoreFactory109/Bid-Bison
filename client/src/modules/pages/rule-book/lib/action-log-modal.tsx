@@ -68,6 +68,10 @@ export default function (props) {
     GetActionLogList(apiObj);
   };
 
+  // Only stock rules carry an ASIN. Showing the column unconditionally would add
+  // an always-empty column to every bid and budget rule's log.
+  const hasAsin = (logList || []).some((r: any) => r?.asin);
+
   const columns = [
     {
       title: "#",
@@ -101,6 +105,12 @@ export default function (props) {
             ? "Test"
             : text === "failed"
             ? "Failed"
+            // An explicit no-action the rule wants on the record: a stock pause
+            // waiting on its second consecutive day, or a product whose stock
+            // figures could not be established. Distinct from "Failed" — nothing
+            // went wrong — and from a quiet hold, which is never logged at all.
+            : text === "skipped"
+            ? "Skipped"
             : "—";
         const cls =
           text === "success"
@@ -109,6 +119,8 @@ export default function (props) {
             ? "badge-light-warning"
             : text === "failed"
             ? "badge-light-danger"
+            : text === "skipped"
+            ? "badge-light-info"
             : "badge-light";
         return <span className={`badge ${cls}`}>{label}</span>;
       },
@@ -119,6 +131,17 @@ export default function (props) {
       key: "display_change_text",
       width: 220,
     },
+    ...(hasAsin
+      ? [
+          {
+            title: "ASIN",
+            dataIndex: "asin",
+            key: "asin",
+            width: 130,
+            render: (text) => text || "-",
+          },
+        ]
+      : []),
     {
       title: "Campaign",
       dataIndex: "campaign_name",

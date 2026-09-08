@@ -482,6 +482,22 @@ export const advertisingController = {
     }
   },
 
+  // GET /api/v1/rule-management/get-advertised-asins
+  async getAdvertisedAsinList(req: Request, res: Response): Promise<void> {
+    try {
+      const { marketplace_id } = req.query as { marketplace_id?: string };
+      if (!marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.getAdvertisedAsinList(req.user!.id, marketplace_id);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // ── Wave 5: Recommendation Alerts ─────────────────────────────────────────
 
   // GET /api/v1/recommendation-alerts

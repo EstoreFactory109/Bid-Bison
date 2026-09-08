@@ -223,6 +223,15 @@ export default function (props) {
                   ) : (
                     <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
                       {(() => {
+                        // A stock rule stores Sponsored Products but acts on both SP
+                        // and SD ads for the product, so saying only "Sponsored
+                        // Products" here would understate what it does.
+                        const isStockRule = (data?.sub_rule_list || []).some(
+                          (d) => d?.rule_type === "products"
+                        );
+                        if (isStockRule) {
+                          return "Sponsored Products + Sponsored Display";
+                        }
                         try {
                           return (
                             JSON.parse(data?.description || "{}")?.ad_type?.replaceAll("_", " ") ||
@@ -294,6 +303,44 @@ export default function (props) {
                   {data?.schedule_type === "custom_schedule"
                     ? "On a Custom Schedule"
                     : data?.schedule_type}
+                </Text>
+              </Flex>
+
+              {/* Last / next run, straight from the columns the workers now stamp.
+                  The schedule above used to be a stored preference that nothing
+                  acted on; these two dates are what let a seller confirm it is
+                  really being followed. */}
+              <Divider className="my-2" />
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Last Run
+                  </Text>
+                </Flex>
+                <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
+                  {data?.previous_execution_time
+                    ? dayjs(Number(data.previous_execution_time) * 1000).format(
+                        "MMM DD, YYYY"
+                      )
+                    : "Not run yet"}
+                </Text>
+              </Flex>
+
+              <Divider className="my-2" />
+              <Flex className="">
+                <Flex style={{ width: "250px" }}>
+                  <Text style={{ fontSize: "15px", color: "#797979" }}>
+                    Next Run
+                  </Text>
+                </Flex>
+                <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
+                  {data?.rule_mode === "manual"
+                    ? "On demand only"
+                    : data?.next_execution_time
+                    ? dayjs(Number(data.next_execution_time) * 1000).format(
+                        "MMM DD, YYYY"
+                      )
+                    : "Next daily check"}
                 </Text>
               </Flex>
 
@@ -408,7 +455,12 @@ export default function (props) {
                         className="ms-2"
                       >
                         Time Period:
-                        {timePeriodType === "date_range"
+                        {/* A stock rule has no period picker — its window is the
+                            fixed 14 days the sales average is taken over. Without
+                            this it rendered an empty label. */}
+                        {d?.rule_type === "products"
+                          ? " last 14 days (stock cover)"
+                          : timePeriodType === "date_range"
                           ? dayjs(timePeriods?.start_date)?.format(
                               "MMM DD, YYYY"
                             ) +
@@ -465,6 +517,64 @@ export default function (props) {
                       />
                     </Col>
                   </Row>
+                  {d?.rule_type === "products" && (
+                    <Row>
+                      <Col span={24} className="mt-3">
+                        <Text
+                          style={{
+                            fontSize: "16px",
+                            color: primaryColor,
+                            fontWeight: 600,
+                          }}
+                        >
+                          PRODUCTS
+                        </Text>
+                      </Col>
+                      <Col span={24} className="mb-2 mt-2">
+                        {(() => {
+                          // The resume level lives in negative_criteria — the
+                          // condition that reverses the rule's action.
+                          const resume = (Array.isArray(d?.negative_criteria)
+                            ? d.negative_criteria
+                            : (() => {
+                                try { return JSON.parse(d?.negative_criteria) || []; }
+                                catch { return []; }
+                              })()
+                          ).find((c) => c?.attribute === "days_of_stock");
+                          return (
+                            <Text style={{ color: "#838383" }}>
+                              {resume?.value
+                                ? `Re-enable at ${resume.value} days of stock or more`
+                                : "Re-enable as soon as stock clears the pause level"}
+                            </Text>
+                          );
+                        })()}
+                      </Col>
+                      <Col span={24} className="mb-2 mt-2">
+                        {(() => {
+                          const asins = Array.isArray(d?.asin_included)
+                            ? d.asin_included
+                            : (() => {
+                                try { return JSON.parse(d?.asin_included) || []; }
+                                catch { return []; }
+                              })();
+                          return asins.length ? (
+                            <Flex wrap="wrap" gap="4px 4px">
+                              {asins.map((a) => (
+                                <Tag key={a} bordered={false} className="py-1">
+                                  {a}
+                                </Tag>
+                              ))}
+                            </Flex>
+                          ) : (
+                            <Text style={{ color: "#838383" }}>
+                              Every advertised product in the campaigns below
+                            </Text>
+                          );
+                        })()}
+                      </Col>
+                    </Row>
+                  )}
                   <Row>
                     <Col span={24} className="mt-3">
                       <Flex align="center">

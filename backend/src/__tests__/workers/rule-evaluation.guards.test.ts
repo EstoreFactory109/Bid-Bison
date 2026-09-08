@@ -28,6 +28,7 @@ import {
   GIVE_UP_AFTER_FAILED_DAYS,
   buildResultMap,
   isTargetingClause,
+  normalizeAsinList,
   normalizeFormSubRule,
   shouldSkipUnscoped,
   stateActionOf,
@@ -834,5 +835,104 @@ describe('normalizeFormSubRule — end to end', () => {
     };
 
     expect(normalizeFormSubRule(aiSubRule)).toEqual(aiSubRule);
+  });
+});
+
+/**
+ * `normalizeAsinList` is the inventory guard's scope filter. If it returns an
+ * empty list for a rule the seller DID scope by ASIN, the guard falls back to
+ * "every advertised product in the selected campaigns" — a much wider blast
+ * radius than the rule asked for. So every shape the field has ever been stored
+ * in has to survive it.
+ *
+ * Upper-casing matters because the values are compared against report columns
+ * that hold whatever Amazon sent.
+ */
+describe('normalizeAsinList — the inventory guard scope filter', () => {
+  it('reads a JSON array of ASINs', () => {
+    expect(normalizeAsinList('["B01ABCDEFG","B02ABCDEFG"]')).toEqual(['B01ABCDEFG', 'B02ABCDEFG']);
+  });
+
+  it('reads an already-parsed array', () => {
+    expect(normalizeAsinList(['B01ABCDEFG'])).toEqual(['B01ABCDEFG']);
+  });
+
+  it('upper-cases and trims', () => {
+    expect(normalizeAsinList('[" b01abcdefg "]')).toEqual(['B01ABCDEFG']);
+  });
+
+  it('de-duplicates, including across differing case', () => {
+    expect(normalizeAsinList('["B01ABCDEFG","b01abcdefg"]')).toEqual(['B01ABCDEFG']);
+  });
+
+  it('reads objects, under any of the ASIN column names in use', () => {
+    expect(normalizeAsinList([
+      { asin: 'B01ABCDEFG' },
+      { asin1: 'B02ABCDEFG' },
+      { advertised_asin: 'B03ABCDEFG' },
+      { child_asin: 'B04ABCDEFG' },
+    ])).toEqual(['B01ABCDEFG', 'B02ABCDEFG', 'B03ABCDEFG', 'B04ABCDEFG']);
+  });
+
+  it('reads a map keyed by ASIN', () => {
+    expect(normalizeAsinList('{"B01ABCDEFG":"Widget","B02ABCDEFG":"Gadget"}'))
+      .toEqual(['B01ABCDEFG', 'B02ABCDEFG']);
+  });
+
+  it('returns empty for every "no selection" shape rather than throwing', () => {
+    for (const empty of [null, undefined, '', '[]', '{}', 'not json', 0, false]) {
+      expect(normalizeAsinList(empty)).toEqual([]);
+    }
+  });
+
+  it('drops blank and unusable entries instead of passing them to the query', () => {
+    expect(normalizeAsinList(['B01ABCDEFG', '', '   ', null, undefined, {}]))
+      .toEqual(['B01ABCDEFG']);
+  });
+
+  it('never turns a null into the string "null" — that would filter to nothing', () => {
+    // JSON.stringify writes an undefined array element as null, so a blank form
+    // field really does arrive this way. String(null) is 'null', which is truthy.
+    expect(normalizeAsinList('[null, "B01ABCDEFG"]')).toEqual(['B01ABCDEFG']);
+  });
+});
+
+describe('normalizeFormSubRule — negative_criteria thresholds', () => {
+  /**
+   * negative_criteria carries the inventory guard's RESUME level, and the form
+   * stores every threshold as a string. The comparator uses strict equality for
+   * '=', so an un-coerced "21" never matches 21 and the rule silently never
+   * resumes — the same trap the pause criteria were already coerced for.
+   */
+  it('coerces the resume threshold to a number', () => {
+    const out = normalizeFormSubRule({
+      negative_criteria: '[{"attribute":"days_of_stock","operator":">=","value":"21"}]',
+    });
+
+    expect(out['negative_criteria']).toEqual([
+      { attribute: 'days_of_stock', operator: '>=', value: 21 },
+    ]);
+  });
+
+  it('coerces the wasteful-term thresholds of a search-term rule the same way', () => {
+    const out = normalizeFormSubRule({
+      negative_criteria: '[{"attribute":"clicks","operator":">","value":"10"},{"attribute":"acos","operator":">=","value":"0"}]',
+    });
+
+    expect(out['negative_criteria']).toEqual([
+      { attribute: 'clicks', operator: '>', value: 10 },
+      { attribute: 'acos', operator: '>=', value: 0 },
+    ]);
+  });
+
+  it('leaves the key untouched when there is no resume condition', () => {
+    for (const empty of ['[]', '', null, undefined]) {
+      const out = normalizeFormSubRule({ negative_criteria: empty });
+      expect(out['negative_criteria']).toBe(empty);
+    }
+  });
+
+  it('does not invent the key on a rule that never had one', () => {
+    expect('negative_criteria' in normalizeFormSubRule({ criteria: '[]' })).toBe(false);
   });
 });
