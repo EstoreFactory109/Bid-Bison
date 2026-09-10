@@ -44,6 +44,7 @@ const SB_KEYWORDS_MAX_PAGES = 1000; // 100/page → up to 100,000 keywords
 const SD_TARGETS_MAX_PAGES  = 1000; // 100/page → up to 100,000 targets
 const SP_PRODUCT_ADS_MAX_PAGES = 500; // 500/page — a bounded loop if nextToken never clears
 const SD_PRODUCT_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SD product ads
+const SB_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SB ads
 
 // Max ids per SP v3 list-filter array. The filters are validated separately from the
 // update arrays, so this is kept independent of BULK_UPDATE_CHUNK.
@@ -412,10 +413,10 @@ export class AmazonAdvertisingClient {
     return resp.json() as Promise<T>;
   }
 
-  async post<T = unknown>(path: string, body: unknown, contentType?: string): Promise<T> {
+  async post<T = unknown>(path: string, body: unknown, contentType?: string, acceptOverride?: string): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
-    const hdrs = await this.headers(cred, contentType);
+    const hdrs = await this.headers(cred, contentType, acceptOverride);
     const resp = await fetch(url.toString(), {
       method: 'POST',
       headers: hdrs,
@@ -468,7 +469,7 @@ export class AmazonAdvertisingClient {
     const w = raw as any;
     // Pick whichever v3 wrapper key is present. SP auto/product targets return a
     // `targetingClauses` wrapper (not `targets`) — include it or applied bids look failed.
-    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets ?? w?.targetingClauses ?? w?.productAds;
+    const wrapper = w?.campaigns ?? w?.keywords ?? w?.targets ?? w?.targetingClauses ?? w?.productAds ?? w?.ads;
     if (wrapper) {
       const out: AdApiUpdateResponse[] = [];
       // `adId` is read FIRST: a product-ad entry carries campaignId too, so any
@@ -480,12 +481,20 @@ export class AmazonAdvertisingClient {
           code: 'SUCCESS',
           campaignId: s.adId ?? s.campaignId ?? s.keywordId ?? s.targetId,
           ...(s.adId && { adId: s.adId }),
+          // Kept in its own field as well as the coalesced one: create callers look up
+          // keywordId to write the new keyword locally, and would otherwise find it only
+          // under campaignId. Purely additive for every existing reader.
+          ...(s.keywordId && { keywordId: String(s.keywordId) }),
         } as AdApiUpdateResponse);
       }
       for (const e of wrapper.error ?? []) {
+        // v4 nests the real reason in errors[]; the v3 shapes put it at the top level.
+        // Reading the nested one only as a fallback keeps every existing caller's
+        // message identical while giving v4 a message instead of a bare 'ERROR'.
+        const nested = Array.isArray(e.errors) ? e.errors[0] : null;
         out.push({
-          code: e.code || 'ERROR',
-          details: e.details,
+          code: e.code || nested?.errorType || 'ERROR',
+          details: e.details ?? nested?.message,
           campaignId: e.adId ?? e.campaignId ?? e.keywordId ?? e.targetId,
           ...(e.adId && { adId: e.adId }),
         });
@@ -602,8 +611,23 @@ export class AmazonAdvertisingClient {
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
   }
 
+  /**
+   * Sponsored Brands campaign creation — v4.
+   *
+   * The old POST /sb/campaigns (bare array, application/json) is the same dead v3 route
+   * that PUT /sb/campaigns turned out to be: SB moved wholesale to /sb/v4 with the
+   * sbcampaignresource media type, which is what bulkUpdateSBCampaigns and the
+   * /sb/v4/campaigns/list call in campaign-sync already use.
+   *
+   * Note what is NOT here: headline, logo, ASINs, landing page. In v4 none of those are
+   * campaign properties — they live on the AD (see createSBAds), so an SB launch is a
+   * three-step campaign → ad group → ad sequence, not one call.
+   */
   async createSBCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/sb/campaigns', [payload]);
+    const raw = await this.post<unknown>(
+      '/sb/v4/campaigns', { campaigns: [payload] }, AmazonAdvertisingClient.SB_CAMPAIGN_V4,
+    );
+    return this.normalizeCreateResponse(raw, 'campaigns', 1);
   }
 
   async createSDCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
@@ -611,11 +635,150 @@ export class AmazonAdvertisingClient {
   }
 
   async createSBAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/sb/adGroups', [payload]);
+    const raw = await this.post<unknown>(
+      '/sb/v4/adGroups', { adGroups: [payload] }, AmazonAdvertisingClient.SB_AD_GROUP_V4,
+    );
+    return this.normalizeCreateResponse(raw, 'adGroups', 1);
   }
 
   async createSDAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
     return this.post<AdApiUpdateResponse[]>('/sd/adGroups', [payload]);
+  }
+
+  // ── Sponsored Brands ads (the creative layer) ───────────────────────────────
+  // Everything a shopper actually sees — ad format, headline, brand logo, the ASINs and
+  // the landing page — is a property of the SB *ad*, not of the campaign or the ad group.
+  // Nothing in this codebase touched /sb/v4/ads before, so SB creative was neither sent on
+  // create nor read back on sync.
+
+  /**
+   * Create SB ads.
+   *
+   * VERIFIED LIVE: creation is per ad FORMAT — there is no generic create endpoint.
+   *   POST /sb/v4/ads                     -> 403 AWS SigV4 fallthrough (not an Ads route)
+   *   POST /sb/v4/ads/productCollection   -> 400 "Ad list cannot be empty" (route is real)
+   *   ...storeSpotlight / video / brandVideo likewise
+   * Updates are the opposite way round: PUT /sb/v4/ads is the real one and the
+   * format-specific PUTs do not exist. Hence createSBAds routes and updateSBAds does not.
+   *
+   * The format therefore lives in the PATH, so `adFormat` is stripped from each body -
+   * it is not a field on the resource (the read shape reports the format as
+   * `creative.type`, never as a top-level adFormat).
+   *
+   * Ads are grouped by format, each group posted to its own endpoint, and results written
+   * back at the caller's original indexes so the returned array stays aligned with the
+   * input regardless of how the batching fell out.
+   */
+  async createSBAds(ads: Record<string, unknown>[]): Promise<AdApiUpdateResponse[]> {
+    if (!ads.length) return [];
+
+    const out: AdApiUpdateResponse[] = new Array(ads.length);
+    const byFormat = new Map<string, number[]>();
+    ads.forEach((ad, i) => {
+      const format = String(ad['adFormat'] ?? 'PRODUCT_COLLECTION').toUpperCase();
+      const bucket = byFormat.get(format);
+      if (bucket) bucket.push(i); else byFormat.set(format, [i]);
+    });
+
+    for (const [format, indexes] of byFormat) {
+      const path = AmazonAdvertisingClient.SB_AD_CREATE_PATHS[format];
+      if (!path) {
+        for (const i of indexes) {
+          out[i] = {
+            code: 'UNSUPPORTED_AD_FORMAT',
+            details: `Sponsored Brands has no create endpoint for ad format '${format}'. `
+              + `Supported: ${Object.keys(AmazonAdvertisingClient.SB_AD_CREATE_PATHS).join(', ')}.`,
+          };
+        }
+        continue;
+      }
+
+      for (let offset = 0; offset < indexes.length; offset += BULK_UPDATE_CHUNK) {
+        const slice = indexes.slice(offset, offset + BULK_UPDATE_CHUNK);
+        // The endpoint already states the format; sending it again risks a 400 on an
+        // unexpected property.
+        const batch = slice.map(i => {
+          const { adFormat: _ignored, ...rest } = ads[i]!;
+          return rest;
+        });
+        try {
+          const raw = await this.post<unknown>(path, { ads: batch }, AmazonAdvertisingClient.SB_AD_V4);
+          const results = this.normalizeCreateResponse(raw, 'ads', batch.length);
+          slice.forEach((original, j) => { out[original] = results[j]!; });
+        } catch (err) {
+          // Isolate the failure to this format/batch so the other formats still apply,
+          // mirroring runChunkedUpdate's per-batch error containment.
+          const reason = err instanceof Error ? err.message : String(err);
+          logger.warn(`ad-client: createSBAds ${path} (${batch.length} ads) failed: ${reason}`);
+          for (const i of slice) out[i] = { code: 'ERROR', details: reason };
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Create Sponsored Brands keywords.
+   *
+   * SB keywords are a different resource from SP keywords: POST /sp/keywords with an SB
+   * campaign id is rejected, so campaign creation must route SB targeting here. Uses the
+   * same PAIRED media type as the SB keyword bid update above (plain application/json in,
+   * sbkeywordresponse.v3 Accept out) — the one combination verified to work on /sb/keywords.
+   */
+  async createSBKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!keywords.length) return [];
+    return this.runChunkedUpdate(keywords, k => String(k.keyword_text), async (batch) => {
+      const body = batch.map(k => ({
+        campaignId:  String(k.campaign_id),
+        adGroupId:   String(k.ad_group_id),
+        keywordText: k.keyword_text,
+        matchType:   k.match_type,
+        bid:         k.bid ?? 0.02,
+        state:       k.state ?? 'ENABLED',
+      }));
+      return this.normalizeUpdateResponse(
+        await this.post('/sb/keywords', body, 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT));
+    });
+  }
+
+  /** Update SB ads in place (name/state, and the creative + landing page). */
+  async updateSBAds(ads: Record<string, unknown>[]): Promise<AdApiUpdateResponse[]> {
+    if (!ads.length) return [];
+    return this.runChunkedUpdate(ads, a => String(a['adId'] ?? ''), async (batch) =>
+      this.normalizeUpdateResponse(
+        await this.put('/sb/v4/ads', { ads: batch }, AmazonAdvertisingClient.SB_AD_V4)));
+  }
+
+  /**
+   * Page through every SB ad on this profile, optionally narrowed to specific campaigns.
+   *
+   * Returns the raw Amazon ad objects — the caller decides how to map them, since the
+   * creative sub-object differs by adFormat (a VIDEO ad has videoAssetIds where a
+   * PRODUCT_COLLECTION ad has asins + brandLogo).
+   */
+  async listSbAds(campaignIds?: string[]): Promise<Record<string, unknown>[]> {
+    const out: Record<string, unknown>[] = [];
+    const PAGE = 100;
+    let nextToken: string | undefined;
+    let page = 0;
+    do {
+      const body: Record<string, unknown> = {
+        maxResults: PAGE,
+        stateFilter: { include: ['ENABLED', 'PAUSED', 'ARCHIVED'] },
+      };
+      if (campaignIds?.length) body['campaignIdFilter'] = { include: campaignIds.map(String) };
+      if (nextToken) body['nextToken'] = nextToken;
+
+      const resp = await this.post<{ ads?: Record<string, unknown>[]; nextToken?: string }>(
+        '/sb/v4/ads/list', body, AmazonAdvertisingClient.SB_AD_V4,
+      );
+      const items = resp?.ads ?? [];
+      out.push(...items);
+      nextToken = resp?.nextToken;
+      page++;
+      if (!nextToken || items.length === 0) break;
+    } while (page < SB_ADS_MAX_PAGES);
+    return out;
   }
 
   async createTVCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
@@ -653,11 +816,29 @@ export class AmazonAdvertisingClient {
       code: 'UNKNOWN_RESPONSE',
       details: 'Amazon returned an unrecognized response; creation could not be confirmed.',
     } as AdApiUpdateResponse));
-    if (!wrapper) return out;
+    if (!wrapper) {
+      logger.warn(`ad-client: unrecognized create response for '${wrapperKey}': ${JSON.stringify(raw)?.slice(0, 800)}`);
+      return out;
+    }
+    if ((wrapper.error ?? []).length) {
+      // The full body, once, at the point of failure — the per-entry `details` below is
+      // condensed for the UI, and a create rejection is exactly when the whole thing matters.
+      logger.warn(`ad-client: create rejected for '${wrapperKey}': ${JSON.stringify(wrapper.error)?.slice(0, 1200)}`);
+    }
 
     for (const s of wrapper.success ?? []) {
       const i = Number(s?.index ?? -1);
-      const entry = { code: 'SUCCESS', keywordId: s?.keywordId ?? s?.adGroupId } as AdApiUpdateResponse;
+      // Each id gets its OWN field: an SB ad response carries campaignId, adGroupId AND adId
+      // at once, so folding them into one field would let the campaign id shadow the ad id
+      // and every lookup would read the wrong entity. keywordId keeps its historical
+      // adGroupId fallback so existing keyword/ad-group callers are unaffected.
+      const entry = {
+        code: 'SUCCESS',
+        keywordId: s?.keywordId ?? s?.adGroupId,
+        ...(s?.campaignId !== undefined && { campaignId: String(s.campaignId) }),
+        ...(s?.adGroupId  !== undefined && { adGroupId:  String(s.adGroupId) }),
+        ...(s?.adId       !== undefined && { adId:       String(s.adId) }),
+      } as AdApiUpdateResponse;
       if (i >= 0 && i < count) out[i] = entry; else out.push(entry);
     }
     for (const e of wrapper.error ?? []) {
@@ -665,7 +846,12 @@ export class AmazonAdvertisingClient {
       // v3 nests per-item problems in errors[]; fall back to top-level code/details.
       const first = Array.isArray(e?.errors) ? e.errors[0] : null;
       const code = first?.errorType ?? e?.code ?? 'ERROR';
-      const details = first?.message ?? e?.details ?? e?.description ?? undefined;
+      // Last resort: serialize the whole entry. A bare code like INVALID_ARGUMENT with no
+      // message is unactionable — it says a field is wrong without saying which — and
+      // Amazon does not use a consistent key for the reason across SB/SP resources. Keeping
+      // the raw entry means the reason always reaches the caller, whatever it is called.
+      const details = first?.message ?? e?.details ?? e?.description
+        ?? (Object.keys(e ?? {}).length ? JSON.stringify(e) : undefined);
       const entry = { code, details } as AdApiUpdateResponse;
       if (i >= 0 && i < count) out[i] = entry; else out.push(entry);
     }
@@ -979,6 +1165,23 @@ export class AmazonAdvertisingClient {
   // sbkeyword.v3 type as Content-Type gives 415; sending it as Accept gives 406. Response runs
   // through normalizeUpdateResponse to flatten either an array or a {keywords:{success,error}} wrapper.
   private static readonly SB_KW_ACCEPT = 'application/vnd.sbkeywordresponse.v3+json';
+
+  // ── Sponsored Brands v4 media types ─────────────────────────────────────────
+  // SB v4 uses one vendor media type per resource for BOTH Content-Type and Accept.
+  // headers() already mirrors a `vnd.` content type onto Accept, so passing these as
+  // the contentType argument is enough. Kept as named constants because a typo here
+  // surfaces as an opaque 406/415 rather than a validation error.
+  private static readonly SB_CAMPAIGN_V4 = 'application/vnd.sbcampaignresource.v4+json';
+  private static readonly SB_AD_GROUP_V4 = 'application/vnd.sbadgroupresource.v4+json';
+  private static readonly SB_AD_V4       = 'application/vnd.sbadresource.v4+json';
+
+  /** SB ad CREATE endpoints, one per ad format. See createSBAds for why these are split. */
+  private static readonly SB_AD_CREATE_PATHS: Record<string, string> = {
+    PRODUCT_COLLECTION: '/sb/v4/ads/productCollection',
+    STORE_SPOTLIGHT:    '/sb/v4/ads/storeSpotlight',
+    VIDEO:              '/sb/v4/ads/video',
+    BRAND_VIDEO:        '/sb/v4/ads/brandVideo',
+  };
   async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
       // SB requires adGroupId on each keyword ("Keyword was specified without an ad group id").
@@ -1091,8 +1294,25 @@ export class AmazonAdvertisingClient {
     return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
   }
 
+  /**
+   * The Brand Registry brands this profile may run Sponsored Brands under.
+   *
+   * VERIFIED LIVE (profile on ATVPDKIKX0DER): GET /brands with a wildcard Accept returns
+   *   [{ brandId, brandEntityId, brandRegistryName }]
+   *
+   * The Accept header is the whole trick, and it is deliberately the wildcard:
+   *   - /v2/hsa/brands        -> 404, the endpoint this codebase used to call is gone
+   *   - /sb/brands            -> 404
+   *   - /brands + any of a dozen vnd.sbbrand / vnd.brand spellings, and plain
+   *     application/json      -> 406 "No match for accept header"
+   *   - /brands + the wildcard Accept -> 200
+   * So the path is right and the resource answers with a vendor media type whose name is
+   * not discoverable from the outside. Wildcarding matches whatever that is, and keeps
+   * matching if Amazon revises it again - which is the failure this method has already
+   * had once. (See scripts/probe-sb-brands.ts, which is what established the above.)
+   */
   async getBrandsList(params?: Record<string, string>): Promise<unknown> {
-    return this.get<unknown>('/v2/hsa/brands', params);
+    return this.get<unknown>('/brands', params, '*/*');
   }
 
   async getAdGroupList(params?: Record<string, string>): Promise<unknown> {
@@ -1163,7 +1383,13 @@ export class AmazonAdvertisingClient {
     const cred = await this.getCredential();
     const token = (await this.resolveToken(cred)).trim().replace(/^Bearer\s+/i, '');
     const base = this.baseUrl(cred.region ?? 'na');
-    const url = new URL('/v2/stores/assets', base).toString();
+    // VERIFIED LIVE: the path carries NO version prefix. /v2/stores/assets and
+    // /v1/stores/assets both 404 ("Could not find resource for full path"), while
+    // GET /stores/assets?brandEntityId=... returns 200 — and unversioned answers
+    // "The brandEntityId may not be empty for seller" when that param is missing,
+    // which is the route confirming itself. Same class of rot as /v2/hsa/brands:
+    // this method had no caller until the SB creative form needed a logo upload.
+    const url = new URL('/stores/assets', base).toString();
     const boundary = `FormBoundary${Date.now()}`;
     const assetInfoJson = JSON.stringify({ brandEntityId, mediaType });
     const nl = '\r\n';

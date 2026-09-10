@@ -28,6 +28,10 @@ import {
 } from '../utils/execution-audit.util.js';
 import { normalizeSchedule, serializeSchedule, isCurrentlyActive, getCurrentMultiplier } from '../utils/dayparting.util.js';
 import { normalizeSuggestedBid } from '../utils/bid-adjustment.util.js';
+import {
+  buildSbAdPayload, mapAmazonSbAd, normalizeAdFormat, normalizeLandingPageType,
+  parseJsonColumn, summarizeSbAds, toStringList,
+} from '../utils/sb-creative.util.js';
 import { logger } from '../utils/logger.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
@@ -58,12 +62,86 @@ import type {
   AdApiUpdateResponse,
   CampaignUpdatePayload,
   ExecutionMode,
+  SbAdRecord, SbCreativeInput, SbCreativeQuery, UpdateSbCreativeRequest,
 } from '../types/advertising.types.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   const user = await userRepository.findById(userId);
   if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
   return { dbName: user.db_name };
+}
+
+/**
+ * Pull a Sponsored Brands creative out of a campaign-creation payload.
+ *
+ * Accepts two shapes so the API is usable from both a purpose-built client and the
+ * existing campaign-creation form:
+ *   1. an explicit `creative: { ad_format, headline, brand_name, ... }` object, and
+ *   2. the flat fields the SB wizard already keeps in its form state
+ *      (`product_store_video`, `landing_page_option`, `advertise_name`, ...).
+ *
+ * Returns undefined when the payload carries nothing renderable, so the caller can tell
+ * "no creative supplied" apart from "an empty one", rather than sending Amazon an ad with
+ * no headline and no products.
+ */
+/**
+ * Campaign-goal values the SB wizard collects, mapped to Amazon's enum.
+ * Live campaigns report `goal: "PAGE_VISIT"`, which is also the default here.
+ */
+const SB_GOALS: Record<string, string> = {
+  drive_page_visits: 'PAGE_VISIT',
+  grow_brand_impression_share: 'BRAND_IMPRESSION_SHARE',
+};
+
+/** YYYYMMDD → YYYY-MM-DD. Anything already dashed (or unrecognized) passes through. */
+function toSbDate(value: string): string {
+  return /^\d{8}$/.test(value)
+    ? `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`
+    : value;
+}
+
+function extractSbCreative(src: Record<string, unknown>): SbCreativeInput | undefined {
+  const explicit = (src['creative'] ?? {}) as Record<string, unknown>;
+  const pick = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = explicit[k] ?? src[k];
+      if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
+    }
+    return undefined;
+  };
+
+  const adFormat = normalizeAdFormat(pick('ad_format', 'product_store_video'));
+  const headline = pick('headline');
+  const brandName = pick('brand_name');
+  const logoAssetId = pick('brand_logo_asset_id');
+  const adName = pick('ad_name', 'advertise_name');
+  const asins = toStringList(explicit['asins'] ?? src['asins']);
+  const videoAssetIds = toStringList(explicit['video_asset_ids'] ?? src['video_asset_ids']);
+
+  const landingSrc = (explicit['landing_page'] ?? src['landing_page'] ?? {}) as Record<string, unknown>;
+  const pageType = normalizeLandingPageType(
+    landingSrc['page_type'] ?? src['landing_page_type'] ?? src['landing_page_option'],
+  );
+  const url = String(landingSrc['url'] ?? src['landing_page_url'] ?? '').trim() || undefined;
+  const landingAsins = toStringList(landingSrc['asins'] ?? src['landing_page_asins']);
+  const landingPage = (pageType || url || landingAsins)
+    ? { ...(pageType && { page_type: pageType }), ...(url && { url }), ...(landingAsins && { asins: landingAsins }) }
+    : undefined;
+
+  // An ad format or a landing page alone is just a leftover default from the wizard's
+  // initial state — it does not describe an ad. Require something the shopper would see.
+  if (!headline && !brandName && !logoAssetId && !asins && !videoAssetIds) return undefined;
+
+  return {
+    ...(adFormat && { ad_format: adFormat }),
+    ...(adName && { ad_name: adName }),
+    ...(brandName && { brand_name: brandName }),
+    ...(headline && { headline }),
+    ...(logoAssetId && { brand_logo_asset_id: logoAssetId }),
+    ...(asins && { asins }),
+    ...(videoAssetIds && { video_asset_ids: videoAssetIds }),
+    ...(landingPage && { landing_page: landingPage }),
+  };
 }
 
 // Upper bound on one delete request. Each id costs a DB lookup and a slot in an Amazon
@@ -1545,6 +1623,10 @@ export const advertisingService = {
                        : adType === 'SPONSORED_TELEVISION' ? 'SPONSORED_TV'
                        : adType;
     const budget       = Number(cd['daily_budget'] ?? cd['budget'] ?? body.budget ?? 0);
+    // Was hardcoded to DAILY below, so a campaign created as "Lifetime" in the wizard was
+    // silently submitted to Amazon as a daily budget. Defaults to DAILY, so callers that
+    // never send it (SP/SD/TV) are unaffected.
+    const budgetType   = String(cd['budget_type'] ?? body.budget_type ?? 'DAILY').toUpperCase();
     const state        = String(cd['state'] ?? body.state ?? 'ENABLED');
     const startDate    = String(cd['start_date'] ?? body.start_date ?? '');
     const endDate      = cd['end_date'] ? String(cd['end_date']) : undefined;
@@ -1553,6 +1635,13 @@ export const advertisingService = {
     const bidStrategy  = String(cd['bidding_strategy'] ?? body.bid_strategy ?? '') || undefined;
     const isDryRun     = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode         = isDryRun ? 'dry_run' : 'live';
+    const isSb         = adType === 'SPONSORED_BRANDS' || adType === 'SB';
+
+    // Sponsored Brands only. The creative (ad format, headline, brand logo, ASINs, landing
+    // page) is not a campaign property in the SB v4 API — it belongs to the ad — so it is
+    // read here and applied in the ad-group loop below, after the ad groups exist.
+    const brandEntityId = String(cd['brand_entity_id'] ?? raw['brand_entity_id'] ?? '') || undefined;
+    const campaignCreative = isSb ? extractSbCreative(cd) : undefined;
 
     if (!campaignName) throw new Error('campaign name is required');
     if (!marketplaceId) throw new Error('marketplace_id is required');
@@ -1566,7 +1655,7 @@ export const advertisingService = {
       name:    campaignName,
       state,
       budget,
-      budgetType:   'DAILY',
+      budgetType,
       startDate:    startDate || new Date().toISOString().slice(0, 10).replace(/-/g, ''),
       ...(endDate   && { endDate }),
       ...(portfolioId && { portfolioId }),
@@ -1577,6 +1666,28 @@ export const advertisingService = {
       campPayload['campaignType']  = 'sponsoredProducts';
       campPayload['targetingType'] = targetingType;
       if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
+    }
+
+    // SB campaigns are scoped to a brand. Amazon rejects the create without it, so fail
+    // here with a message that names the field rather than surfacing Amazon's generic 400.
+    if (isSb) {
+      if (!brandEntityId) {
+        throw new Error('brand_entity_id is required for Sponsored Brands campaigns');
+      }
+      campPayload['brandEntityId'] = brandEntityId;
+      // SB v4 dates are YYYY-MM-DD — confirmed against live campaigns, which report
+      // startDate as "2026-02-27". The startDate fallback above emits the v2-era YYYYMMDD,
+      // so normalize here rather than changing the shared fallback and altering what
+      // SP/SD/TV send.
+      campPayload['startDate'] = toSbDate(String(campPayload['startDate']));
+      if (campPayload['endDate']) campPayload['endDate'] = toSbDate(String(campPayload['endDate']));
+
+      // costType and goal are present on every live SB campaign on the account this was
+      // built against, and absent from what we were sending — the likely source of the
+      // bare INVALID_ARGUMENT the create returned. They are only defaulted, so an explicit
+      // value from the caller still wins.
+      campPayload['costType'] = String(cd['cost_type'] ?? 'CPC');
+      campPayload['goal'] = SB_GOALS[String(cd['campaign_goal'] ?? '')] ?? 'PAGE_VISIT';
     }
 
     const campEvent = createAuditEvent('campaign', campaignName, 'CREATE', null, campPayload, mode);
@@ -1607,6 +1718,14 @@ export const advertisingService = {
           throw new Error(`Amazon rejected campaign: ${details}`);
         }
         const first = successList[0] ?? {};
+        // A flat array can be an already-normalized result (SB v4 goes through
+        // normalizeCreateResponse) where a rejection is an entry with a non-SUCCESS code
+        // rather than a separate error list. Read its reason instead of falling through to
+        // the generic "no campaignId" message, which hides why Amazon refused.
+        const firstCode = String(first['code'] ?? 'SUCCESS');
+        if (firstCode !== 'SUCCESS' && !first['campaignId']) {
+          throw new Error(`Amazon rejected campaign: ${String(first['details'] ?? firstCode)}`);
+        }
         campaignId = first['campaignId'] as string | undefined;
         if (!campaignId) throw new Error('Amazon did not return a campaignId — campaign may be missing required fields');
         campEvent.status    = 'applied';
@@ -1619,7 +1738,7 @@ export const advertisingService = {
           campaign_name:     campaignName,
           state,
           budget_amount:     budget,
-          budget_type:       'DAILY',
+          budget_type:       budgetType,
           portfolio_id:      portfolioId ?? null,
           start_date:        startDate || null,
           end_date:          endDate ?? null,
@@ -1627,6 +1746,26 @@ export const advertisingService = {
           marketplace_id:    marketplaceId,
           ad_type:           adTypeDb,
         }).catch((e) => logger.warn(`[createCampaign] local DB upsert failed (sync will reconcile): ${e.message}`));
+
+        // SB campaigns get a second, SB-specific row so the creative has somewhere to
+        // live. Written now (before the ads exist) so the campaign is recorded even if
+        // ad-group or ad creation fails; the creative columns are filled in after the
+        // ads are created below, and the upsert COALESCEs so neither write clobbers the
+        // other.
+        if (isSb) {
+          await advertisingRepository.upsertSbCampaignsLocal(dbName, [{
+            campaign_id:     campaignId,
+            campaign_name:   campaignName,
+            budget,
+            budget_type:     budgetType,
+            state,
+            start_date:      startDate || null,
+            portfolio_id:    portfolioId ?? null,
+            brand_entity_id: brandEntityId ?? null,
+            ad_format:       normalizeAdFormat(campaignCreative?.ad_format) ?? null,
+            marketplace_id:  marketplaceId,
+          }]).catch((e) => logger.warn(`[createCampaign] sb_campaigns_list upsert failed: ${e.message}`));
+        }
       } catch (err) {
         campEvent.status = 'failed';
         campEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
@@ -1638,13 +1777,18 @@ export const advertisingService = {
 
     // ── Ad groups (if provided) ────────────────────────────────────────────────
     const adGroupsData = (raw['ad_groups_data'] as Record<string, unknown>[]) ?? [];
+    // Every SB ad we successfully create, so the campaign's creative can be persisted
+    // once at the end rather than with a write per ad group.
+    const createdSbAds: SbAdRecord[] = [];
     if (!isDryRun && campaignId && adGroupsData.length) {
       for (const ag of adGroupsData) {
         const agPayload: Record<string, unknown> = {
           campaignId,
-          name:       String(ag['name'] ?? 'Ad Group 1'),
-          state:      String(ag['state'] ?? 'ENABLED'),
-          defaultBid: Number(ag['default_bid']) || 0.02,
+          name:  String(ag['name'] ?? 'Ad Group 1'),
+          state: String(ag['state'] ?? 'ENABLED'),
+          // SB ad groups have no default bid — SB bids live on the keywords — and the v4
+          // ad-group resource rejects the unknown property, so it is SP/SD/TV only.
+          ...(isSb ? {} : { defaultBid: Number(ag['default_bid']) || 0.02 }),
         };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
@@ -1664,7 +1808,14 @@ export const advertisingService = {
           const agR = agRaw as Record<string, unknown>;
           const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
             ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
-          adGroupId = agSuccess[0]?.['adGroupId'] as string | undefined;
+          const agFirst = agSuccess[0] ?? {};
+          // Same as the campaign create above: SB v4 returns a normalized array whose
+          // rejection carries the reason in `details`, not in a separate error list.
+          const agCode = String(agFirst['code'] ?? 'SUCCESS');
+          if (agCode !== 'SUCCESS' && !agFirst['adGroupId']) {
+            throw new Error(`Amazon rejected ad group: ${String(agFirst['details'] ?? agCode)}`);
+          }
+          adGroupId = agFirst['adGroupId'] as string | undefined;
           if (!adGroupId) throw new Error('Amazon did not return an adGroupId — ad group may be missing required fields');
           agEvent.status    = 'applied';
           agEvent.new_value = { adGroupId, ...agPayload };
@@ -1677,6 +1828,52 @@ export const advertisingService = {
         // ── Sub-entities (only if ad group was created successfully) ──────────
         if (adGroupId) {
           const agName = String(agPayload['name'] ?? '');
+
+          // ── Sponsored Brands ad (the creative) ──────────────────────────────
+          // This is what makes the campaign show a headline, logo, products and landing
+          // page. Without it Amazon accepts the campaign and ad group but the campaign
+          // never serves, because an SB campaign with no ad has nothing to render.
+          // A per-ad-group creative wins over the campaign-level one so a multi-ad-group
+          // SB campaign can vary its ads.
+          if (isSb) {
+            const creative = extractSbCreative(ag) ?? campaignCreative;
+            if (creative) {
+              const adPayload = buildSbAdPayload({
+                campaignId: campaignId!,
+                adGroupId,
+                creative,
+                state,
+                fallbackName: agName || campaignName,
+              });
+              const adEvent = createAuditEvent(
+                'sb_ad', String(adPayload['name'] ?? agName), 'CREATE', null, adPayload, mode,
+              );
+              try {
+                const adResp = await client.createSBAds([adPayload]);
+                const first  = adResp[0];
+                if (!first || first.code !== 'SUCCESS') {
+                  throw new Error(first?.details ?? first?.code ?? 'Amazon rejected the Sponsored Brands ad');
+                }
+                adEvent.status    = 'applied';
+                adEvent.new_value = { adId: first.adId, ...adPayload };
+                createdSbAds.push({
+                  ...mapAmazonSbAd(adPayload),
+                  ad_id:       first.adId,
+                  ad_group_id: adGroupId,
+                });
+              } catch (err) {
+                adEvent.status = 'failed';
+                adEvent.error  = err instanceof Error ? err.message : 'Amazon SB ads API error';
+                logger.warn(`[createCampaign] SB ad creation failed: ${adEvent.error}`);
+              }
+              history.actions.push(adEvent);
+            } else {
+              logger.warn(
+                `[createCampaign] SB ad group ${adGroupId} created without a creative — ` +
+                'the campaign will not serve until an ad is added',
+              );
+            }
+          }
 
           // Keywords
           const kwList = (ag['keyword_targeting'] as Record<string, unknown>[]) ?? [];
@@ -1693,7 +1890,11 @@ export const advertisingService = {
               .filter(k => k.keyword_text);
             if (kwItems.length) {
               try {
-                const kwResp = await client.createKeywords(kwItems) as unknown as Record<string, unknown>[];
+                // SB keywords are a distinct Amazon resource — POST /sp/keywords rejects an
+                // SB campaign id — so they must not go through the SP create.
+                const kwResp = (isSb
+                  ? await client.createSBKeywords(kwItems)
+                  : await client.createKeywords(kwItems)) as unknown as Record<string, unknown>[];
                 for (let i = 0; i < kwItems.length; i++) {
                   const r = kwResp[i] ?? {};
                   const kwId = String(r['keywordId'] ?? '');
@@ -1719,8 +1920,15 @@ export const advertisingService = {
             }
           }
 
-          // Product targets (manual campaigns — items with expression_type + expression_value)
-          const ptList = (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
+          // Product targets (manual campaigns — items with expression_type + expression_value).
+          // SP/SD only: /sp/targets rejects an SB ad group, and the SB targets endpoint is
+          // the one this codebase has never been able to get a working media type for
+          // (see the note on bulkUpdateSbTargetBids). Skipping with a warning beats issuing
+          // a call that is guaranteed to fail.
+          const ptList = isSb ? [] : (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
+          if (isSb && ((ag['product_targeting'] as unknown[])?.length)) {
+            logger.warn(`[createCampaign] SB product targeting is not supported — ${(ag['product_targeting'] as unknown[]).length} target(s) skipped for ad group ${adGroupId}`);
+          }
           const manualTargets = ptList.filter(t => t['expression_type'] && t['expression_value']);
           if (manualTargets.length) {
             const categoryTargets = manualTargets
@@ -1752,8 +1960,9 @@ export const advertisingService = {
             }
           }
 
-          // Product ads
-          const productAds = (ag['product_ads'] as Record<string, unknown>[]) ?? [];
+          // Product ads. SB has no product-ad resource at all — an SB ad's products live in
+          // its creative (`asins`), which is handled by the SB ad creation above.
+          const productAds = isSb ? [] : (ag['product_ads'] as Record<string, unknown>[]) ?? [];
           const adItems = productAds
             .filter(p => p['asin'] || p['sku'])
             .map(p => ({
@@ -1785,7 +1994,8 @@ export const advertisingService = {
           }
 
           // Negative keywords
-          const negKwList = (ag['negative_keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          // SP/SD only — createNegativeKeywords posts to /sp/negativeKeywords.
+          const negKwList = isSb ? [] : (ag['negative_keyword_targeting'] as Record<string, unknown>[]) ?? [];
           const negItems = negKwList
             .map(k => ({
               campaign_id:  campaignId!,
@@ -1802,6 +2012,152 @@ export const advertisingService = {
       }
     }
 
+    // Persist the SB creative once, now that every ad is known. Best-effort: the campaign
+    // and its ads already exist on Amazon at this point, and the daily sync re-reads them,
+    // so a local write failure must not turn a successful launch into an error response.
+    if (isSb && campaignId && createdSbAds.length) {
+      const summary = summarizeSbAds(createdSbAds);
+      await advertisingRepository.upsertSbCampaignsLocal(dbName, [{
+        campaign_id:    campaignId,
+        marketplace_id: marketplaceId,
+        ...summary,
+      }]).catch((e) => logger.warn(`[createCampaign] sb_campaigns_list creative upsert failed: ${e.message}`));
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  // ── Sponsored Brands creative ──────────────────────────────────────────────
+
+  /**
+   * Read one SB campaign's creative.
+   *
+   * Prefers the row the daily sync maintains, but falls back to a live Amazon read when
+   * that row has no creative yet — a campaign created minutes ago, or a tenant whose first
+   * SB ads sync has not run. The live result is persisted on the way out so the fallback
+   * costs one API call, not one per page view.
+   */
+  async getSbCreative(userId: string, q: SbCreativeQuery): Promise<{
+    campaign_id: string;
+    campaign_name: string | null;
+    ad_format: string | null;
+    brand_entity_id: string | null;
+    landing_page: unknown;
+    ads: SbAdRecord[];
+    source: 'local' | 'amazon';
+  }> {
+    const { dbName } = await requireDb(userId);
+    if (!q.campaign_id) throw new Error('campaign_id is required');
+    if (!q.marketplace_id) throw new Error('marketplace_id is required');
+
+    const row = await advertisingRepository.getSbCampaignCreative(dbName, q.marketplace_id, q.campaign_id);
+    let ads = parseJsonColumn<SbAdRecord[]>(row?.['creative']) ?? [];
+    let source: 'local' | 'amazon' = 'local';
+
+    if (!ads.length) {
+      const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+      const live = await client.listSbAds([q.campaign_id])
+        .catch((e: Error) => {
+          logger.warn(`[getSbCreative] live SB ads fetch failed campaignId=${q.campaign_id}: ${e.message}`);
+          return [] as Record<string, unknown>[];
+        });
+      if (live.length) {
+        ads = live.map(mapAmazonSbAd);
+        source = 'amazon';
+        await advertisingRepository.upsertSbCampaignsLocal(dbName, [{
+          campaign_id:    q.campaign_id,
+          marketplace_id: q.marketplace_id,
+          ...summarizeSbAds(ads),
+        }]).catch((e) => logger.warn(`[getSbCreative] sb_campaigns_list upsert failed: ${e.message}`));
+      }
+    }
+
+    return {
+      campaign_id:     q.campaign_id,
+      campaign_name:   (row?.['campaign_name'] as string | null) ?? null,
+      ad_format:       (row?.['ad_format'] as string | null) ?? ads[0]?.ad_format ?? null,
+      brand_entity_id: (row?.['brand_entity_id'] as string | null) ?? null,
+      landing_page:    parseJsonColumn(row?.['landing_page']) ?? ads[0]?.landing_page ?? null,
+      ads,
+      source,
+    };
+  },
+
+  /**
+   * Push a creative edit to Amazon, then re-read the campaign's ads and store the result.
+   *
+   * The re-read (rather than trusting our own payload) is deliberate: Amazon normalizes and
+   * occasionally rejects individual creative fields while still returning success for the
+   * ad, so writing back what we sent would leave the UI showing a value the ad does not have.
+   */
+  async updateSbCreative(userId: string, body: UpdateSbCreativeRequest): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    if (!body.campaign_id) throw new Error('campaign_id is required');
+    if (!body.ad_id) throw new Error('ad_id is required');
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode: ExecutionMode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const creative: Record<string, unknown> = {
+      ...(body.brand_name          !== undefined && { brandName: body.brand_name }),
+      ...(body.headline            !== undefined && { headline: body.headline }),
+      ...(body.brand_logo_asset_id !== undefined && { brandLogoAssetID: body.brand_logo_asset_id }),
+    };
+    const asins = toStringList(body.asins);
+    if (asins) creative['asins'] = asins;
+
+    const landingPage: Record<string, unknown> = {};
+    if (body.landing_page) {
+      const pageType = normalizeLandingPageType(body.landing_page.page_type);
+      const lpAsins  = toStringList(body.landing_page.asins);
+      if (pageType) landingPage['pageType'] = pageType;
+      if (body.landing_page.url) landingPage['url'] = body.landing_page.url;
+      if (lpAsins) landingPage['asins'] = lpAsins;
+    }
+
+    const payload: Record<string, unknown> = {
+      adId: String(body.ad_id),
+      ...(body.ad_name !== undefined && { name: body.ad_name }),
+      ...(body.state   !== undefined && { state: String(body.state).toUpperCase() }),
+      ...(Object.keys(creative).length    > 0 && { creative }),
+      ...(Object.keys(landingPage).length > 0 && { landingPage }),
+    };
+
+    // adId alone is not a change — reject rather than issuing a no-op write to Amazon.
+    if (Object.keys(payload).length === 1) throw new Error('No creative fields to update');
+
+    const event = createAuditEvent('sb_ad', String(body.ad_id), 'UPDATE', null, payload, mode);
+
+    if (!isDryRun) {
+      const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+      try {
+        const resp  = await client.updateSBAds([payload]);
+        const first = resp[0];
+        if (!first || first.code !== 'SUCCESS') {
+          throw new Error(first?.details ?? first?.code ?? 'Amazon rejected the creative update');
+        }
+        event.status    = 'applied';
+        event.new_value = payload;
+
+        const live = await client.listSbAds([body.campaign_id]).catch(() => [] as Record<string, unknown>[]);
+        if (live.length) {
+          await advertisingRepository.upsertSbCampaignsLocal(dbName, [{
+            campaign_id:    body.campaign_id,
+            marketplace_id: body.marketplace_id,
+            ...summarizeSbAds(live.map(mapAmazonSbAd)),
+          }]).catch((e) => logger.warn(`[updateSbCreative] sb_campaigns_list upsert failed: ${e.message}`));
+        }
+      } catch (err) {
+        event.status = 'failed';
+        event.error  = err instanceof Error ? err.message : 'Amazon SB ads API error';
+        history.actions.push(event);
+        throw err;
+      }
+    }
+
+    history.actions.push(event);
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
@@ -2830,13 +3186,51 @@ export const advertisingService = {
     return client.getCategoryTargetingSuggestions({ asins: body.asins });
   },
 
+  /**
+   * Brands this profile can run Sponsored Brands under, for the campaign-creation picker.
+   *
+   * Returns a normalized `[{ brand_entity_id, brand_name, brand_id }]` rather than Amazon's
+   * raw shape, because Amazon has used several spellings across SB revisions and the picker
+   * should not have to guess which one it got.
+   *
+   * If the live lookup fails or comes back empty, the brands already recorded on this
+   * tenant's synced SB campaigns are used instead. That is the difference between a picker
+   * that is merely stale and one that is empty — an account with existing SB campaigns can
+   * always create another one, even while the brands endpoint is misbehaving.
+   */
   async getBrandsListForCampaign(userId: string, q: BrandListRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
     const params: Record<string, string> = {};
     if (q.keyword) params['keyword'] = q.keyword;
     if (q.pageSize) params['count'] = String(q.pageSize);
-    return client.getBrandsList(params);
+
+    let raw: unknown;
+    try {
+      raw = await client.getBrandsList(params);
+    } catch (err) {
+      logger.warn(`[getBrandsListForCampaign] live lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+      raw = null;
+    }
+
+    const rows = (Array.isArray(raw) ? raw : (raw as { brands?: unknown[] } | null)?.brands ?? []) as Record<string, unknown>[];
+    const brands = rows
+      .map(b => ({
+        brand_entity_id: String(b['brandEntityId'] ?? b['brand_entity_id'] ?? ''),
+        brand_name: String(b['brandRegistryName'] ?? b['brandName'] ?? b['name'] ?? ''),
+        brand_id: b['brandId'] !== undefined ? String(b['brandId']) : undefined,
+      }))
+      .filter(b => b.brand_entity_id);
+
+    if (brands.length) return brands;
+
+    const known = await advertisingRepository
+      .listKnownSbBrands(dbName, q.marketplace_id)
+      .catch(() => [] as Array<{ brand_entity_id: string; brand_name: string }>);
+    if (known.length) {
+      logger.info(`[getBrandsListForCampaign] falling back to ${known.length} brand(s) from synced SB campaigns`);
+    }
+    return known;
   },
 
   async getNewCampaignProductList(userId: string, q: { marketplace_id: string; page?: string | number; 'per-page'?: string | number; search_key?: string }) {

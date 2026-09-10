@@ -6,7 +6,9 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
-import type { CampaignSyncJobData } from '../types/advertising.types.js';
+import { mapAmazonSbAd, summarizeSbAds } from '../utils/sb-creative.util.js';
+import type { CampaignSyncJobData, SbAdRecord } from '../types/advertising.types.js';
+import type { SbCampaignUpsertRow } from '../repositories/advertising.repository.js';
 
 interface AmazonCampaign {
   campaignId: string;
@@ -379,6 +381,75 @@ async function syncAdGroups(
 }
 
 /**
+ * Sync Sponsored Brands *creative* into `sb_campaigns_list`.
+ *
+ * The campaign loop below reads /sb/v4/campaigns/list, which returns only name, budget,
+ * state and dates — there is no headline, logo, product list or landing page on an SB
+ * campaign object. Those live on the ad (/sb/v4/ads), which nothing in this codebase
+ * called, so every SB campaign showed up with no ad design regardless of whether it was
+ * built here or in Amazon's console.
+ *
+ * One request per page covers the whole profile (no per-campaign fan-out), the ads are
+ * grouped by campaign in memory, and the result is written as one batched upsert per
+ * profile. `sbCampaigns` carries the campaign-level fields the same table wants, so the
+ * two sources are merged into a single write rather than two passes over the table.
+ *
+ * Best-effort, exactly like syncPortfolios and syncAdGroups: an account without SB
+ * entitlement, or an Amazon hiccup, logs and returns without disturbing the SP/SD sync.
+ */
+async function syncSbAds(
+  client: AmazonAdvertisingClient,
+  data: CampaignSyncJobData,
+  profileId: string,
+  sbCampaigns: Map<string, Omit<SbCampaignUpsertRow, 'campaign_id' | 'marketplace_id'>>,
+): Promise<void> {
+  if (!sbCampaigns.size) return;
+
+  let ads: Record<string, unknown>[] = [];
+  try {
+    ads = await client.listSbAds();
+  } catch (err) {
+    logger.warn(`campaign-sync: SB ads fetch failed userId=${data.userId} profileId=${profileId}: ${err instanceof Error ? err.message : String(err)}`);
+    // Still fall through: the campaign-level columns are worth storing even when the
+    // creative could not be read, and the upsert COALESCEs so it cannot blank out
+    // creative that an earlier run already saved.
+  }
+
+  const byCampaign = new Map<string, SbAdRecord[]>();
+  for (const raw of ads) {
+    const campaignId = String(raw['campaignId'] ?? '');
+    if (!campaignId) continue;
+    const list = byCampaign.get(campaignId);
+    if (list) list.push(mapAmazonSbAd(raw));
+    else byCampaign.set(campaignId, [mapAmazonSbAd(raw)]);
+  }
+
+  const rows: SbCampaignUpsertRow[] = [];
+  for (const [campaignId, fields] of sbCampaigns) {
+    const campaignAds = byCampaign.get(campaignId);
+    rows.push({
+      campaign_id:    campaignId,
+      marketplace_id: data.marketplaceId,
+      profile_id:     profileId,
+      ...fields,
+      // Only overwrite the creative columns when this run actually read ads for the
+      // campaign; otherwise leave the stored values in place (see the COALESCE upsert).
+      ...(campaignAds?.length ? summarizeSbAds(campaignAds) : {}),
+    });
+  }
+
+  try {
+    const saved = await advertisingRepository.upsertSbCampaignsLocal(data.dbName, rows);
+    logger.info(
+      `campaign-sync: synced ${saved} SB campaigns (${byCampaign.size} with creative, ${ads.length} ads) ` +
+      `userId=${data.userId} profileId=${profileId}`,
+    );
+  } catch (err) {
+    logger.warn(`campaign-sync: sb_campaigns_list upsert failed userId=${data.userId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
  * Persists this profile's Amazon portfolios into `campaign_portfolios` so campaign rows can
  * resolve a portfolio NAME from the portfolio_id they already store.
  *
@@ -522,13 +593,32 @@ async function runCampaignSync(
     // standing up a separate queue and a second token refresh.
     await syncAdGroups(client, pool, data);
 
+    // SB campaign-level fields destined for sb_campaigns_list, collected as the SB page of
+    // the loop below is walked so the ads sync can merge them into one write per profile.
+    const sbCampaigns = new Map<string, Omit<SbCampaignUpsertRow, 'campaign_id' | 'marketplace_id'>>();
+
     for (const entry of AD_TYPE_ENTRIES) {
       const rows = await fetchAllCampaigns(client, entry, data.userId);
       let upserted = 0;
 
       for (const item of rows) {
-        const c = normalizeListItem(item as Record<string, unknown>);
+        const raw = item as Record<string, unknown>;
+        const c = normalizeListItem(raw);
         if (!c) continue;
+        if (entry.adType === 'SPONSORED_BRANDS') {
+          // brandEntityId and servingStatus exist only on the SB v4 campaign object, so
+          // they are read here rather than being added to the shared normalizeListItem.
+          sbCampaigns.set(c.campaignId, {
+            campaign_name:   c.name ?? null,
+            budget:          c.budget ?? null,
+            budget_type:     c.budgetType ?? null,
+            state:           c.state ?? null,
+            start_date:      c.startDate ?? null,
+            portfolio_id:    c.portfolioId ?? null,
+            serving_status:  raw['servingStatus'] !== undefined ? String(raw['servingStatus']) : null,
+            brand_entity_id: raw['brandEntityId'] !== undefined ? String(raw['brandEntityId']) : null,
+          });
+        }
         try {
           // UPDATE first — match on (campaign_id, marketplace_id) only so that
           // legacy rows with profile_id=NULL get updated in place rather than
@@ -581,6 +671,10 @@ async function runCampaignSync(
       logger.info(`campaign-sync: upserted ${upserted}/${rows.length} ${entry.adType} profileId=${profileId} userId=${data.userId}`);
       totalUpserted += upserted;
     }
+
+    // Runs after the campaign loop so it has the full SB campaign set for this profile and
+    // can pair each campaign with its ads in a single batched write.
+    await syncSbAds(client, data, profileId, sbCampaigns);
   }
 
   logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId} profiles=${profiles.length}`);

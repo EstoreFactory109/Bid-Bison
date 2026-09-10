@@ -9,6 +9,7 @@ import type {
   MasterRuleInput, RuleListQuery, RuleLogsQuery, ActionLogsQuery,
   RecommendationAlertQuery, CampaignHealthQuery, KpiEvaluationQuery,
   CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
+  SbCreativeQuery, UpdateSbCreativeRequest,
   UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
   CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
   NegativeTargetingQuery, DeleteNegativeTargetingRequest,
@@ -648,15 +649,57 @@ export const advertisingController = {
       const result = data as unknown as Record<string, unknown>;
       let message = 'Campaign created successfully.';
       if (result['status'] === 'partial') {
-        const actions = (result['actions'] as Array<{ status: string; error?: string }> | undefined) ?? [];
-        const firstError = actions.find(a => a.status === 'failed')?.error ?? 'unknown error';
+        const actions = (result['actions'] as Array<{ status: string; entity_type?: string; error?: string }> | undefined) ?? [];
+        const failed = actions.find(a => a.status === 'failed');
+        const firstError = failed?.error ?? 'unknown error';
         message = `Campaign created, but some items failed to submit to Amazon: ${firstError}`;
+        // A Sponsored Brands campaign with no ad is created but cannot serve — it has
+        // nothing to render. Say so, rather than leaving "partial success" to be read as
+        // "mostly fine".
+        if (failed?.entity_type === 'sb_ad') {
+          message = `Campaign and ad group were created, but the ad was rejected, so the `
+            + `campaign cannot serve until an ad is added: ${firstError}`;
+        }
       }
       res.status(201).json({ success: true, message, data });
     } catch (err) {
       console.error('[createCampaign error]', err);
       const msg = err instanceof Error ? err.message : String(err) || 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // ── Sponsored Brands creative ──────────────────────────────────────────────
+
+  // GET /api/v1/advertising/sb-creative?campaign_id=&marketplace_id=
+  async getSbCreative(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as SbCreativeQuery;
+      if (!q.marketplace_id || !q.campaign_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id and campaign_id are required' });
+        return;
+      }
+      const data = await advertisingService.getSbCreative(req.user!.id, q);
+      res.status(200).json({ data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/sb-creative
+  async updateSbCreative(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as UpdateSbCreativeRequest;
+      if (!body.marketplace_id || !body.campaign_id || !body.ad_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and ad_id are required' });
+        return;
+      }
+      const data = await advertisingService.updateSbCreative(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Creative updated successfully.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(400).json({ success: false, message: msg });
     }
   },
 

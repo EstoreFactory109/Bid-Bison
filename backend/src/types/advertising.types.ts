@@ -575,6 +575,8 @@ export interface AdApiUpdateResponse {
    * the campaign id shadow the ad id and every result lookup miss.
    */
   adId?: string;
+  /** SB v4 ad-group id. Same reasoning as adId — an ad-group create response carries both. */
+  adGroupId?: string;
   code: string;
   details?: string;
 }
@@ -868,6 +870,74 @@ export interface CreateCampaignRequest {
   end_date?: string;
   bid_strategy?: string;
   portfolio_id?: string;
+  dry_run?: boolean | string;
+  /** Sponsored Brands only — the ad-level creative (see SbCreativeInput). */
+  brand_entity_id?: string;
+  creative?: SbCreativeInput;
+}
+
+// ── Sponsored Brands creative ───────────────────────────────────────────────
+// In the SB v4 API the creative does NOT live on the campaign: a campaign holds
+// ad groups, and each ad group holds ads, and it is the AD that carries
+// { adFormat, creative, landingPage }. Everything below models that ad object.
+
+/** Landing page an SB ad sends the shopper to. */
+export interface SbLandingPageInput {
+  /** STORE | DETAIL_PAGE | CUSTOM_URL — matches Amazon's landingPage.pageType. */
+  page_type?: string;
+  /** Store / custom URL. Required for STORE and CUSTOM_URL. */
+  url?: string;
+  /** ASINs backing a generated ("new landing page") product list. */
+  asins?: string[];
+}
+
+/** The creative block of a single SB ad. */
+export interface SbCreativeInput {
+  /** PRODUCT_COLLECTION | STORE_SPOTLIGHT | VIDEO | BRAND_VIDEO */
+  ad_format?: string;
+  ad_name?: string;
+  brand_name?: string;
+  headline?: string;
+  /** Asset id returned by POST /stores/assets (see createStoresAssets). */
+  brand_logo_asset_id?: string;
+  brand_logo_url?: string;
+  asins?: string[];
+  video_asset_ids?: string[];
+  landing_page?: SbLandingPageInput;
+}
+
+/** One SB ad as we persist and render it. */
+export interface SbAdRecord {
+  ad_id?: string;
+  ad_group_id?: string;
+  ad_name?: string;
+  state?: string;
+  ad_format?: string;
+  brand_name?: string;
+  headline?: string;
+  brand_logo_asset_id?: string;
+  brand_logo_url?: string;
+  asins?: string[];
+  video_asset_ids?: string[];
+  landing_page?: SbLandingPageInput;
+}
+
+export interface SbCreativeQuery {
+  marketplace_id: string;
+  campaign_id: string;
+}
+
+export interface UpdateSbCreativeRequest {
+  marketplace_id: string;
+  campaign_id: string;
+  ad_id: string;
+  ad_name?: string;
+  state?: string;
+  headline?: string;
+  brand_name?: string;
+  brand_logo_asset_id?: string;
+  asins?: string[];
+  landing_page?: SbLandingPageInput;
   dry_run?: boolean | string;
 }
 

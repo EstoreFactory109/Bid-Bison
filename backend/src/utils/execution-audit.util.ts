@@ -1,6 +1,6 @@
 import type { ExecutionMode } from '../types/advertising.types.js';
 
-export type AuditEntityType = 'campaign' | 'keyword' | 'target' | 'ad_group' | 'placement' | 'product_ad';
+export type AuditEntityType = 'campaign' | 'keyword' | 'target' | 'ad_group' | 'placement' | 'product_ad' | 'sb_ad';
 export type AuditStatus = 'preview' | 'applied' | 'failed';
 
 export interface AuditEvent {

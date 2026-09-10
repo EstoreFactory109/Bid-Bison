@@ -160,6 +160,12 @@ const SBCreateCampaign = (props) => {
                               disabled: !all_data?.end_date,
                             },
                           ]}
+                          // Was rendered with neither value nor onChange, so it showed
+                          // blank and picking an option changed nothing.
+                          value={all_data?.budget_type ?? "daily"}
+                          onChange={(value) => {
+                            set_all_data({ ...all_data, budget_type: value });
+                          }}
                           style={{ width: "40%" }}
                           size="large"
                           className="ms-5"

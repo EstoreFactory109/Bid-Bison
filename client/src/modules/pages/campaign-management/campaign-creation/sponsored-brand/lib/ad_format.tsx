@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Select } from "antd";
+import { Input, Select } from "antd";
 
 const SBAdFormat = (props) => {
   const { all_data, set_all_data } = props;
@@ -140,10 +140,24 @@ const SBAdFormat = (props) => {
                     </div>
                     {all_data?.product_store_video === "store_spotlight" ? (
                       <div className="col-md-12">
-                        {" "}
-                        <div style={{ width: "30%" }} className="ms-2">
-                          <label className="fw-bold fs-6">Choose a store</label>
-                          <Select style={{ width: "100%" }} size="large" />
+                        <div style={{ width: "60%" }} className="ms-2">
+                          <label className="fw-bold fs-6 required">Store page URL</label>
+                          <Input
+                            size="large"
+                            placeholder="https://www.amazon.com/stores/page/..."
+                            value={all_data?.landing_page_url ?? ""}
+                            onChange={(event) => {
+                              set_all_data({
+                                ...all_data,
+                                landing_page_option: "store_on_amazon",
+                                landing_page_url: event.target.value,
+                              });
+                            }}
+                          />
+                          <span className="fs-8 text-muted">
+                            Paste the Store page this ad should open. Amazon requires the
+                            URL — it is what the ad links to.
+                          </span>
                         </div>
                       </div>
                     ) : (
@@ -177,20 +191,30 @@ const SBAdFormat = (props) => {
                               </span>
                             </span>
                           </label>
-                          <div className="d-flex mt-5">
-                            <div style={{ width: "30%" }} className="ms-10">
-                              <label className="fw-bold fs-6">
-                                Choose a store
-                              </label>
-                              <Select style={{ width: "100%" }} size="large" />
+                          {all_data?.landing_page_option === "store_on_amazon" && (
+                            <div className="d-flex mt-5">
+                              <div style={{ width: "60%" }} className="ms-10">
+                                <label className="fw-bold fs-6 required">
+                                  Store page URL
+                                </label>
+                                <Input
+                                  size="large"
+                                  placeholder="https://www.amazon.com/stores/page/..."
+                                  value={all_data?.landing_page_url ?? ""}
+                                  onChange={(event) => {
+                                    set_all_data({
+                                      ...all_data,
+                                      landing_page_url: event.target.value,
+                                    });
+                                  }}
+                                />
+                                <span className="fs-8 text-muted">
+                                  Paste the Store page this ad should open, including any
+                                  subpage.
+                                </span>
+                              </div>
                             </div>
-                            <div style={{ width: "30%" }} className="ms-5">
-                              <label className="fw-bold fs-6">
-                                Choose a page
-                              </label>
-                              <Select style={{ width: "100%" }} size="large" />
-                            </div>
-                          </div>
+                          )}
                         </div>
                         <div className="col-12">
                           <label className="d-flex flex-stack mb-0 cursor-pointer">

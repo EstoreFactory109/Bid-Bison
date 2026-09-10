@@ -3,6 +3,7 @@ import React from "react";
 import AdGroupList from "../campaign-analytics-details/ad_group";
 import KeywordList from "../campaign-analytics-details/keyword";
 import ProductAdsList from "../campaign-analytics-details/products_ads";
+import SbCreative from "../campaign-analytics-details/sb_creative";
 
 const CampaignDetails = (props) => {
   const {
@@ -11,6 +12,12 @@ const CampaignDetails = (props) => {
     selectedPortfolioData,
     selctedCampaignData,
   } = props;
+
+  // Creative only exists for Sponsored Brands — an SP/SD campaign has no headline,
+  // logo or landing page to show, so the tab is hidden rather than rendering empty.
+  const isSponsoredBrands =
+    String(selctedCampaignData?.ad_type ?? "").toUpperCase() === "SPONSORED_BRANDS";
+
   const items = [
     {
       key: "ad_group",
@@ -24,6 +31,14 @@ const CampaignDetails = (props) => {
       key: "product_ads",
       label: "Product Ads",
     },
+    ...(isSponsoredBrands
+      ? [
+          {
+            key: "sb_creative",
+            label: "Creative",
+          },
+        ]
+      : []),
   ];
   return (
     <>
@@ -76,6 +91,8 @@ const CampaignDetails = (props) => {
         <KeywordList {...props} />
       ) : isVisible === "product_ads" ? (
         <ProductAdsList {...props} />
+      ) : isVisible === "sb_creative" ? (
+        <SbCreative {...props} />
       ) : (
         ""
       )}

@@ -10,6 +10,27 @@ import type {
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
 
+// Tenant DBs whose sb_campaigns_list unique index has been ensured this process.
+const sbCampaignIndexEnsured = new Set<string>();
+
+/** One row written into sb_campaigns_list. `creative`/`landing_page` are JSON strings. */
+export interface SbCampaignUpsertRow {
+  campaign_id: string;
+  marketplace_id: string;
+  campaign_name?: string | null;
+  budget?: number | null;
+  budget_type?: string | null;
+  state?: string | null;
+  serving_status?: string | null;
+  start_date?: string | null;
+  portfolio_id?: string | null;
+  profile_id?: string | null;
+  ad_format?: string | null;
+  brand_entity_id?: string | null;
+  creative?: string | null;
+  landing_page?: string | null;
+}
+
 const CAMPAIGN_ORDER_COLS = new Set([
   'id', 'campaign_name', 'ad_type', 'state', 'budget_amount',
   'budget_type', 'start_date', 'end_date', 'created_at', 'updated_at',
@@ -4114,6 +4135,177 @@ export const advertisingRepository = {
         c.marketplace_id, c.profile_id ?? null, c.ad_type, now, now,
       ],
     );
+  },
+
+  // ── Sponsored Brands creative (sb_campaigns_list) ──────────────────────────
+
+  /**
+   * Ensure `sb_campaigns_list` can be upserted into idempotently.
+   *
+   * The table shipped without any unique key, so a plain INSERT ... ON DUPLICATE KEY
+   * UPDATE degrades to an unconditional INSERT and the table would gain a full extra
+   * copy of every SB campaign on each daily sync. Same failure mode, and the same fix,
+   * as ensureCampaignIdentityIndex in campaign-sync.worker.ts: collapse any duplicates
+   * that already exist to the newest row, then add the index.
+   *
+   * Memoized per tenant DB per process, and deliberately NOT memoized on failure so a
+   * transient error is retried on the next call rather than disabling the guard for the
+   * life of the process.
+   */
+  async ensureSbCampaignIdentityIndex(dbName: string): Promise<boolean> {
+    if (sbCampaignIndexEnsured.has(dbName)) return true;
+    const pool = getTenantPool(dbName);
+    try {
+      await pool.query(
+        `DELETE t FROM sb_campaigns_list t
+         JOIN (
+           SELECT MAX(id) AS keep_id, campaign_id, marketplace_id
+           FROM sb_campaigns_list
+           GROUP BY campaign_id, marketplace_id
+         ) k
+           ON t.campaign_id    <=> k.campaign_id
+          AND t.marketplace_id <=> k.marketplace_id
+         WHERE t.id <> k.keep_id`,
+      );
+      const [idx] = await pool.query<RowDataPacket[]>(
+        `SHOW INDEX FROM sb_campaigns_list WHERE Key_name = 'uq_sb_campaign_identity'`,
+      );
+      if ((idx as RowDataPacket[]).length === 0) {
+        await pool.query(
+          `ALTER TABLE sb_campaigns_list
+           ADD UNIQUE INDEX uq_sb_campaign_identity (campaign_id, marketplace_id)`,
+        );
+      }
+      sbCampaignIndexEnsured.add(dbName);
+      return true;
+    } catch (err) {
+      logger.warn(
+        `sb_campaigns_list: ensureSbCampaignIdentityIndex failed for ${dbName}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  },
+
+  /**
+   * Upsert SB campaigns and their creative. Written as ONE batched multi-row statement
+   * rather than a query per campaign, matching the ad-group upsert in campaign-sync.
+   *
+   * Returns the number of rows sent; a false return from the index guard means the write
+   * is skipped entirely rather than risking unbounded duplicate rows.
+   */
+  async upsertSbCampaignsLocal(
+    dbName: string,
+    rows: SbCampaignUpsertRow[],
+  ): Promise<number> {
+    if (!rows.length) return 0;
+    if (!(await this.ensureSbCampaignIdentityIndex(dbName))) return 0;
+
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    const values = rows.map(r => [
+      r.campaign_id,
+      r.campaign_name ?? null,
+      r.budget ?? null,
+      r.start_date ?? null,
+      r.portfolio_id ?? null,
+      r.ad_format ?? null,
+      r.budget_type ?? null,
+      r.state ?? null,
+      r.serving_status ?? null,
+      r.brand_entity_id ?? null,
+      r.creative ?? null,
+      r.landing_page ?? null,
+      r.marketplace_id,
+      r.profile_id ?? null,
+      now,
+      now,
+    ]);
+
+    // COALESCE on the creative columns so a campaign-level refresh that carries no ad data
+    // (e.g. the SB ads call failed for this profile) cannot blank out creative that a
+    // previous run already stored.
+    await pool.query(
+      `INSERT INTO sb_campaigns_list
+         (campaign_id, campaign_name, budget, start_date, portfolio_id, ad_format,
+          budget_type, state, serving_status, brand_entity_id, creative, landing_page,
+          marketplace_id, profile_id, created_at, updated_at)
+       VALUES ?
+       ON DUPLICATE KEY UPDATE
+         campaign_name   = COALESCE(VALUES(campaign_name), campaign_name),
+         budget          = COALESCE(VALUES(budget), budget),
+         start_date      = COALESCE(VALUES(start_date), start_date),
+         portfolio_id    = COALESCE(VALUES(portfolio_id), portfolio_id),
+         ad_format       = COALESCE(VALUES(ad_format), ad_format),
+         budget_type     = COALESCE(VALUES(budget_type), budget_type),
+         state           = COALESCE(VALUES(state), state),
+         serving_status  = COALESCE(VALUES(serving_status), serving_status),
+         brand_entity_id = COALESCE(VALUES(brand_entity_id), brand_entity_id),
+         creative        = COALESCE(VALUES(creative), creative),
+         landing_page    = COALESCE(VALUES(landing_page), landing_page),
+         profile_id      = COALESCE(VALUES(profile_id), profile_id),
+         updated_at      = VALUES(updated_at)`,
+      [values],
+    );
+    return rows.length;
+  },
+
+  /**
+   * Distinct brands seen on this marketplace's already-synced SB campaigns.
+   *
+   * The brand NAME is not a column — it lives inside each ad's creative — so it is read
+   * out of the creative JSON and paired with the campaign's brand_entity_id. Used as the
+   * fallback for the brand picker when Amazon's brands endpoint is unavailable.
+   */
+  async listKnownSbBrands(
+    dbName: string,
+    marketplaceId: string,
+  ): Promise<Array<{ brand_entity_id: string; brand_name: string }>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT brand_entity_id, creative
+       FROM sb_campaigns_list
+       WHERE marketplace_id = ? AND brand_entity_id IS NOT NULL AND brand_entity_id <> ''
+       ORDER BY updated_at DESC
+       LIMIT 500`,
+      [marketplaceId],
+    );
+
+    const byId = new Map<string, string>();
+    for (const r of rows) {
+      const id = String(r['brand_entity_id']);
+      // First row wins — rows come back newest-first, so the most recently synced name
+      // for a brand is the one kept.
+      if (byId.has(id)) continue;
+      let name = '';
+      try {
+        const ads = JSON.parse(String(r['creative'] ?? '[]')) as Array<{ brand_name?: string }>;
+        name = ads.find(a => a?.brand_name)?.brand_name ?? '';
+      } catch {
+        // A corrupt creative column must not lose the brand id — the picker can still
+        // show it, just without a friendly name.
+      }
+      byId.set(id, name || id);
+    }
+    return [...byId].map(([brand_entity_id, brand_name]) => ({ brand_entity_id, brand_name }));
+  },
+
+  /** Read the stored SB creative for one campaign. Null when nothing has been synced yet. */
+  async getSbCampaignCreative(
+    dbName: string,
+    marketplaceId: string,
+    campaignId: string,
+  ): Promise<RowDataPacket | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, budget, budget_type, state, serving_status,
+              start_date, portfolio_id, ad_format, brand_entity_id, creative, landing_page,
+              marketplace_id, profile_id, updated_at
+       FROM sb_campaigns_list
+       WHERE campaign_id = ? AND marketplace_id = ?
+       LIMIT 1`,
+      [campaignId, marketplaceId],
+    );
+    return rows[0] ?? null;
   },
 
   async bulkUpdateCampaignStates(

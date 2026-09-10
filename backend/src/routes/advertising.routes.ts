@@ -101,6 +101,14 @@ router.post("/advertising/create-campaign", authMiddleware, (req, res) =>
 router.put("/advertising/update-campaign", authMiddleware, (req, res) =>
   advertisingController.updateCampaign(req, res),
 );
+
+// ── Sponsored Brands creative (headline / logo / products / landing page) ──
+router.get("/advertising/sb-creative", authMiddleware, (req, res) =>
+  advertisingController.getSbCreative(req, res),
+);
+router.put("/advertising/sb-creative", authMiddleware, (req, res) =>
+  advertisingController.updateSbCreative(req, res),
+);
 router.put("/advertising/update-bulk-campaign", authMiddleware, (req, res) =>
   advertisingController.bulkUpdateCampaigns(req, res),
 );
