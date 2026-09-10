@@ -2365,6 +2365,13 @@ export const advertisingRepository = {
    * Row ids are namespaced (`k-12` / `t-12`) because the two tables have independent
    * auto-increments — a bare numeric id would be ambiguous the moment the user ticks one
    * of each and hits delete.
+   *
+   * The tiebreak is `value`, deliberately NOT `id`. Every row from one sync shares a single
+   * `created_at`, so the tiebreak decides the entire order — and the namespaced id is a
+   * string, so `id DESC` sorted every 't-…' ahead of every 'k-…'. On a real account that
+   * put 553 product targets in front of the first negative keyword: 56 pages of ASINs, and
+   * a user reasonably concluding their keywords were missing. Sorting on the value itself
+   * interleaves the two kinds the way the reader expects.
    */
   async listNegativeTargeting(
     dbName: string,
@@ -2429,7 +2436,7 @@ export const advertisingRepository = {
        LEFT JOIN advertising_campaign_ad_groups ag
          ON ag.ad_group_id = n.ad_group_id AND ag.marketplace_id = ?
        ${where}
-       ORDER BY n.created_at DESC, n.id DESC
+       ORDER BY n.created_at DESC, n.value ASC, n.id ASC
        LIMIT ? OFFSET ?`,
       [...unionParams, q.marketplace_id, q.marketplace_id, ...filterParams, limit, offset],
     ).catch((err: Error) => {
@@ -2438,6 +2445,54 @@ export const advertisingRepository = {
     });
 
     return { rows: rows as RowDataPacket[], total };
+  },
+
+  /**
+   * How many negatives of each kind match the current filters, ignoring the type filter itself.
+   *
+   * Shown above the table so "1 of 113 pages, all ASINs" reads as "you have 572 keywords and
+   * 553 product targets" rather than as a broken list. Ignoring the entity filter is the
+   * point: the counts have to stay visible while the user is filtered down to one type,
+   * otherwise they cannot tell the other type exists.
+   */
+  async countNegativesByEntity(
+    dbName: string,
+    q: { marketplace_id: string; level?: string; campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string },
+  ): Promise<{ keyword: number; target: number }> {
+    const pool = getTenantPool(dbName);
+
+    const conds = (valueCol: string, matchCol: string | null): { sql: string; params: unknown[] } => {
+      const parts = ['marketplace_id = ?', 'deleted_at IS NULL'];
+      const params: unknown[] = [q.marketplace_id];
+      if (q.level && q.level !== 'all') { parts.push('level = ?'); params.push(q.level); }
+      if (q.campaign_id) { parts.push('campaign_id = ?'); params.push(q.campaign_id); }
+      if (q.ad_group_id) { parts.push('ad_group_id = ?'); params.push(q.ad_group_id); }
+      if (q.search) { parts.push(`${valueCol} LIKE ?`); params.push(`%${q.search}%`); }
+      // A match-type filter can only ever describe keywords; targets have none, so under
+      // that filter their count is zero rather than "unfiltered".
+      if (q.match_type) {
+        if (matchCol) { parts.push(`${matchCol} = ?`); params.push(q.match_type); }
+        else parts.push('1 = 0');
+      }
+      return { sql: parts.join(' AND '), params };
+    };
+
+    const kw = conds('keyword_text', 'match_type');
+    const tg = conds('COALESCE(resolved_expression_value, expression_value)', null);
+
+    const [[kwRows], [tgRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS c FROM advertising_negative_keywords WHERE ${kw.sql}`, kw.params,
+      ).catch(() => [[] as RowDataPacket[]]),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS c FROM advertising_negative_product_targeting WHERE ${tg.sql}`, tg.params,
+      ).catch(() => [[] as RowDataPacket[]]),
+    ]);
+
+    return {
+      keyword: Number((kwRows as RowDataPacket[])[0]?.['c'] ?? 0),
+      target: Number((tgRows as RowDataPacket[])[0]?.['c'] ?? 0),
+    };
   },
 
   /**

@@ -96,7 +96,8 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - `stripe_renewal_date` (Unix seconds)
 - `email_subscribed`: 1=subscribed, 0=unsubscribed
 - `country_code` — ISO country code derived from phone number
-- Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
+- Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `integration_complete_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
+- `integration_complete_email_sent_at` — latch meaning "no integration email is owed": set when the "fully integrated" email is sent, and also set *without* sending for accounts that were already complete when the data-arrived email fired
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:
 - `id`, `user_id`, `link_type` (connect/sample_data/call_booking), `source_email` (email1..email4), `clicked_at`, `created_at`
@@ -144,7 +145,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 | `db-provisioner.service.ts` | Creates per-user MySQL DB (`esf_db_<10hex>_<slug>`), updates `users.db_name`, enqueues `user-db-migration` BullMQ job. DB name safety: `^[a-z0-9_]+$` enforced. |
 | `user-db-migration.service.ts` | Applies all tenant-DB table migrations from `migration/user_migrations/`. Also handles main-DB schema sync, credential constraints, index backfills. Idempotent. |
 | `scheduler.service.ts` | At startup: fetches all active users, schedules all BullMQ recurring jobs with deterministic jitter (userId+marketplaceId hash → 0-59 min spread). |
-| `mail.service.ts` | All email via nodemailer + AWS SES SMTP. Auto-generates plain-text from HTML. Adds RFC 8058 List-Unsubscribe headers for marketing emails. Sends: OTP, welcome, lifecycle emails 1-6, data-arrived, reconnect-required, weekly-performance, alerts. OTP/connected emails use `"Bid Bison" <${fromEmail}>` display name. |
+| `mail.service.ts` | All email via nodemailer + AWS SES SMTP. Auto-generates plain-text from HTML. Adds RFC 8058 List-Unsubscribe headers for marketing emails. Sends: OTP, welcome, lifecycle emails 1-6, data-arrived, integration-complete, reconnect-required, weekly-performance, alerts, and the team notifications (new user, no-card alert, cancellation, daily digest). OTP/connected emails use `"Bid Bison" <${fromEmail}>` display name. |
 | `subscription.service.ts` | Stripe integration: checkout, billing portal, status/details/cancel/reactivate/change, launch trial (no-card offer), webhook handling, usage metering. `mapUserStripeStatus()` maps raw Stripe status to internal values. `provisionManagedProPlan()` — agency-created clients get synthetic active subscription (no Stripe, synthetic IDs `managed_pro_<userId>`). |
 | `advertising.service.ts` | Core campaign/keyword/targeting data queries from tenant DB. Also `getRuleDropDownData()` — returns STATIC hardcoded list of rule attributes and operators. |
 | `agency-access.service.ts` | Resolves access state (active/inactive) for a user based on their or their agency's `stripe_status`. |
@@ -153,7 +154,9 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 | `user-management.service.ts` | Admin user management (list, create, update, soft-delete, agency↔seller mappings, country stats). |
 | `user-setting.service.ts` | Amazon credential management (SP-API OAuth exchange, Advertising-API OAuth, profile selection, storage in tenant DB). |
 | `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and daily via `seederQueue`. |
-| `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. |
+| `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. Also closes the integration-complete latch for accounts that owe no follow-up. |
+| `integration-complete-email.service.ts` | Sweep (rides the first-analysis sweep): sends the "we have finished integrating everything" email once a large account's onboarding backlog drains. Owns the one-time rollout backfill of the latch. |
+| `ops-digest.service.ts` | Builds the end-of-day team digest: recent signups with no Amazon connection and/or no card on file. |
 | `report-export.service.ts` | Generates downloadable PDF/Excel reports from tenant DB data. |
 | `structural-insight.service.ts` | Computes live structural insight for Email 5 (connected-insight email). |
 | `system-log.service.ts` | Reads/queries application and system event logs. |
@@ -261,8 +264,8 @@ Each is a BullMQ `Worker`, registered by side-effect import in `server.ts`:
 | `keyword-harvesting.worker.ts` | `keyword-harvesting` | Harvests new keywords from search term reports, adds to campaigns |
 | `campaign-execution.worker.ts` | `campaign-execution` | Executes campaign creation/modification queued from the UI |
 | `event-seeder.worker.ts` | `event-seeder` | Daily 01:00 AM job: seeds `system_event_processes` from `user_data_scheduler` |
-| `email-sequence.worker.ts` | `email-sequence` | All lifecycle and alert email dispatch (emails 1-6, data-arrived, reconnect, weekly, alerts) |
-| `first-analysis-email.worker.ts` | `first-analysis-email` | Periodic sweep: sends "first analysis ready" email once new user's data settles |
+| `email-sequence.worker.ts` | `email-sequence` | All lifecycle and alert email dispatch (emails 1-6, data-arrived, integration-complete, reconnect, weekly, alerts) plus the team notifications (`card-not-connected`, `ops-daily-digest`) |
+| `first-analysis-email.worker.ts` | `first-analysis-email` | Periodic sweep (every 15 min): sends "first analysis ready" once new user's data settles, then runs the integration-complete sweep in the same tick |
 | `user-db-migration.worker.ts` | `user-db-migration` | Runs full tenant DB schema migration for newly provisioned databases |
 
 ### 1.14 Migrations — `backend/src/migration/`
@@ -296,6 +299,13 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `REDIS_HOST/PORT/PASSWORD/DB/TLS` | Redis connection |
 | `SMTP_HOST/PORT/USER_NAME/PASSWORD` | AWS SES SMTP |
 | `SUPPORT_EMAIL` | From address for emails |
+| `NOTIFY_EMAILS` | Comma-separated team inboxes for every internal notification (new signup, no-card alert, cancellation, daily digest). All of them are no-ops when unset. |
+| `DEMO_CALENDAR_URL` | Booking link used by the demo CTA in user emails |
+| `OPS_DIGEST_CRON` | Cron pattern for the daily team digest (default `59 23 * * *`) |
+| `OPS_DIGEST_TZ` | Timezone for that pattern (default `Asia/Kolkata`) |
+| `OPS_DIGEST_LOOKBACK_DAYS` | How far back the digest looks for signups (default 30) |
+| `OPS_DIGEST_MAX_ROWS` | Max rows rendered per digest section; the rest are counted as "+N more" (default 75) |
+| `CARD_NUDGE_DELAY_HOURS` | Delay before the one-shot no-card team alert fires after signup (default 48) |
 | `APP_URL` | Frontend URL (default `https://members.bidbison.com/dashboard`) |
 | `API_URL` | Backend URL (default `https://api.bidbison.com`) |
 | `LWA_APPLICATION_ID/CLIENT_ID/CLIENT_SECRET/RETURN_URL/ARN` | Amazon SP-API LWA credentials |
@@ -608,6 +618,25 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
   6. Email 6 (3-5 days post-connect, no login): Inactive login nudge
 - **Unsubscribe:** HMAC-signed token → `GET /api/v1/unsubscribe?token=` sets `users.email_subscribed = 0`
 - **Click tracking:** HMAC-signed token wraps CTA links → `GET /api/v1/email-track/click?token=` records to `email_click_events`, updates `users.first_click_at`/`sample_data_clicked_at`, redirects to destination
+
+**Data-readiness emails (to the user):**
+1. `data-arrived` — first analysis ready. Fired by `first-analysis-email.service.ts` once the CORE report events settle, or after a 24h max wait.
+2. `integration-complete` — "we have finished integrating everything". Fired by `integration-complete-email.service.ts` only for accounts that were STILL fetching when `data-arrived` went out (a big account's history lands over several days).
+
+Both are latched to one send per user (`users.first_analysis_email_sent_at`, `users.integration_complete_email_sent_at`). The integration sweep counts only events created **up to the data-arrived cutoff** — the nightly seeder creates fresh PENDING events forever, so gating on the whole table would mean the email never sends. A backlog still in flight after 21 days closes the latch *without* sending: an integration that never finished must not be announced as finished. Existing users were back-filled at rollout (latched in `app_settings.integration_complete_email_backfill_done`), so only new onboardings qualify.
+
+### Team notifications (to `NOTIFY_EMAILS`)
+
+Events get their own email; standing states get one daily digest. That split is deliberate — a per-account daily drip is what makes a follow-up list stop being read.
+
+| Trigger | When | Source |
+|---|---|---|
+| New signup | Immediately after OTP verification | `sendNewUserNotification` ← `auth.service.completeSignup` |
+| No card on file | ~48h after signup (`CARD_NUDGE_DELAY_HOURS`), one-shot | `card-not-connected` job, enqueued at signup, self-gating at fire time |
+| Plan cancelled | In-app cancel → immediately; cancel via Stripe portal/dashboard → on the `customer.subscription.deleted` webhook | `recordCancellation` / `notifyCancellationFromWebhook`, deduped by `subscriptionRepository.hasCancellationRecord` |
+| Daily follow-up digest | 23:59 IST (`OPS_DIGEST_CRON` / `OPS_DIGEST_TZ`) | `ops-daily-digest` repeatable → `opsDigestService.run()` |
+
+The digest lists, in two sections, every signup from the last `OPS_DIGEST_LOOKBACK_DAYS` days that has not connected both Amazon APIs and every one with no card Stripe could charge (an account can appear in both). Admins and agency-managed clients (`users.parent != 0`) are excluded — their agency connects and pays for them. A tenant DB that cannot be read renders as **Unknown** rather than "not connected", so a partial outage never silently shrinks the list. It is sent even when both sections are empty: silence would be indistinguishable from a dead cron.
 
 ### 4.7 Amazon API Integration
 

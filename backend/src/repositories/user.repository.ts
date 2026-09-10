@@ -1,4 +1,4 @@
-import { eq, sql, and, isNull, isNotNull, ne } from 'drizzle-orm';
+import { eq, sql, and, isNull, isNotNull, ne, gte, desc } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -72,6 +72,128 @@ export const userRepository = {
       ?? (result as unknown as { affectedRows?: number }).affectedRows
       ?? 0;
     return affected === 1;
+  },
+
+  /**
+   * Users who may still be owed the "integration complete" email: they received
+   * the first-analysis email (so their onboarding fetch has already been judged)
+   * but the integration latch is still open. The sweep enumerates these and
+   * checks each tenant's remaining onboarding backlog.
+   */
+  async findIntegrationCompleteCandidates(): Promise<
+    Array<{ id: number; db_name: string; email: string; name: string; first_analysis_email_sent_at: number }>
+  > {
+    const rows = await db
+      .select({
+        id: users.id,
+        db_name: users.db_name,
+        email: users.email,
+        name: users.name,
+        first_analysis_email_sent_at: users.first_analysis_email_sent_at,
+      })
+      .from(users)
+      .where(
+        and(
+          eq(users.migration_status, 1),
+          isNotNull(users.first_analysis_email_sent_at),
+          isNull(users.integration_complete_email_sent_at),
+          isNotNull(users.db_name),
+          ne(users.db_name, ''),
+        ),
+      );
+    return rows.filter(
+      (r): r is { id: number; db_name: string; email: string; name: string; first_analysis_email_sent_at: number } =>
+        Boolean(r.db_name) && Boolean(r.email) && r.first_analysis_email_sent_at != null,
+    );
+  },
+
+  /**
+   * Atomically claim the integration-complete email: sets
+   * integration_complete_email_sent_at only if still null. Returns true if THIS
+   * caller won. Used both to send (the sweep) and to suppress (a small account
+   * that was already fully integrated when data-arrived fired), so a claim does
+   * not by itself mean an email went out.
+   */
+  async claimIntegrationCompleteEmail(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ integration_complete_email_sent_at: now, updated_at: now })
+      .where(and(eq(users.id, n), isNull(users.integration_complete_email_sent_at)));
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
+  },
+
+  /**
+   * Rollout backfill: closes the integration latch for everyone who already had
+   * their first analysis resolved before this feature existed, so none of them
+   * receives a follow-up about an integration that finished months ago. Runs
+   * once, latched in app_settings. Returns the number of rows marked.
+   */
+  async markIntegrationCompleteEmailForExisting(): Promise<number> {
+    const result = await db.execute(
+      sql`UPDATE users
+             SET integration_complete_email_sent_at = first_analysis_email_sent_at
+           WHERE integration_complete_email_sent_at IS NULL
+             AND first_analysis_email_sent_at IS NOT NULL`,
+    );
+    return (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+  },
+
+  /**
+   * Rows for the daily ops digest: self-serve accounts that signed up on or
+   * after `signedUpAfter` (Unix seconds).
+   *
+   * Excludes admins (never customers) and — via the parent filter below —
+   * agency-managed clients, whose agency connects Amazon for them and pays on
+   * their behalf, so neither digest column means anything for those rows.
+   */
+  async findOpsDigestCandidates(signedUpAfter: number): Promise<
+    Array<{
+      id: number;
+      name: string;
+      email: string;
+      contact_no: string | null;
+      country_code: string | null;
+      user_type: number;
+      stripe_id: string | null;
+      stripe_status: string | null;
+      db_name: string | null;
+      created_at: number | null;
+    }>
+  > {
+    const rows = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        contact_no: users.contact_no,
+        country_code: users.country_code,
+        user_type: users.user_type,
+        parent: users.parent,
+        stripe_id: users.stripe_id,
+        stripe_status: users.stripe_status,
+        db_name: users.db_name,
+        created_at: users.created_at,
+      })
+      .from(users)
+      .where(
+        and(
+          isNull(users.deleted_at),
+          eq(users.email_verify, 1),
+          ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN),
+          gte(users.created_at, signedUpAfter),
+        ),
+      )
+      .orderBy(desc(users.created_at));
+    // `parent` is 0 for a self-serve account and the agency id for a managed one.
+    return rows.filter((r) => !r.parent).map(({ parent: _parent, ...rest }) => rest);
   },
 
   /** Set numeric OTP and bump `updated_at` (used as OTP issue time for TTL). */

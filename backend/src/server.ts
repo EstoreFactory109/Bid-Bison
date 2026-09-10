@@ -4,6 +4,7 @@ import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
+import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
@@ -115,6 +116,13 @@ mainDbMigrationService.syncSchema()
         .then(() => refreshWindowBackfillService.ensureForAllTenants()
           .then(() => logger.info('refresh-window backfill complete'))
           .catch((err: Error) => logger.error(`refresh-window backfill failed: ${err.message}`))
+        )
+        // Closes the integration-complete email latch for every user whose first
+        // analysis was already resolved before that email existed, so nobody is
+        // told about an integration that finished months ago. Latched in
+        // app_settings — a no-op after the first successful run.
+        .then(() => integrationCompleteEmailService.backfillExistingUsers()
+          .catch((err: Error) => logger.error(`integration-complete rollout backfill failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing

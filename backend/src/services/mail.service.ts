@@ -1793,3 +1793,388 @@ export async function sendNextStepAdminNotification(
     console.error(`[mail] sendNextStepAdminNotification failed for ${adminEmail}:`, err);
   }
 }
+
+// ─── Admin-notification shell ────────────────────────────────────────────────
+//
+// The three team-facing templates above (new user, cancellation, next step) each
+// carry their own copy of this markup. New templates share it instead; the older
+// ones are deliberately left alone rather than re-flowed in the same change.
+
+function adminShell(opts: {
+  title: string;
+  badge: string;
+  badgeBg: string;
+  badgeColor: string;
+  heading: string;
+  intro: string;
+  body: string;
+}): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>${opts.title}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:680px;width:100%;">
+
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:${opts.badgeBg};color:${opts.badgeColor};font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                ${opts.badge}
+              </td></tr>
+            </table>
+
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">${opts.heading}</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">${opts.intro}</p>
+
+            ${opts.body}
+
+          </td>
+        </tr>
+
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+          </td>
+        </tr>
+
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+/** Zebra-striped label/value card — the shape used by every admin notification. */
+function adminInfoCard(rows: Array<[string, string]>): string {
+  const rowHtml = rows
+    .map(
+      ([label, value], i, all) => `
+              <tr>
+                <td style="padding:16px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                </td>
+              </tr>`,
+    )
+    .join('');
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">${rowHtml}
+            </table>`;
+}
+
+/** Unix seconds → "10 September 2026 at 4:30 pm IST"; em dash when unknown. */
+function fmtIst(unixSeconds: number | null | undefined, withTime = true): string {
+  if (unixSeconds == null || unixSeconds <= 0) return '&mdash;';
+  const opts: Intl.DateTimeFormatOptions = withTime
+    ? { timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short' }
+    : { timeZone: 'Asia/Kolkata', dateStyle: 'long' };
+  return `${new Date(unixSeconds * 1000).toLocaleString('en-IN', opts)} IST`;
+}
+
+/** Green/red/grey pill — grey when the state could not be determined. */
+function statePill(state: boolean | null, yes: string, no: string): string {
+  if (state === null) {
+    return `<span style="display:inline-block;background-color:#F1F5F9;color:#475569;font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;">Unknown</span>`;
+  }
+  const bg = state ? '#DCFCE7' : '#FEE2E2';
+  const fg = state ? '#166534' : '#991B1B';
+  return `<span style="display:inline-block;background-color:${bg};color:${fg};font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;">${state ? yes : no}</span>`;
+}
+
+// ─── Card-not-connected notification (sent to NOTIFY_EMAILS list) ────────────
+
+export interface CardNotConnectedNotice {
+  name: string;
+  email: string;
+  userId: string | number;
+  /** Country code + contact number, or 'Not provided'. */
+  phone: string;
+  /** users.created_at, Unix seconds. */
+  joinedAt: number | null;
+  /** Whole days between signup and this notification firing. */
+  daysSinceSignup: number;
+  /** users.stripe_status at fire time — trialing / paused / null … */
+  stripeStatus: string | null;
+  /** null when the tenant DB could not be read. */
+  amazonConnected: boolean | null;
+}
+
+/**
+ * One-shot team alert: this account is N days old and still has no card Stripe
+ * could charge. Separate from the daily digest on purpose — the digest is the
+ * standing list, this is the "call them today" trigger.
+ */
+export async function sendCardNotConnectedNotification(notice: CardNotConnectedNotice): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+
+  const rows: Array<[string, string]> = [
+    ['Name',   escHtml(notice.name)],
+    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Phone',  escHtml(notice.phone)],
+    ['User ID', escHtml(String(notice.userId))],
+    ['Signed up', `${fmtIst(notice.joinedAt)} &middot; ${notice.daysSinceSignup} day(s) ago`],
+    ['Amazon connected', statePill(notice.amazonConnected, 'Connected', 'Not connected')],
+    ['Billing status', escHtml(notice.stripeStatus ?? 'none')],
+  ];
+
+  const body = `${adminInfoCard(rows)}
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;">
+              <tr><td style="padding:18px 24px;">
+                <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
+                <div style="font-size:15px;color:#0F1923;line-height:1.6;">Call and offer a demo. No card on file means the trial ends in a paused subscription and the account locks itself out.</div>
+              </td></tr>
+            </table>`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `No card on file after ${notice.daysSinceSignup} days — ${notice.name} (${notice.email})`,
+      html:    adminShell({
+        title:      'No Card On File — Bid Bison',
+        badge:      '&#9888; No Card On File',
+        badgeBg:    '#FEF3C7',
+        badgeColor: '#92400E',
+        heading:    'This account still has no payment method',
+        intro:      'Sent once per account. The standing list of everyone in this state is in the daily digest.',
+        body,
+      }),
+    });
+    console.log(`[mail] card-not-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send card-not-connected notification:`, err);
+    throw err;
+  }
+}
+
+// ─── Daily ops digest (sent to NOTIFY_EMAILS list) ───────────────────────────
+
+export type OpsDigestAccount = {
+  userId: number;
+  name: string;
+  email: string;
+  phone: string;
+  /** 'Agency' | 'Seller' | 'Organization' */
+  accountType: string;
+  joinedAt: number | null;
+  daysSinceSignup: number | null;
+  stripeStatus: string | null;
+  amazonConnected: boolean | null;
+  cardOnFile: boolean | null;
+};
+
+export type OpsDigestPayload = {
+  /** How far back the sweep looked, in days. */
+  lookbackDays: number;
+  /** Accounts examined before filtering. */
+  reviewed: number;
+  noAmazon: OpsDigestAccount[];
+  noCard: OpsDigestAccount[];
+  /** Rows dropped from the rendered tables because of the per-section cap. */
+  omittedNoAmazon: number;
+  omittedNoCard: number;
+};
+
+function digestRow(a: OpsDigestAccount): string {
+  const age = a.daysSinceSignup != null ? `${a.daysSinceSignup}d ago` : '&mdash;';
+  return `
+              <tr>
+                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;">
+                  <div style="font-size:14px;font-weight:700;color:#0F1923;">${escHtml(a.name)}</div>
+                  <div style="font-size:13px;"><a href="mailto:${escHtml(a.email)}" style="color:#E8A020;text-decoration:none;">${escHtml(a.email)}</a></div>
+                  <div style="font-size:12px;color:#64748B;">${escHtml(a.phone)} &middot; ${escHtml(a.accountType)} &middot; #${a.userId}</div>
+                </td>
+                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;font-size:12px;color:#64748B;white-space:nowrap;">
+                  <div style="color:#0F1923;font-weight:600;">${fmtIst(a.joinedAt, false)}</div>
+                  <div>${age}</div>
+                </td>
+                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;white-space:nowrap;">
+                  <div style="margin-bottom:4px;">${statePill(a.amazonConnected, 'Amazon linked', 'No Amazon')}</div>
+                  <div style="margin-bottom:4px;">${statePill(a.cardOnFile, 'Card on file', 'No card')}</div>
+                  <div style="font-size:11px;color:#64748B;">${escHtml(a.stripeStatus ?? 'no subscription')}</div>
+                </td>
+              </tr>`;
+}
+
+function digestSection(title: string, note: string, rows: OpsDigestAccount[], omitted: number): string {
+  if (!rows.length) {
+    return `<div style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 6px;">${title} &mdash; 0</div>
+            <p style="margin:0 0 28px;font-size:13px;color:#64748B;">Nobody in this state today.</p>`;
+  }
+  const more = omitted > 0
+    ? `<p style="margin:8px 0 0;font-size:12px;color:#64748B;">&hellip; and ${omitted} more not listed here.</p>`
+    : '';
+  return `<div style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 4px;">${title} &mdash; ${rows.length + omitted}</div>
+            <p style="margin:0 0 12px;font-size:12px;color:#64748B;">${note}</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;margin-bottom:8px;">
+              <tr>
+                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">Account</td>
+                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">Signed up</td>
+                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">State</td>
+              </tr>${rows.map(digestRow).join('')}
+            </table>${more}
+            <div style="height:20px;"></div>`;
+}
+
+/**
+ * The end-of-day roll-up. One email a day replaces a per-account drip: the two
+ * lists below are the whole point, so they are rendered even when empty
+ * (silence would be indistinguishable from a dead cron).
+ */
+export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+
+  const totalNoAmazon = payload.noAmazon.length + payload.omittedNoAmazon;
+  const totalNoCard   = payload.noCard.length + payload.omittedNoCard;
+
+  const summary = `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
+              <tr>
+                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Reviewed</div>
+                  <div style="font-size:22px;font-weight:700;color:#0F1923;">${payload.reviewed}</div>
+                </td>
+                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Amazon</div>
+                  <div style="font-size:22px;font-weight:700;color:#B45309;">${totalNoAmazon}</div>
+                </td>
+                <td style="padding:16px 10px;text-align:center;background-color:#F8FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Card</div>
+                  <div style="font-size:22px;font-weight:700;color:#991B1B;">${totalNoCard}</div>
+                </td>
+              </tr>
+            </table>`;
+
+  const body = `${summary}
+            ${digestSection('Amazon not connected', 'Signed up but never linked both Seller Central and the Advertising API — they have no product to see yet.', payload.noAmazon, payload.omittedNoAmazon)}
+            ${digestSection('No payment method', 'No card Stripe could charge. Their trial ends in a paused subscription unless someone adds one.', payload.noCard, payload.omittedNoCard)}`;
+
+  const today = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `Daily follow-up list — ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
+      html:    adminShell({
+        title:      'Daily Follow-Up Digest — Bid Bison',
+        badge:      '&#128203; Daily Digest',
+        badgeBg:    '#DBEAFE',
+        badgeColor: '#1E40AF',
+        heading:    `Accounts to chase &mdash; ${today}`,
+        intro:      `Signups from the last ${payload.lookbackDays} days. Agency-managed clients and admin accounts are excluded; an account can appear in both lists.`,
+        body,
+      }),
+    });
+    console.log(`[mail] ops digest sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send ops digest:`, err);
+    throw err;
+  }
+}
+
+// ─── Integration complete (sent to the user once the full backfill lands) ────
+
+export type IntegrationSummary = {
+  /** Report files that finished for the onboarding backlog. */
+  reports: number;
+  /** Advertising data coverage now in the account (yyyy-mm-dd), when known. */
+  fromDate: string | null;
+  toDate: string | null;
+  /** Marketplaces with a live credential. */
+  marketplaces: number;
+};
+
+/**
+ * The "we have finished integrating everything" email. Only large accounts get
+ * it: a small one is fully integrated by the time the data-arrived email goes
+ * out, and saying it twice would be noise (see integration-complete-email.service).
+ */
+export async function sendIntegrationCompleteEmail(
+  email: string,
+  name: string,
+  userId: string | number,
+  summary: IntegrationSummary | null,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+
+  const range = summary?.fromDate && summary.toDate
+    ? `${summary.fromDate} &rarr; ${summary.toDate}`
+    : null;
+
+  const statsSection = summary && (summary.reports > 0 || range)
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:28px;">
+      <tr>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Report Files Integrated</div>
+          <div style="font-size:20px;font-weight:700;color:#0F1923;">${summary.reports.toLocaleString('en-US')}</div>
+        </td>
+        <td style="padding:16px 10px;text-align:center;${range ? 'border-right:1px solid #E2E8F0;' : ''}">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplaces</div>
+          <div style="font-size:20px;font-weight:700;color:#2563EB;">${summary.marketplaces}</div>
+        </td>
+        ${range ? `<td style="padding:16px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Data Coverage</div>
+          <div style="font-size:14px;font-weight:700;color:#0F1923;">${range}</div>
+        </td>` : ''}
+      </tr>
+    </table>`
+    : '';
+
+  const body = `
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
+      <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
+        <span style="font-size:28px;line-height:60px;">&#9989;</span>
+      </td></tr></table>
+    </td></tr></table>
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">${firstName}, your account is fully integrated</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Amazon hands over historical reports a few files at a time, and yours is a large account &mdash; so we kept pulling in the background after your dashboard first went live. That&rsquo;s now finished: every report we requested has landed.</p>
+    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    ${statsSection}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Full-history reporting</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Trends, placements and search terms now cover your whole date range, not just the last few days.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Automation on real numbers</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Your rules and AI strategies now evaluate against a complete 30-day window, so bid changes are based on the full picture.</div>
+      </td></tr>
+      <tr><td style="padding:12px 0;">
+        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Organic vs paid</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">With order data integrated, TACoS and total-sales reporting are accurate.</div>
+      </td></tr>
+    </table>
+    ${ctaButton('Open Your Dashboard &#8594;', appUrl)}
+    ${demoBlock(userId, 'integration-complete')}`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      subject:      `${firstName}, we have finished integrating your Amazon data`,
+      html:         sequenceBase('Integration Complete', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
+    });
+    console.log(`[mail] integration-complete sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] integration-complete failed for ${email}:`, err);
+    throw err;
+  }
+}

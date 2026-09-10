@@ -19,6 +19,14 @@ import type {
   OtpPurpose,
 } from '../models/user.model.js';
 
+// How long after signup the team is told an account still has no card on file —
+// long enough that a genuinely interested user has had a chance to add one,
+// short enough that the lead is still warm. Override with CARD_NUDGE_DELAY_HOURS.
+const CARD_NUDGE_DELAY_HOURS = Number(process.env['CARD_NUDGE_DELAY_HOURS'] ?? '48');
+const CARD_NUDGE_DELAY_MS =
+  (Number.isFinite(CARD_NUDGE_DELAY_HOURS) && CARD_NUDGE_DELAY_HOURS > 0 ? CARD_NUDGE_DELAY_HOURS : 48) *
+  60 * 60 * 1000;
+
 function generateToken(user: { id: number; email: string }): string {
   return jwt.sign(
     { id: String(user.id), email: user.email },
@@ -198,6 +206,25 @@ export const authService = {
           logger.warn(`completeSignup: failed to queue ${j.type} for userId=${finalUser.id}: ${String(err)}`);
         });
     }
+
+    // Team alert, not a user email: ~48h from now, tell sales if this account
+    // still has no card on file so they can call and offer a demo. Deterministic
+    // jobId so a retried signup cannot queue it twice; the worker re-checks the
+    // card, the plan and the agency relationship at fire time.
+    emailSequenceQueue
+      .add(
+        'card-not-connected',
+        {
+          type:   'card-not-connected',
+          userId: String(finalUser.id),
+          email:  finalUser.email,
+          name:   finalUser.name ?? 'there',
+        },
+        { jobId: `notify-card-not-connected-${finalUser.id}`, delay: CARD_NUDGE_DELAY_MS },
+      )
+      .catch((err: unknown) => {
+        logger.warn(`completeSignup: failed to queue card-not-connected for userId=${finalUser.id}: ${String(err)}`);
+      });
 
     return {
       auth_token: generateToken(finalUser),

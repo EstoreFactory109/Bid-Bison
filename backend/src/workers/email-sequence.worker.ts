@@ -24,7 +24,14 @@ import {
   sendAlertEmail,
   sendOtpReminderEmail,
   sendNextStepAdminNotification,
+  sendCardNotConnectedNotification,
+  sendIntegrationCompleteEmail,
 } from '../services/mail.service.js';
+import { opsDigestService } from '../services/ops-digest.service.js';
+import { fetchIntegrationSummary } from '../services/integration-complete-email.service.js';
+import { getTenantConnectionState } from '../lib/tenant-connection.js';
+import { stripeClient } from '../lib/stripe.client.js';
+import { USER_TYPE } from '../constants/user-types.js';
 import {
   fetchWeeklyReportData,
   generateWeeklyReportPdf,
@@ -453,6 +460,86 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
           (err: Error) => logger.warn(`email-worker: admin otp-reminder notification failed: ${err.message}`),
         );
       }
+      break;
+    }
+
+    // ── Integration complete: the follow-up to data-arrived ────────────────
+    // Only large accounts reach this — the sweep that enqueues it suppresses
+    // itself for anyone already complete when data-arrived fired.
+    case 'integration-complete': {
+      const user = await userRepository.findById(userId);
+      const userEmail = user?.email ?? email;
+      const userName  = user?.name  ?? name;
+
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping integration-complete for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      // Same cutoff the sweep used, so the count describes the onboarding
+      // backlog rather than every event the nightly refresh has since created.
+      const summary = user?.db_name
+        ? await fetchIntegrationSummary(user.db_name, user.first_analysis_email_sent_at ?? null)
+        : null;
+
+      await sendIntegrationCompleteEmail(userEmail, userName, userId, summary);
+      break;
+    }
+
+    // ── Team-facing notifications (NOTIFY_EMAILS, never the user) ─────────────
+
+    // Enqueued at signup with a ~48h delay. Self-gating: everything that could
+    // have changed in those two days — card added, subscription cancelled, the
+    // account taken over by an agency — is re-checked here, so the alert only
+    // fires for accounts that are genuinely still without a card.
+    case 'card-not-connected': {
+      const user = await userRepository.findById(userId);
+      if (!user || user.deleted_at) {
+        logger.info(`email-worker: skipping card-not-connected for userId=${userId} (missing or deleted)`);
+        return;
+      }
+      if (user.user_type === USER_TYPE.ROLE_SUPER_ADMIN) return;
+      // Agency-managed clients are billed through their agency, never directly.
+      if (user.parent) {
+        logger.info(`email-worker: skipping card-not-connected for userId=${userId} (agency-managed)`);
+        return;
+      }
+      // A cancellation already sent its own, better-targeted notification.
+      if (user.stripe_status === 'canceled' || user.stripe_status === 'inactive') {
+        logger.info(`email-worker: skipping card-not-connected for userId=${userId} (status=${user.stripe_status})`);
+        return;
+      }
+      if (user.stripe_id && (await stripeClient.hasDefaultPaymentMethod(user.stripe_id))) {
+        logger.info(`email-worker: skipping card-not-connected for userId=${userId} (card on file)`);
+        return;
+      }
+
+      const connection = await getTenantConnectionState(user.db_name);
+      const phone = [user.country_code, user.contact_no]
+        .filter((p) => p != null && String(p).trim() !== '')
+        .join(' ')
+        .trim();
+      const daysSinceSignup = user.created_at
+        ? Math.max(1, Math.floor((Date.now() / 1000 - user.created_at) / 86_400))
+        : 2;
+
+      await sendCardNotConnectedNotification({
+        name:            user.name ?? 'Unknown',
+        email:           user.email,
+        userId:          String(user.id),
+        phone:           phone || 'Not provided',
+        joinedAt:        user.created_at ?? null,
+        daysSinceSignup,
+        stripeStatus:    user.stripe_status ?? null,
+        amazonConnected: connection === null ? null : connection.both,
+      });
+      break;
+    }
+
+    // The end-of-day roll-up. Registered as a repeatable by the scheduler, so
+    // this case fires once a day regardless of any individual user.
+    case 'ops-daily-digest': {
+      await opsDigestService.run();
       break;
     }
 

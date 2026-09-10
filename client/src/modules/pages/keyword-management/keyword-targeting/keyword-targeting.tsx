@@ -11,6 +11,36 @@ import {
 } from "../../../../config";
 import { Select } from "antd";
 
+const ACCENT = "#E5484D";
+
+// The first two tabs ADD negatives (they list search-term candidates from the reports).
+// The third lists the negatives that already exist on Amazon — the only place they can be
+// removed.
+const TABS = [
+  { key: "keyword-targeting", label: "Search term as keyword" },
+  { key: "negative-keyword-targeting", label: "Negative keyword targeting" },
+  { key: "manage-negatives", label: "Manage negatives" },
+];
+
+/**
+ * Selected vs unselected has to be legible at a glance.
+ *
+ * The previous styling differed only in the border's alpha (0.76 vs 0.12 of the same red)
+ * against an identical background — a difference of a few pixels in a colour the eye reads
+ * as the same. With two tabs that was merely weak; with three, users could not tell which
+ * one they were on. The selected tab now fills with the accent and inverts its text, which
+ * is the one contrast that survives a glance.
+ */
+const tabStyle = (active: boolean): React.CSSProperties => ({
+  background: active ? ACCENT : "rgba(229, 72, 77, 0.06)",
+  color: active ? "#FFFFFF" : ACCENT,
+  fontWeight: active ? 600 : 400,
+  borderRadius: "20px 20px 0px 0px",
+  borderColor: active ? ACCENT : "rgba(229, 72, 77, 0.12)",
+  borderStyle: "solid",
+  borderWidth: "1px 1px 0px 1px",
+});
+
 const KeywordTargeting = (props) => {
   const [mode, setMode] = useState("keyword-targeting");
   const contextValue = useContext(GlobalContext);
@@ -74,66 +104,16 @@ const KeywordTargeting = (props) => {
           className="col-12 col-md-8 px-0 mx-0"
           style={{ borderBottom: "1px solid #E5484D" }}
         >
-          <button
-            className="btn btn-sm mx-2 px-7 fs-6"
-            style={{
-              background: "rgba(229, 72, 77, 0.06)",
-              borderRadius: " 20px 20px 0px 0px",
-              color: "#E5484D",
-              borderColor:
-                mode === "keyword-targeting"
-                  ? "rgba(229, 72, 77, 0.76)"
-                  : "rgba(229, 72, 77, 0.12)",
-              borderStyle: "solid",
-              borderWidth: "1px 1px 0px 1px",
-            }}
-            onClick={() => {
-              setMode("keyword-targeting");
-            }}
-          >
-            Search term as keyword
-          </button>
-          <button
-            className="btn btn-sm mx-2 px-7 fs-6"
-            style={{
-              background: "rgba(229, 72, 77, 0.06)",
-              borderRadius: "20px 20px 0px 0px",
-              color: "#E5484D",
-              borderColor:
-                mode === "negative-keyword-targeting"
-                  ? "rgba(229, 72, 77, 0.76)"
-                  : "rgba(229, 72, 77, 0.12)",
-              borderStyle: "solid",
-              borderWidth: "1px 1px 0px 1px",
-            }}
-            onClick={() => {
-              setMode("negative-keyword-targeting");
-            }}
-          >
-            Negative keyword targeting
-          </button>
-          {/* The two tabs above ADD negatives (they list search-term candidates). This one
-              lists the negatives that already exist on Amazon — the only place they can be
-              removed. */}
-          <button
-            className="btn btn-sm mx-2 px-7 fs-6"
-            style={{
-              background: "rgba(229, 72, 77, 0.06)",
-              borderRadius: "20px 20px 0px 0px",
-              color: "#E5484D",
-              borderColor:
-                mode === "manage-negatives"
-                  ? "rgba(229, 72, 77, 0.76)"
-                  : "rgba(229, 72, 77, 0.12)",
-              borderStyle: "solid",
-              borderWidth: "1px 1px 0px 1px",
-            }}
-            onClick={() => {
-              setMode("manage-negatives");
-            }}
-          >
-            Manage negatives
-          </button>
+          {TABS.map(({ key, label }) => (
+            <button
+              key={key}
+              className="btn btn-sm mx-2 px-7 fs-6"
+              style={tabStyle(mode === key)}
+              onClick={() => setMode(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <div className="col-12 col-md-4 d-flex justify-content-end">
           <div className="position-relative me-2">

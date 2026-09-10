@@ -103,6 +103,15 @@ async function processCandidate(u: { id: number; db_name: string; email: string;
   const claimed = await userRepository.claimFirstAnalysisEmail(u.id);
   if (!claimed) return;
 
+  // The integration-complete follow-up exists for accounts that were STILL
+  // fetching when this email fired (see integration-complete-email.service).
+  // Anything else owes no second email — a small account whose fetch fully
+  // settled is already complete, and a failed first fetch has nothing to
+  // announce — so close that latch here and stay silent.
+  if (!ready || state.inflight === 0) {
+    await userRepository.claimIntegrationCompleteEmail(u.id).catch(() => false);
+  }
+
   const type = ready ? 'data-arrived' : 'first-analysis-failed';
   await emailSequenceQueue
     .add(

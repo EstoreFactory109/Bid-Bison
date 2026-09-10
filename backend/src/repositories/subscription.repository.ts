@@ -25,6 +25,25 @@ async function insertCancellation(
   await db.insert(subscriptionCancellations).values(data);
 }
 
+/**
+ * Whether a cancellation has already been recorded for this Stripe subscription.
+ *
+ * The in-app cancel writes its row (and sends the team notification) up front;
+ * Stripe then fires customer.subscription.deleted for the same subscription —
+ * immediately, or at period end. This is what lets the webhook notify only for
+ * cancellations that did NOT come through the app (Stripe billing portal, Stripe
+ * dashboard) instead of double-notifying every cancellation.
+ */
+async function hasCancellationRecord(stripeSubscriptionId: string): Promise<boolean> {
+  if (!stripeSubscriptionId) return false;
+  const rows = await db
+    .select({ id: subscriptionCancellations.id })
+    .from(subscriptionCancellations)
+    .where(eq(subscriptionCancellations.stripe_subscription_id, stripeSubscriptionId))
+    .limit(1);
+  return rows.length > 0;
+}
+
 async function getPlans(): Promise<SubscriptionPlan[]> {
   const rows = await db
     .select()
@@ -545,6 +564,7 @@ export const subscriptionRepository = {
   upsertPlanByStripePrice,
   deactivatePlansNotIn,
   insertCancellation,
+  hasCancellationRecord,
   // Tenant DB
   getSubscription,
   upsertSubscription,

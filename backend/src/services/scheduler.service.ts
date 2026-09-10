@@ -500,6 +500,33 @@ async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
     );
 }
 
+/**
+ * Register the end-of-day team digest: one email listing every recent signup
+ * that has not connected Amazon and every one with no card on file.
+ *
+ * 23:59 Asia/Kolkata by default — the end of the working day for the team that
+ * calls these accounts. Override with OPS_DIGEST_CRON / OPS_DIGEST_TZ.
+ *
+ * No purge of its own: scheduleWeeklyEmails already purges every repeatable on
+ * the email-sequence queue, and this runs strictly after that (see start()), so
+ * a changed pattern cannot leave the old cadence firing alongside the new one.
+ */
+async function scheduleOpsDigest(): Promise<void> {
+  const pattern = process.env['OPS_DIGEST_CRON'] ?? '59 23 * * *';
+  const tz      = process.env['OPS_DIGEST_TZ']   ?? 'Asia/Kolkata';
+
+  await emailSequenceQueue
+    .add(
+      'ops-daily-digest',
+      { type: 'ops-daily-digest', userId: '0', email: '', name: '' },
+      { jobId: 'ops-daily-digest', repeat: { pattern, tz } },
+    )
+    .then(() => logger.info(`scheduler: ops digest registered (${pattern} ${tz})`))
+    .catch((err: Error) =>
+      logger.warn(`scheduler: failed to register ops-digest job: ${err.message}`),
+    );
+}
+
 // Reconciliation: surface tenants that are active but got NO rule-eval job while having
 // ACTIVE advertising rules — otherwise their automation silently never runs. The common cause
 // is an inactive/disconnected advertising credential (getActiveMarketplaces returns nothing)
@@ -609,6 +636,11 @@ export const schedulerService = {
       scheduleFirstAnalysisEmailCheck(),
       scheduleWeeklyEmails(users),
     ]);
+
+    // Sequential, after the fan-out: scheduleWeeklyEmails purges every
+    // repeatable on the email-sequence queue, so registering the digest
+    // concurrently would race that purge and lose it until the next restart.
+    await scheduleOpsDigest();
 
     logger.info('scheduler: all recurring jobs registered');
 

@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { advertisingService } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
+import { describeError } from '../utils/error-cause.util.js';
 import { escapeCsvField } from '../utils/export.util.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery, AdGroupListQuery,
@@ -838,6 +839,10 @@ export const advertisingController = {
       const data = await advertisingService.listNegativeTargeting(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
+      // describeError, not err.message: a Drizzle failure's message is only the SQL and its
+      // params — identical whether the table was missing, a column unknown or the pool
+      // exhausted. The driver code that says which sits in `cause`, and is dropped without this.
+      logger.error(`listNegativeTargeting failed userId=${req.user?.id}: ${describeError(err)}`);
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
     }
@@ -856,6 +861,13 @@ export const advertisingController = {
       const data = await advertisingService.deleteNegativeTargeting(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Negative targeting processed.', data });
     } catch (err) {
+      // Logged with the id set: a delete that 500s leaves the user unsure whether anything
+      // reached Amazon, and the ids are what make that answerable from the log alone.
+      logger.error(
+        `deleteNegativeTargeting failed userId=${req.user?.id} ` +
+        `marketplace=${(req.body as DeleteNegativeTargetingRequest)?.marketplace_id} ` +
+        `ids=${JSON.stringify((req.body as DeleteNegativeTargetingRequest)?.ids)}: ${describeError(err)}`,
+      );
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
     }
@@ -876,6 +888,7 @@ export const advertisingController = {
         data,
       });
     } catch (err) {
+      logger.error(`syncNegativeTargeting failed userId=${req.user?.id}: ${describeError(err)}`);
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
     }

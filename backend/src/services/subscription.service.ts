@@ -1008,6 +1008,64 @@ async function syncSubscriptionFromStripe(
   logger.info(`webhook: subscription upserted userId=${ctx.userId} status=${status}`);
 }
 
+/**
+ * Team notification for a cancellation that never went through our app — the
+ * Stripe billing portal, or the Stripe dashboard. Those paths skip
+ * recordCancellation entirely, so without this nobody hears about the churn and
+ * the recovery call never happens.
+ *
+ * Suppressed when a cancellation row already exists for the subscription: an
+ * in-app cancel notified up front and Stripe deletes that same subscription
+ * afterwards (immediately, or when the paid period runs out). Fails CLOSED
+ * (assumes already recorded) so a lookup error can never double-notify.
+ */
+async function notifyCancellationFromWebhook(
+  userId: string,
+  stripeSub: Stripe.Subscription,
+): Promise<void> {
+  const alreadyRecorded = await subscriptionRepository
+    .hasCancellationRecord(stripeSub.id)
+    .catch((err: unknown) => {
+      logger.warn(`webhook: cancellation-record lookup failed for ${stripeSub.id}: ${String(err)}`);
+      return true;
+    });
+  if (alreadyRecorded) return;
+
+  const userRow = await subscriptionRepository.getUserRow(userId).catch(() => null);
+  const email = String(userRow?.['email'] ?? '');
+  if (!email) return;
+  const name = String(userRow?.['name'] ?? userRow?.['seller_name'] ?? '').trim() || 'Unknown';
+
+  const item = stripeSub.items?.data?.[0];
+  const priceId = item?.price?.id ?? null;
+  const planName = PLAN_DISPLAY_NAME[planKeyFor({ stripe_price_id: priceId, name: null })];
+  const amountCents = item?.price?.unit_amount ?? 0;
+  const currency = (item?.price?.currency ?? 'usd').toLowerCase();
+  const interval = item?.price?.recurring?.interval ?? 'month';
+  // A trial_end still ahead of the cancellation means it was never billed.
+  const canceledAt = stripeSub.canceled_at ?? nowUnix();
+  const wasTrialing = stripeSub.trial_end != null && stripeSub.trial_end >= canceledAt;
+
+  await sendSubscriptionCancelledNotification({
+    name,
+    email,
+    userId,
+    plan: wasTrialing ? 'Trial' : planName,
+    reason: 'Not selected — cancelled outside the app (Stripe portal or dashboard)',
+    wasTrialing,
+    // Stripe has already deleted the subscription: access is gone now.
+    immediate: true,
+    accessEndsAt: null,
+    price: wasTrialing || !amountCents
+      ? null
+      : `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)} / ${interval}`,
+  }).catch((err: unknown) =>
+    logger.error(`webhook: cancellation notification failed for userId=${userId}: ${String(err)}`),
+  );
+
+  logger.info(`webhook: notified team of an out-of-app cancellation userId=${userId}`);
+}
+
 async function handleSubscriptionDeleted(stripeSub: Stripe.Subscription): Promise<void> {
   const customerId = stripeSub.customer as string;
   const ctx = await resolveUserByCustomer(customerId);
@@ -1021,6 +1079,11 @@ async function handleSubscriptionDeleted(stripeSub: Stripe.Subscription): Promis
   );
   // Tenant row keeps the raw Stripe status; the user-facing flag is 'inactive'
   await subscriptionRepository.updateUserStripeStatus(ctx.userId, 'inactive');
+  // Never fails the webhook: Stripe retries on a non-2xx, which would re-run the
+  // status writes above for an email that is not worth a retry.
+  await notifyCancellationFromWebhook(ctx.userId, stripeSub).catch((err: unknown) =>
+    logger.warn(`webhook: out-of-app cancellation notify failed for userId=${ctx.userId}: ${String(err)}`),
+  );
   logger.info(`webhook: subscription deleted userId=${ctx.userId}`);
 }
 

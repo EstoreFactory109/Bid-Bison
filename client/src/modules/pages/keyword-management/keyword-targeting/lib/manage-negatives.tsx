@@ -16,10 +16,14 @@ import { DefaultPerPage, DisplayNotification } from "../../../../../config";
 // negative-sync, which pulls the live set from the Ads API together with the Amazon-issued
 // ids that a delete has to be addressed by. That is why "Refresh from Amazon" exists, and
 // why an account that has never synced sees an empty table rather than an error.
-const ENTITY_OPTIONS = [
-  { label: "All types", value: "all" },
-  { label: "Keywords", value: "keyword" },
-  { label: "Products / brands", value: "target" },
+// Counts are baked into the labels because the two kinds are easy to mistake for each
+// other's absence: an account can hold hundreds of negative PRODUCT targets (ASINs) and
+// hundreds of negative KEYWORDS, and a page showing only ASINs reads as "my keywords are
+// missing" unless the number is right there in the filter.
+const entityOptions = (totals: { keyword: number; target: number }) => [
+  { label: `All types (${totals.keyword + totals.target})`, value: "all" },
+  { label: `Keywords (${totals.keyword})`, value: "keyword" },
+  { label: `Products / brands (${totals.target})`, value: "target" },
 ];
 
 const LEVEL_OPTIONS = [
@@ -34,9 +38,43 @@ const MATCH_OPTIONS = [
   { label: "Negative phrase", value: "NEGATIVE_PHRASE" },
 ];
 
+/**
+ * Plain-English name for what a row blocks.
+ *
+ * Amazon's own expression types (`ASIN_SAME_AS`, `ASIN_BRAND_SAME_AS`) are protocol
+ * identifiers, not words a seller uses — showing them raw is what makes a list of blocked
+ * competitor products look like unexplained machine output. The distinction being named
+ * here is the one that matters: a keyword blocks a SEARCH PHRASE, a target blocks a
+ * PRODUCT or BRAND. Unknown types fall through to the raw value rather than a wrong guess.
+ */
+const kindLabel = (row: any): string => {
+  if (row?.entity === "keyword") return "Search term";
+  switch (String(row?.expression_type ?? "").toUpperCase()) {
+    case "ASIN_SAME_AS": return "Product (ASIN)";
+    case "ASIN_BRAND_SAME_AS": return "Brand";
+    case "ASIN_CATEGORY_SAME_AS": return "Category";
+    default: return row?.expression_type || "Product / brand";
+  }
+};
+
 const ManageNegatives = (props) => {
   const { selected_marketplace } = props;
   const contextValue = useContext(GlobalContext);
+
+  /**
+   * Manual refresh is an admin-only control.
+   *
+   * A scheduled sync already refreshes this list daily, so for a seller the button offers
+   * nothing they are not getting anyway — while inviting them to re-pull a thousand rows
+   * from Amazon on a whim. It stays visible for support: `isAdmin` is "1" only while an
+   * admin is switched into someone's account (set on Switch Account, cleared on Back to
+   * admin), which is exactly when someone needs to force a refresh to diagnose.
+   *
+   * This hides a control, it does not secure an endpoint — see the throttle in
+   * syncNegativeTargeting for the part that actually bounds the cost.
+   */
+  const canForceRefresh =
+    String((contextValue as any)?.data?.isAdmin ?? localStorage.getItem("isAdmin")) === "1";
 
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -48,6 +86,8 @@ const ManageNegatives = (props) => {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [campaigns, setCampaigns] = useState<any[]>([]);
+  // How many of each kind exist under the current filters, regardless of the type filter.
+  const [totals, setTotals] = useState<{ keyword: number; target: number }>({ keyword: 0, target: 0 });
 
   const [filters, setFilters] = useState({
     entity: "all",
@@ -84,6 +124,10 @@ const ManageNegatives = (props) => {
       const body = (res.data as any)?.data ?? {};
       setRows(Array.isArray(body?.records) ? body.records : []);
       setTotal(Number(body?.pagination?.totalCount ?? 0));
+      setTotals({
+        keyword: Number(body?.totals?.keyword ?? 0),
+        target: Number(body?.totals?.target ?? 0),
+      });
       setPage(nextPage);
       setPerPage(nextPerPage);
       setSelectedRowKeys([]);
@@ -230,9 +274,7 @@ const ManageNegatives = (props) => {
         <div>
           <div className="fw-bold text-gray-800 fs-6">{v || "-"}</div>
           <div className="mt-1">
-            <Tag color={r.entity === "keyword" ? "volcano" : "geekblue"}>
-              {r.entity === "keyword" ? "Keyword" : r.expression_type || "Product / brand"}
-            </Tag>
+            <Tag color={r.entity === "keyword" ? "volcano" : "geekblue"}>{kindLabel(r)}</Tag>
           </div>
         </div>
       ),
@@ -272,7 +314,15 @@ const ManageNegatives = (props) => {
       render: (v, r) => (r.level === "CAMPAIGN" ? "—" : v || r.ad_group_id || "-"),
     },
     {
-      title: "Added",
+      // NOT "Added". Amazon's list endpoints return no creation date for a negative
+      // (verified live: adGroupId, campaignId, id, text/expression, matchType, state — and
+      // nothing else), so the only date we can honestly show is when a sync first saw it.
+      // Labelling that "Added" would tell a user their years-old negative was created today.
+      title: (
+        <Tooltip title="When Bid-Bison first saw this negative. Amazon does not report when a negative was created, so this is not necessarily the date it was added.">
+          <span>First seen</span>
+        </Tooltip>
+      ),
       dataIndex: "created_at",
       key: "created_at",
       width: 130,
@@ -303,6 +353,13 @@ const ManageNegatives = (props) => {
     },
   ];
 
+  // Distinguishes "this account has no negatives" from "your filters excluded them all".
+  // Without it, filtering down to nothing shows the same "will appear after the next sync"
+  // message and reads as data loss.
+  const hasActiveFilter =
+    filters.entity !== "all" || filters.level !== "all" ||
+    Boolean(filters.campaign_id) || Boolean(filters.match_type) || Boolean(filters.search);
+
   const applyFilter = (patch: any) => {
     setFilters((prev) => ({ ...prev, ...patch }));
     fetchList({ page: 1, filters: patch });
@@ -320,9 +377,9 @@ const ManageNegatives = (props) => {
               onSearch={(v) => applyFilter({ search: v })}
             />
             <Select
-              style={{ width: 170 }}
+              style={{ width: 200 }}
               value={filters.entity}
-              options={ENTITY_OPTIONS}
+              options={entityOptions(totals)}
               onChange={(v) => applyFilter({ entity: v })}
             />
             <Select
@@ -350,12 +407,14 @@ const ManageNegatives = (props) => {
           </div>
 
           <div className="card-toolbar d-flex gap-2">
-            <Tooltip title="Pull the current negatives from Amazon. Anything added or removed outside Bid-Bison shows up after this.">
-              <button className="btn btn-sm btn-light-primary" onClick={refreshFromAmazon} disabled={syncing}>
-                {syncing && <span className="spinner-border spinner-border-sm align-middle me-2" />}
-                Refresh from Amazon
-              </button>
-            </Tooltip>
+            {canForceRefresh && (
+              <Tooltip title="Admin only. Pull the current negatives from Amazon now, instead of waiting for the daily sync.">
+                <button className="btn btn-sm btn-light-primary" onClick={refreshFromAmazon} disabled={syncing}>
+                  {syncing && <span className="spinner-border spinner-border-sm align-middle me-2" />}
+                  Refresh from Amazon
+                </button>
+              </Tooltip>
+            )}
 
             {/* Deletion is irreversible on Amazon, and the count is the one thing worth
                 confirming — selecting across a filter change is easy to get wrong. */}
@@ -407,17 +466,23 @@ const ManageNegatives = (props) => {
               />
             </>
           ) : (
-            // An empty table here usually means "never synced", not "no negatives" — the
-            // list is populated only by negative-sync. Say so, and give them the button.
+            // An empty table here usually means "not synced yet", not "no negatives" — the
+            // list is populated only by negative-sync. Without saying that, an account
+            // whose first sync has not run reads as a broken screen. Sellers get the
+            // explanation; admins additionally get the button to force it.
             <div className="text-center py-10">
               <div className="fs-5 fw-bold text-gray-800">No negatives to show</div>
               <div className="text-muted mt-2">
-                Negatives live on Amazon. Pull them in to see and manage them here.
+                {hasActiveFilter
+                  ? "No negatives match the current filters."
+                  : "Negatives live on Amazon and are pulled in once a day. If you have just connected this account, they will appear after the next sync."}
               </div>
-              <button className="btn btn-sm btn-primary mt-4" onClick={refreshFromAmazon} disabled={syncing}>
-                {syncing && <span className="spinner-border spinner-border-sm align-middle me-2" />}
-                Refresh from Amazon
-              </button>
+              {canForceRefresh && !hasActiveFilter && (
+                <button className="btn btn-sm btn-primary mt-4" onClick={refreshFromAmazon} disabled={syncing}>
+                  {syncing && <span className="spinner-border spinner-border-sm align-middle me-2" />}
+                  Refresh from Amazon
+                </button>
+              )}
             </div>
           )}
         </div>

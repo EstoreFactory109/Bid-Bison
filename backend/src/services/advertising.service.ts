@@ -2375,10 +2375,13 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     if (!q.marketplace_id) throw new Error('marketplace_id is required');
     const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? q['per-page'] ?? 20);
-    const { rows, total } = await advertisingRepository.listNegativeTargeting(
-      dbName, q, limit, offset,
-    );
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    const [{ rows, total }, totals] = await Promise.all([
+      advertisingRepository.listNegativeTargeting(dbName, q, limit, offset),
+      advertisingRepository.countNegativesByEntity(dbName, q),
+    ]);
+    // `totals` deliberately ignores the type filter — see countNegativesByEntity. It is what
+    // tells a user staring at a page of ASINs that they also have 572 negative keywords.
+    return { records: rows, totals, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   /**
@@ -2510,10 +2513,23 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
+  /**
+   * Trigger an out-of-band negative sync, at most once a minute per user+marketplace.
+   *
+   * A full sync pages every negative on the account out of Amazon — over a thousand rows on
+   * a real one — so a job per click is a real cost against a rate-limited API. Bucketing the
+   * job id by the minute makes BullMQ collapse repeat triggers into the one already queued,
+   * which is the correct answer anyway: a second sync started seconds after the first would
+   * return the same data.
+   *
+   * The daily scheduled sync is what keeps the list current; this exists for support, when
+   * someone needs to see a change on Amazon reflected immediately.
+   */
   async syncNegativeTargeting(userId: string, body: { marketplace_id: string }): Promise<{ jobId: string }> {
     const { dbName } = await requireDb(userId);
     if (!body.marketplace_id) throw new Error('marketplace_id is required');
-    const jobId = `negative_sync_${userId}_${Date.now()}`;
+    const minuteBucket = Math.floor(Date.now() / 60_000);
+    const jobId = `negative_sync_${userId}_${body.marketplace_id}_${minuteBucket}`;
     await negativeSyncQueue.add(
       'user-trigger',
       { userId: String(userId), dbName, marketplaceId: body.marketplace_id },

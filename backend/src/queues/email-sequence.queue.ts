@@ -28,7 +28,16 @@ export type EmailJobData = {
     | 'alert'
     | 'otp-reminder'
     // Billing: fired from the Stripe customer.subscription.trial_will_end webhook
-    | 'trial-ending';
+    | 'trial-ending'
+    // Sent to the user once the whole onboarding backfill has landed — the
+    // follow-up to data-arrived for accounts too large to finish in one pass.
+    | 'integration-complete'
+    // ── Team-facing: delivered to NOTIFY_EMAILS, never to the user ───────────
+    // One-shot, ~48h after signup, when there is still no card on file.
+    | 'card-not-connected'
+    // End-of-day roll-up of accounts to chase. Carries no user — the
+    // userId/email/name fields below are unused (and empty) for this type.
+    | 'ops-daily-digest';
   userId: string;
   email: string;
   name: string;
