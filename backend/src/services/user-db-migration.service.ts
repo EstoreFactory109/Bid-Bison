@@ -5,6 +5,10 @@ import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
+import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
+import { systemEventProcesses } from '../migration/user_migrations/system_event_processes.js';
+import { advertisingNegativeKeywords } from '../migration/user_migrations/advertising_negative_keywords.js';
+import { advertisingNegativeProductTargeting } from '../migration/user_migrations/advertising_negative_product_targeting.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
@@ -386,6 +390,25 @@ export const schemaIndexBackfillService = {
     const targetTables: DrizzleTable[] = [
       spAdvertisedProductReport as unknown as DrizzleTable,
       productReportData         as unknown as DrizzleTable,
+      // sp_targeting_report had no index but its primary key on ANY of the 194
+      // live tenants, so advSaver's per-date delete — which runs before every
+      // insert, and twice as often now the attribution window is 15 days — was
+      // a full scan of up to 185k rows. See the index comment on the table def.
+      spTargetingReport         as unknown as DrizzleTable,
+      // The pipeline's PENDING lookup was a ref scan over half of
+      // system_event_processes — 10k rows examined to find 7. See the index
+      // comment on the table definition.
+      systemEventProcesses      as unknown as DrizzleTable,
+      // The negative-sync feature added columns (level, profile_id,
+      // last_synced_at, deleted_at) and a UNIQUE identity index to both negatives
+      // tables. Tenant migrations only run at signup, so without this the nightly
+      // sync would fail with "Unknown column" on every existing tenant — and
+      // worse, its INSERT ... ON DUPLICATE KEY UPDATE would degrade to a plain
+      // INSERT without the unique index and duplicate the whole table each run.
+      // Both tables are empty on every live tenant, so the unique index builds
+      // cleanly and the ALTERs are instant.
+      advertisingNegativeKeywords         as unknown as DrizzleTable,
+      advertisingNegativeProductTargeting as unknown as DrizzleTable,
     ];
     const mainDb = process.env['DB_NAME'] ?? 'bidbison';
     let applied = 0;

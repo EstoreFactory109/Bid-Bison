@@ -24,15 +24,28 @@ export function buildPerformanceMetrics(
   currentOrderSales: number,
   prevOrderSales: number,
 ): PerformanceMetricsData {
-  const spends     = r2(sumCol(currentRows, 'spend'));
-  const sales      = r2(sumCol(currentRows, 'sales'));
-  const totalSales = r2(sales + currentOrderSales);
+  const spends = r2(sumCol(currentRows, 'spend'));
+  const sales  = r2(sumCol(currentRows, 'sales'));
+
+  // Total sales IS order sales. It used to be `sales + orderSales`, which counted
+  // every ad-driven sale twice: order_report_data is the all-orders flat file, so
+  // it already contains the orders the ads produced. The relationship the rest of
+  // the codebase encodes is
+  //
+  //     order sales = ad sales + organic sales
+  //
+  // (see advertising.repository.ts, which derives organic_sales as
+  // total_ordered_sales - SUM(sales14d) and computes TACoS over
+  // total_ordered_sales alone). Adding the two inflated the denominator and made
+  // TACoS read far lower than it is — the more ad-driven an account, the bigger
+  // the understatement.
+  const totalSales = r2(currentOrderSales);
   const clicks     = sumCol(currentRows, 'clicks');
   const orders     = sumCol(currentRows, 'unit_ordered');
 
   const prevSpends     = r2(sumCol(prevRows, 'spend'));
   const prevSales      = r2(sumCol(prevRows, 'sales'));
-  const prevTotalSales = r2(prevSales + prevOrderSales);
+  const prevTotalSales = r2(prevOrderSales);
   const prevClicks     = sumCol(prevRows, 'clicks');
   const prevOrders     = sumCol(prevRows, 'unit_ordered');
 

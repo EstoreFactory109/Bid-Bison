@@ -25,6 +25,12 @@ function isInfraError(err: Error): boolean {
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
+/**
+ * How getExistingEventDates decides that a date is already covered, and so must
+ * not be seeded again. Each value is documented on that method.
+ */
+export type EventDateSkipMode = 'strict' | 'attribution' | 'refresh';
+
 /** One row from user_data_scheduler — the config that drives what events to create. */
 export interface SchedulerConfig {
   id:                             number;
@@ -110,15 +116,33 @@ export const eventSeederRepository = {
    * Given a scheduler config ID and a list of candidate dates, return the
    * subset of dates already covered by an existing event row.
    *
-   * activeOnly = false (SP-API): blocks any non-permanently-failed row.
-   *   Permanently-failed rows ARE re-seeded so transient errors don't block
-   *   data forever.
+   * `mode` decides which existing rows count as "covered", i.e. which dates are
+   * withheld from re-seeding:
    *
-   * activeOnly = true (ADV): blocks in-flight rows (PENDING/IN_PROGRESS) and
-   *   NO_DATA rows (Amazon said no data — re-seeding would just loop), plus
-   *   permanently-failed rows (retry_count >= 3), so DONE dates get re-seeded
-   *   daily for attribution window updates while unsupported/empty days stay
-   *   blocked.
+   * 'strict' (SP-API snapshots, the default): blocks any non-permanently-failed
+   *   row. Permanently-failed rows ARE re-seeded so a transient error does not
+   *   block a date forever.
+   *
+   * 'attribution' (advertising reports): blocks in-flight rows
+   *   (PENDING/IN_PROGRESS) and NO_DATA rows (Amazon said no data — re-seeding
+   *   would just loop), plus permanently-failed rows (retry_count >= 3), so DONE
+   *   dates get re-seeded daily for attribution-window updates while
+   *   unsupported/empty days stay blocked.
+   *
+   * 'refresh' (the SP-API reports whose past days restate — see
+   *   REFRESHABLE_SP_REPORTS): blocks ONLY in-flight rows, so every terminal
+   *   state is re-downloaded while the date is inside the rolling window.
+   *
+   *   It has to be its own mode rather than reusing 'attribution'. That mode is
+   *   shaped for advertising, where NO_DATA and a permanent failure both mean
+   *   "this profile does not run this ad type" and blocking them forever is
+   *   correct. For the orders report they mean the opposite: a day whose fetch
+   *   failed three times, or came back empty on a transient error, would be
+   *   abandoned with that day's sales lost for good and no path back — the exact
+   *   failure this whole change exists to remove. In-flight is the only state
+   *   worth blocking, and it self-limits: while events pile up unprocessed no new
+   *   ones are added, and the requester's 30-minute watchdog frees anything stuck
+   *   IN_PROGRESS.
    *
    * Returns a Set<string> of 'YYYY-MM-DD' strings.
    */
@@ -126,21 +150,21 @@ export const eventSeederRepository = {
     dbName: string,
     schedulerConfigId: number,
     dates: string[],
-    // For advertising reports we only block dates that are actively in-flight
-    // (PENDING / IN_PROGRESS) so DONE dates get re-seeded with fresh Amazon data.
-    // For SP-API reports we keep the original strict behaviour.
-    activeOnly = false,
+    mode: EventDateSkipMode = 'strict',
   ): Promise<Set<string>> {
     if (!dates.length) return new Set();
     const pool = getTenantPool(dbName);
     const ph = dates.map(() => '?').join(',');
 
-    // NO_DATA is also blocked for ADV: Amazon marks unsupported ad types (e.g. SD on
+    // NO_DATA is blocked for ADV: Amazon marks unsupported ad types (e.g. SD on
     // SP-only profiles) as NO_DATA in Phase 1. Without this, those dates would be
     // re-seeded every night and loop forever.
-    const statusFilter = activeOnly
-      ? `AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3))`
-      : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
+    const statusFilter =
+      mode === 'attribution'
+        ? `AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3))`
+        : mode === 'refresh'
+          ? `AND event_status IN ('PENDING','IN_PROGRESS')`
+          : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
 
     const [rows] = await pool
       .query<RowDataPacket[]>(
@@ -405,6 +429,80 @@ export const eventSeederRepository = {
           }),
         );
     }
+  },
+
+  /**
+   * Widen the rolling refresh window of a family of report configs.
+   *
+   * Used for the reports whose already-downloaded days keep changing at Amazon's
+   * end. A date is only ever re-downloaded while it sits inside
+   * `update_daily_days`, so a tenant on a window shorter than the period Amazon
+   * keeps restating leaves every date past that window frozen at whatever state
+   * it was first fetched in. Two different periods matter:
+   *
+   *  • the orders report — order state settles over days, so the window is the
+   *    stretch a seller actually looks at;
+   *  • advertising reports — Amazon attributes a conversion to a click for 14
+   *    days, so anything shorter than that permanently loses late conversions.
+   *    Measured on a live account: every ad date was last written exactly 7 days
+   *    after the fact, and sales7d equalled sales14d on every single date, which
+   *    cannot happen for a real seller — it is the fingerprint of having stopped
+   *    looking before Amazon finished attributing.
+   *
+   * `target` selects the rows: by `eventNames`, by `eventType`, or by both
+   * together (AND, not OR). At least one is required — an unscoped widen would
+   * touch every report in the table.
+   *
+   * Only ever widens (`update_daily_days < ?`), so a tenant already on a longer
+   * window is left alone and re-running this is a no-op. Returns the number of
+   * config rows actually changed.
+   */
+  async widenRefreshWindow(
+    dbName: string,
+    target: { eventNames?: readonly string[]; eventType?: string },
+    days:   number,
+  ): Promise<number> {
+    const names = target.eventNames ?? [];
+    const type  = target.eventType;
+
+    // Neither filter given, or an empty name list: refuse rather than widen the
+    // whole table. `event_name IN ()` is also a syntax error.
+    if (!names.length && !type) return 0;
+
+    const pool = getTenantPool(dbName);
+    const now  = Math.floor(Date.now() / 1000);
+
+    const conds: string[] = [];
+    const params: unknown[] = [days, now];
+
+    if (names.length) {
+      conds.push(`event_name IN (${names.map(() => '?').join(',')})`);
+      params.push(...names);
+    }
+    if (type) {
+      conds.push('event_type = ?');
+      params.push(type);
+    }
+    params.push(days);
+
+    const [res] = await pool
+      .query<ResultSetHeader>(
+        `UPDATE user_data_scheduler
+         SET    update_daily_days   = ?,
+                update_daily_status = 'active',
+                updated_at          = ?
+         WHERE  ${conds.join(' AND ')}
+           AND  update_daily_days < ?`,
+        params,
+      )
+      .catch((err: Error) => {
+        logger.warn('eventSeederRepository.widenRefreshWindow failed', {
+          dbName, days, error: err.message,
+        });
+        return [{ affectedRows: 0 } as ResultSetHeader];
+      });
+
+    return res.affectedRows ?? 0;
   },
 
   /**

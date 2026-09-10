@@ -10,6 +10,7 @@ import type {
   CreateCampaignRequest, UpdateCampaignRequest, BulkCampaignUpdateRequest,
   UpdateAdGroupRequest, CampaignPlacementQuery, UpdatePlacementRequest,
   CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
+  NegativeTargetingQuery, DeleteNegativeTargetingRequest,
   KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
@@ -820,6 +821,60 @@ export const advertisingController = {
       }
       const data = await advertisingService.createNegativeKeywords(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Negative keywords processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/keyword-targeting/negative-keywords
+  async listNegativeTargeting(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as NegativeTargetingQuery;
+      if (!q.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.listNegativeTargeting(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // DELETE /api/v1/advertising/keyword-targeting/negative-keywords
+  // Takes ids[] — one id deletes a single row, many delete a selection. There is no
+  // separate single-delete endpoint because there is no separate behaviour.
+  async deleteNegativeTargeting(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as DeleteNegativeTargetingRequest;
+      if (!body?.marketplace_id || !Array.isArray(body.ids) || body.ids.length === 0) {
+        res.status(400).json({ success: false, message: 'marketplace_id and a non-empty ids[] are required' });
+        return;
+      }
+      const data = await advertisingService.deleteNegativeTargeting(req.user!.id, body);
+      res.status(200).json({ success: true, message: 'Negative targeting processed.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/advertising/keyword-targeting/negative-keywords/sync
+  async syncNegativeTargeting(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as { marketplace_id: string };
+      if (!body?.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.syncNegativeTargeting(req.user!.id, body);
+      res.status(200).json({
+        success: true,
+        message: 'Refresh started. Your negatives will update shortly.',
+        data,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

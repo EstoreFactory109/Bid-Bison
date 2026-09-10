@@ -1,5 +1,5 @@
 import { userRepository } from '../repositories/user.repository.js';
-import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
+import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, negativeSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -43,6 +43,8 @@ import type {
   CreateKeywordsRequest, CreateNegativeKeywordsRequest, KeywordBidUpdateRequest,
   KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
+  NegativeTargetingQuery, DeleteNegativeTargetingRequest,
+  NegativeDeleteOutcome, NegativeDeleteTarget, NegativeResourceKey,
   PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
   DaypartingQuery, MutationResult,
   KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
@@ -63,6 +65,11 @@ async function requireDb(userId: string): Promise<{ dbName: string }> {
   if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
   return { dbName: user.db_name };
 }
+
+// Upper bound on one delete request. Each id costs a DB lookup and a slot in an Amazon
+// batch; a request larger than this is a script, not a person clicking "Delete selected",
+// and would hold a request open long enough to look like a hang.
+const NEGATIVE_DELETE_MAX = 1000;
 
 const ALL_AD_TYPES = new Set(['SP', 'SB', 'SD', 'ST', 'SBV']);
 
@@ -669,8 +676,10 @@ export const advertisingService = {
           const clicks     = Number(row['clicks'] ?? 0);
           const impressions = Number(row['impressions'] ?? 0);
           const unitOrdered = Number(row['unit_ordered'] ?? 0);
-          const orderSales = orderByDate.get(d) ?? 0;
-          const totalSales = adSales + orderSales;
+          // Order sales already include the ad-driven ones (order sales = ad +
+          // organic), so they are the total on their own. Adding adSales here
+          // double-counted them and pushed TACoS down.
+          const totalSales = orderByDate.get(d) ?? 0;
           const r2 = (n: number) => Math.round(n * 100) / 100;
           return {
             report_date:        d,
@@ -2357,6 +2366,159 @@ export const advertisingService = {
     if (!body.marketplace_id) throw new Error('marketplace_id is required');
     const jobId = `bid_sync_${userId}_${Date.now()}`;
     await bidSyncQueue.add('user-trigger', { userId: String(userId), dbName, marketplaceId: body.marketplace_id }, { jobId });
+    return { jobId };
+  },
+
+  // ── Negative keyword / target management ───────────────────────────────────
+
+  async listNegativeTargeting(userId: string, q: NegativeTargetingQuery) {
+    const { dbName } = await requireDb(userId);
+    if (!q.marketplace_id) throw new Error('marketplace_id is required');
+    const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? q['per-page'] ?? 20);
+    const { rows, total } = await advertisingRepository.listNegativeTargeting(
+      dbName, q, limit, offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  /**
+   * Delete negatives on Amazon, then locally.
+   *
+   * Order matters and is not negotiable: a negative removed only from our database would
+   * still be blocking impressions on Amazon, so the DB row is soft-deleted ONLY for ids
+   * Amazon confirmed. Anything else stays listed, with the failure reported back, so the
+   * user can retry rather than silently losing the ability to manage it.
+   *
+   * Ids are grouped by (entity, level) because Amazon exposes each of those four
+   * combinations as its own endpoint. Ids that no longer resolve (already deleted, another
+   * marketplace, a stale browser tab) are reported per-id rather than aborting the batch —
+   * one dead id must not block the other forty-nine.
+   */
+  async deleteNegativeTargeting(
+    userId: string,
+    body: DeleteNegativeTargetingRequest,
+  ): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+
+    const ids = [...new Set((body.ids ?? []).map(String).filter(Boolean))];
+    if (!ids.length) throw new Error('ids[] is required');
+    if (ids.length > NEGATIVE_DELETE_MAX) {
+      throw new Error(`Too many items — delete at most ${NEGATIVE_DELETE_MAX} at a time.`);
+    }
+
+    const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
+    const mode: ExecutionMode = isDryRun ? 'dry_run' : 'live';
+    const history = initMutationHistory(userId, body.marketplace_id, mode);
+
+    const found = await advertisingRepository.getNegativesByIds(dbName, body.marketplace_id, ids);
+    const foundIds = new Set(found.map(f => f.id));
+    for (const missing of ids.filter(i => !foundIds.has(i))) {
+      const event = createAuditEvent('keyword', missing, 'DELETE_NEGATIVE', null, { id: missing }, mode);
+      event.status = 'failed';
+      event.error = 'Not found — it may already have been deleted. Refresh the list.';
+      history.actions.push(event);
+    }
+
+    if (isDryRun) {
+      for (const f of found) {
+        history.actions.push(createAuditEvent(
+          f.entity === 'keyword' ? 'keyword' : 'target',
+          f.value ?? f.amazon_id, 'DELETE_NEGATIVE',
+          { amazon_id: f.amazon_id, level: f.level }, {}, mode,
+        ));
+      }
+      return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+    }
+
+    // (entity, level) → the Amazon resource that owns it.
+    const RESOURCE_OF: Record<string, NegativeResourceKey> = {
+      'keyword|AD_GROUP': 'SP_AD_GROUP_KEYWORD',
+      'keyword|CAMPAIGN': 'SP_CAMPAIGN_KEYWORD',
+      'target|AD_GROUP':  'SP_AD_GROUP_TARGET',
+      'target|CAMPAIGN':  'SP_CAMPAIGN_TARGET',
+    };
+
+    // Grouped by profile as well as resource. A marketplace can hold several Advertising
+    // profiles, and a delete sent under the wrong profile's scope returns NOT_FOUND — which
+    // the client reads as "already gone", so the row would be soft-deleted here while the
+    // negative stayed live on Amazon. Rows synced before profile_id was recorded fall back
+    // to the marketplace's default credential, which is the old behaviour.
+    const groups = new Map<string, { resource: NegativeResourceKey; profileId?: string; items: NegativeDeleteTarget[] }>();
+    for (const f of found) {
+      const resource = RESOURCE_OF[`${f.entity}|${f.level}`];
+      if (!resource) continue;
+      const key = `${f.profile_id ?? ''}|${resource}`;
+      const group = groups.get(key)
+        ?? { resource, profileId: f.profile_id ?? undefined, items: [] as NegativeDeleteTarget[] };
+      group.items.push(f);
+      groups.set(key, group);
+    }
+
+    const confirmed: NegativeDeleteTarget[] = [];
+
+    for (const { resource, profileId, items } of groups.values()) {
+      const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, profileId);
+      let outcomes: Map<string, NegativeDeleteOutcome>;
+      try {
+        outcomes = await client.deleteNegatives(resource, items.map(i => i.amazon_id));
+      } catch (err) {
+        // deleteNegatives isolates per batch, so reaching here means the call could not be
+        // made at all (no credential, token refresh failed). Fail every id in the group.
+        const reason = err instanceof Error ? err.message : 'Amazon API error';
+        outcomes = new Map(items.map(i => [i.amazon_id, { ok: false, details: reason }]));
+      }
+
+      for (const item of items) {
+        const outcome = outcomes.get(item.amazon_id);
+        const event = createAuditEvent(
+          item.entity === 'keyword' ? 'keyword' : 'target',
+          item.value ?? item.amazon_id,
+          'DELETE_NEGATIVE',
+          { amazon_id: item.amazon_id, level: item.level, campaign_id: item.campaign_id },
+          {},
+          mode,
+        );
+        if (outcome?.ok) {
+          confirmed.push(item);
+        } else {
+          event.status = 'failed';
+          event.error = outcome
+            ? `${outcome.code ?? 'ERROR'}${outcome.details ? ': ' + outcome.details : ''}`
+            : 'Amazon did not confirm the deletion';
+        }
+        history.actions.push(event);
+      }
+    }
+
+    if (confirmed.length) {
+      await advertisingRepository.softDeleteNegativesByIds(
+        dbName, 'keyword', confirmed.filter(c => c.entity === 'keyword').map(c => c.row_id),
+      );
+      await advertisingRepository.softDeleteNegativesByIds(
+        dbName, 'target', confirmed.filter(c => c.entity === 'target').map(c => c.row_id),
+      );
+      // Let the harvest table offer these terms again — see revertNegativeHarvestLogs.
+      await advertisingRepository.revertNegativeHarvestLogs(
+        dbName, body.marketplace_id,
+        confirmed
+          .filter(c => c.entity === 'keyword' && c.value)
+          .map(c => ({ keyword_text: c.value as string, campaign_id: c.campaign_id })),
+      );
+    }
+
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
+  async syncNegativeTargeting(userId: string, body: { marketplace_id: string }): Promise<{ jobId: string }> {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+    const jobId = `negative_sync_${userId}_${Date.now()}`;
+    await negativeSyncQueue.add(
+      'user-trigger',
+      { userId: String(userId), dbName, marketplaceId: body.marketplace_id },
+      { jobId },
+    );
     return { jobId };
   },
 

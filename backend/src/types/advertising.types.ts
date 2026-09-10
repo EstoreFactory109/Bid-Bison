@@ -954,6 +954,103 @@ export interface CreateNegativeKeywordsRequest {
   dry_run?: boolean | string;
 }
 
+// ── Negative keyword / target management (list + delete) ─────────────────────
+
+export type NegativeLevel = 'AD_GROUP' | 'CAMPAIGN';
+export type NegativeEntity = 'keyword' | 'target';
+
+/**
+ * The four Sponsored Products resources that hold negatives. Each pairs a level
+ * (campaign-wide vs one ad group) with an entity kind (search-term keyword vs
+ * product/brand target), and each has its OWN list and delete endpoint on Amazon —
+ * which is why a delete has to know which of the four a row came from.
+ */
+export type NegativeResourceKey =
+  | 'SP_AD_GROUP_KEYWORD'
+  | 'SP_CAMPAIGN_KEYWORD'
+  | 'SP_AD_GROUP_TARGET'
+  | 'SP_CAMPAIGN_TARGET';
+
+/** One negative as Amazon reports it, normalized across the four resource shapes. */
+export interface AmazonNegativeRow {
+  amazon_id: string;
+  level: NegativeLevel;
+  entity: NegativeEntity;
+  campaign_id: string | null;
+  ad_group_id: string | null;
+  keyword_text: string | null;
+  match_type: string | null;
+  expression_type: string | null;
+  expression_value: string | null;
+  state: string | null;
+}
+
+/** Per-id result of a delete call. `ok` means Amazon no longer has the entity. */
+export interface NegativeDeleteOutcome {
+  ok: boolean;
+  code?: string;
+  details?: string;
+}
+
+export interface NegativeTargetingQuery {
+  marketplace_id: string;
+  entity?: NegativeEntity | 'all';
+  level?: NegativeLevel | 'all';
+  campaign_id?: string;
+  ad_group_id?: string;
+  match_type?: string;
+  search?: string;
+  page?: number | string;
+  pageSize?: number | string;
+  'per-page'?: number | string;
+}
+
+/** A row of the manage-negatives list, as the client renders it. */
+export interface NegativeTargetingRow {
+  id: number;
+  entity: NegativeEntity;
+  level: NegativeLevel;
+  amazon_id: string;
+  value: string;
+  match_type: string | null;
+  expression_type: string | null;
+  state: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  ad_group_id: string | null;
+  ad_group_name: string | null;
+  created_at: number | null;
+  last_synced_at: number | null;
+}
+
+export interface DeleteNegativeTargetingRequest {
+  marketplace_id: string;
+  ids: Array<number | string>;
+  dry_run?: boolean | string;
+}
+
+/**
+ * A stored negative resolved into everything a delete needs.
+ *
+ * `profile_id` is load-bearing, not decoration: one marketplace can carry several
+ * Advertising profiles, and a delete issued under the wrong profile's scope comes back as
+ * NOT_FOUND — which the client (correctly, for its own scope) reads as "already gone". The
+ * row would then be soft-deleted here while the negative stayed live on Amazon. Deletes are
+ * therefore grouped by profile and issued under the one that owns the row.
+ */
+export interface NegativeDeleteTarget {
+  id: string;
+  row_id: number;
+  entity: NegativeEntity;
+  level: NegativeLevel;
+  amazon_id: string;
+  value: string | null;
+  campaign_id: string | null;
+  ad_group_id: string | null;
+  match_type: string | null;
+  profile_id: string | null;
+}
+
 export interface KeywordBidUpdateItem {
   keyword_id: string;
   bid: number;

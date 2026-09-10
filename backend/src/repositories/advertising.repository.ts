@@ -3,7 +3,10 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
-import type { CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter } from '../types/advertising.types.js';
+import type {
+  CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter,
+  AmazonNegativeRow, NegativeDeleteTarget, NegativeEntity,
+} from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -385,7 +388,7 @@ export const advertisingRepository = {
               (SELECT ag.default_bid FROM advertising_campaign_ad_groups ag
                 WHERE ag.ad_group_id = ${table}.ad_group_id LIMIT 1) AS defaultBid,`;
 
-    // SP ad groups — sp_targeting_report (sales7d, purchases7d)
+    // SP ad groups — sp_targeting_report (sales14d/purchases14d, aliased 7d)
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_name, campaign_status, ad_group_name, ad_group_id,
               ${adGroupMeta('sp_targeting_report')}
@@ -393,18 +396,18 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) as clicks,
               ROUND(IFNULL(SUM(cost),0),2) as spend,
               ROUND(IFNULL(SUM(sales14d),0),2) as sales14d,
-              ROUND(IFNULL(SUM(sales7d),0),2) as sales7d,
+              ROUND(IFNULL(SUM(sales14d),0),2) as sales7d,
               ROUND(IFNULL(SUM(purchases14d),0),2) as purchases14d,
-              ROUND(IFNULL(SUM(purchases7d),0),2) as purchases7d,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) as ACoS,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) as RoAS,
-              ROUND(IFNULL((SUM(sales7d)/NULLIF(SUM(cost),0))*100,0),2) as RoAS_per,
+              ROUND(IFNULL(SUM(purchases14d),0),2) as purchases7d,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) as ACoS,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) as RoAS,
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(cost),0))*100,0),2) as RoAS_per,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) as CPC,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) as CTR,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) as CPM,
-              ROUND(IFNULL((SUM(sales7d)/NULLIF(SUM(impressions),0))*1000,0),2) as SPM,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(clicks),0),0),2) as SPC,
-              ROUND(IFNULL(SUM(purchases7d)/NULLIF(SUM(clicks),0),0),2) as CVR
+              ROUND(IFNULL((SUM(sales14d)/NULLIF(SUM(impressions),0))*1000,0),2) as SPM,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) as SPC,
+              ROUND(IFNULL(SUM(purchases14d)/NULLIF(SUM(clicks),0),0),2) as CVR
        FROM sp_targeting_report
        ${baseWhere} GROUP BY ad_group_id ${spHaving}`,
       [...baseParams, ...spHavingParams],
@@ -501,17 +504,17 @@ export const advertisingRepository = {
       `SELECT report_date,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              IFNULL(SUM(purchases7d),0) AS unit_ordered,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS unit_ordered,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage,
-              ROUND(IFNULL(SUM(sales7d)/100,0),2) AS ad_sales_percentage
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(sales14d)/100,0),2) AS ad_sales_percentage
        FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date ASC`,
@@ -567,7 +570,37 @@ export const advertisingRepository = {
     };
   },
 
-  // Order sales grouped by purchase_date_n, for TACoS calculation.
+  /**
+   * Ordered product sales, the denominator of TACoS and the dashboard's Total Sales.
+   *
+   * Three things were wrong here, and each one on its own is enough to make Total
+   * Sales disagree with Amazon while ad sales match perfectly.
+   *
+   * 1. THE UNGROUPED SHAPE WAS INVALID SQL. It selected `purchase_date_n` next to
+   *    `SUM(item_price)` with no GROUP BY, which MySQL 8 rejects under its default
+   *    ONLY_FULL_GROUP_BY — and the `.catch` swallowed it, so the dashboard's
+   *    order-sales total silently read as an empty result, i.e. zero. The two
+   *    shapes are now written separately instead of switching one on a string.
+   *
+   * 2. CANCELLED LINES WERE COUNTED. Amazon reports ordered product sales net of
+   *    cancellations, so every cancelled line pushed our total above Amazon's —
+   *    and, since organic sales are derived as total minus ad sales, pushed
+   *    organic up by exactly the same amount. Both the order status and the LINE
+   *    status are checked, because a multi-item order can have one line cancelled
+   *    while the order itself stays Shipped.
+   *
+   * 3. DUPLICATE LINES WERE COUNTED TWICE. order_report_data has no unique key on
+   *    (amazon_order_id, sku), and its saver deletes by the raw purchase_date
+   *    string before an INSERT IGNORE — so a re-fetch that renders the timestamp
+   *    even slightly differently leaves the old row and adds another. The inner
+   *    query collapses each order line to one row before anything is summed.
+   *
+   * Deliberately NOT summing shipping, tax or gift wrap: Amazon's ordered product
+   * sales is the item price alone, which is what item_price holds.
+   *
+   * A failure is logged rather than silently returning nothing — a zero
+   * denominator turns TACoS into 0%, which reads like a real answer.
+   */
   async getOrderSales(
     dbName: string,
     marketplaceId: string,
@@ -576,16 +609,36 @@ export const advertisingRepository = {
     groupByDate: boolean,
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const groupClause = groupByDate ? 'GROUP BY purchase_date_n' : '';
+
+    // One row per order line, cancellations dropped, duplicates collapsed.
+    const lines = `
+      SELECT purchase_date_n AS report_date, amazon_order_id, sku,
+             MAX(item_price) AS item_price
+      FROM order_report_data
+      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
+        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+      GROUP BY purchase_date_n, amazon_order_id, sku`;
+
+    const sql = groupByDate
+      ? `SELECT report_date, ROUND(IFNULL(SUM(item_price), 0), 2) AS sales
+         FROM (${lines}) _lines
+         GROUP BY report_date
+         ORDER BY report_date ASC`
+      // No non-aggregated column, so this is valid with ONLY_FULL_GROUP_BY on.
+      : `SELECT ROUND(IFNULL(SUM(item_price), 0), 2) AS sales
+         FROM (${lines}) _lines`;
+
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT purchase_date_n AS report_date,
-              ROUND(IFNULL(SUM(item_price),0),2) AS sales
-       FROM order_report_data
-       WHERE marketplace_id=? AND purchase_date_n BETWEEN ? AND ?
-       ${groupClause}
-       ORDER BY report_date ASC`,
+      sql,
       [marketplaceId, startDate, endDate],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch((err: Error) => {
+      logger.error(
+        `getOrderSales failed for marketplace=${marketplaceId} ${startDate}..${endDate} — ` +
+        `Total Sales and TACoS will read as zero: ${err.message}`,
+      );
+      return [[] as RowDataPacket[], null];
+    });
     return rows as RowDataPacket[];
   },
 
@@ -681,9 +734,9 @@ export const advertisingRepository = {
 
     const matchTypeSELECT_SP = `SELECT match_type,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage,
-      ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS`;
+      ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage,
+      ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS`;
 
     const matchTypeSELECT_SBST = `SELECT match_type,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
@@ -694,14 +747,14 @@ export const advertisingRepository = {
     const graphSELECT_SP = `SELECT report_date,
       IFNULL(SUM(impressions),0) AS impressions,
       IFNULL(SUM(clicks),0) AS clicks,
-      IFNULL(SUM(purchases7d),0) AS unit_ordered,
-      ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+      IFNULL(SUM(purchases14d),0) AS unit_ordered,
+      ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases7d),0),0),2) AS CPO,
+      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases14d),0),0),2) AS CPO,
       ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-      ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales7d),0),0),2) AS ACoS,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage`;
+      ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
+      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales14d),0),0),2) AS ACoS,
+      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage`;
 
     const graphSELECT_SBSDST = `SELECT report_date,
       IFNULL(SUM(impressions),0) AS impressions,
@@ -834,14 +887,14 @@ export const advertisingRepository = {
       `SELECT search_term, keyword,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              IFNULL(SUM(purchases7d),0) AS unit_ordered,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS unit_ordered,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases7d),0),0),2) AS CPO,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases14d),0),0),2) AS CPO,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales7d),0),0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales14d),0),0),2) AS ACoS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage,
               ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR
        FROM sp_search_term_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
@@ -867,16 +920,16 @@ export const advertisingRepository = {
       `SELECT keyword_id, keyword, keyword_type, match_type, targeting, ad_keyword_status,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              IFNULL(SUM(purchases7d),0) AS unit_ordered,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS unit_ordered,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases7d),0),0),2) AS CPO,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases14d),0),0),2) AS CPO,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales7d),0),0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
+              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales14d),0),0),2) AS ACoS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage,
               ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR
        FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? AND ad_keyword_status='ENABLED'${profCond}
        GROUP BY keyword`,
@@ -912,14 +965,14 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(units_sold_clicks7d),0) AS unit_ordered,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
               ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS_percentage
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS ROAS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS_percentage
        FROM sp_targeting_report
        WHERE ${buildConds()}
        GROUP BY campaign_id ORDER BY report_date DESC`,
@@ -1010,12 +1063,12 @@ export const advertisingRepository = {
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS RoAS,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(clicks),0),0),2) AS SPC,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
               IFNULL(SUM(units_sold_clicks7d),0) AS unit_ordered,
               -- A share, not a count: averaged across the period's rows (SUM would exceed 100%).
               ROUND(IFNULL(AVG(top_of_search_impression_share),0),2) AS top_of_search_impression_share,
@@ -1757,14 +1810,14 @@ export const advertisingRepository = {
       `SELECT campaign_id, campaign_name,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              IFNULL(SUM(purchases7d),0) AS orders,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS acos
        FROM sp_targeting_report
        WHERE ${buildConds('sp_targeting_report', true)}
        GROUP BY campaign_id`,
@@ -1948,11 +2001,11 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
        FROM sp_targeting_report ${where}
        GROUP BY keyword_id ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -2041,11 +2094,11 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
        FROM sp_search_term_report ${where}
        ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, ...havingParams, limit, offset],
@@ -2190,6 +2243,318 @@ export const advertisingRepository = {
     return map;
   },
 
+  // ── Negative keywords / targets: sync, list, delete ────────────────────────
+
+  /**
+   * Upsert one sync run's negatives, keyed on the Amazon-issued id.
+   *
+   * `last_synced_at` is stamped on every row this run saw — including rows that already
+   * existed — because it is what softDeleteNegativesMissingFromSync uses to tell "still on
+   * Amazon" from "removed outside Bid-Bison". A row that reappears after being soft-deleted
+   * (re-added in Seller Central) has `deleted_at` cleared, so it shows up in the list again.
+   *
+   * The ON DUPLICATE KEY UPDATE only dedupes once uq_neg_*_identity exists; the migration
+   * creates it, and the tables ship empty so it can never fail on pre-existing duplicates.
+   */
+  async upsertNegatives(
+    dbName: string,
+    marketplaceId: string,
+    profileId: string | null,
+    rows: AmazonNegativeRow[],
+    syncedAt: number,
+  ): Promise<number> {
+    if (!rows.length) return 0;
+    const pool = getTenantPool(dbName);
+    const BATCH = 200;
+    let written = 0;
+
+    const keywords = rows.filter(r => r.entity === 'keyword');
+    const targets = rows.filter(r => r.entity === 'target');
+
+    for (let i = 0; i < keywords.length; i += BATCH) {
+      const batch = keywords.slice(i, i + BATCH);
+      const values = batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',');
+      const params = batch.flatMap(r => [
+        'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
+        r.keyword_text, r.match_type, r.state, marketplaceId, profileId,
+        syncedAt, syncedAt, syncedAt,
+      ]);
+      const [res] = await pool.query(
+        `INSERT INTO advertising_negative_keywords
+           (advertising_type, level, campaign_id, ad_group_id, keyword_id,
+            keyword_text, match_type, state, marketplace_id, profile_id,
+            last_synced_at, created_at, updated_at)
+         VALUES ${values}
+         ON DUPLICATE KEY UPDATE
+           level=VALUES(level), campaign_id=VALUES(campaign_id), ad_group_id=VALUES(ad_group_id),
+           keyword_text=VALUES(keyword_text), match_type=VALUES(match_type), state=VALUES(state),
+           profile_id=VALUES(profile_id), last_synced_at=VALUES(last_synced_at),
+           updated_at=VALUES(updated_at), deleted_at=NULL`,
+        params,
+      ).catch((err: Error) => {
+        logger.warn(`upsertNegatives(keywords): batch failed for ${dbName}: ${err.message}`);
+        return [null];
+      });
+      if (res) written += batch.length;
+    }
+
+    for (let i = 0; i < targets.length; i += BATCH) {
+      const batch = targets.slice(i, i + BATCH);
+      const values = batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',');
+      const params = batch.flatMap(r => [
+        'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
+        r.expression_type, r.expression_value, r.state, marketplaceId, profileId,
+        syncedAt, syncedAt, syncedAt,
+      ]);
+      const [res] = await pool.query(
+        `INSERT INTO advertising_negative_product_targeting
+           (advertising_type, level, campaign_id, ad_group_id, target_id,
+            expression_type, expression_value, state, marketplace_id, profile_id,
+            last_synced_at, created_at, updated_at)
+         VALUES ${values}
+         ON DUPLICATE KEY UPDATE
+           level=VALUES(level), campaign_id=VALUES(campaign_id), ad_group_id=VALUES(ad_group_id),
+           expression_type=VALUES(expression_type), expression_value=VALUES(expression_value),
+           state=VALUES(state), profile_id=VALUES(profile_id),
+           last_synced_at=VALUES(last_synced_at), updated_at=VALUES(updated_at), deleted_at=NULL`,
+        params,
+      ).catch((err: Error) => {
+        logger.warn(`upsertNegatives(targets): batch failed for ${dbName}: ${err.message}`);
+        return [null];
+      });
+      if (res) written += batch.length;
+    }
+
+    return written;
+  },
+
+  /**
+   * Soft-delete rows this sync run did not see — negatives removed on Amazon's side
+   * (Seller Central, or another tool).
+   *
+   * Only ever called after a resource listed cleanly end to end. A partially-failed listing
+   * would look identical to "everything was removed", and would wipe the user's whole list.
+   */
+  async softDeleteNegativesMissingFromSync(
+    dbName: string,
+    marketplaceId: string,
+    entity: NegativeEntity,
+    syncedAt: number,
+  ): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const table = entity === 'keyword'
+      ? 'advertising_negative_keywords'
+      : 'advertising_negative_product_targeting';
+    const [res] = await pool.query(
+      `UPDATE ${table}
+       SET deleted_at = ?, updated_at = ?
+       WHERE marketplace_id = ?
+         AND deleted_at IS NULL
+         AND (last_synced_at IS NULL OR last_synced_at < ?)`,
+      [syncedAt, syncedAt, marketplaceId, syncedAt],
+    ).catch((err: Error) => {
+      logger.warn(`softDeleteNegativesMissingFromSync(${entity}) failed for ${dbName}: ${err.message}`);
+      return [null];
+    });
+    return res ? ((res as ResultSetHeader).affectedRows ?? 0) : 0;
+  },
+
+  /**
+   * The manage-negatives list: both tables unioned into one row shape, newest first.
+   *
+   * Row ids are namespaced (`k-12` / `t-12`) because the two tables have independent
+   * auto-increments — a bare numeric id would be ambiguous the moment the user ticks one
+   * of each and hits delete.
+   */
+  async listNegativeTargeting(
+    dbName: string,
+    q: {
+      marketplace_id: string; entity?: string; level?: string;
+      campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string;
+    },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RowDataPacket[]; total: number }> {
+    const pool = getTenantPool(dbName);
+
+    const keywordSelect = `
+      SELECT CONCAT('k-', nk.id) AS id, 'keyword' AS entity, nk.level AS level,
+             nk.keyword_id AS amazon_id, nk.keyword_text AS value,
+             nk.match_type AS match_type, NULL AS expression_type,
+             nk.state AS state, nk.campaign_id AS campaign_id, nk.ad_group_id AS ad_group_id,
+             nk.created_at AS created_at, nk.last_synced_at AS last_synced_at
+      FROM advertising_negative_keywords nk
+      WHERE nk.marketplace_id = ? AND nk.deleted_at IS NULL`;
+
+    const targetSelect = `
+      SELECT CONCAT('t-', nt.id) AS id, 'target' AS entity, nt.level AS level,
+             nt.target_id AS amazon_id,
+             COALESCE(nt.resolved_expression_value, nt.expression_value) AS value,
+             NULL AS match_type, nt.expression_type AS expression_type,
+             nt.state AS state, nt.campaign_id AS campaign_id, nt.ad_group_id AS ad_group_id,
+             nt.created_at AS created_at, nt.last_synced_at AS last_synced_at
+      FROM advertising_negative_product_targeting nt
+      WHERE nt.marketplace_id = ? AND nt.deleted_at IS NULL`;
+
+    const parts: string[] = [];
+    const unionParams: unknown[] = [];
+    const entity = (q.entity ?? 'all').toLowerCase();
+    if (entity !== 'target') { parts.push(keywordSelect); unionParams.push(q.marketplace_id); }
+    if (entity !== 'keyword') { parts.push(targetSelect); unionParams.push(q.marketplace_id); }
+    const union = parts.join(' UNION ALL ');
+
+    // Filters run OUTSIDE the union so each one is written once rather than per branch.
+    const conds: string[] = [];
+    const filterParams: unknown[] = [];
+    if (q.level && q.level !== 'all') { conds.push('n.level = ?'); filterParams.push(q.level); }
+    if (q.campaign_id) { conds.push('n.campaign_id = ?'); filterParams.push(q.campaign_id); }
+    if (q.ad_group_id) { conds.push('n.ad_group_id = ?'); filterParams.push(q.ad_group_id); }
+    if (q.match_type) { conds.push('n.match_type = ?'); filterParams.push(q.match_type); }
+    if (q.search) { conds.push('n.value LIKE ?'); filterParams.push(`%${q.search}%`); }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM (${union}) n ${where}`,
+      [...unionParams, ...filterParams],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+
+    // Names come from LEFT JOINs so a negative on a campaign we have not synced yet still
+    // lists (with a blank name) instead of vanishing from the user's view.
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT n.*, c.campaign_name, ag.ad_group_name
+       FROM (${union}) n
+       LEFT JOIN all_campaign_list c
+         ON c.campaign_id = n.campaign_id AND c.marketplace_id = ?
+       LEFT JOIN advertising_campaign_ad_groups ag
+         ON ag.ad_group_id = n.ad_group_id AND ag.marketplace_id = ?
+       ${where}
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT ? OFFSET ?`,
+      [...unionParams, q.marketplace_id, q.marketplace_id, ...filterParams, limit, offset],
+    ).catch((err: Error) => {
+      logger.warn(`listNegativeTargeting failed for ${dbName}: ${err.message}`);
+      return [[] as RowDataPacket[], null];
+    });
+
+    return { rows: rows as RowDataPacket[], total };
+  },
+
+  /**
+   * Resolve the list's namespaced row ids back to what a delete needs: which Amazon
+   * resource the row belongs to, and its Amazon id.
+   *
+   * Scoped to the caller's marketplace and to rows that are not already deleted, so a
+   * stale id from a browser tab left open cannot delete something the user is not looking at.
+   */
+  async getNegativesByIds(
+    dbName: string,
+    marketplaceId: string,
+    ids: string[],
+  ): Promise<NegativeDeleteTarget[]> {
+    if (!ids.length) return [];
+    const pool = getTenantPool(dbName);
+
+    const keywordIds = ids.filter(i => i.startsWith('k-')).map(i => Number(i.slice(2))).filter(Number.isFinite);
+    const targetIds = ids.filter(i => i.startsWith('t-')).map(i => Number(i.slice(2))).filter(Number.isFinite);
+    const out: NegativeDeleteTarget[] = [];
+
+    if (keywordIds.length) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT id, level, keyword_id, keyword_text, campaign_id, ad_group_id, match_type, profile_id
+         FROM advertising_negative_keywords
+         WHERE marketplace_id = ? AND deleted_at IS NULL AND id IN (${keywordIds.map(() => '?').join(',')})`,
+        [marketplaceId, ...keywordIds],
+      ).catch(() => [[] as RowDataPacket[], null]);
+      for (const r of rows as RowDataPacket[]) {
+        out.push({
+          id: `k-${r['id']}`, row_id: Number(r['id']), entity: 'keyword',
+          level: (String(r['level'] ?? 'AD_GROUP').toUpperCase() === 'CAMPAIGN' ? 'CAMPAIGN' : 'AD_GROUP'),
+          amazon_id: String(r['keyword_id'] ?? ''), value: (r['keyword_text'] as string) ?? null,
+          campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
+          match_type: (r['match_type'] as string) ?? null,
+          profile_id: (r['profile_id'] as string) ?? null,
+        });
+      }
+    }
+
+    if (targetIds.length) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT id, level, target_id, expression_value, resolved_expression_value, campaign_id, ad_group_id, profile_id
+         FROM advertising_negative_product_targeting
+         WHERE marketplace_id = ? AND deleted_at IS NULL AND id IN (${targetIds.map(() => '?').join(',')})`,
+        [marketplaceId, ...targetIds],
+      ).catch(() => [[] as RowDataPacket[], null]);
+      for (const r of rows as RowDataPacket[]) {
+        out.push({
+          id: `t-${r['id']}`, row_id: Number(r['id']), entity: 'target',
+          level: (String(r['level'] ?? 'AD_GROUP').toUpperCase() === 'CAMPAIGN' ? 'CAMPAIGN' : 'AD_GROUP'),
+          amazon_id: String(r['target_id'] ?? ''),
+          value: (r['resolved_expression_value'] as string) ?? (r['expression_value'] as string) ?? null,
+          campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
+          match_type: null,
+          profile_id: (r['profile_id'] as string) ?? null,
+        });
+      }
+    }
+
+    return out;
+  },
+
+  /** Stamp deleted_at on rows Amazon has confirmed removed. */
+  async softDeleteNegativesByIds(
+    dbName: string,
+    entity: NegativeEntity,
+    rowIds: number[],
+  ): Promise<number> {
+    if (!rowIds.length) return 0;
+    const pool = getTenantPool(dbName);
+    const table = entity === 'keyword'
+      ? 'advertising_negative_keywords'
+      : 'advertising_negative_product_targeting';
+    const now = Math.floor(Date.now() / 1000);
+    const [res] = await pool.query(
+      `UPDATE ${table} SET deleted_at = ?, updated_at = ?
+       WHERE id IN (${rowIds.map(() => '?').join(',')})`,
+      [now, now, ...rowIds],
+    ).catch((err: Error) => {
+      logger.warn(`softDeleteNegativesByIds(${entity}) failed for ${dbName}: ${err.message}`);
+      return [null];
+    });
+    return res ? ((res as ResultSetHeader).affectedRows ?? 0) : 0;
+  },
+
+  /**
+   * Release the harvest table's "already negated" lock for terms whose negative was deleted.
+   *
+   * getHarvestedTermsInfo reads adv_applied_rule_logs rows with status='success' to grey out
+   * a search term that has already been negated. Without this, deleting a negative would
+   * leave that term permanently un-negatable — the user could remove the block but never
+   * re-apply it. Flipping status to 'reverted' drops the row out of that check while keeping
+   * the audit trail intact.
+   */
+  async revertNegativeHarvestLogs(
+    dbName: string,
+    marketplaceId: string,
+    terms: Array<{ keyword_text: string; campaign_id: string | null }>,
+  ): Promise<void> {
+    const real = terms.filter(t => t.keyword_text);
+    if (!real.length) return;
+    const pool = getTenantPool(dbName);
+    for (const t of real) {
+      await pool.query(
+        `UPDATE adv_applied_rule_logs
+         SET status = 'reverted', updated_at = NOW()
+         WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
+           AND remark = 'manual' AND LOWER(keyword_text) = ?
+           ${t.campaign_id ? 'AND campaign_id = ?' : ''}`,
+        t.campaign_id
+          ? [marketplaceId, t.keyword_text.toLowerCase(), t.campaign_id]
+          : [marketplaceId, t.keyword_text.toLowerCase()],
+      ).catch(() => null); // audit bookkeeping must never fail the user's delete
+    }
+  },
+
   // ── Wave 8: Product Targeting ──────────────────────────────────────────────
 
   async listProductTargeting(
@@ -2221,10 +2586,10 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS ACoS
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
        FROM sp_targeting_report ${where}
        GROUP BY targeting ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -2262,8 +2627,8 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              IFNULL(SUM(purchases7d),0) AS orders
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders
        FROM sp_search_term_report ${where}
        GROUP BY asin, search_term ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -2342,11 +2707,26 @@ export const advertisingRepository = {
          GROUP BY asin1
        ) p ON p.asin1 = sp.advertised_asin
        LEFT JOIN (
+         -- Cancellations dropped and duplicate order lines collapsed before
+         -- anything is summed, for the same reasons getOrderSales does it: Amazon
+         -- reports ordered product sales net of cancellations, and this table has
+         -- no unique key on (amazon_order_id, sku), so a re-fetch can leave two
+         -- rows for one line. Both errors inflate total_ordered_sales, and since
+         -- organic_sales is total minus ad sales, they inflate organic by exactly
+         -- the same amount while ads_sales stays correct — which is precisely the
+         -- shape of "ads match Amazon but organic does not".
          SELECT asin,
                 SUM(quantity) AS total_units_sold,
                 ROUND(SUM(item_price), 2) AS total_ordered_sales
-         FROM order_report_data
-         WHERE ${ordWhere}
+         FROM (
+           SELECT asin, amazon_order_id, sku,
+                  MAX(quantity) AS quantity, MAX(item_price) AS item_price
+           FROM order_report_data
+           WHERE ${ordWhere}
+             AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+             AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+           GROUP BY asin, amazon_order_id, sku
+         ) _ord_lines
          GROUP BY asin
        ) ord ON ord.asin = sp.advertised_asin
        ${where}
@@ -2844,13 +3224,13 @@ export const advertisingRepository = {
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-              IFNULL(SUM(purchases7d),0) AS orders,
+              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+              IFNULL(SUM(purchases14d),0) AS orders,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
               ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+              ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS acos
        FROM sp_targeting_report
        WHERE ${conds.join(' AND ')}
        GROUP BY campaign_id, report_date
@@ -2874,14 +3254,14 @@ export const advertisingRepository = {
               c.ad_type,
               IFNULL(SUM(t.impressions),0) AS impressions,
               IFNULL(SUM(t.clicks),0) AS clicks,
-              IFNULL(SUM(t.purchases7d),0) AS orders,
-              ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
+              IFNULL(SUM(t.purchases14d),0) AS orders,
+              ROUND(IFNULL(SUM(t.sales14d),0),2) AS sales,
               ROUND(IFNULL(SUM(t.cost),0),2) AS spend,
               ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
               ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos
+              ROUND(IFNULL((SUM(t.purchases14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr,
+              ROUND(IFNULL(SUM(t.sales14d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+              ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales14d),0))*100,0),2) AS acos
        FROM sp_targeting_report t
        LEFT JOIN all_campaign_list c ON c.campaign_id = t.campaign_id AND c.marketplace_id = t.marketplace_id
        WHERE t.marketplace_id = ? AND t.report_date BETWEEN ? AND ?

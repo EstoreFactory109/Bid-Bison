@@ -6,6 +6,7 @@ import {
   campaignSyncQueue,
   targetingSyncQueue,
   bidSyncQueue,
+  negativeSyncQueue,
   daypartingExecutionQueue,
   keywordHarvestingQueue,
   seederQueue,
@@ -407,6 +408,25 @@ async function scheduleBidSync(
   }
 }
 
+async function scheduleNegativeSync(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  await purgeStaleRepeatables(negativeSyncQueue, 'negative-sync');
+
+  for (const user of users) {
+    // Phase 6 leaf queue — independent per user+marketplace, full 0-59 window.
+    for (const { marketplace_id } of user.marketplaces) {
+      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
+      // Daily 8 AM, jittered — an hour before campaign-sync, so the manage-negatives list's
+      // campaign/ad-group name joins resolve against a list that is at most a day stale.
+      await negativeSyncQueue.add('sync-negatives', jobData, {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.NEGATIVE_SYNC, user.id, marketplace_id, 'daily'),
+        repeat: { pattern: `${jitterMinute(`${user.id}:${marketplace_id}`)} 8 * * *` },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add negative-sync job: ${err.message}`));
+    }
+  }
+}
+
 async function scheduleWeeklyEmails(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -522,6 +542,7 @@ async function warnOnSchedulerBloat(users: UserWithMarketplaces[]): Promise<void
     [campaignSyncQueue,     QUEUE_NAMES.CAMPAIGN_SYNC,   pairs],
     [reportSyncQueue,       QUEUE_NAMES.REPORT_SYNC,     pairs * 4],  // one per ad type
     [bidSyncQueue,          QUEUE_NAMES.BID_SYNC,        pairs],
+    [negativeSyncQueue,     QUEUE_NAMES.NEGATIVE_SYNC,   pairs],
     [tokenRefreshQueue,     QUEUE_NAMES.TOKEN_REFRESH,   pairs * 2],  // SP-API + Advertising-API
     [targetingSyncQueue,    QUEUE_NAMES.TARGETING_SYNC,  users.length], // per-user, not per-marketplace
   ];
@@ -581,6 +602,7 @@ export const schedulerService = {
       scheduleReportSync(users),
       scheduleTargetingSync(users),
       scheduleBidSync(users),
+      scheduleNegativeSync(users),
       scheduleDayparting(users),
       scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
@@ -696,6 +718,19 @@ export const schedulerService = {
         { userId, dbName, marketplaceId: marketplace_id },
         { jobId: `${QUEUE_NAMES.BID_SYNC}_onboard_${userId}_${marketplace_id}` },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate bid-sync job: ${err.message}`));
+
+      // Negative sync: daily 8 AM, jittered — populates the manage-negatives list, which is
+      // empty until this has run at least once (negatives exist only on Amazon).
+      await negativeSyncQueue.add('sync-negatives',
+        { userId, dbName, marketplaceId: marketplace_id },
+        { jobId: makeMarketplaceJobId(QUEUE_NAMES.NEGATIVE_SYNC, userId, marketplace_id, 'daily'), repeat: { pattern: `${jitterMinute(seed)} 8 * * *` } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add negative-sync job: ${err.message}`));
+
+      // Immediate one-shot so a new user's existing negatives are listed without waiting for 8 AM
+      await negativeSyncQueue.add('sync-negatives',
+        { userId, dbName, marketplaceId: marketplace_id },
+        { jobId: `${QUEUE_NAMES.NEGATIVE_SYNC}_onboard_${userId}_${marketplace_id}` },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate negative-sync job: ${err.message}`));
 
       // Keyword harvesting: daily 6AM, jittered (Phase 6 leaf queue). GATED FOR TESTING PHASE
       // — dry_run (see scheduleKeywordHarvesting).

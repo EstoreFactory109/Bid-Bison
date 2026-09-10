@@ -452,13 +452,13 @@ async function executeBidRule(
        IFNULL(SUM(t.impressions),0) AS impressions,
        IFNULL(SUM(t.clicks),0)      AS clicks,
        ROUND(IFNULL(SUM(t.cost),0),2)     AS spend,
-       ROUND(IFNULL(SUM(t.sales7d),0),2)  AS sales,
-       IFNULL(SUM(t.purchases7d),0) AS orders,
-       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2)       AS roas,
+       ROUND(IFNULL(SUM(t.sales14d),0),2)  AS sales,
+       IFNULL(SUM(t.purchases14d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales14d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales14d)/NULLIF(SUM(t.cost),0),0),2)       AS roas,
        ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2)        AS cpc,
        ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+       ROUND(IFNULL((SUM(t.purchases14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
      FROM sp_targeting_report t
      WHERE ${conds.join(' AND ')}
      GROUP BY t.keyword_id, t.campaign_id, t.ad_group_id, t.match_type
@@ -587,13 +587,13 @@ async function executeBudgetRule(
        IFNULL(SUM(t.impressions),0) AS impressions,
        IFNULL(SUM(t.clicks),0)      AS clicks,
        ROUND(IFNULL(SUM(t.cost),0),2)    AS spend,
-       ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
-       IFNULL(SUM(t.purchases7d),0) AS orders,
-       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2)       AS roas,
+       ROUND(IFNULL(SUM(t.sales14d),0),2) AS sales,
+       IFNULL(SUM(t.purchases14d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales14d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales14d)/NULLIF(SUM(t.cost),0),0),2)       AS roas,
        ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2)        AS cpc,
        ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+       ROUND(IFNULL((SUM(t.purchases14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
      FROM all_campaign_list c
      LEFT JOIN sp_targeting_report t
        ON  t.campaign_id = c.campaign_id
@@ -863,13 +863,13 @@ async function executeStateRule(
     `SELECT t.keyword_id, MAX(t.targeting) AS keyword, t.match_type,
        t.campaign_id, MAX(t.campaign_name) AS campaign_name, t.ad_group_id, MAX(t.ad_group_name) AS ad_group_name,
        IFNULL(SUM(t.impressions),0) AS impressions, IFNULL(SUM(t.clicks),0) AS clicks,
-       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
-       IFNULL(SUM(t.purchases7d),0) AS orders,
-       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales14d),0),2) AS sales,
+       IFNULL(SUM(t.purchases14d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales14d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales14d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
        ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
        ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+       ROUND(IFNULL((SUM(t.purchases14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
      FROM sp_targeting_report t WHERE ${conds.join(' AND ')}
      GROUP BY t.keyword_id, t.campaign_id, t.ad_group_id, t.match_type`,
     // NOTE: unlike the bid paths, state (pause/enable) rules intentionally OMIT
@@ -940,13 +940,13 @@ async function executeCampaignStateRule(
   const [campRows] = await pool.query<RowDataPacket[]>(
     `SELECT c.campaign_id, c.campaign_name, c.state AS current_state,
        IFNULL(SUM(t.impressions),0) AS impressions, IFNULL(SUM(t.clicks),0) AS clicks,
-       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
-       IFNULL(SUM(t.purchases7d),0) AS orders,
-       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
+       ROUND(IFNULL(SUM(t.cost),0),2) AS spend, ROUND(IFNULL(SUM(t.sales14d),0),2) AS sales,
+       IFNULL(SUM(t.purchases14d),0) AS orders,
+       ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales14d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(t.sales14d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
        ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
        ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-       ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
+       ROUND(IFNULL((SUM(t.purchases14d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr
      FROM all_campaign_list c
      LEFT JOIN sp_targeting_report t ON t.campaign_id=c.campaign_id AND t.marketplace_id=c.marketplace_id AND t.report_date BETWEEN ? AND ?
      WHERE c.marketplace_id = ? AND c.campaign_id IN (${campaignIds.map(() => '?').join(',')}) GROUP BY c.campaign_id`,

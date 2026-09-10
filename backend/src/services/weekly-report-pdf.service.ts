@@ -158,15 +158,24 @@ function chg(
 }
 
 // ── SQL helpers ───────────────────────────────────────────────────────────────
-// Mirrors dashboard logic: totalSales = order_report_data.item_price + ad-attributed sales
-// Orders = SP purchases7d + SB units_sold + SD purchases
+// Mirrors dashboard logic: totalSales = order_report_data.item_price (which already
+// includes the ad-attributed orders — order sales = ad sales + organic sales)
+// Orders = SP purchases14d + SB units_sold + SD purchases
 async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): Promise<WeeklyOverall> {
   const [orderRows] = await pool.query<RowDataPacket[]>(`
     SELECT ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
-    FROM order_report_data
-    WHERE marketplace_id = ?
-      AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
-      AND purchase_date_n <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+    FROM (
+      -- Cancellations dropped, duplicate order lines collapsed — see
+      -- advertisingRepository.getOrderSales for why both are necessary.
+      SELECT amazon_order_id, sku, MAX(item_price) AS item_price
+      FROM order_report_data
+      WHERE marketplace_id = ?
+        AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+        AND purchase_date_n <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
+        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+      GROUP BY amazon_order_id, sku
+    ) _lines
   `, [mid, dStart, dEnd]).catch(() => [[]] as [RowDataPacket[]]);
 
   const [adRows] = await pool.query<RowDataPacket[]>(`
@@ -174,7 +183,7 @@ async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): 
       COALESCE(SUM(attr_sales),     0) AS attr_sales,
       COALESCE(SUM(unit_ordered),   0) AS unit_ordered
     FROM (
-      SELECT sales14d   AS attr_sales, purchases7d AS unit_ordered
+      SELECT sales14d   AS attr_sales, purchases14d AS unit_ordered
         FROM sp_campaigns_report
        WHERE marketplace_id = ?
          AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
@@ -195,11 +204,13 @@ async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): 
   `, [mid, dStart, dEnd, mid, dStart, dEnd, mid, dStart, dEnd]).catch(() => [[]] as [RowDataPacket[]]);
 
   const orderSales = Number((orderRows as RowDataPacket[])[0]?.['order_sales']) || 0;
-  const attrSales  = Number((adRows as RowDataPacket[])[0]?.['attr_sales'])     || 0;
   const unitOrdered = Number((adRows as RowDataPacket[])[0]?.['unit_ordered'])  || 0;
 
   return {
-    orderedProductSales:   orderSales + attrSales,
+    // Order sales alone. They already contain the ad-attributed ones — order
+    // sales = ad sales + organic sales — so adding attr_sales counted every
+    // ad-driven order twice and overstated the report's headline figure.
+    orderedProductSales:   orderSales,
     unitsOrdered:          unitOrdered,
     unitsOrderedB2b:       0,
     totalOrderItems:       unitOrdered,
@@ -258,7 +269,7 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
       SUM(impressions)    AS impr
     FROM (
       SELECT YEARWEEK(report_date,1) AS yw, MIN(report_date) AS ws, MAX(report_date) AS we,
-             SUM(cost) AS cost, SUM(sales14d) AS attr_sales, SUM(purchases7d) AS unit_ordered,
+             SUM(cost) AS cost, SUM(sales14d) AS attr_sales, SUM(purchases14d) AS unit_ordered,
              SUM(clicks) AS clicks, SUM(impressions) AS impressions
         FROM sp_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
@@ -283,11 +294,17 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
 
   // Order revenue from order_report_data (mirrors dashboard TACoS source)
   const [ovRows] = await pool.query<RowDataPacket[]>(`
-    SELECT YEARWEEK(purchase_date_n, 1) AS yw,
-           ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
-    FROM order_report_data
-    WHERE marketplace_id = ? AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
-    GROUP BY YEARWEEK(purchase_date_n, 1)
+    SELECT yw, ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
+    FROM (
+      SELECT YEARWEEK(purchase_date_n, 1) AS yw, amazon_order_id, sku,
+             MAX(item_price) AS item_price
+      FROM order_report_data
+      WHERE marketplace_id = ? AND purchase_date_n >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
+        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+      GROUP BY YEARWEEK(purchase_date_n, 1), amazon_order_id, sku
+    ) _lines
+    GROUP BY yw
   `, [mid]).catch(() => [[]] as [RowDataPacket[]]);
 
   const ovMap = new Map((ovRows as RowDataPacket[]).map(r => [String(r['yw']), r as RowDataPacket]));
@@ -296,8 +313,11 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
     const ov         = ovMap.get(String(r['yw']));
     const orderSales = Number(ov?.['order_sales']) || 0;
     const adSpend    = Number(r['cost'])           || 0;
+    // Still needed for ACoS (ad spend over AD sales), which was always right.
     const attrSales  = Number(r['attr_sales'])     || 0;
-    const totalSales = orderSales + attrSales;       // matches dashboard formula
+    // Order sales are the total on their own; the previous `+ attrSales` copied
+    // the dashboard's double-count, which has now been corrected there too.
+    const totalSales = orderSales;
     const orders     = Number(r['unit_ordered'])   || 0;
     return {
       weekLabel:       `${String(r['ws_fmt'])} – ${String(r['we_fmt'])}`,

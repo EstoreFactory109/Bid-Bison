@@ -256,13 +256,13 @@ async function executeHarvestRule(
        IFNULL(SUM(impressions),0) AS impressions,
        IFNULL(SUM(clicks),0)      AS clicks,
        ROUND(IFNULL(SUM(cost),0),2)    AS spend,
-       ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
-       IFNULL(SUM(purchases7d),0) AS orders,
-       ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos,
-       ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)       AS roas,
+       ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
+       IFNULL(SUM(purchases14d),0) AS orders,
+       ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS acos,
+       ROUND(IFNULL(SUM(sales14d)/NULLIF(SUM(cost),0),0),2)       AS roas,
        ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)        AS cpc,
        ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-       ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr
+       ROUND(IFNULL((SUM(purchases14d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr
      FROM sp_search_term_report
      WHERE marketplace_id = ? AND campaign_id IN (${campaignPh})
        AND report_date BETWEEN ? AND ?

@@ -1,0 +1,444 @@
+/**
+ * Tests for the seeder's refresh window.
+ *
+ * THE BUG THESE PIN. system_event_processes was seeded once per date and, for
+ * SP-API reports, a DONE date was never re-seeded — the code said so outright:
+ * "SP-API reports: strict skip (no re-download needed)". That assumption holds
+ * for the inventory and listings reports, which are point-in-time snapshots. It
+ * is wrong for the all-orders flat file, which is a snapshot of order STATE: an
+ * order is Pending when we fetch it the morning after purchase and turns Shipped
+ * — or Cancelled, its item_price dropping to 0 — over the following days.
+ *
+ * Measured on a live account before the fix: 67% of order lines three weeks old
+ * still read Pending, which cannot happen in reality, and every order cancelled
+ * after our single look stayed in the sales total at full price. Total Sales ran
+ * 15% above Amazon's own Ordered Product Sales ($9,864.92 against $8,572.77 over
+ * a month) while ad sales matched to the cent — because the advertising reports
+ * were already being re-seeded nightly and the orders report was not. Organic
+ * sales, being total minus ad sales, absorbed the entire error.
+ *
+ * The window is deliberately the rolling `update_daily_days` one and never
+ * `previous_days`: re-requesting a 90-day historical backfill from Amazon every
+ * night is a different bug from the one being fixed.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The whole data-access layer is stubbed: these tests are about which windows the
+// service decides on, not about SQL. Re-installed in beforeEach because the
+// project runs with mockReset, which wipes implementations between tests.
+vi.mock('../../repositories/event-seeder.repository.js', () => ({
+  eventSeederRepository: {
+    insertDefaultSchedulerConfigs: vi.fn(),
+    reactivateBackfillForProfile:  vi.fn(),
+    widenRefreshWindow:            vi.fn(),
+    getActiveConfigs:              vi.fn(),
+    getActiveCampaignAdTypes:      vi.fn(),
+    getExistingEventDates:         vi.fn(),
+    bulkInsertEvents:              vi.fn(),
+    syncPendingReportsCount:       vi.fn(),
+    deactivatePreviousStatus:      vi.fn(),
+  },
+}));
+
+// The Advertising-API path enqueues an immediate campaign sync. The global
+// BullMQ stub loses its implementation to mockReset, so `add()` would return
+// undefined and the service's `.catch()` on it would throw.
+vi.mock('../../lib/queue.js', () => ({
+  campaignSyncQueue: { add: vi.fn().mockResolvedValue({ id: 'job-mock' }) },
+}));
+
+import { eventSeederService, refreshableDates } from '../../services/event-seeder.service.js';
+import { campaignSyncQueue } from '../../lib/queue.js';
+import {
+  eventSeederRepository,
+  type DefaultSchedulerConfigRow,
+  type SchedulerConfig,
+} from '../../repositories/event-seeder.repository.js';
+
+beforeEach(() => {
+  const r = vi.mocked(eventSeederRepository);
+  r.insertDefaultSchedulerConfigs.mockResolvedValue(0);
+  r.reactivateBackfillForProfile.mockResolvedValue(undefined);
+  r.widenRefreshWindow.mockResolvedValue(0);
+  r.getActiveConfigs.mockResolvedValue([]);
+  r.getActiveCampaignAdTypes.mockResolvedValue(new Set<string>());
+  r.getExistingEventDates.mockResolvedValue(new Set<string>());
+  r.bulkInsertEvents.mockResolvedValue(0);
+  r.syncPendingReportsCount.mockResolvedValue(undefined);
+  r.deactivatePreviousStatus.mockResolvedValue(undefined);
+  vi.mocked(campaignSyncQueue.add).mockResolvedValue({ id: 'job-mock' } as never);
+});
+
+const ORDERS = 'get_flat_file_all_orders_data_by_order_date_general';
+
+const cfg = (over: Partial<SchedulerConfig> = {}): SchedulerConfig => ({
+  id: 1,
+  event_process_type: null,
+  event_type: 'SP API Report',
+  event_name: ORDERS,
+  event_label: null,
+  previous_days: 30,
+  previous_status: 'inactive',
+  update_daily_days: 7,
+  update_daily_status: 'active',
+  request_delay: 0,
+  daily_frequency: 1,
+  frequency_status: null,
+  daily_frequency_slots: null,
+  sync_process: null,
+  is_dependent: null,
+  marketplace: 'usa',
+  marketplace_id: 'ATVPDKIKX0DER',
+  region: 'us-east-1',
+  profile_id: null,
+  status: 1,
+  groupby_days: 0,
+  current_day_hr_frequency: 0,
+  current_day_delay_hr_frequency: 0,
+  last_execution_time: null,
+  ...over,
+});
+
+/** 'YYYY-MM-DD' for `n` days before today in UTC — what the seeder itself uses. */
+const daysAgo = (n: number) => {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+};
+
+describe('refreshableDates — the orders report', () => {
+  it('offers the whole rolling window for re-download', () => {
+    const dates = refreshableDates(cfg({ update_daily_days: 7 }));
+
+    expect(dates.size).toBe(7);
+    for (let i = 1; i <= 7; i++) expect(dates.has(daysAgo(i))).toBe(true);
+  });
+
+  it('includes yesterday — the day whose statuses are still moving most', () => {
+    expect(refreshableDates(cfg()).has(daysAgo(1))).toBe(true);
+  });
+
+  it('excludes today, which the seeder never seeds at all', () => {
+    expect(refreshableDates(cfg()).has(daysAgo(0))).toBe(false);
+  });
+
+  it('stops at the edge of the window rather than one day past it', () => {
+    const dates = refreshableDates(cfg({ update_daily_days: 7 }));
+
+    expect(dates.has(daysAgo(7))).toBe(true);
+    expect(dates.has(daysAgo(8))).toBe(false);
+  });
+});
+
+describe('refreshableDates — what stays on strict skip', () => {
+  it('does not open up previous_days, however long the backfill is', () => {
+    // A 90-day backfill re-requested nightly would be 90 Amazon report requests a
+    // day for one report on one marketplace, to restate history that has settled.
+    const dates = refreshableDates(cfg({
+      previous_days: 90,
+      previous_status: 'active',
+      update_daily_days: 7,
+    }));
+
+    expect(dates.size).toBe(7);
+    expect(dates.has(daysAgo(30))).toBe(false);
+  });
+
+  it('leaves the inventory snapshots alone — there is nothing to restate', () => {
+    for (const name of [
+      'get_fba_myi_all_inventory_data',
+      'get_afn_inventory_data',
+      'get_merchant_listings_all_data',
+    ]) {
+      expect(refreshableDates(cfg({ event_name: name })).size).toBe(0);
+    }
+  });
+
+  it('leaves the sales & traffic report alone until its saver can replace rows', () => {
+    // It restates too, but saveSalesTrafficReport deletes on
+    // system_event_process_id — the NEW event's id, which owns no rows — so
+    // re-seeding would duplicate every ASIN-day instead of replacing it.
+    expect(refreshableDates(cfg({ event_name: 'get_sales_and_traffic_report' })).size).toBe(0);
+  });
+
+  it('ignores advertising rows, which the caller already refreshes in full', () => {
+    expect(refreshableDates(cfg({
+      event_type: 'Advertising Report',
+      event_name: 'SP Campaigns',
+    })).size).toBe(0);
+  });
+
+  it('does not match a report name by prefix or substring', () => {
+    expect(refreshableDates(cfg({ event_name: `${ORDERS}_v2` })).size).toBe(0);
+    expect(refreshableDates(cfg({ event_name: 'flat_file_all_orders' })).size).toBe(0);
+  });
+});
+
+describe('refreshableDates — odd configuration', () => {
+  it('still refreshes yesterday when the rolling window is switched off', () => {
+    // buildDateRange always seeds yesterday, so yesterday is always a date this
+    // config owns; refusing to refresh it would freeze the one day that matters
+    // most and leave the config in a state with no refresh at all.
+    const dates = refreshableDates(cfg({ update_daily_status: 'inactive' }));
+
+    expect(dates.size).toBe(1);
+    expect(dates.has(daysAgo(1))).toBe(true);
+  });
+
+  it('still refreshes yesterday when update_daily_days is 0', () => {
+    expect(refreshableDates(cfg({ update_daily_days: 0 }))).toEqual(new Set([daysAgo(1)]));
+  });
+
+  it('caps the window at 30 days, matching buildDateRange', () => {
+    // Past the cap the seeder would not have seeded the date in the first place,
+    // so a wider refresh window could only ever create work with no rows behind it.
+    expect(refreshableDates(cfg({ update_daily_days: 365 })).size).toBe(30);
+  });
+
+  it('reads the status case-insensitively, as the DB stores it free-form', () => {
+    expect(refreshableDates(cfg({ update_daily_status: 'ACTIVE' })).size).toBe(7);
+  });
+
+  it('treats a null event_name or event_type as not refreshable', () => {
+    expect(refreshableDates(cfg({ event_name: null })).size).toBe(0);
+    expect(refreshableDates(cfg({ event_type: null })).size).toBe(0);
+  });
+
+  it('tolerates whitespace around the stored names', () => {
+    expect(refreshableDates(cfg({
+      event_type: ' SP API Report ',
+      event_name: ` ${ORDERS} `,
+    })).size).toBe(7);
+  });
+
+  it('returns a plain Set of ISO dates, in no assumed order', () => {
+    for (const d of refreshableDates(cfg())) expect(d).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('seedDefaultConfigs — the window written for a new SP-API tenant', () => {
+  /**
+   * The refresh only reaches as far back as the config row says, so this ternary
+   * IS the fix for every tenant onboarded from now on. Getting it wrong reverts
+   * the frozen-orders bug silently for new users while the code still reads as
+   * though the report were refreshable.
+   */
+  const rowsWritten = async () => {
+    await eventSeederService.seedDefaultConfigs(
+      '187', 'esf_db_defaults_test', 'SP-API', 'ATVPDKIKX0DER', 'usa', 'us-east-1',
+    );
+    return vi.mocked(eventSeederRepository.insertDefaultSchedulerConfigs).mock.calls[0]![1];
+  };
+
+  const windowOf = (rows: DefaultSchedulerConfigRow[], eventName: string) =>
+    rows.find(r => r.event_name === eventName)?.update_daily_days;
+
+  it('gives the orders report the full 30-day window', async () => {
+    expect(windowOf(await rowsWritten(), ORDERS)).toBe(30);
+  });
+
+  it('leaves the snapshot reports on the narrow 7-day window', async () => {
+    const rows = await rowsWritten();
+
+    for (const name of [
+      'get_fba_myi_all_inventory_data',
+      'get_merchant_listings_all_data',
+      'get_sales_and_traffic_report',
+      'get_afn_inventory_data',
+    ]) {
+      expect(windowOf(rows, name)).toBe(7);
+    }
+  });
+
+  it('agrees with refreshableDates, so the row it writes is one that refreshes', async () => {
+    // The two halves are set in different places; if they disagree the config
+    // says 30 days and the seeder still refuses to re-seed them.
+    const rows = await rowsWritten();
+    const orders = rows.find(r => r.event_name === ORDERS)!;
+
+    const dates = refreshableDates(cfg({
+      event_name:          orders.event_name,
+      update_daily_days:   orders.update_daily_days,
+      update_daily_status: orders.update_daily_status,
+    }));
+
+    expect(dates.size).toBe(30);
+  });
+
+  it('keeps every report on the active rolling status', async () => {
+    for (const row of await rowsWritten()) {
+      expect(row.update_daily_status).toBe('active');
+    }
+  });
+});
+
+describe('seedForUser — how the two lookups are split', () => {
+  /**
+   * THE BLAST RADIUS. The old code made ONE getExistingEventDates call whose
+   * status filter was `cfg.event_type === ADV_REPORT`. It now makes two, over
+   * different date sets. Advertising reports are 22 config rows per profile on
+   * every tenant, so if the split changed their behaviour at all the damage
+   * would be account-wide: a stricter filter stops the nightly attribution
+   * re-sync dead, a looser one re-seeds permanently-failed dates forever.
+   *
+   * These pin that the ADV path is byte-for-byte what it was — every date on the
+   * loose filter — and that a non-refreshable SP report is likewise untouched:
+   * every date on the strict filter.
+   */
+  const callsFor = () => {
+    const r = vi.mocked(eventSeederRepository);
+    return r.getExistingEventDates.mock.calls.map(c => ({
+      dates: c[2] as string[],
+      mode: c[3] as string,
+    }));
+  };
+
+  /** The pair of lookups made for a single config row. */
+  const lookups = async (over: Partial<SchedulerConfig>) => {
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([cfg(over)]);
+    await eventSeederService.seedForUser('187', 'esf_db_split_test');
+    return {
+      reopened: callsFor().find(c => c.mode !== 'strict')!,
+      settled:  callsFor().find(c => c.mode === 'strict')!,
+    };
+  };
+
+  it('puts EVERY advertising date on the loose filter, as before', async () => {
+    const { reopened, settled } = await lookups({
+      event_type: 'Advertising Report',
+      event_name: 'SP Campaigns',
+      previous_days: 30,
+      previous_status: 'active',
+      update_daily_days: 7,
+    });
+
+    expect(reopened.dates).toHaveLength(30);
+    expect(reopened.dates).toContain(daysAgo(1));
+    expect(reopened.dates).toContain(daysAgo(30));
+    // Nothing is held back on the strict filter, so no ADV date can be blocked
+    // by a DONE row the way an SP-API date is.
+    expect(settled.dates).toEqual([]);
+  });
+
+  it('puts EVERY date of a non-refreshable SP report on the strict filter, as before', async () => {
+    const { reopened, settled } = await lookups({
+      event_name: 'get_fba_myi_all_inventory_data',
+      previous_days: 30,
+      previous_status: 'active',
+    });
+
+    expect(settled.dates).toHaveLength(30);
+    expect(reopened.dates).toEqual([]);
+  });
+
+  it('splits the orders report at the edge of its rolling window', async () => {
+    // The only config that gets two live lookups: the rolling window is opened
+    // for re-download, the historical backfill behind it stays strict.
+    const { reopened, settled } = await lookups({
+      previous_days: 60,
+      previous_status: 'active',
+      update_daily_days: 30,
+    });
+
+    expect(reopened.dates).toHaveLength(30);
+    expect(reopened.dates).toContain(daysAgo(1));
+    expect(reopened.dates).toContain(daysAgo(30));
+
+    expect(settled.dates).toHaveLength(30);
+    expect(settled.dates).toContain(daysAgo(31));
+    expect(settled.dates).toContain(daysAgo(60));
+  });
+
+  it('covers every date exactly once across the two lookups', async () => {
+    // A date in both would be looked up twice and could be seeded twice; a date
+    // in neither would never be seeded at all.
+    const { reopened, settled } = await lookups({
+      previous_days: 60,
+      previous_status: 'active',
+      update_daily_days: 30,
+    });
+
+    const all = [...reopened.dates, ...settled.dates];
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).toHaveLength(60);
+  });
+});
+
+describe('seedForUser — which skip mode each report gets', () => {
+  /**
+   * The mode is the difference between repairing a day and abandoning it.
+   *
+   * 'attribution' — the advertising rule — blocks NO_DATA and permanently-failed
+   * dates forever, which is right for ads (both mean "this profile does not run
+   * this ad type") and wrong for orders: a day whose fetch failed three times,
+   * or came back empty on a transient error, would keep its wrong total for good
+   * with no path back. Reusing it for the orders report would have reintroduced
+   * exactly the class of bug this change exists to remove.
+   */
+  const modeFor = async (over: Partial<SchedulerConfig>) => {
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([cfg(over)]);
+    await eventSeederService.seedForUser('187', 'esf_db_mode_test');
+    return vi.mocked(eventSeederRepository).getExistingEventDates.mock.calls
+      .filter(c => (c[2] as string[]).length)
+      .map(c => c[3] as string);
+  };
+
+  it('gives the orders report the refresh rule, not the advertising one', async () => {
+    expect(await modeFor({ update_daily_days: 30 })).toEqual(['refresh']);
+  });
+
+  it('gives advertising reports the attribution rule, exactly as before', async () => {
+    expect(await modeFor({
+      event_type: 'Advertising Report',
+      event_name: 'SP Campaigns',
+    })).toEqual(['attribution']);
+  });
+
+  it('gives the snapshot SP reports the strict rule, exactly as before', async () => {
+    expect(await modeFor({ event_name: 'get_afn_inventory_data' })).toEqual(['strict']);
+  });
+
+  it('uses both rules for an orders config with history behind its window', async () => {
+    const modes = await modeFor({
+      previous_days: 60,
+      previous_status: 'active',
+      update_daily_days: 30,
+    });
+
+    expect(new Set(modes)).toEqual(new Set(['refresh', 'strict']));
+  });
+});
+
+describe('seedDefaultConfigs — the advertising window', () => {
+  /**
+   * Amazon attributes a conversion to a click for 14 days. At the old default of
+   * 7 every ad date stopped being refreshed a week early, so each date's
+   * sales14d froze at whatever had been attributed by day 7 — which is why
+   * sales7d equalled sales14d on every single date of a live account, and why ad
+   * sales read 3.5% under Amazon's own figure.
+   */
+  const advRows = async () => {
+    await eventSeederService.seedDefaultConfigs(
+      '187', 'esf_db_adv_window_test', 'Advertising-API', 'ATVPDKIKX0DER', 'usa', 'us-east-1', '123',
+    );
+    return vi.mocked(eventSeederRepository.insertDefaultSchedulerConfigs).mock.calls[0]![1];
+  };
+
+  it('covers the full 14-day attribution window, with a day of margin', async () => {
+    const rows = await advRows();
+
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.update_daily_days).toBe(15);
+  });
+
+  it('gives every advertising report the same window — none left at 7', async () => {
+    // A single report left short would silently under-report just that surface.
+    const rows = await advRows();
+    expect(rows.some(r => r.update_daily_days === 7)).toBe(false);
+  });
+
+  it('keeps them on the active rolling status', async () => {
+    for (const row of await advRows()) expect(row.update_daily_status).toBe('active');
+  });
+});

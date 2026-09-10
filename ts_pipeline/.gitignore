@@ -25,3 +25,7 @@ yarn-error.log*
 # Lock files (keep yarn.lock tracked for reproducible Docker builds)
 package-lock.json
 dist/
+# One-off refetch script output — tenant data and run logs, never commit
+*.backup.*.json
+refetch*.log
+adv-*.log

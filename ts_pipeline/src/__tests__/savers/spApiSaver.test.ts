@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SP_TABLE_MAP, parseTsv, saveSalesTrafficReport, toSql } from '../../savers/spApiSaver';
+import { SP_TABLE_MAP, parseTsv, saveSalesTrafficReport, saveTsv, toSql } from '../../savers/spApiSaver';
 
 const tsv = (...lines: string[]) => lines.join('\n');
 
@@ -409,5 +409,311 @@ describe('saveSalesTrafficReport — an unrecognised payload must not look like 
 
     await expect(saveSalesTrafficReport(c as never, raw, 1, 'ATVPDKIKX0DER'))
       .rejects.toThrow(/Access Denied/)
+  })
+})
+
+
+describe('saveTsv — order_report_data is replaced by order, not just by timestamp', () => {
+  /**
+   * WHY THIS EXISTS. The all-orders report is a snapshot of order STATE, not a
+   * ledger. An order is Pending when we first see it and turns Shipped — or
+   * Cancelled, item_price dropping to 0 — days later, so the seeder now re-fetches
+   * the rolling window instead of reading each date once and freezing it.
+   *
+   * That only corrects anything if a re-fetch REPLACES the stale rows. The
+   * original delete matched on the raw purchase_date string, and the table has no
+   * unique key, so any timestamp Amazon rendered differently the second time
+   * produced a second row for the same order — turning a re-fetch meant to fix
+   * the total into a way of inflating it.
+   *
+   * The key is amazon_order_id alone. The report is fetched by order date and
+   * every line of an order shares that date, so an order that appears at all
+   * appears complete: clearing it and re-inserting the batch's lines is a
+   * faithful replace. It also uses idx-order_report_data-amazon_order_id, which a
+   * (amazon_order_id, COALESCE(sku,'')) pair could not.
+   */
+  const ORDER_COLS = [
+    'amazon_order_id', 'sku', 'purchase_date', 'purchase_date_n', 'order_status',
+    'item_price', 'marketplace_id', 'region', 'system_event_process_id',
+    'created_at', 'updated_at',
+  ]
+
+  /** A stub that answers the column lookup and records every statement. */
+  const conn = (cols = ORDER_COLS) => {
+    const calls: { sql: string; params: unknown[] }[] = []
+    return {
+      calls,
+      deletes: () => calls.filter(c => /^\s*DELETE/i.test(c.sql)),
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      execute: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('information_schema')) {
+          return [cols.map(COLUMN_NAME => ({ COLUMN_NAME }))]
+        }
+        calls.push({ sql, params })
+        return [{}]
+      },
+    }
+  }
+
+  const line = (over: Record<string, string> = {}) => ({
+    amazon_order_id: '111-2222222-3333333',
+    sku: 'SKU-A',
+    purchase_date: '2026-08-08T02:25:14+00:00',
+    order_status: 'Pending',
+    item_price: '22.49',
+    ...over,
+  })
+
+  const orderDelete = (c: ReturnType<typeof conn>) =>
+    c.deletes().filter(d => d.sql.includes('amazon_order_id'))
+
+  it('deletes by amazon_order_id as well as by purchase_date', async () => {
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line()], 7, 'ATVPDKIKX0DER', 'na')
+
+    expect(orderDelete(c)).toHaveLength(1)
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333'])
+  })
+
+  it('leaves the indexed column bare, so the delete can use its index', async () => {
+    // COALESCE(sku, '') was the alternative, and a function on an indexed column
+    // forces a scan of the whole table on every single save.
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line()], 7, 'ATVPDKIKX0DER', 'na')
+
+    const d = orderDelete(c)[0]!
+    expect(d.sql).toMatch(/amazon_order_id IN \(\?\)/)
+    expect(d.sql).not.toContain('COALESCE')
+  })
+
+  it('scopes the delete to the marketplace, so one region cannot wipe another', async () => {
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line()], 7, 'A1F83G8C2ARO7P', 'eu')
+
+    const d = orderDelete(c)[0]!
+    expect(d.sql).toMatch(/marketplace_id\s*=\s*\?/)
+    expect(d.params[0]).toBe('A1F83G8C2ARO7P')
+  })
+
+  it('replaces an order whose timestamp is rendered differently on re-fetch', async () => {
+    // The exact case the purchase_date delete misses: same order, a timestamp
+    // Amazon serialised with a Z instead of an offset. Without this delete the
+    // row lands beside the old one and the order is counted twice.
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: '2026-08-08T02:25:14Z', order_status: 'Cancelled', item_price: '0' })],
+      9, 'ATVPDKIKX0DER', 'na',
+    )
+
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333'])
+  })
+
+  it('clears a multi-item order once, not once per SKU', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line(), line({ sku: 'SKU-B' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333'])
+  })
+
+  it('names each distinct order exactly once', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line(), line({ sku: 'SKU-B' }), line({ amazon_order_id: '999-0000000-1111111' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    expect(orderDelete(c)[0]!.params).toEqual([
+      'ATVPDKIKX0DER', '111-2222222-3333333', '999-0000000-1111111',
+    ])
+  })
+
+  it('handles a blank sku without needing it as part of the key', async () => {
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line({ sku: '' })], 7, 'ATVPDKIKX0DER', 'na')
+
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333'])
+  })
+
+  it('skips rows with no order id instead of deleting on an empty key', async () => {
+    // A DELETE bound to '' would match nothing, but an unfiltered one would be a
+    // silent no-op that let duplicates through.
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ amazon_order_id: '' }), line()],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333'])
+  })
+
+  it('chunks at 1000 orders so a busy day stays under the parameter limit', async () => {
+    const c = conn()
+    const rows = Array.from({ length: 2300 }, (_, i) => line({ amazon_order_id: `order-${i}` }))
+
+    await saveTsv(c as never, 'order_report_data', rows, 7, 'ATVPDKIKX0DER', 'na')
+
+    const ds = orderDelete(c)
+    expect(ds).toHaveLength(3)
+    expect(ds.map(d => d.params.length - 1)).toEqual([1000, 1000, 300])
+  })
+
+  it('leaves other report tables untouched by the order delete', async () => {
+    const c = conn(['asin', 'date', 'marketplace_id', 'region', 'system_event_process_id', 'created_at', 'updated_at'])
+    await saveTsv(
+      c as never, 'fba_fulfilled_inventory',
+      [{ asin: 'B01', date: '2026-08-08' }],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    expect(orderDelete(c)).toHaveLength(0)
+  })
+
+  it('runs the delete inside the same transaction as the insert', async () => {
+    // A delete that committed on its own would leave the day's orders missing if
+    // the insert then failed.
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line()], 7, 'ATVPDKIKX0DER', 'na')
+
+    const kinds = c.calls.map(x => (/^\s*DELETE/i.test(x.sql) ? 'delete' : 'insert'))
+    expect(kinds.indexOf('insert')).toBeGreaterThan(kinds.lastIndexOf('delete'))
+  })
+
+  it('derives purchase_date_n in the marketplace day, not the UTC one', async () => {
+    // 02:25 UTC on the 8th is 19:25 on the 7th in Los Angeles. Amazon buckets a
+    // US seller's sales by Pacific day, so this order belongs to the 7th — the
+    // UTC date used to push every order placed after 5pm Pacific into tomorrow.
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line()], 7, 'ATVPDKIKX0DER', 'na')
+
+    const insert = c.calls.find(x => /^\s*INSERT/i.test(x.sql))!
+    expect(insert.params).toContain('2026-08-07')
+    expect(insert.params).not.toContain('2026-08-08')
+  })
+
+  it('keeps the UTC day when it already matches the marketplace day', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: '2026-08-08T18:00:00+00:00' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    const insert = c.calls.find(x => /^\s*INSERT/i.test(x.sql))!
+    expect(insert.params).toContain('2026-08-08')
+  })
+
+  it('uses each marketplace own day, so one account cannot borrow another timezone', async () => {
+    // 22:00 UTC is already the next morning in Tokyo.
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: '2026-08-08T22:00:00+00:00' })],
+      7, 'A1VC38T7YXB528', 'fe',
+    )
+
+    const insert = c.calls.find(x => /^\s*INSERT/i.test(x.sql))!
+    expect(insert.params).toContain('2026-08-09')
+  })
+
+  it('stores no date rather than a wrong one when the timestamp is unparseable', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: 'not a date' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    const insert = c.calls.find(x => /^\s*INSERT/i.test(x.sql))!
+    // A null is visibly missing; 1970-01-01 reads like real data.
+    expect(insert.params).toContain(null)
+    expect(insert.params).not.toContain('1970-01-01')
+  })
+})
+
+describe('saveTsv — purchase_date_n survives a bad first row', () => {
+  /**
+   * saveTsv derives its insert columns from the FIRST row's keys, so a key that
+   * is only set conditionally is dropped for the ENTIRE batch. The file already
+   * guards product_report_data.stock_quantity for exactly this reason;
+   * purchase_date_n was not guarded, and the consequence is worse: one order
+   * whose purchase-date Amazon left blank or malformed would leave every order
+   * that day with no date, and a day of orders with no date is a day of sales
+   * the dashboard cannot see at all.
+   */
+  const ORDER_COLS = [
+    'amazon_order_id', 'sku', 'purchase_date', 'purchase_date_n', 'order_status',
+    'item_price', 'marketplace_id', 'region', 'system_event_process_id',
+    'created_at', 'updated_at',
+  ]
+
+  const conn = () => {
+    const calls: { sql: string; params: unknown[] }[] = []
+    return {
+      calls,
+      inserts: () => calls.filter(c => /^\s*INSERT/i.test(c.sql)),
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      execute: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('information_schema')) {
+          return [ORDER_COLS.map(COLUMN_NAME => ({ COLUMN_NAME }))]
+        }
+        calls.push({ sql, params })
+        return [{}]
+      },
+    }
+  }
+
+  const line = (over: Record<string, string> = {}) => ({
+    amazon_order_id: '111-2222222-3333333',
+    sku: 'SKU-A',
+    purchase_date: '2026-08-08T18:00:00+00:00',
+    order_status: 'Shipped',
+    item_price: '22.49',
+    ...over,
+  })
+
+  it('still writes the column when the FIRST row has no purchase date', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: '' }), line(), line({ sku: 'SKU-B' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    // The column must appear in the statement, or the whole day loses its dates.
+    for (const ins of c.inserts()) expect(ins.sql).toContain('purchase_date_n')
+    // …and the rows that DO have a date must carry it.
+    const dated = c.inserts().filter(i => i.params.includes('2026-08-08'))
+    expect(dated).toHaveLength(2)
+  })
+
+  it('gives the undated row a NULL rather than dropping the column', async () => {
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line({ purchase_date: '' })], 7, 'ATVPDKIKX0DER', 'na')
+
+    const ins = c.inserts()[0]!
+    expect(ins.sql).toContain('purchase_date_n')
+    expect(ins.params).toContain(null)
+  })
+
+  it('still writes the column when the first row is undated AND the rest unparseable', async () => {
+    const c = conn()
+    await saveTsv(
+      c as never, 'order_report_data',
+      [line({ purchase_date: '' }), line({ purchase_date: 'not a date' })],
+      7, 'ATVPDKIKX0DER', 'na',
+    )
+
+    for (const ins of c.inserts()) expect(ins.sql).toContain('purchase_date_n')
   })
 })

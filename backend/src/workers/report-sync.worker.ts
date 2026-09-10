@@ -22,8 +22,8 @@ const COLUMN_MAP: Record<string, Record<string, string>> = {
     impressions:  'impressions',
     clicks:       'clicks',
     spend:        'cost',
-    sales:        'sales7d',
-    orders:       'purchases7d',
+    sales:        'sales14d',
+    orders:       'purchases14d',
   },
   SB: {
     campaign_id:  'campaign_id',

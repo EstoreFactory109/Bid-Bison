@@ -10,6 +10,11 @@ import type {
   AdApiUpdateResponse,
   CreateKeywordItem,
   CreateNegativeKeywordItem,
+  AmazonNegativeRow,
+  NegativeDeleteOutcome,
+  NegativeEntity,
+  NegativeLevel,
+  NegativeResourceKey,
   ProductTargetItem,
   CategoryTargetItem,
   ProductAdRow,
@@ -43,6 +48,187 @@ const SD_PRODUCT_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SD product 
 // Max ids per SP v3 list-filter array. The filters are validated separately from the
 // update arrays, so this is kept independent of BULK_UPDATE_CHUNK.
 const LIST_FILTER_CHUNK = 100;
+
+// ── Negative keyword / target resources ──────────────────────────────────────
+
+const NEGATIVE_PAGE_SIZE = 500;
+const NEGATIVE_MAX_PAGES = 200; // 500/page → up to 100,000 negatives per resource
+
+interface NegativeResourceSpec {
+  listPath: string;
+  deletePath: string;
+  /** Vendor media type — Amazon 415s on a mismatched one, and each resource has its own. */
+  contentType: string;
+  /** Expected array key in the list response. */
+  listKey: string;
+  /** Key the delete endpoint expects its id-set filter under. */
+  deleteFilterKey: string;
+  level: NegativeLevel;
+  entity: NegativeEntity;
+}
+
+/**
+ * Endpoint map for the four SP negative resources.
+ *
+ * These paths and media types are the documented SP v3 shapes, but this file has a long
+ * history of Amazon disagreeing with the documentation (see the SB/SP notes on
+ * bulkUpdateSpTargetBids and listAllSbKeywords). Both readers here are deliberately
+ * tolerant — `pickArray` falls back to any array-valued property, `findResultWrapper` to
+ * any object carrying success/error — so a wrong key degrades instead of silently
+ * returning an empty list. A wrong *path* or media type will still surface as a 4xx from
+ * post(), which the sync worker logs per resource without aborting the others.
+ */
+const NEGATIVE_RESOURCE_SPECS: Record<NegativeResourceKey, NegativeResourceSpec> = {
+  SP_AD_GROUP_KEYWORD: {
+    listPath: '/sp/negativeKeywords/list',
+    deletePath: '/sp/negativeKeywords/delete',
+    contentType: 'application/vnd.spNegativeKeyword.v3+json',
+    listKey: 'negativeKeywords',
+    deleteFilterKey: 'negativeKeywordIdFilter',
+    level: 'AD_GROUP',
+    entity: 'keyword',
+  },
+  SP_CAMPAIGN_KEYWORD: {
+    listPath: '/sp/campaignNegativeKeywords/list',
+    deletePath: '/sp/campaignNegativeKeywords/delete',
+    contentType: 'application/vnd.spCampaignNegativeKeyword.v3+json',
+    listKey: 'campaignNegativeKeywords',
+    deleteFilterKey: 'campaignNegativeKeywordIdFilter',
+    level: 'CAMPAIGN',
+    entity: 'keyword',
+  },
+  SP_AD_GROUP_TARGET: {
+    listPath: '/sp/negativeTargets/list',
+    deletePath: '/sp/negativeTargets/delete',
+    contentType: 'application/vnd.spNegativeTargetingClause.v3+json',
+    listKey: 'negativeTargetingClauses',
+    deleteFilterKey: 'negativeTargetIdFilter',
+    level: 'AD_GROUP',
+    entity: 'target',
+  },
+  SP_CAMPAIGN_TARGET: {
+    listPath: '/sp/campaignNegativeTargets/list',
+    deletePath: '/sp/campaignNegativeTargets/delete',
+    contentType: 'application/vnd.spCampaignNegativeTargetingClause.v3+json',
+    listKey: 'campaignNegativeTargetingClauses',
+    deleteFilterKey: 'campaignNegativeTargetIdFilter',
+    level: 'CAMPAIGN',
+    entity: 'target',
+  },
+};
+
+/**
+ * Matches both spellings of "not found" this API uses: `entityNotFoundError` (camelCase,
+ * the `errorType`) and `ENTITY_NOT_FOUND` (the nested `reason`). The optional separator is
+ * what covers both — a pattern requiring the underscore silently misses every camelCase
+ * one, and a delete of something already gone would then be reported as a failure forever,
+ * leaving a row that can never be cleaned up.
+ */
+const NOT_FOUND_RE = /not[_\s-]?found/i;
+
+/**
+ * Flatten one v3 error entry.
+ *
+ * Verified against a live SP profile — the useful fields are NOT where the top level
+ * suggests. An entry looks like:
+ *
+ *   { index: 0, errors: [{ errorType: 'entityNotFoundError',
+ *       errorValue: { entityNotFoundError: { entityId, message, reason, cause } } }] }
+ *
+ * so the human-readable message and the entity id live two levels down, under a key named
+ * after the error type itself. Reading `errors[0].message` (the obvious guess) yields
+ * undefined for every error Amazon actually returns.
+ */
+function readErrorEntry(entry: Record<string, unknown>): {
+  code: string; details?: string; entityId?: string; reason?: string;
+} {
+  const first = Array.isArray(entry['errors'])
+    ? ((entry['errors'] as Record<string, unknown>[])[0] ?? {})
+    : {};
+  const code = String(first['errorType'] ?? entry['code'] ?? 'ERROR');
+
+  // The payload is keyed by the error type; fall back to the sole value if the key differs.
+  const errorValue = (first['errorValue'] ?? {}) as Record<string, unknown>;
+  const detail = (errorValue[code] ?? Object.values(errorValue)[0] ?? {}) as Record<string, unknown>;
+
+  const str = (v: unknown): string | undefined =>
+    v === undefined || v === null || v === '' ? undefined : String(v);
+
+  return {
+    code,
+    details: str(detail['message']) ?? str(first['message']) ?? str(entry['details']) ?? str(entry['description']),
+    entityId: str(detail['entityId']),
+    reason: str(detail['reason']),
+  };
+}
+
+/** Every id field name the four delete responses might use, in preference order. */
+const DELETE_ID_KEYS = [
+  'negativeKeywordId', 'campaignNegativeKeywordId',
+  'negativeTargetId', 'campaignNegativeTargetId',
+  'keywordId', 'targetId',
+];
+
+/** The declared array key, else the first array-valued property, else empty. */
+function pickArray(resp: Record<string, unknown> | null | undefined, key: string): unknown[] {
+  if (!resp) return [];
+  if (Array.isArray(resp[key])) return resp[key] as unknown[];
+  for (const value of Object.values(resp)) {
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+/** Find the `{ success, error }` object in a v3 mutation response, whatever it is keyed under. */
+function findResultWrapper(
+  raw: Record<string, unknown> | null | undefined,
+): { success: Record<string, unknown>[]; error: Record<string, unknown>[] } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidates = [raw, ...Object.values(raw)];
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+    const o = c as Record<string, unknown>;
+    if (Array.isArray(o['success']) || Array.isArray(o['error'])) {
+      return {
+        success: (o['success'] as Record<string, unknown>[]) ?? [],
+        error: (o['error'] as Record<string, unknown>[]) ?? [],
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Flatten one Amazon negative into our row shape.
+ *
+ * Negative targets carry their subject inside `expression: [{ type, value }]` while
+ * negative keywords carry plain `keywordText` + `matchType`; both land in the same table,
+ * so the columns the other kind does not use stay null. A row with no id is dropped — it
+ * could never be deleted, so listing it would only offer the user a broken button.
+ */
+function normalizeNegativeRow(
+  item: Record<string, unknown>,
+  spec: NegativeResourceSpec,
+): AmazonNegativeRow | null {
+  const amazonId = DELETE_ID_KEYS.map((k) => item[k]).find((v) => v !== undefined && v !== null && String(v) !== '');
+  if (!amazonId) return null;
+
+  const expr = Array.isArray(item['expression']) ? (item['expression'] as Record<string, unknown>[])[0] : null;
+  const str = (v: unknown): string | null => (v === undefined || v === null || v === '' ? null : String(v));
+
+  return {
+    amazon_id: String(amazonId),
+    level: spec.level,
+    entity: spec.entity,
+    campaign_id: str(item['campaignId']),
+    ad_group_id: str(item['adGroupId']),
+    keyword_text: str(item['keywordText']),
+    match_type: str(item['matchType']),
+    expression_type: str(expr?.['type']),
+    expression_value: str(expr?.['value']),
+    state: str(item['state'])?.toUpperCase() ?? null,
+  };
+}
 
 export class AmazonAdvertisingClient {
   constructor(
@@ -515,6 +701,144 @@ export class AmazonAdvertisingClient {
       '/sp/negativeKeywords', { negativeKeywords: body }, 'application/vnd.spNegativeKeyword.v3+json',
     );
     return this.normalizeCreateResponse(raw, 'negativeKeywords', body.length);
+  }
+
+  // ── Negative keywords / targets: list & delete ──────────────────────────────
+
+  /**
+   * List every negative of one resource kind, paginated.
+   *
+   * `stateFilter` is deliberately NOT sent. The four resources do not accept the same
+   * state enum (campaign negatives have no PAUSED), and an unsupported filter value is a
+   * 400 on an endpoint we otherwise have no reason to fail on. Archived rows are cheap to
+   * drop after the fact, so the caller filters instead.
+   *
+   * The response key is read from the spec but falls back to "the first array-valued
+   * property", so a spec whose key name is wrong degrades to still-working rather than to
+   * silently returning nothing.
+   */
+  async listNegatives(resource: NegativeResourceKey): Promise<AmazonNegativeRow[]> {
+    const spec = NEGATIVE_RESOURCE_SPECS[resource];
+    const all: AmazonNegativeRow[] = [];
+    let nextToken: string | undefined;
+    let page = 0;
+
+    do {
+      const body: Record<string, unknown> = { maxResults: NEGATIVE_PAGE_SIZE };
+      if (nextToken) body['nextToken'] = nextToken;
+
+      const resp = await this.post<Record<string, unknown>>(spec.listPath, body, spec.contentType);
+      const items = pickArray(resp, spec.listKey);
+      for (const item of items) {
+        const row = normalizeNegativeRow(item as Record<string, unknown>, spec);
+        if (row) all.push(row);
+      }
+
+      nextToken = typeof resp?.['nextToken'] === 'string' ? (resp['nextToken'] as string) : undefined;
+      page++;
+      if (items.length === 0) break;
+    } while (nextToken && page < NEGATIVE_MAX_PAGES);
+
+    if (nextToken) {
+      logger.warn(
+        `ad-client: listNegatives(${resource}) hit MAX_PAGES=${NEGATIVE_MAX_PAGES} with a nextToken ` +
+        `still pending — returning ${all.length} rows, possibly truncated`,
+      );
+    }
+    return all;
+  }
+
+  /**
+   * Delete negatives on Amazon, in batches of BULK_UPDATE_CHUNK.
+   *
+   * Returns one outcome per requested id rather than a positional array: the delete
+   * endpoints take a *filter* (a set of ids), so lining results back up by position is
+   * fragile, and the caller has exactly one question per id — "is it gone on Amazon?".
+   *
+   * ENTITY_NOT_FOUND counts as `ok`. The entity is not on Amazon, which is the state the
+   * caller asked for; treating it as a failure would strand a row in our DB forever,
+   * un-deletable because the delete keeps "failing".
+   *
+   * A batch that throws marks only that batch's ids failed — the remaining batches still run.
+   */
+  async deleteNegatives(
+    resource: NegativeResourceKey,
+    ids: string[],
+  ): Promise<Map<string, NegativeDeleteOutcome>> {
+    const spec = NEGATIVE_RESOURCE_SPECS[resource];
+    const out = new Map<string, NegativeDeleteOutcome>();
+
+    for (let i = 0; i < ids.length; i += BULK_UPDATE_CHUNK) {
+      const batch = ids.slice(i, i + BULK_UPDATE_CHUNK);
+      try {
+        const raw = await this.post<Record<string, unknown>>(
+          spec.deletePath,
+          { [spec.deleteFilterKey]: { include: batch } },
+          spec.contentType,
+        );
+        for (const [id, outcome] of this.readDeleteOutcomes(raw, batch)) out.set(id, outcome);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        logger.warn(
+          `ad-client: deleteNegatives(${resource}) batch ${Math.floor(i / BULK_UPDATE_CHUNK)} ` +
+          `(${batch.length} ids) failed: ${reason}`,
+        );
+        for (const id of batch) out.set(id, { ok: false, code: 'ERROR', details: reason });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Read a v3 `{ <wrapper>: { success: [...], error: [...] } }` delete response into
+   * per-id outcomes.
+   *
+   * Entries are matched by their own id field when present and by `index` into the
+   * request batch otherwise. Any id the response never mentions is reported as a failure,
+   * never as a silent success — an unconfirmed delete must not soft-delete our row.
+   */
+  private readDeleteOutcomes(
+    raw: Record<string, unknown> | null | undefined,
+    batch: string[],
+  ): Map<string, NegativeDeleteOutcome> {
+    const out = new Map<string, NegativeDeleteOutcome>();
+    const wrapper = findResultWrapper(raw);
+
+    const idOf = (entry: Record<string, unknown>, fallbackIndex: unknown): string | null => {
+      for (const key of DELETE_ID_KEYS) {
+        const v = entry[key];
+        if (v !== undefined && v !== null && String(v) !== '') return String(v);
+      }
+      const i = Number(fallbackIndex ?? -1);
+      return i >= 0 && i < batch.length ? batch[i]! : null;
+    };
+
+    for (const s of (wrapper?.success ?? [])) {
+      const id = idOf(s, s?.['index']);
+      if (id) out.set(id, { ok: true });
+    }
+    for (const e of (wrapper?.error ?? [])) {
+      const { code, details, entityId, reason } = readErrorEntry(e);
+      const id = entityId ?? idOf(e, e?.['index']);
+      if (!id) continue;
+      // Already absent on Amazon — the requested end state, so not a failure. Both spellings
+      // are checked because this API uses both: `errorType` is camelCase
+      // (`entityNotFoundError`) while the nested `reason` is SCREAMING_SNAKE
+      // (`ENTITY_NOT_FOUND`). An optional separator covers each.
+      const gone = NOT_FOUND_RE.test(code) || NOT_FOUND_RE.test(reason ?? '') || /not find|not found/i.test(details ?? '');
+      out.set(id, gone ? { ok: true, code } : { ok: false, code, details });
+    }
+
+    for (const id of batch) {
+      if (!out.has(id)) {
+        out.set(id, {
+          ok: false,
+          code: 'UNKNOWN_RESPONSE',
+          details: 'Amazon did not report this id in its delete response; removal could not be confirmed.',
+        });
+      }
+    }
+    return out;
   }
 
   async createProductAds(

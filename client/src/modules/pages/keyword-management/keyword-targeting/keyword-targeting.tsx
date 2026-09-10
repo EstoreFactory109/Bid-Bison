@@ -1,6 +1,7 @@
 import React, { useContext, useEffect, useState } from "react";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
+import ManageNegatives from "./lib/manage-negatives";
 import { GlobalContext } from "../../../../commonContext";
 import {
   DisplayNotification,
@@ -111,6 +112,28 @@ const KeywordTargeting = (props) => {
           >
             Negative keyword targeting
           </button>
+          {/* The two tabs above ADD negatives (they list search-term candidates). This one
+              lists the negatives that already exist on Amazon — the only place they can be
+              removed. */}
+          <button
+            className="btn btn-sm mx-2 px-7 fs-6"
+            style={{
+              background: "rgba(229, 72, 77, 0.06)",
+              borderRadius: "20px 20px 0px 0px",
+              color: "#E5484D",
+              borderColor:
+                mode === "manage-negatives"
+                  ? "rgba(229, 72, 77, 0.76)"
+                  : "rgba(229, 72, 77, 0.12)",
+              borderStyle: "solid",
+              borderWidth: "1px 1px 0px 1px",
+            }}
+            onClick={() => {
+              setMode("manage-negatives");
+            }}
+          >
+            Manage negatives
+          </button>
         </div>
         <div className="col-12 col-md-4 d-flex justify-content-end">
           <div className="position-relative me-2">
@@ -148,6 +171,15 @@ const KeywordTargeting = (props) => {
             selected_marketplace={selected_marketplace}
             marketplace_list={marketplace_list}
             currency={selected_currency_sign}
+            {...props}
+          />
+        )}
+      </div>
+      <div className="row">
+        {mode === "manage-negatives" && (
+          <ManageNegatives
+            selected_marketplace={selected_marketplace}
+            marketplace_list={marketplace_list}
             {...props}
           />
         )}

@@ -33,6 +33,7 @@
 import { userRepository } from '../repositories/user.repository.js';
 import {
   eventSeederRepository,
+  type EventDateSkipMode,
   type SchedulerConfig,
   type SeedEventRow,
   type DefaultSchedulerConfigRow,
@@ -67,6 +68,66 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
   { event_type: SP_REPORT, event_name: 'get_sales_and_traffic_report' },
   { event_type: SP_REPORT, event_name: 'get_afn_inventory_data' },
 ];
+
+/**
+ * SP-API reports whose already-downloaded days keep changing at Amazon's end.
+ *
+ * The all-orders flat file is a SNAPSHOT of order state, not a ledger of a day's
+ * sales. An order placed on the 8th reads Pending when we fetch it on the 9th,
+ * then becomes Shipped — or Cancelled, its item price dropping to 0 — over the
+ * days that follow. Amazon's own Ordered Product Sales restates itself to match.
+ *
+ * Every SP-API date used to be fetched exactly once and never revisited ("no
+ * re-download needed"), which froze each day at its first-seen state. Measured
+ * on a live account: 67% of order lines three weeks old still read Pending,
+ * which cannot happen in reality, and every order cancelled after our single
+ * look stayed in the totals at full price. Total Sales ran ~13-15% above
+ * Amazon's figure while ad sales matched to the cent — precisely because the
+ * advertising reports were already being re-seeded nightly and these were not.
+ *
+ * Only the orders report is listed here. get_sales_and_traffic_report restates
+ * too, but saveSalesTrafficReport keys its DELETE on system_event_process_id —
+ * the NEW event's id, which owns no rows yet — so re-seeding it would duplicate
+ * every ASIN-day rather than replace it. It needs a (marketplace_id, date)
+ * delete key before it can join this set. The inventory and listings reports are
+ * true point-in-time snapshots: there is nothing to restate.
+ */
+const REFRESHABLE_SP_REPORTS: ReadonlySet<string> = new Set([
+  'get_flat_file_all_orders_data_by_order_date_general',
+]);
+
+/**
+ * How far back a refreshable report keeps re-syncing, in days.
+ *
+ * 30 because that is the dashboard's default range: anything inside the window a
+ * seller actually looks at should agree with Amazon, and anything outside it has
+ * long since settled. It is also the cap buildDateRange and refreshableDates
+ * already enforce, so this is the widest window the seeder can act on.
+ *
+ * Cost is one extra Amazon report request per day per marketplace for each day
+ * in the window: 30 for the orders report, against the ~330 the advertising
+ * reports re-request nightly (22 report types over ATTRIBUTION_WINDOW_DAYS).
+ */
+const REFRESH_WINDOW_DAYS = 30;
+
+/**
+ * How far back the advertising reports keep re-syncing, in days.
+ *
+ * Amazon attributes a conversion to a click for 14 days — that is what the
+ * sales14d / purchases14d columns mean — so a report date is not final until 14
+ * days after the fact. 15 gives it one day of margin.
+ *
+ * At the old value of 7 every ad date stopped being refreshed a week early, and
+ * every conversion Amazon attributed on days 8-14 was lost for good. Measured on
+ * a live account: each date's last write was exactly 7 days after the report
+ * date, sales7d equalled sales14d on every single date — impossible for a real
+ * seller, and the fingerprint of having stopped looking before Amazon finished
+ * attributing — and ad sales read $2,172.28 against Amazon's $2,250.89, 3.5% low.
+ *
+ * Cost is roughly double the nightly advertising report requests, since each
+ * date now sits in the window for 15 nights instead of 7.
+ */
+const ATTRIBUTION_WINDOW_DAYS = 15;
 
 const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
   { event_type: ADV_REPORT, event_name: 'SP Campaigns' },
@@ -350,6 +411,34 @@ function buildDateRange(cfg: SchedulerConfig): string[] {
   return [...dates].sort();
 }
 
+/**
+ * The dates a config row may re-download even though an event already covers
+ * them — see the 'refresh' rule on getExistingEventDates for which existing
+ * states that reopens.
+ *
+ * Scoped to the rolling `update_daily_days` window and never to `previous_days`:
+ * the rolling window is by definition the stretch we promise to keep current,
+ * while previous_days is a one-time historical backfill that would otherwise be
+ * re-requested from Amazon every single night. Yesterday is always included —
+ * it is both the day most likely to still be moving and the one date
+ * buildDateRange guarantees.
+ *
+ * Exported for tests; not part of the service's public API.
+ */
+export function refreshableDates(cfg: SchedulerConfig): Set<string> {
+  const out = new Set<string>();
+
+  if ((cfg.event_type ?? '').trim() !== SP_REPORT) return out;
+  if (!REFRESHABLE_SP_REPORTS.has((cfg.event_name ?? '').trim())) return out;
+
+  const dailyActive = (cfg.update_daily_status ?? '').toLowerCase() === 'active';
+  const cap  = dailyActive ? Math.min(cfg.update_daily_days || 0, REFRESH_WINDOW_DAYS) : 0;
+  const days = Math.max(cap, 1);
+
+  for (let i = 1; i <= days; i++) out.add(isoDateDaysAgo(i));
+  return out;
+}
+
 // ── Public service ─────────────────────────────────────────────────────────────
 
 export const eventSeederService = {
@@ -393,7 +482,14 @@ export const eventSeederService = {
       // Daily cron: idempotency skips existing dates → only adds yesterday each day.
       previous_days:       30,
       previous_status:     'active',
-      update_daily_days:   7,
+      // Each family keeps re-syncing for as long as Amazon keeps restating it:
+      // the orders report over the window a seller looks at, the advertising
+      // reports over their 14-day attribution window. The snapshot reports have
+      // nothing to restate and only ever need yesterday onward.
+      update_daily_days:
+        REFRESHABLE_SP_REPORTS.has(t.event_name) ? REFRESH_WINDOW_DAYS
+        : t.event_type === ADV_REPORT            ? ATTRIBUTION_WINDOW_DAYS
+        : 7,
       update_daily_status: 'active',
     }));
 
@@ -531,13 +627,36 @@ export const eventSeederService = {
         }
       }
 
-      const dates    = buildDateRange(cfg);
-      // Advertising reports: only block in-flight dates so DONE dates are
-      // re-seeded daily — Amazon's attribution window updates past 7 days.
-      // SP-API reports: strict skip (no re-download needed).
-      const activeOnly = cfg.event_type === ADV_REPORT;
-      const existing = await eventSeederRepository.getExistingEventDates(dbName, cfg.id, dates, activeOnly);
-      const missing  = dates.filter((d) => !existing.has(d));
+      const dates = buildDateRange(cfg);
+
+      // Which dates may be re-downloaded after they already have an event.
+      //
+      // Advertising reports: all of them, on the 'attribution' rule — Amazon
+      // keeps updating past days inside the attribution window, so a DONE date
+      // is re-seeded nightly while unsupported ad types stay blocked.
+      // SP-API reports: 'strict' skip, EXCEPT the rolling window of the reports
+      // whose past days genuinely restate (see REFRESHABLE_SP_REPORTS), which
+      // use 'refresh' — see that method for why it cannot reuse 'attribution'.
+      //
+      // Two groups needing different rules over different dates, so the lookup
+      // is split in two rather than switched on a single flag.
+      const [reopened, reopenMode]: [Set<string>, EventDateSkipMode] =
+        cfg.event_type === ADV_REPORT
+          ? [new Set(dates), 'attribution']
+          : [refreshableDates(cfg), 'refresh'];
+
+      const reopenable = dates.filter((d) => reopened.has(d));
+      const settled    = dates.filter((d) => !reopened.has(d));
+
+      const [reopenableExisting, settledExisting] = await Promise.all([
+        eventSeederRepository.getExistingEventDates(dbName, cfg.id, reopenable, reopenMode),
+        eventSeederRepository.getExistingEventDates(dbName, cfg.id, settled,    'strict'),
+      ]);
+
+      const missing = [
+        ...reopenable.filter((d) => !reopenableExisting.has(d)),
+        ...settled.filter((d) => !settledExisting.has(d)),
+      ].sort();
 
       if (!missing.length) continue;
 
@@ -575,8 +694,10 @@ export const eventSeederService = {
     await eventSeederRepository.syncPendingReportsCount(userId, dbName);
 
     // Flip previous_status 'active' → 'inactive' so the 30-day historical
-    // backfill only fires once (at onboarding).  Nightly runs then use only
-    // the update_daily_days=7 rolling window.  No-op if already inactive.
+    // backfill only fires once (at onboarding).  Nightly runs then use only the
+    // update_daily_days rolling window — 7 days for most reports, REFRESH_WINDOW_DAYS
+    // for the ones that restate.  No-op if already inactive, and it touches
+    // previous_status alone, so it never narrows a widened refresh window.
     await eventSeederRepository.deactivatePreviousStatus(dbName);
 
     return inserted;
@@ -650,7 +771,7 @@ export const aiStrategyReportBackfillService = {
               // first seed so it never re-runs. Rolling window matches the defaults.
               previous_days:       30,
               previous_status:     'active',
-              update_daily_days:   7,
+              update_daily_days:   ATTRIBUTION_WINDOW_DAYS,
               update_daily_status: 'active',
             };
             const list = byMarketplace.get(combo.marketplace_id) ?? [];
@@ -683,5 +804,83 @@ export const aiStrategyReportBackfillService = {
     // silently until the next successful pass, so the failure must be visible.
     if (tenantsFailed > 0) logger.error(`${summary}; ${tenantsFailed} tenant(s) FAILED — their SB/SD reports may be empty`);
     else logger.info(summary);
+  },
+};
+
+/**
+ * One-time-per-tenant backfill that widens the refresh window of every report
+ * family whose already-downloaded days keep changing at Amazon's end.
+ *
+ * WHY THIS EXISTS. Making a report refreshable only heals data forward: a date
+ * is re-downloaded solely while it sits inside `update_daily_days`, so a tenant
+ * still on the old default of 7 leaves everything older frozen at whatever state
+ * it was first fetched in. seedDefaultConfigs now writes the wider windows, but
+ * defaults are only written on credential connect, so already-onboarded tenants
+ * would never get them.
+ *
+ * Two families, two periods, for two different reasons:
+ *
+ *  • the ORDERS report → REFRESH_WINDOW_DAYS. Order state settles over days
+ *    (Pending → Shipped, or Cancelled with item_price dropping to 0), and at a
+ *    7-day window a live account still read 67% Pending three weeks on, with
+ *    Total Sales 15% above Amazon's own figure.
+ *
+ *  • the ADVERTISING reports → ATTRIBUTION_WINDOW_DAYS. Amazon attributes a
+ *    conversion to a click for 14 days, so a 7-day window silently dropped every
+ *    conversion attributed on days 8-14 — ad sales 3.5% low, and sales7d equal
+ *    to sales14d on every single date.
+ *
+ * Mirrors aiStrategyReportBackfillService: runs once at startup, idempotent
+ * (widenRefreshWindow only ever widens), non-fatal per tenant. Nothing is
+ * re-downloaded by this call itself — it changes config rows, and the next
+ * nightly seeding pass creates the events.
+ */
+export const refreshWindowBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    const families: ReadonlyArray<{
+      label:  string;
+      target: { eventNames?: readonly string[]; eventType?: string };
+      days:   number;
+    }> = [
+      { label: 'orders',      target: { eventNames: [...REFRESHABLE_SP_REPORTS] }, days: REFRESH_WINDOW_DAYS },
+      { label: 'advertising', target: { eventType: ADV_REPORT },                   days: ATTRIBUTION_WINDOW_DAYS },
+    ];
+
+    const widened = new Map<string, number>(families.map(f => [f.label, 0]));
+    let tenantsFailed = 0;
+
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      for (const family of families) {
+        try {
+          const changed = await eventSeederRepository.widenRefreshWindow(
+            tenant.db_name,
+            family.target,
+            family.days,
+          );
+          widened.set(family.label, (widened.get(family.label) ?? 0) + changed);
+        } catch (err) {
+          tenantsFailed += 1;
+          logger.warn(
+            `refreshWindowBackfill: tenant ${tenant.db_name} ${family.label} failed: ` +
+            `${(err as Error).message}`,
+          );
+        }
+      }
+    }
+
+    const summary = families
+      .map(f => `${f.label}=${widened.get(f.label) ?? 0} rows → ${f.days}d`)
+      .join(', ');
+
+    if ([...widened.values()].some(n => n > 0) || tenantsFailed) {
+      logger.info(
+        `refreshWindowBackfill: ${summary} across ${tenants.length} tenants` +
+        (tenantsFailed ? `, ${tenantsFailed} failures` : ''),
+      );
+    }
   },
 };

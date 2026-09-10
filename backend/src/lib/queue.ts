@@ -22,6 +22,7 @@ export const QUEUE_NAMES = {
   CAMPAIGN_EXECUTION:    'campaign-execution',
   EVENT_SEEDER:          'event-seeder',
   BID_SYNC:              'bid-sync',
+  NEGATIVE_SYNC:         'negative-sync',
   FIRST_ANALYSIS_EMAIL:  'first-analysis-email',
 } as const;
 
@@ -58,6 +59,11 @@ export const campaignExecutionQueue = makeQueue<CampaignExecutionJobData>(QUEUE_
 // Concurrency 1, generous timeout (5 min) for large user bases.
 export const seederQueue            = makeQueue<Record<string, never>>(QUEUE_NAMES.EVENT_SEEDER, 2, 60_000, 'fixed');
 export const bidSyncQueue           = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.BID_SYNC, 2, 30_000);
+// Negative sync: pulls the live negative keyword / negative target set from Amazon into the
+// tenant DB. Amazon is the source of truth (reports never contain negatives), so this is the
+// only thing that populates the manage-negatives list — and the only source of the Amazon ids
+// a delete needs.
+export const negativeSyncQueue      = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.NEGATIVE_SYNC, 2, 30_000);
 // First-analysis-email check: periodic sweep that sends the "your first analysis is
 // ready" (or "please reconnect") email once a new user's first fetch has settled.
 export const firstAnalysisEmailQueue = makeQueue<Record<string, never>>(QUEUE_NAMES.FIRST_ANALYSIS_EMAIL, 2, 60_000, 'fixed');

@@ -3,6 +3,7 @@ import {
   char,
   date,
   float,
+  index,
   int,
   mysqlTable,
   varchar,
@@ -78,4 +79,27 @@ export const spTargetingReport = mysqlTable(
     created_at: bigint('created_at', { mode: 'number' }),
     updated_at: bigint('updated_at', { mode: 'number' }),
   },
+  (table) => [
+    /**
+     * The table had no index but its primary key on any of the 194 live tenants,
+     * and it is the largest report table (185k rows / 99 MB on the biggest).
+     *
+     * The column order follows the WRITE path, which is what this index is for.
+     * advSaver deletes by (report_date, marketplace_id, profile_id) before every
+     * insert, and measured on a live tenant that delete went from a full scan of
+     * 18,701 rows (cost 2078) to a 182-row ref lookup (cost 49) — 42x cheaper,
+     * and the gap widens with the table. It matters more than it used to:
+     * widening the attribution window to 15 days means each report date is now
+     * replaced roughly twice as often as before, so this is the one path the
+     * change makes busier.
+     *
+     * The dashboard's read path does NOT use it, and should not: summing a
+     * 30-day window means touching about a quarter of the rows, and MySQL
+     * correctly prefers a sequential scan (cost 2078) over 9,000 random row
+     * lookups through the index (cost 4208). Making that read cheaper would need
+     * a covering index over every summed metric, which is a different trade.
+     */
+    index('idx-sp_targeting_report-marketplace_report_date')
+      .on(table.marketplace_id, table.report_date, table.profile_id),
+  ],
 );

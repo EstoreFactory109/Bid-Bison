@@ -131,6 +131,17 @@ router.post("/advertising/keyword-targeting/create-keywords", authMiddleware, (r
 router.post("/advertising/keyword-targeting/create-negative-keywords", authMiddleware, (req, res) =>
   advertisingController.createNegativeKeywords(req, res),
 );
+// Manage existing negatives. Registered before the generic keyword-targeting routes below
+// purely for readability — none of these collide, as every path segment here is a literal.
+router.get("/advertising/keyword-targeting/negative-keywords", authMiddleware, (req, res) =>
+  advertisingController.listNegativeTargeting(req, res),
+);
+router.delete("/advertising/keyword-targeting/negative-keywords", authMiddleware, (req, res) =>
+  advertisingController.deleteNegativeTargeting(req, res),
+);
+router.post("/advertising/keyword-targeting/negative-keywords/sync", authMiddleware, (req, res) =>
+  advertisingController.syncNegativeTargeting(req, res),
+);
 router.put("/advertising/keyword-targeting/update-bid", authMiddleware, (req, res) =>
   advertisingController.updateKeywordBids(req, res),
 );

@@ -36,8 +36,8 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),
       ROUND((SUM(clicks)/NULLIF(SUM(impressions),0))*100, 2),
       ROUND(SUM(cost), 2),
-      SUM(purchases7d), SUM(purchases14d),
-      ROUND(SUM(sales7d), 2), ROUND(SUM(sales14d), 2),
+      SUM(purchases14d), SUM(purchases14d),
+      ROUND(SUM(sales14d), 2), ROUND(SUM(sales14d), 2),
       MAX(portfolio_id), MAX(keyword_bid),
       MAX(ad_group_name), MAX(ad_group_id),
       MAX(keyword_type), MAX(match_type), MAX(targeting),
@@ -166,8 +166,8 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       MAX(campaign_name), campaign_id, 'SPONSORED_PRODUCTS', MAX(campaign_status),
       MAX(ad_group_name), MAX(ad_group_id), MAX(portfolio_id),
       SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
-      SUM(purchases7d), SUM(purchases14d),
-      ROUND(SUM(sales7d), 2), ROUND(SUM(sales14d), 2),
+      SUM(purchases14d), SUM(purchases14d),
+      ROUND(SUM(sales14d), 2), ROUND(SUM(sales14d), 2),
       marketplace_id, MAX(profile_id), MAX(report_date),
       ?, ?
     FROM sp_search_term_report

@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
+import { marketplaceDate } from '../utils/marketplaceTimezone';
 import { fetchCatalogItems } from '../api/spApi';
 import type { SpCredentials } from '../types';
 
@@ -96,7 +97,8 @@ async function getTableColumns(conn: mysql.Connection, table: string): Promise<S
   return new Set((rows as mysql.RowDataPacket[]).map(r => String(r['COLUMN_NAME'])));
 }
 
-async function saveTsv(
+/** Exported for tests; the public entry point is saveSpApiReport. */
+export async function saveTsv(
   conn: mysql.Connection,
   table: string,
   rows: Record<string, string>[],
@@ -133,11 +135,23 @@ async function saveTsv(
       base.stock_quantity = isFba ? null : (q === undefined || q === '' ? null : q);
     }
 
-    // Derive purchase_date_n (DATE) from purchase_date (raw timestamp string)
-    if (table === 'order_report_data' && r.purchase_date && !base.purchase_date_n) {
-      try {
-        base.purchase_date_n = new Date(r.purchase_date).toISOString().slice(0, 10);
-      } catch { /* leave null if unparseable */ }
+    // Derive purchase_date_n (DATE) from purchase_date (raw timestamp string).
+    //
+    // In the MARKETPLACE's local day, not UTC. Amazon buckets every figure it
+    // reports back to a seller — Ordered Product Sales, the Business Report, the
+    // sales dashboard — by local day, so a UTC date put every US order placed
+    // after 5pm Pacific into the next day. That moved roughly $215 of a month's
+    // sales across the window edge for one live account, and shifts sales across
+    // the boundary of every date range the dashboard offers.
+    // Set on EVERY row, NULL included, for the same reason stock_quantity is
+    // above: the insert columns come from the FIRST row's keys, so one order
+    // with an unparseable or missing purchase-date would drop purchase_date_n
+    // for the whole batch — and a day of orders with no date is a day of sales
+    // the dashboard cannot see.
+    if (table === 'order_report_data' && base.purchase_date_n === undefined) {
+      base.purchase_date_n = r.purchase_date
+        ? marketplaceDate(r.purchase_date, marketplaceId)
+        : null;
     }
     return base;
   }) as Record<string, unknown>[];
@@ -170,6 +184,46 @@ async function saveTsv(
         `DELETE FROM \`${table}\` WHERE marketplace_id = ? AND (${cond})`,
         [marketplaceId, ...dateCols.flatMap(() => dates)],
       );
+    }
+
+    // order_report_data — replace by ORDER as well as by timestamp.
+    //
+    // The delete above matches on the RAW purchase_date string, so it only lands
+    // when a re-fetch renders the timestamp byte-for-byte as the first fetch did.
+    // order_report_data has no unique key, so whatever that misses is not
+    // corrected but DUPLICATED — and this report is now re-fetched by design,
+    // because a day's order states keep changing (Pending to Shipped, or to
+    // Cancelled with item_price dropping to 0) for days after the purchase date.
+    //
+    // Keyed on amazon_order_id alone rather than on (amazon_order_id, sku):
+    //
+    //  - The report is fetched by ORDER DATE and every line of an order shares
+    //    that date, so an order that appears at all appears complete. Clearing
+    //    the order and re-inserting the batch's lines is therefore a faithful
+    //    replace, and it also drops a line Amazon has since removed, which a
+    //    per-line key would leave behind for good.
+    //  - It can use idx-order_report_data-amazon_order_id. Wrapping sku in
+    //    COALESCE — needed, since (x, NULL) IN ((x, '')) never matches — would
+    //    have put a function on an indexed column and forced a scan per save.
+    //
+    // Only orders present in THIS batch are touched, so a date the batch does not
+    // cover keeps every row it had.
+    if (table === 'order_report_data') {
+      const orderIds = [...new Set(
+        rows.map(r => r.amazon_order_id).filter((id): id is string => Boolean(id)),
+      )];
+
+      // Chunked against MySQL's 65,535-parameter limit; a busy day for a large
+      // seller runs to thousands of orders.
+      for (let i = 0; i < orderIds.length; i += 1000) {
+        const chunk = orderIds.slice(i, i + 1000);
+        await conn.execute(
+          `DELETE FROM \`order_report_data\`
+           WHERE marketplace_id = ?
+             AND amazon_order_id IN (${chunk.map(() => '?').join(',')})`,
+          [marketplaceId, ...chunk],
+        );
+      }
     }
 
     const placeholders = `(${cols.map(() => '?').join(', ')})`;

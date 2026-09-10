@@ -3,7 +3,7 @@ import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService } from './services/user-db-migration.service.js';
-import { aiStrategyReportBackfillService } from './services/event-seeder.service.js';
+import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
@@ -18,6 +18,7 @@ import './workers/keyword-harvesting.worker.js';
 import './workers/campaign-execution.worker.js';
 import './workers/event-seeder.worker.js';     // seeds system_event_processes from user_data_scheduler
 import './workers/bid-sync.worker.js';
+import './workers/negative-sync.worker.js';
 import './workers/email-sequence.worker.js';
 import './workers/first-analysis-email.worker.js';
 
@@ -103,6 +104,17 @@ mainDbMigrationService.syncSchema()
         .then(() => inventoryGuardStateBackfillService.ensureForAllTenants()
           .then(() => logger.info('adv_inventory_guard_state backfill complete'))
           .catch((err: Error) => logger.error(`adv_inventory_guard_state backfill failed: ${err.message}`))
+        )
+        // Widen the rolling refresh windows on existing tenants: the orders
+        // report over the range a seller looks at, the advertising reports over
+        // Amazon'''s 14-day attribution window. At the old 7 days both stopped
+        // re-syncing early — orders kept the state they were first fetched in
+        // (cancellations never seen, Total Sales high) and ad reports lost every
+        // conversion attributed on days 8-14 (ad sales low). Changes config rows
+        // only; the next nightly seeding pass creates the re-download events.
+        .then(() => refreshWindowBackfillService.ensureForAllTenants()
+          .then(() => logger.info('refresh-window backfill complete'))
+          .catch((err: Error) => logger.error(`refresh-window backfill failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing
