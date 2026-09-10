@@ -22,6 +22,7 @@ import ActionLogModal from "./lib/action-log-modal";
 import ViewRule from "./lib/view-rule";
 import AiStrategies from "../ai-strategies/ai-strategies";
 import InventoryGuard from "../inventory-guard/inventory-guard";
+import BetaBadge from "../../../component/beta-badge";
 
 const TABS = [
   { key: "ai-strategies", label: "AI Strategies" },
@@ -30,9 +31,11 @@ const TABS = [
   // asks for an ad type, a rule type, a schedule and a time period, and a stock
   // rule has exactly one valid answer for each, so it had to grey out a third of
   // itself to show this one thing.
-  // "(Beta)" the same way the Search Term rule type marks itself — the SD half of
-  // the pause path has not been exercised against a live account yet.
-  { key: "stock-rules", label: "Stock Rules (Beta)" },
+  // Flagged beta — the SD half of the pause path has not been exercised against a live
+  // account yet. The badge replaces a "(Beta)" suffix in the label: a parenthetical reads
+  // as part of the feature's name and stops registering, which is the opposite of what a
+  // caution marker is for.
+  { key: "stock-rules", label: "Stock Rules", beta: true },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 
@@ -987,6 +990,7 @@ const RuleBook = () => {
                 }}
               >
                 {tab.label}
+                {(tab as { beta?: boolean }).beta && <BetaBadge />}
               </button>
             ))}
           </div>

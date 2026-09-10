@@ -2,6 +2,7 @@ import React, { useContext, useEffect, useState } from "react";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
 import ManageNegatives from "./lib/manage-negatives";
+import BetaBadge from "../../../../component/beta-badge";
 import { GlobalContext } from "../../../../commonContext";
 import {
   DisplayNotification,
@@ -19,7 +20,7 @@ const ACCENT = "#E5484D";
 const TABS = [
   { key: "keyword-targeting", label: "Search term as keyword" },
   { key: "negative-keyword-targeting", label: "Negative keyword targeting" },
-  { key: "manage-negatives", label: "Manage negatives" },
+  { key: "manage-negatives", label: "Manage negatives", beta: true },
 ];
 
 /**
@@ -104,7 +105,7 @@ const KeywordTargeting = (props) => {
           className="col-12 col-md-8 px-0 mx-0"
           style={{ borderBottom: "1px solid #E5484D" }}
         >
-          {TABS.map(({ key, label }) => (
+          {TABS.map(({ key, label, beta }) => (
             <button
               key={key}
               className="btn btn-sm mx-2 px-7 fs-6"
@@ -112,6 +113,7 @@ const KeywordTargeting = (props) => {
               onClick={() => setMode(key)}
             >
               {label}
+              {beta && <BetaBadge />}
             </button>
           ))}
         </div>
