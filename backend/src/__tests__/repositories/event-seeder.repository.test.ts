@@ -39,6 +39,31 @@ const lastQuery = () => {
 const flat = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 
 /**
+ * A bare query runner, standing in for the single main-pool connection the
+ * backfill borrows and switches with USE. widenRefreshWindow takes a runner
+ * rather than a database name precisely so a sweep over every tenant does not
+ * open a pool per database — that cost the RDS instance its connection ceiling.
+ */
+let lastRunner: { query: ReturnType<typeof vi.fn> };
+const runner = () => {
+  lastRunner = {
+    query: vi.fn().mockImplementation((sql: string) =>
+      /^\s*UPDATE/i.test(sql)
+        ? Promise.resolve([{ affectedRows: runnerAffected }, []])
+        : Promise.resolve([[], []]),
+    ),
+  };
+  return lastRunner as never;
+};
+let runnerAffected = 1;
+
+/** The statement the runner was handed, plus its bound parameters. */
+const lastRunnerQuery = () => {
+  const call = lastRunner.query.mock.calls.at(-1)!;
+  return { sql: call[0] as string, params: call[1] as unknown[] };
+};
+
+/**
  * A pool whose `query` answers both shapes this repository issues: an UPDATE
  * wants a ResultSetHeader, a SELECT wants a row array. Returning one shape for
  * both makes the other path throw on `.map` or read `affectedRows` off an array.
@@ -58,30 +83,31 @@ const poolReturning = (rows: unknown[] = [], affectedRows = 1) =>
 
 beforeEach(() => {
   poolReturning();
+  runnerAffected = 1;
 });
 
 describe('widenRefreshWindow — the statement it issues', () => {
   it('sets the window and re-activates the rolling update', async () => {
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
-    const { sql } = lastQuery();
+    const { sql } = lastRunnerQuery();
     expect(flat(sql)).toContain('UPDATE user_data_scheduler');
     expect(flat(sql)).toContain('update_daily_days = ?');
     expect(flat(sql)).toContain("update_daily_status = 'active'");
   });
 
   it('binds the day count, never interpolates it', async () => {
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
-    const { sql, params } = lastQuery();
+    const { sql, params } = lastRunnerQuery();
     expect(params).toEqual([30, expect.any(Number), ORDERS, 30]);
     expect(sql).not.toContain('30');
   });
 
   it('binds every report name as a placeholder', async () => {
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS, 'other_report'] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS, 'other_report'] }, 30);
 
-    const { sql, params } = lastQuery();
+    const { sql, params } = lastRunnerQuery();
     expect(flat(sql)).toContain('event_name IN (?,?)');
     expect(params).toEqual([30, expect.any(Number), ORDERS, 'other_report', 30]);
     expect(sql).not.toContain(ORDERS);
@@ -90,25 +116,25 @@ describe('widenRefreshWindow — the statement it issues', () => {
   it('only ever widens, so a longer window already in place is left alone', async () => {
     // Without this guard the backfill would NARROW a tenant deliberately set to
     // 30+ days back down to the default every time the server restarted.
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
-    expect(flat(lastQuery().sql)).toContain('update_daily_days < ?');
+    expect(flat(lastRunnerQuery().sql)).toContain('update_daily_days < ?');
   });
 
   it('is scoped to the named reports and nothing else', async () => {
     // A missing event_name filter would widen the window of every report in the
     // table, turning one repair into a nightly re-download of everything.
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
-    const { sql } = lastQuery();
+    const { sql } = lastRunnerQuery();
     expect(flat(sql)).toMatch(/WHERE\s+event_name IN/);
   });
 
   it('stamps updated_at with a Unix seconds timestamp, as the schema stores it', async () => {
     const before = Math.floor(Date.now() / 1000);
-    await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30);
+    await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
-    const stamp = lastQuery().params[1] as number;
+    const stamp = lastRunnerQuery().params[1] as number;
     expect(stamp).toBeGreaterThanOrEqual(before);
     expect(stamp).toBeLessThan(before + 60);
   });
@@ -116,20 +142,19 @@ describe('widenRefreshWindow — the statement it issues', () => {
 
 describe('widenRefreshWindow — what it returns', () => {
   it('reports the number of config rows changed', async () => {
-    poolReturning([], 3);
+    runnerAffected = 3;
 
-    expect(await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30)).toBe(3);
+    expect(await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30)).toBe(3);
   });
 
   it('reports 0 when every row is already wide enough', async () => {
-    poolReturning([], 0);
+    runnerAffected = 0;
 
-    expect(await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30)).toBe(0);
+    expect(await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30)).toBe(0);
   });
 
   it('touches no SQL at all for an empty report list', async () => {
-    const db = freshDb();
-    expect(await eventSeederRepository.widenRefreshWindow(db, { eventNames: [] }, 30)).toBe(0);
+    expect(await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [] }, 30)).toBe(0);
 
     // `event_name IN ()` is a syntax error, so the guard has to come first.
     expect(mysqlMock.createPool).not.toHaveBeenCalled();
@@ -137,17 +162,13 @@ describe('widenRefreshWindow — what it returns', () => {
 
   it('returns 0 instead of throwing when the tenant DB rejects the update', async () => {
     // One unmigrated or unreachable tenant must not abort the startup backfill
-    // for every tenant after it.
-    mysqlMock.createPool.mockImplementation(() => ({
-      query: vi.fn().mockRejectedValue(new Error('ER_NO_SUCH_TABLE')),
-      execute: vi.fn().mockResolvedValue([[], []]),
-      getConnection: vi.fn().mockResolvedValue(mysqlMock.makeConnection()),
-      end: vi.fn().mockResolvedValue(undefined),
-      on: vi.fn(),
-    }));
+    // for every tenant after it — and the sweep shares ONE connection, so an
+    // error escaping here would take every tenant after this one with it.
+    const failing = { query: vi.fn().mockRejectedValue(new Error('ER_NO_SUCH_TABLE')) };
 
-    await expect(eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [ORDERS] }, 30))
-      .resolves.toBe(0);
+    await expect(
+      eventSeederRepository.widenRefreshWindow(failing as never, { eventNames: [ORDERS] }, 30),
+    ).resolves.toBe(0);
   });
 });
 
@@ -243,20 +264,20 @@ describe('widenRefreshWindow — selecting rows by report family', () => {
    */
   it('selects the advertising family by event_type', async () => {
     await eventSeederRepository.widenRefreshWindow(
-      freshDb(), { eventType: 'Advertising Report' }, 15,
+      runner(), { eventType: 'Advertising Report' }, 15,
     );
 
-    const { sql, params } = lastQuery();
+    const { sql, params } = lastRunnerQuery();
     expect(flat(sql)).toContain('WHERE event_type = ?');
     expect(params).toEqual([15, expect.any(Number), 'Advertising Report', 15]);
   });
 
   it('ANDs the two selectors when both are given', async () => {
     await eventSeederRepository.widenRefreshWindow(
-      freshDb(), { eventNames: [ORDERS], eventType: 'SP API Report' }, 30,
+      runner(), { eventNames: [ORDERS], eventType: 'SP API Report' }, 30,
     );
 
-    const { sql, params } = lastQuery();
+    const { sql, params } = lastRunnerQuery();
     expect(flat(sql)).toContain('WHERE event_name IN (?) AND event_type = ?');
     expect(params).toEqual([30, expect.any(Number), ORDERS, 'SP API Report', 30]);
   });
@@ -264,21 +285,21 @@ describe('widenRefreshWindow — selecting rows by report family', () => {
   it('still only ever widens when selecting by type', async () => {
     // Otherwise a restart would narrow a tenant deliberately set wider.
     await eventSeederRepository.widenRefreshWindow(
-      freshDb(), { eventType: 'Advertising Report' }, 15,
+      runner(), { eventType: 'Advertising Report' }, 15,
     );
 
-    expect(flat(lastQuery().sql)).toContain('update_daily_days < ?');
+    expect(flat(lastRunnerQuery().sql)).toContain('update_daily_days < ?');
   });
 
   it('refuses an unscoped widen rather than touching every report', async () => {
     // With no selector the WHERE clause would be empty and every row in
     // user_data_scheduler would start re-requesting nightly.
-    expect(await eventSeederRepository.widenRefreshWindow(freshDb(), {}, 15)).toBe(0);
+    expect(await eventSeederRepository.widenRefreshWindow(runner(), {}, 15)).toBe(0);
     expect(mysqlMock.createPool).not.toHaveBeenCalled();
   });
 
   it('refuses when only an empty name list is given', async () => {
-    expect(await eventSeederRepository.widenRefreshWindow(freshDb(), { eventNames: [] }, 15)).toBe(0);
+    expect(await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [] }, 15)).toBe(0);
     expect(mysqlMock.createPool).not.toHaveBeenCalled();
   });
 });

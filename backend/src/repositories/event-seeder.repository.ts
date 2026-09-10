@@ -16,7 +16,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 
 /** Returns true for errors that indicate the DB host is unreachable (not a code bug). */
 function isInfraError(err: Error): boolean {
@@ -30,6 +30,13 @@ function isInfraError(err: Error): boolean {
  * not be seeded again. Each value is documented on that method.
  */
 export type EventDateSkipMode = 'strict' | 'attribution' | 'refresh';
+
+/**
+ * Anything that can run a parameterised query — a Pool, or a single pooled
+ * connection already switched to a tenant schema. Lets a caller that is sweeping
+ * every tenant reuse one connection instead of opening a pool per database.
+ */
+export type SqlRunner = Pick<Pool, 'query'>;
 
 /** One row from user_data_scheduler — the config that drives what events to create. */
 export interface SchedulerConfig {
@@ -449,7 +456,15 @@ export const eventSeederRepository = {
    *    cannot happen for a real seller — it is the fingerprint of having stopped
    *    looking before Amazon finished attributing.
    *
-   * `target` selects the rows: by `eventNames`, by `eventType`, or by both
+   * Takes an ALREADY-CONNECTED handle rather than a database name. Creating a
+ * per-tenant pool here was a real outage: getTenantPool caches a pool per
+ * database, so a backfill sweeping every tenant left ~196 pools alive at once
+ * and pushed the RDS instance past its 630-connection ceiling — after which
+ * every query in the process, this one included, failed with ECONNRESET. Every
+ * other cross-tenant backfill borrows ONE main-pool connection and switches
+ * schema with `USE`; this now does the same.
+ *
+ * `target` selects the rows: by `eventNames`, by `eventType`, or by both
    * together (AND, not OR). At least one is required — an unscoped widen would
    * touch every report in the table.
    *
@@ -458,7 +473,7 @@ export const eventSeederRepository = {
    * config rows actually changed.
    */
   async widenRefreshWindow(
-    dbName: string,
+    conn:   SqlRunner,
     target: { eventNames?: readonly string[]; eventType?: string },
     days:   number,
   ): Promise<number> {
@@ -469,8 +484,7 @@ export const eventSeederRepository = {
     // whole table. `event_name IN ()` is also a syntax error.
     if (!names.length && !type) return 0;
 
-    const pool = getTenantPool(dbName);
-    const now  = Math.floor(Date.now() / 1000);
+    const now = Math.floor(Date.now() / 1000);
 
     const conds: string[] = [];
     const params: unknown[] = [days, now];
@@ -485,7 +499,7 @@ export const eventSeederRepository = {
     }
     params.push(days);
 
-    const [res] = await pool
+    const [res] = await conn
       .query<ResultSetHeader>(
         `UPDATE user_data_scheduler
          SET    update_daily_days   = ?,
@@ -497,7 +511,7 @@ export const eventSeederRepository = {
       )
       .catch((err: Error) => {
         logger.warn('eventSeederRepository.widenRefreshWindow failed', {
-          dbName, days, error: err.message,
+          days, error: err.message,
         });
         return [{ affectedRows: 0 } as ResultSetHeader];
       });

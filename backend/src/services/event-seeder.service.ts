@@ -39,6 +39,8 @@ import {
   type DefaultSchedulerConfigRow,
 } from '../repositories/event-seeder.repository.js';
 import { campaignSyncQueue } from '../lib/queue.js';
+import { pool } from '../config/db.js';
+import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
 
 // ── Event-type string constants (mirror scripts/schedulers/constants.py) ──────
@@ -850,25 +852,41 @@ export const refreshWindowBackfillService = {
     ];
 
     const widened = new Map<string, number>(families.map(f => [f.label, 0]));
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
     let tenantsFailed = 0;
 
     for (const tenant of tenants) {
       if (!tenant.db_name) continue;
-      for (const family of families) {
-        try {
+
+      // ONE borrowed main-pool connection per tenant, switched with USE — the same
+      // discipline every other cross-tenant backfill follows, and for a concrete
+      // reason. The first version called getTenantPool(db) instead, which caches a
+      // pool PER DATABASE: sweeping 196 tenants left 196 pools alive at once and
+      // took the RDS instance past its 630-connection ceiling (peak 633), after
+      // which every query in the process failed with ECONNRESET — this backfill,
+      // token-refresh, and the workers alike.
+      const connection = await pool.getConnection().catch((err: Error) => {
+        tenantsFailed += 1;
+        logger.warn(`refreshWindowBackfill: no connection for ${tenant.db_name}: ${err.message}`);
+        return null;
+      });
+      if (!connection) continue;
+
+      try {
+        await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
+        for (const family of families) {
           const changed = await eventSeederRepository.widenRefreshWindow(
-            tenant.db_name,
-            family.target,
-            family.days,
+            connection, family.target, family.days,
           );
           widened.set(family.label, (widened.get(family.label) ?? 0) + changed);
-        } catch (err) {
-          tenantsFailed += 1;
-          logger.warn(
-            `refreshWindowBackfill: tenant ${tenant.db_name} ${family.label} failed: ` +
-            `${(err as Error).message}`,
-          );
         }
+      } catch (err) {
+        tenantsFailed += 1;
+        logger.warn(
+          `refreshWindowBackfill: tenant ${tenant.db_name} failed: ${(err as Error).message}`,
+        );
+      } finally {
+        await releaseOnMainDb(connection, mainDb, 'refreshWindowBackfill');
       }
     }
 

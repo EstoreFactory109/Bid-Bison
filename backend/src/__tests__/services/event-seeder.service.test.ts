@@ -23,6 +23,8 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 // The whole data-access layer is stubbed: these tests are about which windows the
 // service decides on, not about SQL. Re-installed in beforeEach because the
@@ -440,5 +442,57 @@ describe('seedDefaultConfigs — the advertising window', () => {
 
   it('keeps them on the active rolling status', async () => {
     for (const row of await advRows()) expect(row.update_daily_status).toBe('active');
+  });
+});
+
+describe('refreshWindowBackfillService — one shared connection, not a pool per tenant', () => {
+  /**
+   * THE OUTAGE THIS PINS. The first version reached each tenant through
+   * getTenantPool(dbName), which CACHES a connection pool per database. Sweeping
+   * 196 tenants therefore left 196 pools alive at once and pushed the RDS
+   * instance past its 630-connection ceiling — Max_used_connections peaked at
+   * 633 — after which every query in the process failed with ECONNRESET: this
+   * backfill, token-refresh, the workers, even Redis-adjacent work. The server's
+   * own comment already warned about "a burst of simultaneous tenant-DB
+   * connections at startup"; this is what ignoring it costs.
+   *
+   * Every other cross-tenant backfill borrows ONE main-pool connection and
+   * switches schema with USE. A source-level check because the failure is
+   * architectural — the code runs perfectly against a handful of tenants and
+   * only falls over at production scale, which no unit test reproduces.
+   */
+  const source = readFileSync(
+    join(process.cwd(), 'src/services/event-seeder.service.ts'),
+    'utf8',
+  );
+  /**
+   * Comments stripped first: the code deliberately NAMES getTenantPool when
+   * explaining why it does not use it, and a bare substring check would read
+   * that explanation as the mistake it warns against.
+   */
+  const backfill = source
+    .slice(source.indexOf('export const refreshWindowBackfillService'))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  it('borrows a connection from the shared main pool', () => {
+    expect(backfill).toContain('pool.getConnection()');
+  });
+
+  it('switches schema with USE rather than opening a per-tenant pool', () => {
+    expect(backfill).toContain('USE ${quoteIdentifier(tenant.db_name)}');
+    expect(backfill).not.toContain('getTenantPool');
+  });
+
+  it('returns the connection to the main database in a finally', () => {
+    // Without the restore a connection still pointing at a tenant schema goes
+    // back into the pool, and the next caller queries `users` in a database that
+    // does not have it.
+    expect(backfill).toContain('releaseOnMainDb(connection, mainDb');
+    expect(backfill).toMatch(/finally\s*\{[\s\S]*releaseOnMainDb/);
+  });
+
+  it('keeps a failed tenant from aborting the sweep', () => {
+    expect(backfill).toMatch(/catch\s*\([\s\S]*tenantsFailed \+= 1/);
   });
 });

@@ -50,7 +50,11 @@ function isDrizzleTable(value: unknown): value is DrizzleTable {
   return Boolean(getSymbolByDescription(value, 'drizzle:IsDrizzleTable'));
 }
 
-function quoteIdentifier(name: string): string {
+/**
+ * Exported so backfills that live in other services can borrow a main-pool
+ * connection under the same discipline — see releaseOnMainDb.
+ */
+export function quoteIdentifier(name: string): string {
   return `\`${name.replace(/`/g, '``')}\``;
 }
 
@@ -71,7 +75,7 @@ function quoteIdentifier(name: string): string {
  * instead — the pool simply opens a fresh one, which costs a handshake and is the
  * cheapest possible price for not corrupting other callers.
  */
-async function releaseOnMainDb(
+export async function releaseOnMainDb(
   connection: PoolConnection,
   mainDb: string,
   label: string,
