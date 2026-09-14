@@ -16,16 +16,26 @@ const MIN_PASSWORD_LEN = 6;
 
 export const authController = {
   async signup(req: Request, res: Response): Promise<void> {
-    const { name, email, password, contact_no, country_code } = req.body as {
+    const { name, first_name, last_name, email, password, contact_no, country_code } = req.body as {
       name?: string;
+      first_name?: string;
+      last_name?: string;
       email?: string;
       password?: string;
       contact_no?: string;
       country_code?: string;
     };
 
-    if (!name || !email || !password) {
-      badRequest(res, 'name, email, and password are required');
+    const firstName = first_name?.trim() ?? '';
+    const lastName  = last_name?.trim() ?? '';
+    // `users.name` stays the single display name the whole app reads (emails, the
+    // tenant DB slug, team notifications), so it is composed here rather than
+    // leaving every consumer to join the parts itself. A caller that still posts
+    // only `name` keeps working.
+    const fullName = [firstName, lastName].filter(Boolean).join(' ') || (name?.trim() ?? '');
+
+    if (!fullName || !email || !password) {
+      badRequest(res, 'first_name, last_name, email, and password are required');
       return;
     }
     if (!EMAIL_RE.test(email)) {
@@ -38,7 +48,12 @@ export const authController = {
     }
 
     try {
-      const result = await authService.signup({ name, email, password, contact_no, country_code });
+      const result = await authService.signup({
+        name: fullName,
+        first_name: firstName || undefined,
+        last_name:  lastName  || undefined,
+        email, password, contact_no, country_code,
+      });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send signup OTP';
@@ -264,13 +279,25 @@ export const authController = {
         notFound(res, 'User not found.');
         return;
       }
-      const status  = user.migration_status as number;
+      // The setup screen waits on the CORE tables, not the full schema — those four
+      // are all onboarding touches, and they land within about a second of signup.
+      // The remaining ~87 report tables keep building in the background while the
+      // user connects Amazon, so gating the screen on migration_status would put
+      // the multi-minute wait straight back.
+      const status = user.core_migration_status as number;
       const message = status === 1
         ? 'Account setup complete.'
         : status === 2
           ? 'Account setup failed. Please contact support.'
           : 'Account setup in progress.';
-      res.status(200).json({ success: true, migration_status: status, message });
+      res.status(200).json({
+        success: true,
+        migration_status: status,
+        // The real full-schema state, for admin/diagnostics. Deliberately not what
+        // the client gates on.
+        full_migration_status: user.migration_status as number,
+        message,
+      });
     } catch {
       serverError(res, 'Something went wrong.');
     }

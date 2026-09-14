@@ -21,12 +21,13 @@
  * at all. That entry is asserted explicitly below.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   SUBSCRIPTION_REQUIRED_EVENT,
   isSubscriptionActive,
   isSubscriptionBlocked,
   isUnlockedPath,
+  safeLandingPath,
 } from '../../core/auth/subscriptionAccess';
 
 const setUserData = (data: unknown) => localStorage.setItem('user_data', JSON.stringify(data));
@@ -301,5 +302,57 @@ describe('the client gate agrees with the status predicate', () => {
       setUserData({ stripe_status });
       expect(isSubscriptionBlocked(), stripe_status).toBe(!isSubscriptionActive(stripe_status));
     }
+  });
+});
+
+describe("safeLandingPath", () => {
+  /**
+   * The fail-open destination when GET /onboarding/status cannot answer.
+   *
+   * Both redirect paths used to fail open to `/dashboard`, which is NOT in
+   * UNLOCKED_PATHS — so for a seller with no live subscription (every new signup
+   * while the collect-card toggle is ON, whose stripe_status is null until the
+   * wizard's billing step) a single failed probe showed "Choose a Plan" instead of
+   * onboarding. That is the regression this guards.
+   */
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("sends a blocked seller to onboarding instead of the locked dashboard", () => {
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/dashboard")).toBe("/onboarding-user");
+  });
+
+  it("leaves a trialing seller on their intended page", () => {
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: "trialing" }));
+
+    expect(safeLandingPath("/dashboard")).toBe("/dashboard");
+  });
+
+  it("does not divert an agency, whose access is governed by agency_state", () => {
+    localStorage.setItem("user_type", "2");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/user-accounts")).toBe("/user-accounts");
+  });
+
+  it("does not divert an admin", () => {
+    localStorage.setItem("user_type", "1");
+    localStorage.setItem("isAdmin", "1");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/manage-user")).toBe("/manage-user");
+  });
+
+  it("returns a path that is actually reachable while locked", () => {
+    // The whole point: whatever it hands back must not itself render the lockout.
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: "paused" }));
+
+    expect(isUnlockedPath(safeLandingPath("/dashboard"))).toBe(true);
   });
 });

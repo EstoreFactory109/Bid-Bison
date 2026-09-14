@@ -35,7 +35,14 @@ const userDbMigrationWorker = new Worker<UserDbMigrationJobData>(
     const dbName = job.data.dbName;
 
     try {
-      await userDbMigrationService.migrateDatabase(dbName);
+      // First attempt runs against a database created moments ago, so the tables
+      // cannot pre-exist and the existence probes can be skipped. A retry makes no
+      // such assumption — by then an earlier attempt may have built part of the
+      // schema, possibly under an older deploy — so it takes the idempotent path.
+      await userDbMigrationService.migrateDatabase(dbName, {
+        fresh: job.attemptsMade === 0,
+        skipCore: true,
+      });
       await userRepository.updateMigrationStatus(userId, 1);
     } catch (error) {
       // Swallow status-reset errors so the original migration error is what
@@ -61,6 +68,12 @@ userDbMigrationWorker.on('failed', (job, err) => {
     `User DB migration failed for userId=${job?.data.userId ?? 'unknown'} attempt=${job?.attemptsMade ?? 0} error=${err.message}`
   );
   // Mark permanently failed only after all retry attempts are exhausted.
+  //
+  // This marks migration_status, never core_migration_status — the user is already
+  // through onboarding and must not be thrown back to the setup screen because
+  // their report tables are late. What it costs them is data, not access: the
+  // scheduler skips this tenant (findActiveWithDb keys on migration_status = 1)
+  // until the startup sweep re-drives it or someone intervenes.
   const maxAttempts = job?.opts?.attempts ?? 5;
   if (job && job.attemptsMade >= maxAttempts) {
     userRepository

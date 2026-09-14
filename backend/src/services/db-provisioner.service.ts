@@ -30,7 +30,13 @@ export const dbProvisionerService = {
     // Idempotent: skip if already provisioned
     if (user.migration_status === 1) return;
 
-    const dbName = buildDbName(userName);
+    // Reuse the tenant DB if one was already created for this user — a retried
+    // signup, or a previous run that got as far as CREATE DATABASE and then failed.
+    // Minting a fresh name would point the user at an empty database and orphan the
+    // old one, which nothing would ever clean up. Everything below is idempotent
+    // (CREATE TABLE IF NOT EXISTS, a deterministic jobId), so re-running against the
+    // existing database is the repair.
+    const dbName = user.db_name || buildDbName(userName);
     assertSafeDbName(dbName);
 
     const conn = await pool.getConnection();
@@ -53,9 +59,15 @@ export const dbProvisionerService = {
 
     await userRepository.saveUserDb(userId, dbName);
     await userRepository.updateMigrationStatus(userId, 0);
+    await userRepository.updateCoreMigrationStatus(userId, 0);
 
-    try {
-      await userDbMigrationQueue.add(
+    // Both halves of the schema start now, deliberately in parallel: the queue job
+    // builds the ~87 report tables while this request builds the four onboarding
+    // needs. They touch disjoint tables (the job passes skipCore), so there is no
+    // DDL to race over, and the user is released the moment the short half lands —
+    // typically well before the long half is anywhere near done.
+    const enqueueRest = userDbMigrationQueue
+      .add(
         'provision-user-db-migration',
         { userId: String(userId), dbName },
         {
@@ -63,24 +75,47 @@ export const dbProvisionerService = {
           attempts: 5,
           backoff: { type: 'exponential', delay: 5_000 },
         }
+      )
+      .then(() => true)
+      .catch((err: unknown) => {
+        logger.error(
+          `Unable to enqueue DB migration for userId=${userId}: ${(err as Error).message}`
+        );
+        return false;
+      });
+
+    try {
+      await userDbMigrationService.migrateCoreTables(dbName);
+      await userRepository.updateCoreMigrationStatus(userId, 1);
+      logger.info(`Core tenant tables ready for userId=${userId} — onboarding unblocked`);
+    } catch (coreErr) {
+      await userRepository.updateCoreMigrationStatus(userId, 2).catch(() => {});
+      throw new Error(
+        `User DB created but core schema failed for userId=${userId}: ${(coreErr as Error).message}`
       );
-    } catch (err) {
-      logger.error(
-        `Unable to enqueue DB migration for userId=${userId}. Running inline fallback migration. Error: ${(err as Error).message}`
-      );
+    }
+
+    // Redis being unavailable must not cost the user their report tables — but it
+    // must not make them wait for those tables either. Deliberately not awaited:
+    // this settles after the signup response has gone out, and the user is in the
+    // Amazon OAuth flow by then. The startup sweep is the backstop if it also fails.
+    void enqueueRest.then(async (queued) => {
+      if (queued) {
+        logger.info(`Queued background schema migration for userId=${userId}`);
+        return;
+      }
+      logger.error(`Queue unavailable — running inline fallback migration for userId=${userId}`);
       try {
-        await userDbMigrationService.migrateDatabase(dbName);
+        await userDbMigrationService.migrateDatabase(dbName, { fresh: true, skipCore: true });
         await userRepository.updateMigrationStatus(userId, 1);
         logger.info(`Inline user DB migration completed for userId=${userId}`);
       } catch (fallbackErr) {
         await userRepository.updateMigrationStatus(userId, 2).catch(() => {});
-        throw new Error(
-          `User DB created but schema migration failed for userId=${userId}: ${(fallbackErr as Error).message}`
+        logger.error(
+          `Inline fallback migration failed for userId=${userId}: ${(fallbackErr as Error).message} ` +
+          `— onboarding still works; the startup sweep will retry the report tables.`
         );
       }
-      return;
-    }
-
-    logger.info(`Queued user DB migration for userId=${userId}`);
+    });
   },
 };

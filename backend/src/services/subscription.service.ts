@@ -25,7 +25,12 @@ import { userSettingRepository } from '../repositories/user-setting.repository.j
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { toPublic } from './auth.service.js';
-import { sendSubscriptionCancelledNotification } from './mail.service.js';
+import {
+  sendSubscriptionCancelledNotification,
+  sendAccountAtRiskNotification,
+  type AccountRiskKind,
+} from './mail.service.js';
+import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { logger } from '../utils/logger.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
@@ -984,7 +989,25 @@ async function syncSubscriptionFromStripe(
     currency: stripeSub.currency,
   });
 
-  await subscriptionRepository.updateUserStripeStatus(ctx.userId, mapUserStripeStatus(stripeSub), periodEnd);
+  // Read before the write: the stored value is the dedupe latch the at-risk
+  // alert below compares against.
+  const previousStatus =
+    (await subscriptionRepository.getUserStripeInfo(ctx.userId).catch(() => null))?.stripe_status ?? null;
+  const nextStatus = mapUserStripeStatus(stripeSub);
+
+  await subscriptionRepository.updateUserStripeStatus(ctx.userId, nextStatus, periodEnd);
+
+  // Stripe fires customer.subscription.updated alongside a pause, so this path
+  // reaches the at-risk state as often as the dedicated handlers do. Both share
+  // the latch, so whichever lands first sends and the other stays quiet.
+  // Fire-and-forget: this function also runs inside user-facing requests
+  // (checkout return, plan change), which must not wait on SMTP.
+  void notifyRiskTransition(ctx.userId, previousStatus, nextStatus, {
+    plan: PLAN_DISPLAY_NAME[planKeyFor({ stripe_price_id: priceId || null, name: plan?.name ?? null })],
+    price: item?.price?.unit_amount
+      ? `${(item.price.currency ?? 'usd').toUpperCase()} ${(item.price.unit_amount / 100).toFixed(2)} / ${interval}`
+      : null,
+  });
 
   // Seed initial usage rows for the new plan
   if (plan) {
@@ -1006,6 +1029,90 @@ async function syncSubscriptionFromStripe(
   }
 
   logger.info(`webhook: subscription upserted userId=${ctx.userId} status=${status}`);
+}
+
+/**
+ * Team alert for the two ways an account churns without anyone clicking cancel:
+ * a trial that ends with no card (Stripe pauses it and the account locks itself
+ * out) and a renewal payment Stripe cannot collect. Neither reaches
+ * recordCancellation, and in no-card launch mode the paused case is the ONLY
+ * churn event there is — so without this the recovery call never happens.
+ *
+ * `previous` is the dedupe latch, and it has to be: Stripe retries a failed
+ * invoice several times over ~3 weeks firing an event each time, and a pause
+ * arrives as BOTH customer.subscription.updated and customer.subscription.paused.
+ * Notifying only on the transition INTO the state (previous status was not
+ * already that state) keeps one customer to one email, whichever event lands
+ * first. A resume followed by a second failure notifies again, which is right —
+ * that is a second churn event.
+ *
+ * Never throws. Every caller is a webhook, and Stripe retries a non-2xx by
+ * re-running the status writes above — which must not happen for a failed email.
+ */
+async function notifyRiskTransition(
+  userId: string,
+  previous: string | null,
+  next: string,
+  detail: {
+    plan: string | null;
+    price: string | null;
+    amountDue?: string | null;
+    attemptCount?: number | null;
+    nextAttemptAt?: number | null;
+    invoiceUrl?: string | null;
+  },
+): Promise<void> {
+  const kind: AccountRiskKind | null =
+    next === 'paused'   && previous !== 'paused'   ? 'trial_ended_no_card' :
+    next === 'past_due' && previous !== 'past_due' ? 'payment_failed'      : null;
+  if (!kind) return;
+
+  try {
+    const userRow = await subscriptionRepository.getUserRow(userId);
+    const email = String(userRow?.['email'] ?? '');
+    if (!email) return;
+
+    // Agency-managed clients are billed through their agency and their
+    // stripe_status is an admin switch, not a Stripe state — there is nobody to
+    // call about a card here.
+    if (Number(userRow?.['parent'] ?? 0) > 0) {
+      logger.info(`webhook: skipping at-risk alert for userId=${userId} (agency-managed)`);
+      return;
+    }
+
+    const name = String(userRow?.['name'] ?? userRow?.['seller_name'] ?? '').trim() || 'Unknown';
+    const phone = [userRow?.['country_code'], userRow?.['contact_no']]
+      .filter((p) => p != null && String(p).trim() !== '')
+      .join(' ')
+      .trim();
+
+    // Whether they ever got the product working is the most useful thing to know
+    // before the call, and worth the one tenant-DB read: a connected account
+    // churned on price or habit, an unconnected one never saw the product.
+    const dbName = userRow?.['db_name'] ? String(userRow['db_name']) : null;
+    const connection = await getTenantConnectionState(dbName);
+
+    await sendAccountAtRiskNotification({
+      kind,
+      name,
+      email,
+      userId,
+      phone: phone || 'Not provided',
+      joinedAt: Number(userRow?.['created_at'] ?? 0) || null,
+      plan:  detail.plan,
+      price: detail.price,
+      stripeStatus: next,
+      amazonConnected: connection === null ? null : connection.both,
+      amountDue:     detail.amountDue     ?? null,
+      attemptCount:  detail.attemptCount  ?? null,
+      nextAttemptAt: detail.nextAttemptAt ?? null,
+      invoiceUrl:    detail.invoiceUrl    ?? null,
+    });
+
+    logger.info(`webhook: team notified of at-risk account userId=${userId} kind=${kind}`);
+  } catch (err) {
+    logger.error(`webhook: at-risk notification failed for userId=${userId}: ${String(err)}`);
+  }
 }
 
 /**
@@ -1095,9 +1202,23 @@ async function handleSubscriptionStatusChange(
   const ctx = await resolveUserByCustomer(customerId);
   if (!ctx) return;
 
+  // Read before the write — see notifyRiskTransition for why the previous
+  // status is what makes this send exactly once.
+  const previous =
+    (await subscriptionRepository.getUserStripeInfo(ctx.userId).catch(() => null))?.stripe_status ?? null;
+
   await subscriptionRepository.updateSubscriptionStatus(ctx.dbName, stripeSub.id, status);
   await subscriptionRepository.updateUserStripeStatus(ctx.userId, status);
   logger.info(`webhook: subscription status changed to ${status} userId=${ctx.userId}`);
+
+  const item = stripeSub.items?.data?.[0];
+  const unitAmount = item?.price?.unit_amount ?? 0;
+  await notifyRiskTransition(ctx.userId, previous, status, {
+    plan: PLAN_DISPLAY_NAME[planKeyFor({ stripe_price_id: item?.price?.id ?? null, name: null })],
+    price: unitAmount
+      ? `${(item?.price?.currency ?? 'usd').toUpperCase()} ${(unitAmount / 100).toFixed(2)} / ${item?.price?.recurring?.interval ?? 'month'}`
+      : null,
+  });
 }
 
 /**
@@ -1170,8 +1291,32 @@ async function handleInvoiceFailed(invoice: Stripe.Invoice): Promise<void> {
 
   const sub = await subscriptionRepository.getSubscription(ctx.dbName, ctx.userId);
   if (sub) {
+    // Read before the write — the stored status is the dedupe latch, so Stripe
+    // retrying this invoice for three weeks still costs the team one email.
+    const previous =
+      (await subscriptionRepository.getUserStripeInfo(ctx.userId).catch(() => null))?.stripe_status ?? null;
+
     await subscriptionRepository.updateSubscriptionStatus(ctx.dbName, sub.stripe_subscription_id, 'past_due');
     await subscriptionRepository.updateUserStripeStatus(ctx.userId, 'past_due');
+
+    const plan = sub.plan_id
+      ? await subscriptionRepository.getPlanById(sub.plan_id).catch(() => null)
+      : null;
+    // Stored amounts are in the smallest currency unit, as Stripe reports them.
+    const subAmount = Math.round(Number(sub.amount ?? 0)) || 0;
+    const subCurrency = (sub.currency ?? 'usd').toUpperCase();
+    const invoiceCurrency = (invoice.currency ?? sub.currency ?? 'usd').toUpperCase();
+
+    await notifyRiskTransition(ctx.userId, previous, 'past_due', {
+      plan: PLAN_DISPLAY_NAME[planKeyFor({ stripe_price_id: plan?.stripe_price_id ?? null, name: plan?.name ?? null })],
+      price: subAmount ? `${subCurrency} ${(subAmount / 100).toFixed(2)} / ${sub.billing_interval ?? 'month'}` : null,
+      amountDue: invoice.amount_due != null ? `${invoiceCurrency} ${(invoice.amount_due / 100).toFixed(2)}` : null,
+      attemptCount:  invoice.attempt_count ?? null,
+      // null once Stripe has exhausted its retry schedule — that is the last
+      // moment a call can still save the subscription.
+      nextAttemptAt: invoice.next_payment_attempt ?? null,
+      invoiceUrl:    invoice.hosted_invoice_url ?? null,
+    });
   }
   logger.warn(`webhook: invoice payment failed userId=${ctx.userId} invoiceId=${invoice.id}`);
 }

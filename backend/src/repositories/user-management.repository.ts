@@ -243,6 +243,13 @@ export const userManagementRepository = {
       email_verify:     1,
       verification_code: null,
       migration_status:  0,
+      // Explicit, because the column defaults to 1 (so existing tenants need no
+      // backfill) and this is the riskiest row to get wrong: an admin- or
+      // agency-created user has email_verify = 1 and can sign in straight away.
+      // Provisioning here is best-effort — the caller swallows its failure — so a
+      // row left at the default would send someone with no tenant DB at all past
+      // the setup gate and into onboarding.
+      core_migration_status: 0,
       created_at:       now,
       updated_at:       now,
     });

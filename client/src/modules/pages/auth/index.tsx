@@ -5,6 +5,8 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
+import { isSetupIncomplete } from "../../../core/auth/setupStatus";
+import { safeLandingPath } from "../../../core/auth/subscriptionAccess";
 import {
   capturePlanFromUrl,
   peekPendingPlan,
@@ -13,6 +15,7 @@ import {
 
 type AuthUserData = {
   migration_status?: number;
+  core_migration_status?: number;
   user_type?: number;
   default_marketplace?: string | null;
   sub_user?: { name?: string; auth_token?: string };
@@ -83,13 +86,32 @@ function Login() {
         // Backend explicitly confirmed credentials are missing
         navigate("/onboarding-user");
       } else {
-        // API or backend error — fail open, let PageIndex guard handle it
-        setRedirect(true);
+        // API or backend error — fail open, but never onto a locked page. A seller
+        // with no live subscription (every new signup while the collect-card
+        // toggle is ON) would otherwise be shown "Choose a Plan" instead of
+        // onboarding, purely because the status probe could not answer.
+        failOpen();
       }
     } catch {
-      // Network error — fail open
-      setRedirect(true);
+      // Network error — same reasoning as above.
+      failOpen();
     }
+  };
+
+  /**
+   * Redirect used when `GET /onboarding/status` cannot tell us whether this
+   * account is connected. See safeLandingPath: for a subscription-blocked session
+   * the usual home path is the lockout screen, so onboarding is the safe landing.
+   */
+  const failOpen = () => {
+    const homePath =
+      localStorage.getItem("user_type") === "2" ? "/user-accounts" : "/dashboard";
+    const target = safeLandingPath(homePath);
+    if (target === homePath) {
+      setRedirect(true);
+      return;
+    }
+    navigate(target);
   };
 
   const submit = async () => {
@@ -99,8 +121,7 @@ function Login() {
     });
     if (response?.status) {
       localStorage.clear();
-      const migrationStatus = Number(response?.data?.user_data?.migration_status);
-      if (migrationStatus === 0 || migrationStatus === 2) {
+      if (isSetupIncomplete(response?.data?.user_data)) {
         SetUserInformation(contextValue, response?.data);
         setLoading(false);
         navigate("/account-setup");
@@ -108,13 +129,15 @@ function Login() {
       }
       SetUserInformation(contextValue, response?.data);
       setLoading(false);
-      setTimeout(() => {
-        if (response?.data?.user_data?.user_type == 2) {
-          GetSubUserList();
-        } else {
-          checkOnboardingAndRedirect();
-        }
-      }, 800);
+      // No delay before this. Everything the next call depends on — the auth cookie
+      // (setAuthToken → safeCookie.set) and the localStorage keys — is written
+      // synchronously by SetUserInformation above, so the 800ms wait that used to
+      // sit here bought nothing and was charged to every single login.
+      if (response?.data?.user_data?.user_type == 2) {
+        GetSubUserList();
+      } else {
+        checkOnboardingAndRedirect();
+      }
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message || "Invalid email or password.");

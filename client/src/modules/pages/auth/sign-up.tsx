@@ -7,18 +7,6 @@ import { Alert, Input, Select } from "antd";
 import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { capturePlanFromUrl, withPendingPlan } from "../../../core/auth/planSelection";
 
-// Derives a display name from the email local-part at submit time (e.g.
-// "john.smith@x.com" -> "John smith") since the signup form no longer collects
-// a name field — the backend still requires a non-empty `name`, but the user
-// never sees or edits this value. Real name collection can happen later via
-// the profile page if the user wants to change it.
-function deriveNameFromEmail(email: string): string {
-  const local = email.split("@")[0] ?? "";
-  const cleaned = local.replace(/[._-]+/g, " ").trim();
-  if (!cleaned) return "New User";
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
-
 type VerifyUserStored = {
   id?: string;
   name?: string;
@@ -26,8 +14,21 @@ type VerifyUserStored = {
   contact_no?: string;
 };
 
+/**
+ * `POST /verify-otp` with purpose "signup" runs completeSignup server-side and
+ * returns a ready session — the same auth_token and sanitized user_data a login
+ * would produce. That is why signup needs no separate login call.
+ */
 type VerifyOtpResponseData = {
   message?: string;
+  auth_token?: string;
+  user_data?: {
+    user_type?: number;
+    default_marketplace?: string | null;
+    core_migration_status?: number;
+    migration_status?: number;
+    sub_user?: { name?: string; auth_token?: string };
+  };
 };
 
 const EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
@@ -47,6 +48,8 @@ function SignUp() {
   const [countriesLoading, setCountriesLoading] = useState(true);
   const [countryCode, setCountryCode] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState({
+    first_name: "",
+    last_name: "",
     email: "",
     contact_no: "",
   });
@@ -67,10 +70,14 @@ function SignUp() {
     if (raw) {
       const data = safeJsonParse(raw, {}) as VerifyUserStored;
       setVerifyUserData(data);
-      setUserInfo({
+      // This path only ever reaches the OTP step (an unverified user sent here
+      // from the login page), where the name inputs are not rendered — but the
+      // fields still have to be carried so the state shape stays intact.
+      setUserInfo((prev) => ({
+        ...prev,
         email: data?.email ?? "",
         contact_no: data?.contact_no ?? "",
-      });
+      }));
       setUserID(data?.id ?? "");
     }
     // Serve from cache immediately so the dropdown is populated without waiting
@@ -107,7 +114,8 @@ function SignUp() {
           : `+${selectedCountry.phone_code} ${trimmedPhone}`)
       : trimmedPhone;
     const response = await MakeApiCall("sign-up", "post", {
-      name: deriveNameFromEmail(userInfo.email),
+      first_name: userInfo.first_name.trim(),
+      last_name: userInfo.last_name.trim(),
       email: userInfo.email,
       contact_no: mergedContactNo,
       password: password,
@@ -136,32 +144,46 @@ function SignUp() {
       DisplayNotification("error", "Error", verifyRes?.message);
       return;
     }
-    // Auto-login if we have the password (not available when redirected from login page)
-    if (password) {
-      const loginRes = await MakeApiCall("login", "post", { email: emailVal, password });
-      if ((loginRes as any)?.status) {
-        localStorage.clear();
-        const ud = (loginRes as any)?.data?.user_data ?? {};
-        contextValue?.updateCommonGlobalVal({
-          isAdmin: 0,
-          user_data: JSON.stringify(ud),
-          user_type: ud?.user_type,
-          primary_marketplace: ud?.default_marketplace || null,
-          selected_sub_user: ud?.sub_user?.name || null,
-        });
-        localStorage.setItem("isAdmin", "0");
-        localStorage.setItem("primary_marketplace", ud?.default_marketplace || null);
-        localStorage.setItem("user_data", JSON.stringify(ud));
-        localStorage.setItem("user_type", String(ud?.user_type ?? ""));
-        localStorage.setItem("selected_sub_user", ud?.sub_user?.name || null);
-        setAuthToken((loginRes as any)?.data?.auth_token);
-        setSubUserToken(ud?.sub_user?.auth_token);
-        setLoading(false);
-        setRedirect(true);
-        return;
-      }
+    // Verifying the OTP IS the sign-in: the backend runs completeSignup and returns
+    // an auth_token plus the same sanitized user_data a login would, so the session
+    // is established from this response.
+    //
+    // There used to be a second POST /login here, re-sending the password the form
+    // still held. It was pure overhead — a round trip that could only confirm what
+    // the response above already proved — and it was a failure point with nothing
+    // behind it: when that call failed, the branch below dumped a user who had just
+    // successfully signed up onto the sign-in page, password gone, with no idea
+    // their account existed. Reading the token we were already handed removes the
+    // failure entirely rather than making it less likely.
+    const authToken = verifyRes?.data?.auth_token;
+    const ud = verifyRes?.data?.user_data;
+    if (authToken && ud) {
+      localStorage.clear();
+      contextValue?.updateCommonGlobalVal({
+        isAdmin: 0,
+        user_data: JSON.stringify(ud),
+        user_type: ud?.user_type,
+        primary_marketplace: ud?.default_marketplace || null,
+        selected_sub_user: ud?.sub_user?.name || null,
+      });
+      localStorage.setItem("isAdmin", "0");
+      localStorage.setItem("primary_marketplace", ud?.default_marketplace || null);
+      localStorage.setItem("user_data", JSON.stringify(ud));
+      localStorage.setItem("user_type", String(ud?.user_type ?? ""));
+      localStorage.setItem("selected_sub_user", ud?.sub_user?.name || null);
+      setAuthToken(authToken);
+      setSubUserToken(ud?.sub_user?.auth_token);
+      // `localStorage.clear()` above does not touch sessionStorage, so a stale
+      // "credentials already confirmed" flag from an earlier session in this tab
+      // would make PageIndex skip its onboarding probe and drop the new user on
+      // the dashboard — which, with no subscription yet, is the lockout screen.
+      sessionStorage.removeItem("onboarding_credentials_ok");
+      setLoading(false);
+      setRedirect(true);
+      return;
     }
-    // Fallback: no password or login failed — go to sign-in
+    // Only reached if the backend verified the OTP but returned no token — the
+    // account exists, so say so rather than showing an error.
     localStorage.clear();
     DisplayNotification("success", "Success", verifyRes?.data?.message ?? "Email verified! Please sign in.");
     setLoading(false);
@@ -200,7 +222,9 @@ function SignUp() {
   const isSubmitDisabled = loading || (
     isOtpStep
       ? !optValue.trim()
-      : !countryCode ||
+      : !userInfo.first_name.trim() ||
+        !userInfo.last_name.trim() ||
+        !countryCode ||
         !userInfo.contact_no.trim() ||
         !userInfo.email.trim() ||
         !EMAIL_RE.test(userInfo.email) ||
@@ -208,10 +232,25 @@ function SignUp() {
   );
 
   if (hasAuthToken() || redirect) {
+    // A user who just signed up has, by definition, connected nothing — so send
+    // them straight to the wizard instead of to the dashboard.
+    //
+    // Routing through /dashboard was the bug: PageIndex has to ask the server
+    // "is this account connected?" before it can redirect on, and /dashboard is
+    // not in UNLOCKED_PATHS. With the collect-card toggle ON a brand-new seller
+    // has stripe_status = null, so for the duration of that round trip (and
+    // permanently, if the probe is skipped or fails open) the subscription
+    // lockout renders instead — the user lands on "Choose a Plan" rather than
+    // onboarding. /onboarding-user is an unlocked path, so going there directly
+    // skips both the round trip and the lockout.
     return (
       <Navigate
         to={
-          localStorage.getItem("user_type") === "1" ? `/manage-user` : "/dashboard"
+          localStorage.getItem("user_type") === "1"
+            ? `/manage-user`
+            : localStorage.getItem("user_type") === "2"
+            ? `/user-accounts`
+            : "/onboarding-user"
         }
       />
     );
@@ -297,6 +336,42 @@ function SignUp() {
                 )}
 
                 <div className="row g-5 mb-5 align-items-center">
+                  {Object.entries(verifyUserData)?.length === 0 && (
+                    <>
+                      <div className="col-md-6 fv-row">
+                        <label className="form-label fw-semibold mb-1">
+                          First Name <span className="text-danger">*</span>
+                        </label>
+                        <Input
+                          type="text"
+                          className="ant_common_input auth-input"
+                          placeholder="First name"
+                          size="large"
+                          style={{ height: '50px' }}
+                          value={userInfo?.first_name}
+                          onChange={(e) => {
+                            setUserInfo({ ...userInfo, first_name: e.target.value });
+                          }}
+                        />
+                      </div>
+                      <div className="col-md-6 fv-row">
+                        <label className="form-label fw-semibold mb-1">
+                          Last Name <span className="text-danger">*</span>
+                        </label>
+                        <Input
+                          type="text"
+                          className="ant_common_input auth-input"
+                          placeholder="Last name"
+                          size="large"
+                          style={{ height: '50px' }}
+                          value={userInfo?.last_name}
+                          onChange={(e) => {
+                            setUserInfo({ ...userInfo, last_name: e.target.value });
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="col-md-12 fv-row">
                     {Object.entries(verifyUserData)?.length === 0 && (
                       <label className="form-label fw-semibold mb-1">

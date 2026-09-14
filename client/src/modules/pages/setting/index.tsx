@@ -121,28 +121,23 @@ const Setting = () => {
       </div>
 
       {isOAuthLoadingScreen ? (
-        <PageJsWrapper style={{ height: 'calc(100vh - 200px)' }}>
-          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-            <svg style={{ flex: '0 0 auto' }}>
-              <text
-                x="50%"
-                y="50%"
-                dy=".35em"
-                textAnchor="middle"
-                style={{
-                  fontSize: window.innerWidth >= 992 ? '100px' : '70px',
-                  fontWeight: '800',
-                }}
-              >
-                Bid Bison
-              </text>
-            </svg>
-            <span style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
-              {addAccountFlow === 'ads' || onboardingFlow === 'ads'
-                ? 'Connecting your advertising account…'
-                : 'Connecting your seller account…'}
-            </span>
-          </div>
+        // Sits inside the app shell, so it centres in the space below the header
+        // rather than taking the viewport.
+        <PageJsWrapper
+          style={{ minHeight: 'calc(100vh - 200px)', flexDirection: 'column', gap: 8 }}
+        >
+          <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
+            <text x="50%" y="50%" dy=".35em" textAnchor="middle">
+              Bid Bison
+            </text>
+          </svg>
+          <span
+            style={{ color: 'var(--color-text-muted)', fontSize: 14, textAlign: 'center' }}
+          >
+            {addAccountFlow === 'ads' || onboardingFlow === 'ads'
+              ? 'Connecting your advertising account…'
+              : 'Connecting your seller account…'}
+          </span>
         </PageJsWrapper>
       ) : (
       <Tabs

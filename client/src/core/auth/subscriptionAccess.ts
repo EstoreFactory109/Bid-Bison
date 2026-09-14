@@ -47,6 +47,25 @@ export function isSubscriptionActive(status: unknown): boolean {
   return ACTIVE_STATUSES.has(String(status ?? "").toLowerCase());
 }
 
+/**
+ * Where to send a session whose connection status could not be determined.
+ *
+ * Both redirect paths (the login page and PageIndex) fail open when
+ * `GET /onboarding/status` errors, so that a transient failure never strands a
+ * working account. The trap is the destination: `homePath` is `/dashboard` for a
+ * seller, which is not an unlocked path — so for anyone without a live
+ * subscription, failing open lands on the lockout screen instead of the app. With
+ * the collect-card toggle ON that is every brand-new signup, whose `stripe_status`
+ * is null until they reach the billing step of the wizard. They would be shown
+ * "Choose a Plan" before ever being offered onboarding.
+ *
+ * Onboarding is in UNLOCKED_PATHS and is where an unclassified account belongs
+ * anyway — it is the one place that can move them forward.
+ */
+export function safeLandingPath(homePath: string): string {
+  return isSubscriptionBlocked() ? "/onboarding-user" : homePath;
+}
+
 export function isUnlockedPath(pathname: string): boolean {
   return UNLOCKED_PATHS.has(pathname);
 }

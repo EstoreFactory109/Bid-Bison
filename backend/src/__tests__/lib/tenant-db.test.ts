@@ -26,6 +26,7 @@ import {
   assertSafeDbName,
   evictTenantPool,
   getTenantPool,
+  sweepIdleTenantPools,
 } from '../../lib/tenant-db.js';
 import { buildDbName } from '../../services/db-provisioner.service.js';
 
@@ -303,5 +304,99 @@ describe('DRIFT GUARD: the two assertSafeDbName copies agree', () => {
   it('a truncated slug still leaves the name well under MySQL\'s 64-char limit', () => {
     // esf_db_ (7) + 10 hex + _ (1) + 30 = 48.
     expect(buildDbName('a'.repeat(100)).length).toBeLessThanOrEqual(64);
+  });
+});
+
+/**
+ * Idle-pool reclamation.
+ *
+ * WHY THIS EXISTS AT ALL
+ * mysql2 defaults `maxIdle` to `connectionLimit`, so a pool that ever got busy
+ * held all five connections open for the life of the process — and pools are
+ * cached per tenant and never closed. Startup walks every tenant to build the
+ * schedule, so the whole fleet ends up pooled regardless of who is active: at
+ * ~200 tenants that is ~1000 connections against a server allowing 630. It
+ * reached "Too many connections" and took login and signup down with it.
+ *
+ * WHY EVICTION KEYS OFF QUERIES, NOT HANDOUTS
+ * Callers fetch a pool once and then use that reference for a whole job —
+ * campaign-sync holds one for minutes, passing it to helpers. Timing out on when
+ * the pool was *fetched* would close it underneath a job still running, and every
+ * later query would fail with "Pool is closed". That is the case the last test
+ * here pins down.
+ */
+describe('idle pool reclamation', () => {
+  it('caps idle connections so a quiet tenant does not hold the whole pool', () => {
+    getTenantPool(freshName());
+
+    const cfg = createPool.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(cfg['connectionLimit']).toBe(5); // burst capacity is unchanged
+    expect(cfg['maxIdle']).toBe(1);         // …but resting cost is one
+    expect(cfg['idleTimeout']).toBe(60_000);
+  });
+
+  it('closes a pool nothing has touched for the idle window', () => {
+    const name = freshName();
+    const pool = getTenantPool(name) as unknown as { end: ReturnType<typeof vi.fn> };
+
+    const evicted = sweepIdleTenantPools(Date.now() + 31 * 60_000);
+
+    expect(evicted).toContain(name);
+    expect(pool.end).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a recently used pool alone', () => {
+    const name = freshName();
+    const pool = getTenantPool(name) as unknown as { end: ReturnType<typeof vi.fn> };
+
+    // Only a few minutes have passed — well inside the window.
+    expect(sweepIdleTenantPools(Date.now() + 5 * 60_000)).not.toContain(name);
+    expect(pool.end).not.toHaveBeenCalled();
+  });
+
+  it('hands out a fresh pool after eviction', () => {
+    const name = freshName();
+    const first = getTenantPool(name);
+    sweepIdleTenantPools(Date.now() + 31 * 60_000);
+
+    expect(getTenantPool(name)).not.toBe(first);
+  });
+
+  it('does NOT evict a pool a long-running job is still querying through', async () => {
+    // The regression that would break campaign-sync: the job fetched its pool
+    // well over the idle window ago, but has been querying the whole time. The
+    // query is what counts as activity, not the handout.
+    const name = freshName();
+    const pool = getTenantPool(name) as unknown as {
+      query: (...a: unknown[]) => Promise<unknown>;
+      end: ReturnType<typeof vi.fn>;
+    };
+
+    const longAfterHandout = Date.now() + 45 * 60_000;
+    vi.setSystemTime(longAfterHandout);
+    await pool.query('SELECT 1'); // the job is alive and working
+
+    expect(sweepIdleTenantPools(longAfterHandout + 60_000)).not.toContain(name);
+    expect(pool.end).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('keeps method identity intact through the usage tracker', () => {
+    // The tracker wraps the pool in a Proxy. Rebuilding a function on every
+    // property read would break `pool.end === pool.end` for callers and doubles.
+    const pool = getTenantPool(freshName()) as unknown as Record<string, unknown>;
+
+    expect(pool['end']).toBe(pool['end']);
+    expect(pool['query']).toBe(pool['query']);
+  });
+
+  it('honours TENANT_POOL_IDLE_MINUTES', () => {
+    process.env['TENANT_POOL_IDLE_MINUTES'] = '1';
+    const name = freshName();
+    const pool = getTenantPool(name) as unknown as { end: ReturnType<typeof vi.fn> };
+
+    expect(sweepIdleTenantPools(Date.now() + 2 * 60_000)).toContain(name);
+    expect(pool.end).toHaveBeenCalledOnce();
+    delete process.env['TENANT_POOL_IDLE_MINUTES'];
   });
 });

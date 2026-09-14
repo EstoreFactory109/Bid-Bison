@@ -10,6 +10,7 @@ import { hasAuthToken } from "../../core/auth/tokenStorage";
 import {
   isSubscriptionBlocked,
   isUnlockedPath,
+  safeLandingPath,
   SUBSCRIPTION_REQUIRED_EVENT,
 } from "../../core/auth/subscriptionAccess";
 import { GlobalContext } from "../../commonContext";
@@ -17,6 +18,7 @@ import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
 import SubscriptionLocked from "./subscription-locked";
 import AddPhoneModal from "./add-phone-modal";
+import { isSetupIncomplete } from "../../core/auth/setupStatus";
 
 /**
  * True when the current session is locked out because its (managing) agency is
@@ -81,12 +83,11 @@ const PageIndex = () => {
       userData?.login_source === "switch_user" ||
       localStorage.getItem("isAdmin") === "1" ||
       !!safeJsonParse(localStorage.getItem("agency_parent_data"));
-    const migrationStatus = Number(userData?.migration_status);
     if (
       userType !== "1" &&
       userType !== "2" &&
       !isSwitchSession &&
-      (migrationStatus === 0 || migrationStatus === 2)
+      isSetupIncomplete(userData)
     ) {
       navigate("/account-setup", { replace: true });
       return;
@@ -103,6 +104,23 @@ const PageIndex = () => {
       location?.pathname === "/" || isOnOnboarding
         ? homePath
         : `${location?.pathname}${location?.search}`;
+
+    // Where to go when the connection probe cannot answer.
+    //
+    // Failing open is right — a transient error must never strand a working
+    // account — but the destination has to be somewhere the user can actually
+    // land. `intendedPath` is /dashboard for a seller, which is not an unlocked
+    // path, so for anyone without a live subscription failing open means the
+    // lockout screen. With the collect-card toggle ON that is every brand-new
+    // signup (stripe_status is null until the wizard's billing step), so a single
+    // failed probe hands them "Choose a Plan" instead of onboarding.
+    //
+    // Someone already on the wizard stays there; everyone else gets the same
+    // lockout-aware landing the login page uses.
+    const fallbackPath =
+      location.pathname === "/onboarding-user"
+        ? "/onboarding-user"
+        : safeLandingPath(intendedPath);
 
     // Admins, agency users, admin switch sessions, and OAuth callback paths skip the credentials check
     if (
@@ -146,13 +164,13 @@ const PageIndex = () => {
         } else {
           // API or backend error — fail open so transient errors never lock out a connected user
           setIsTokenChecking(false);
-          navigate(intendedPath, { replace: true });
+          navigate(fallbackPath, { replace: true });
         }
       })
       .catch(() => {
         // Network error — fail open
         setIsTokenChecking(false);
-        navigate(intendedPath, { replace: true });
+        navigate(fallbackPath, { replace: true });
       });
   }, []);
 
@@ -273,23 +291,14 @@ const PageIndex = () => {
   return (
     <>
       {isTokenChecking ? (
-        <PageJsWrapper style={{ height: "100%" }}>
-          <div style={{ height: "100%" }}>
-            <svg>
-              <text
-                x="50%"
-                y="50%"
-                dy=".35em"
-                textAnchor="middle"
-                style={{
-                  fontSize: window.innerWidth >= 992 ? "100px" : "70px",
-                  fontWeight: "800",
-                }}
-              >
-                Bid Bison
-              </text>
-            </svg>
-          </div>
+        // Stands in for the whole app while we work out where to send the user,
+        // so it takes the full viewport and centres itself in it.
+        <PageJsWrapper $fullScreen>
+          <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
+            <text x="50%" y="50%" dy=".35em" textAnchor="middle">
+              Bid Bison
+            </text>
+          </svg>
         </PageJsWrapper>
       ) : agencyBlocked ? (
         <AgencyInactive />

@@ -1,4 +1,4 @@
-import { eq, sql, and, isNull, isNotNull, ne, gte, desc } from 'drizzle-orm';
+import { eq, sql, and, or, isNull, isNotNull, ne, gte, desc } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
@@ -224,6 +224,8 @@ export const userRepository = {
 
   async upsertPendingSignup(data: {
     name: string;
+    first_name?: string | undefined;
+    last_name?: string | undefined;
     email: string;
     password: string;
     contact_no?: string | undefined;
@@ -238,6 +240,11 @@ export const userRepository = {
         .update(users)
         .set({
           name:              data.name,
+          // Re-signup before verifying overwrites the earlier attempt, so the
+          // name parts have to move with it or the row keeps the old person's.
+          first_name:        data.first_name ?? null,
+          last_name:         data.last_name  ?? null,
+          seller_name:       data.name,
           password:          data.password,
           contact_no:        data.contact_no ?? null,
           country_code:      data.country_code ?? null,
@@ -255,6 +262,11 @@ export const userRepository = {
     try {
       await db.insert(users).values({
         name:              data.name,
+        // The parts the signup form now collects. `name` is the composed display
+        // name every consumer reads (emails, the tenant DB slug, team alerts);
+        // these are kept alongside it so the two halves stay recoverable.
+        first_name:        data.first_name ?? null,
+        last_name:         data.last_name  ?? null,
         email:             data.email,
         password:          data.password,
         contact_no:        data.contact_no ?? null,
@@ -264,6 +276,11 @@ export const userRepository = {
         email_verify:      0,
         verification_code: data.otpCode,
         migration_status:  0,
+        // Must be set explicitly. The column defaults to 1 so the tenants that
+        // predate the split stay valid without a backfill, which means a new row
+        // that leaves it out claims its tables already exist — and the UI gate
+        // reads this, not migration_status.
+        core_migration_status: 0,
         created_at:        now,
         updated_at:        now,
       });
@@ -312,6 +329,10 @@ export const userRepository = {
       .set({
         db_name:           dbName,
         migration_status:  0,
+        // The database exists but holds no tables yet — the caller builds the core
+        // four immediately after this and flips it to 1. Leaving it at whatever it
+        // was would let the gate through in the gap.
+        core_migration_status: 0,
         updated_at:        Math.floor(Date.now() / 1000),
       })
       .where(eq(users.id, n));
@@ -327,6 +348,52 @@ export const userRepository = {
         updated_at:       Math.floor(Date.now() / 1000),
       })
       .where(eq(users.id, n));
+  },
+
+  /** The user-facing setup gate — see core_migration_status in db/schema.ts. */
+  async updateCoreMigrationStatus(id: string | number, status: 0 | 1 | 2): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db
+      .update(users)
+      .set({
+        core_migration_status: status,
+        updated_at:            Math.floor(Date.now() / 1000),
+      })
+      .where(eq(users.id, n));
+  },
+
+  /**
+   * Tenants whose schema never fully landed — the background migration job was
+   * lost (Redis flushed, process killed mid-deploy) or burned through its retries,
+   * or the inline core step itself failed. The startup sweep re-drives these so
+   * nobody is left permanently half-migrated with no one watching.
+   *
+   * Returns both statuses because they are repaired differently: a bad core is run
+   * inline (four tables), a bad full schema goes back on the queue.
+   */
+  async findIncompleteMigrations(): Promise<
+    Array<{ id: number; db_name: string; core_migration_status: number; migration_status: number }>
+  > {
+    const rows = await db
+      .select({
+        id: users.id,
+        db_name: users.db_name,
+        core_migration_status: users.core_migration_status,
+        migration_status: users.migration_status,
+      })
+      .from(users)
+      .where(
+        and(
+          or(ne(users.core_migration_status, 1), ne(users.migration_status, 1)),
+          isNotNull(users.db_name),
+          ne(users.db_name, ''),
+        ),
+      );
+    return rows.filter(
+      (r): r is { id: number; db_name: string; core_migration_status: number; migration_status: number } =>
+        Boolean(r.db_name),
+    );
   },
 
   async findActiveWithDb(): Promise<Array<{ id: number; db_name: string; email: string; name: string }>> {

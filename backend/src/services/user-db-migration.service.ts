@@ -7,6 +7,9 @@ import { users, subscriptionPlans, agencySellerMapping, emailClickEvents, agency
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
 import { systemEventProcesses } from '../migration/user_migrations/system_event_processes.js';
+import { userCredentials } from '../migration/user_migrations/user_credentials.js';
+import { userDataScheduler } from '../migration/user_migrations/user_data_scheduler.js';
+import { userTimezone } from '../migration/user_migrations/user_timezone.js';
 import { advertisingNegativeKeywords } from '../migration/user_migrations/advertising_negative_keywords.js';
 import { advertisingNegativeProductTargeting } from '../migration/user_migrations/advertising_negative_product_targeting.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
@@ -15,6 +18,7 @@ import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid
 import { advInventoryGuardState } from '../migration/user_migrations/adv_inventory_guard_state.js';
 import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
 
 type DrizzleColumn = {
@@ -144,7 +148,41 @@ function getTableIndexes(table: DrizzleTable): DrizzleIndexBuilder[] {
   return indexes as DrizzleIndexBuilder[];
 }
 
-async function applyTable(connection: PoolConnection, table: DrizzleTable): Promise<void> {
+type IndexSpec = { name: string; columns: string[]; unique: boolean };
+
+function getIndexSpecs(table: DrizzleTable): IndexSpec[] {
+  const specs: IndexSpec[] = [];
+  for (const indexBuilder of getTableIndexes(table)) {
+    const name = indexBuilder.config?.name;
+    const columns = indexBuilder.config?.columns?.map((column) => column.name).filter(Boolean) as string[] | undefined;
+    if (!name || !columns || columns.length === 0) continue;
+    specs.push({ name, columns, unique: Boolean(indexBuilder.config?.unique) });
+  }
+  return specs;
+}
+
+/**
+ * Applies one table definition to the connection's current database.
+ *
+ * `fresh` is the signup path, where the database was created moments ago and the
+ * table therefore cannot pre-exist. That lets us collapse what the idempotent path
+ * needs — CREATE TABLE, an INFORMATION_SCHEMA column probe, SHOW INDEX, then one
+ * CREATE INDEX per index — into a single CREATE TABLE carrying its indexes inline.
+ * Across the 91 tenant tables that is ~500 sequential round-trips down to 91, and
+ * the INFORMATION_SCHEMA probe is the slowest of them: it degrades as tenants are
+ * added, since every tenant contributes another 91 rows to scan.
+ *
+ * Retry-safe despite the assumption: CREATE TABLE is atomic, so a table either
+ * exists complete (indexes included) or not at all — a half-built table is not a
+ * state this can leave behind. The caller still drops back to the idempotent path
+ * on a retry (see the worker's attemptsMade check) so that a table created by an
+ * older deploy, without inline indexes, still gets them.
+ */
+async function applyTable(
+  connection: PoolConnection,
+  table: DrizzleTable,
+  opts: { fresh?: boolean } = {},
+): Promise<void> {
   const tableName = getTableName(table);
   const columns = getTableColumns(table);
   const primaryColumns = columns.filter((col) => col.primary).map((col) => quoteIdentifier(col.name));
@@ -152,6 +190,19 @@ async function applyTable(connection: PoolConnection, table: DrizzleTable): Prom
   const createTableParts = columns.map((col) => buildColumnDefinition(col));
   if (primaryColumns.length > 0) {
     createTableParts.push(`PRIMARY KEY (${primaryColumns.join(', ')})`);
+  }
+
+  if (opts.fresh) {
+    for (const spec of getIndexSpecs(table)) {
+      const keyword = spec.unique ? 'UNIQUE KEY' : 'KEY';
+      createTableParts.push(
+        `${keyword} ${quoteIdentifier(spec.name)} (${spec.columns.map(quoteIdentifier).join(', ')})`
+      );
+    }
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(tableName)} (${createTableParts.join(', ')}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    );
+    return;
   }
 
   await connection.query(
@@ -187,15 +238,12 @@ async function applyTable(connection: PoolConnection, table: DrizzleTable): Prom
       .filter((indexName) => indexName !== 'PRIMARY')
   );
 
-  for (const indexBuilder of getTableIndexes(table)) {
-    const indexName = indexBuilder.config?.name;
-    const indexColumns = indexBuilder.config?.columns?.map((column) => column.name).filter(Boolean) as string[] | undefined;
-    if (!indexName || !indexColumns || indexColumns.length === 0) continue;
-    if (existingIndexes.has(indexName)) continue;
+  for (const spec of getIndexSpecs(table)) {
+    if (existingIndexes.has(spec.name)) continue;
 
-    const uniquePrefix = indexBuilder.config?.unique ? 'UNIQUE ' : '';
+    const uniquePrefix = spec.unique ? 'UNIQUE ' : '';
     await connection.query(
-      `CREATE ${uniquePrefix}INDEX ${quoteIdentifier(indexName)} ON ${quoteIdentifier(tableName)} (${indexColumns.map(quoteIdentifier).join(', ')})`
+      `CREATE ${uniquePrefix}INDEX ${quoteIdentifier(spec.name)} ON ${quoteIdentifier(tableName)} (${spec.columns.map(quoteIdentifier).join(', ')})`
     );
   }
 }
@@ -290,8 +338,73 @@ async function loadMigrationTables(filePath: string): Promise<DrizzleTable[]> {
   return Object.values(imported).filter(isDrizzleTable);
 }
 
+/**
+ * The only tenant tables the onboarding flow touches, start to finish:
+ *
+ *   user_credentials       saveSpCredential / saveAdProfile, GET /onboarding/status,
+ *                          getUserCredentials, and Email 5's structural insight
+ *   user_timezone          saveSpCredential (findTimezone / insertTimezone)
+ *   user_data_scheduler    notifyAccountConnected → seedDefaultConfigs
+ *   system_event_processes seedDefaultConfigs
+ *
+ * Everything else in the tenant schema is report storage that nothing reads until
+ * Amazon data lands hours later, which is what lets these four be created up front
+ * while the other 87 are still being built in the background. Keep this list in
+ * sync if onboarding ever starts writing somewhere new — a table missing from here
+ * fails a user mid-connect rather than degrading quietly.
+ */
+const CORE_TABLES: DrizzleTable[] = [
+  userCredentials    as unknown as DrizzleTable,
+  userTimezone       as unknown as DrizzleTable,
+  userDataScheduler  as unknown as DrizzleTable,
+  systemEventProcesses as unknown as DrizzleTable,
+];
+
+const CORE_TABLE_NAMES = new Set(CORE_TABLES.map((table) => getTableName(table)));
+
 export const userDbMigrationService = {
-  async migrateDatabase(dbName: string): Promise<void> {
+  /**
+   * Creates just the tables onboarding needs, so a brand-new user can start
+   * connecting Amazon immediately instead of waiting out the full schema.
+   *
+   * Roughly eleven statements, which is why this runs inline in the signup request
+   * rather than through a queue — a Redis round-trip plus worker pickup would cost
+   * more than the work itself. The full migration is enqueued in parallel by the
+   * provisioner and keeps running while the user is in the OAuth flow.
+   */
+  async migrateCoreTables(dbName: string): Promise<void> {
+    const connection = await pool.getConnection();
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+
+      for (const table of CORE_TABLES) {
+        await applyTable(connection, table, { fresh: true });
+      }
+
+      // The race-safe "one active account per marketplace" guard. Onboarding starts
+      // inserting credentials the moment this returns, so it has to be in place now
+      // and not with the background phase.
+      await enforceCredentialUniqueness(connection);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'migrateCoreTables');
+    }
+  },
+
+  /**
+   * Applies the tenant schema.
+   *
+   * `skipCore` is the signup path: migrateCoreTables() has already built those four
+   * tables and onboarding may be writing to them right now, so the background phase
+   * leaves them alone rather than issuing concurrent DDL against a live table.
+   *
+   * `fresh` skips the per-table existence probes — only correct when the database
+   * was just created. See applyTable().
+   */
+  async migrateDatabase(
+    dbName: string,
+    opts: { fresh?: boolean; skipCore?: boolean } = {},
+  ): Promise<void> {
     const connection = await pool.getConnection();
     try {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
@@ -300,7 +413,8 @@ export const userDbMigrationService = {
       for (const migrationFile of migrationFiles) {
         const tables = await loadMigrationTables(migrationFile);
         for (const table of tables) {
-          await applyTable(connection, table);
+          if (opts.skipCore && CORE_TABLE_NAMES.has(getTableName(table))) continue;
+          await applyTable(connection, table, { fresh: opts.fresh ?? false });
         }
       }
 
@@ -321,18 +435,28 @@ export const userDbMigrationService = {
       `).catch(() => {});
 
       // Enforce one active account per marketplace at the DB level (race-safe).
-      await enforceCredentialUniqueness(connection).catch((err: unknown) => {
-        logger.warn(`migrateDatabase: enforceCredentialUniqueness failed for ${dbName} — ${(err as Error).message}`);
-      });
+      // Skipped on the signup path: migrateCoreTables() already applied it, and
+      // re-running its dedup UPDATE against credentials onboarding is writing right
+      // now would be a concurrent write for no gain.
+      if (!opts.skipCore) {
+        await enforceCredentialUniqueness(connection).catch((err: unknown) => {
+          logger.warn(`migrateDatabase: enforceCredentialUniqueness failed for ${dbName} — ${(err as Error).message}`);
+        });
+      }
     } finally {
       // Reset database context to the main DB before returning to the pool.
       // Without this the connection stays pointed at the user's DB, and subsequent
       // Drizzle queries (UPDATE users SET migration_status ...) run against the
       // wrong schema, causing "Table not found" failures.
-      await connection
-        .query(`USE ${quoteIdentifier(process.env['DB_NAME'] ?? 'bidbison')}`)
-        .catch(() => {});
-      connection.release();
+      //
+      // This used to swallow a failed restore and release anyway, which quietly put
+      // a tenant-pointed connection back into the MAIN pool — the next request to
+      // draw it failed on `users` or `agency_seller_mapping` with an error naming
+      // only the SQL. releaseOnMainDb destroys such a connection instead, which
+      // costs one handshake and cannot poison other callers. That matters more now
+      // than it did: this runs concurrently with live signup traffic rather than
+      // alone in a worker.
+      await releaseOnMainDb(connection, process.env['DB_NAME'] ?? 'bidbison', 'migrateDatabase');
     }
   },
 };
@@ -630,5 +754,65 @@ export const mainDbMigrationService = {
     } finally {
       connection.release();
     }
+  },
+};
+
+/**
+ * Re-drives tenants whose schema never fully landed.
+ *
+ * Signup now splits the schema in two — four tables inline so onboarding can start,
+ * the remaining ~87 on the queue — which means a tenant can sit in a valid but
+ * incomplete state. Normally the queue finishes the job; this exists for when it
+ * cannot: Redis flushed, the process killed mid-deploy, or all five attempts burned
+ * against a transient MySQL fault. Without it those tenants stay half-built with
+ * nothing watching, invisible to the scheduler (findActiveWithDb keys on
+ * migration_status = 1) and collecting no report data at all.
+ *
+ * Runs at startup, non-blocking. A failed core repair is logged and left alone —
+ * that user is already sitting on the setup screen, which is the correct signal.
+ */
+export const migrationReconcileService = {
+  async run(): Promise<void> {
+    const stuck = await userRepository.findIncompleteMigrations().catch((err: unknown) => {
+      logger.error(`migrationReconcile: could not list incomplete migrations — ${(err as Error).message}`);
+      return [] as Awaited<ReturnType<typeof userRepository.findIncompleteMigrations>>;
+    });
+    if (!stuck.length) return;
+
+    let coreRepaired = 0;
+    let requeued = 0;
+
+    for (const tenant of stuck) {
+      if (tenant.core_migration_status !== 1) {
+        try {
+          await userDbMigrationService.migrateCoreTables(tenant.db_name);
+          await userRepository.updateCoreMigrationStatus(tenant.id, 1);
+          coreRepaired += 1;
+        } catch (err) {
+          logger.warn(`migrationReconcile: core repair failed for userId=${tenant.id} — ${(err as Error).message}`);
+          continue;
+        }
+      }
+
+      if (tenant.migration_status === 1) continue;
+
+      try {
+        // The deterministic jobId is what makes this safe to run on every boot: if
+        // the job is still queued or running, this add is a no-op rather than a
+        // second migration racing the first.
+        await userDbMigrationQueue.add(
+          'reconcile-user-db-migration',
+          { userId: String(tenant.id), dbName: tenant.db_name },
+          { jobId: `user-db-migration-${String(tenant.id)}` },
+        );
+        requeued += 1;
+      } catch (err) {
+        logger.warn(`migrationReconcile: re-enqueue failed for userId=${tenant.id} — ${(err as Error).message}`);
+      }
+    }
+
+    logger.info(
+      `migrationReconcile: ${stuck.length} incomplete tenant(s) — ${coreRepaired} core repaired, ${requeued} re-queued`,
+    );
   },
 };

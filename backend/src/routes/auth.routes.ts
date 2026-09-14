@@ -10,6 +10,10 @@ import { validate } from '../middleware/validate.middleware.js';
 const SignUpSchema = z.object({
   email:        z.string().email('Valid email required'),
   password:     z.string().min(6, 'Password must be at least 6 characters'),
+  // The form collects the two parts; `name` stays accepted so an older caller
+  // that still posts a single full name keeps working.
+  first_name:   z.string().min(1, 'First name is required').optional(),
+  last_name:    z.string().min(1, 'Last name is required').optional(),
   name:         z.string().min(1, 'Name is required').optional(),
   // Must be listed here or the validate middleware strips them from req.body
   // (Zod drops unknown keys), which is why the phone was never saved at signup.

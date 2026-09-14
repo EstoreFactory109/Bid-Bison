@@ -209,23 +209,14 @@ export default function AddAmazonAccount() {
 
   if (loadingInit) {
     return (
-      <PageJsWrapper style={{ height: 'calc(100vh - 200px)' }}>
-        <div style={{ height: '100%' }}>
-          <svg>
-            <text
-              x="50%"
-              y="50%"
-              dy=".35em"
-              textAnchor="middle"
-              style={{
-                fontSize: window.innerWidth >= 992 ? '100px' : '70px',
-                fontWeight: '800',
-              }}
-            >
-              Bid Bison
-            </text>
-          </svg>
-        </div>
+      // Sits inside the app shell, so it centres in the space below the header
+      // rather than taking the viewport.
+      <PageJsWrapper style={{ minHeight: 'calc(100vh - 200px)' }}>
+        <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
+          <text x="50%" y="50%" dy=".35em" textAnchor="middle">
+            Bid Bison
+          </text>
+        </svg>
       </PageJsWrapper>
     );
   }

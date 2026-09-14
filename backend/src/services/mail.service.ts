@@ -92,6 +92,26 @@ const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
   .map(e => e.trim())
   .filter(Boolean);
 
+/**
+ * Pause switch for the two per-event team notifications — "someone signed up"
+ * and "someone connected Amazon".
+ *
+ * ON by default: these are the normal behaviour, and an alert that goes missing
+ * because a flag was left unset is worse than one that has to be turned off
+ * deliberately. Set NOTIFY_SIGNUP_CONNECT=off (or false/0/no) to pause them
+ * again; anything else, including leaving it unset, sends as usual. Neither email
+ * is altered in any way by this — it only decides whether they go out.
+ *
+ * Scope is deliberately just these two. Every other team notification is
+ * untouched: cancellations, the ~48h no-card alert, support mail, and the daily
+ * ops digest — which lists each recent signup that has not connected Amazon or
+ * has no card, so nobody loses sight of new accounts while these are paused.
+ * Nothing sent to users changes either.
+ */
+const SIGNUP_CONNECT_NOTIFY_ENABLED = !['off', 'false', '0', 'no'].includes(
+  String(process.env['NOTIFY_SIGNUP_CONNECT'] ?? '').trim().toLowerCase(),
+);
+
 const transporter = nodemailer.createTransport({
   host: smtpHost,
   port: smtpPort,
@@ -586,6 +606,15 @@ export async function sendAccountConnectedNotification(
   marketplace: string,
 ): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
+  if (!SIGNUP_CONNECT_NOTIFY_ENABLED) {
+    // Logged rather than dropped silently, so a pause nobody remembers turning on
+    // is visible in the logs instead of looking like a broken notification.
+    console.log(
+      `[mail] Account-connected notification PAUSED by NOTIFY_SIGNUP_CONNECT=off — ` +
+      `${name} <${email}> connected ${credentialType} for ${marketplace}`,
+    );
+    return;
+  }
   const connectedAt = new Date().toLocaleString('en-IN', {
     timeZone:  'Asia/Kolkata',
     dateStyle: 'long',
@@ -1597,6 +1626,15 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
 
 export async function sendNewUserNotification(name: string, email: string, phone?: string): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
+  if (!SIGNUP_CONNECT_NOTIFY_ENABLED) {
+    // See the comment on SIGNUP_CONNECT_NOTIFY_ENABLED — the signup still happens
+    // and still shows up in the daily ops digest; only this instant alert is off.
+    console.log(
+      `[mail] New-user notification PAUSED by NOTIFY_SIGNUP_CONNECT=off — ` +
+      `${name} <${email}> signed up`,
+    );
+    return;
+  }
   const joinedAt = new Date().toLocaleString('en-IN', {
     timeZone:  'Asia/Kolkata',
     dateStyle: 'long',
@@ -2175,6 +2213,143 @@ export async function sendIntegrationCompleteEmail(
     console.log(`[mail] integration-complete sent to ${email} — ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] integration-complete failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── Account-at-risk notification (sent to NOTIFY_EMAILS list) ───────────────
+//
+// The two ways an account churns without anyone clicking "cancel":
+//  • the trial ends with no card, so Stripe pauses the subscription and the
+//    account locks itself out (the ONLY churn event in no-card launch mode);
+//  • a renewal payment fails and Stripe starts its retry schedule.
+// Neither reaches sendSubscriptionCancelledNotification, so without this the
+// recovery call never happens.
+
+export type AccountRiskKind = 'trial_ended_no_card' | 'payment_failed';
+
+export interface AccountAtRiskNotice {
+  kind: AccountRiskKind;
+  name: string;
+  email: string;
+  userId: string | number;
+  /** Country code + contact number, or 'Not provided'. */
+  phone: string;
+  /** users.created_at, Unix seconds. */
+  joinedAt: number | null;
+  /** Package display name, when it could be resolved. */
+  plan: string | null;
+  /** Formatted recurring price, e.g. "USD 79.00 / month". Null for a trial. */
+  price: string | null;
+  stripeStatus: string | null;
+  /** null when the tenant DB could not be read. */
+  amazonConnected: boolean | null;
+  /** payment_failed only — what Stripe could not collect. */
+  amountDue?: string | null;
+  /** payment_failed only — which attempt this was. */
+  attemptCount?: number | null;
+  /** payment_failed only — Unix seconds of Stripe's next retry, null when it has given up. */
+  nextAttemptAt?: number | null;
+  /** payment_failed only — Stripe-hosted invoice the customer can pay directly. */
+  invoiceUrl?: string | null;
+}
+
+const RISK_COPY: Record<
+  AccountRiskKind,
+  { badge: string; badgeBg: string; badgeColor: string; heading: string; intro: string; what: string; nextStep: string }
+> = {
+  trial_ended_no_card: {
+    badge:      '&#128274; Trial Ended &mdash; Account Locked',
+    badgeBg:    '#FEE2E2',
+    badgeColor: '#991B1B',
+    heading:    'A trial just ended with no card on file',
+    intro:      'Nobody cancelled. Stripe had nothing to charge, so it paused the subscription and the account is locked out of the product as of now.',
+    what:       'Trial ended with no payment method &mdash; Stripe paused the subscription',
+    nextStep:   'Recovery call. Adding a card from the billing page resumes the subscription immediately and unlocks the account &mdash; no new checkout needed.',
+  },
+  payment_failed: {
+    badge:      '&#9888; Payment Failed',
+    badgeBg:    '#FEF3C7',
+    badgeColor: '#92400E',
+    heading:    'A renewal payment failed',
+    intro:      'Stripe could not charge the card on file. It will keep retrying for a few weeks and then cancel the subscription, so there is a window to save this one.',
+    what:       'Stripe could not charge the card on file',
+    nextStep:   'Recovery call before the retries run out. The hosted invoice link below can be sent straight to the customer to pay without logging in.',
+  },
+};
+
+/**
+ * Fires once per transition INTO the at-risk state — the caller compares the
+ * previous `users.stripe_status` against the new one, so Stripe retrying the
+ * same failed invoice four times still costs the team a single email.
+ */
+export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const copy = RISK_COPY[notice.kind];
+
+  const rows: Array<[string, string]> = [
+    ['Name',   escHtml(notice.name)],
+    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Phone',  escHtml(notice.phone)],
+    ['User ID', escHtml(String(notice.userId))],
+    ['Plan', notice.price
+      ? `${escHtml(notice.plan ?? 'Unknown')} &mdash; ${escHtml(notice.price)}`
+      : escHtml(notice.plan ?? 'Unknown')],
+    ['What happened', copy.what],
+  ];
+
+  if (notice.kind === 'payment_failed') {
+    if (notice.amountDue) rows.push(['Amount due', escHtml(notice.amountDue)]);
+    const attempt = notice.attemptCount ? `Attempt ${notice.attemptCount}` : 'First attempt';
+    const retry = notice.nextAttemptAt
+      ? `${attempt} &middot; next retry ${fmtIst(notice.nextAttemptAt, false)}`
+      : `${attempt} &middot; <strong style="color:#991B1B;">no further retries &mdash; the subscription will be cancelled</strong>`;
+    rows.push(['Stripe retries', retry]);
+  }
+
+  rows.push(['Signed up', fmtIst(notice.joinedAt)]);
+  // Whether they ever got the product working is the single most useful thing to
+  // know before the call: a connected account churned on price or habit, an
+  // unconnected one never saw the product at all.
+  rows.push(['Amazon connected', statePill(notice.amazonConnected, 'Connected', 'Never connected')]);
+  rows.push(['Billing status', escHtml(notice.stripeStatus ?? 'none')]);
+
+  const payLink = notice.kind === 'payment_failed' && notice.invoiceUrl
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;"><tr><td>
+                <a href="${escHtml(notice.invoiceUrl)}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 24px;border-radius:6px;">Open the Stripe invoice</a>
+              </td></tr></table>`
+    : '';
+
+  const body = `${adminInfoCard(rows)}${payLink}
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;">
+              <tr><td style="padding:18px 24px;">
+                <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
+                <div style="font-size:15px;color:#0F1923;line-height:1.6;">${copy.nextStep}</div>
+              </td></tr>
+            </table>`;
+
+  const subject = notice.kind === 'trial_ended_no_card'
+    ? `Trial ended without a card — ${notice.name} (${notice.email})`
+    : `Payment failed${notice.amountDue ? ` (${notice.amountDue})` : ''} — ${notice.name} (${notice.email})`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject,
+      html:    adminShell({
+        title:      'Account At Risk — Bid Bison',
+        badge:      copy.badge,
+        badgeBg:    copy.badgeBg,
+        badgeColor: copy.badgeColor,
+        heading:    copy.heading,
+        intro:      copy.intro,
+        body,
+      }),
+    });
+    console.log(`[mail] account-at-risk (${notice.kind}) sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send account-at-risk notification:`, err);
     throw err;
   }
 }

@@ -2,10 +2,11 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
+import { startTenantPoolSweeper } from './lib/tenant-db.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -65,6 +66,11 @@ mainDbMigrationService.syncSchema()
   .finally(() => {
     const server = app.listen(PORT, () => {
       logger.info(`Server running on http://localhost:${PORT}`);
+      // Close tenant pools nothing has queried in a while. Without this, every
+      // tenant the process ever touches keeps a connection for the life of the
+      // process — and startup walks all of them to build the schedule, so that is
+      // the entire fleet regardless of who is actually active.
+      startTenantPoolSweeper();
       // Start scheduler after server is listening so DB is ready
       schedulerService.start().catch((err: Error) => {
         logger.error(`Scheduler failed to start: ${err.message}`);
@@ -123,6 +129,13 @@ mainDbMigrationService.syncSchema()
         // app_settings — a no-op after the first successful run.
         .then(() => integrationCompleteEmailService.backfillExistingUsers()
           .catch((err: Error) => logger.error(`integration-complete rollout backfill failed: ${err.message}`))
+        )
+        // Re-drive tenants whose schema never fully landed. Signup builds the four
+        // onboarding tables inline and queues the rest, so a lost job leaves a user
+        // able to connect Amazon but with nowhere for their reports to go — and the
+        // scheduler skips them silently. This is the only thing that notices.
+        .then(() => migrationReconcileService.run()
+          .catch((err: Error) => logger.error(`migration reconcile failed: ${err.message}`))
         )
         .finally(() => {
           // Backfill the 'SB Targeting' + 'SD Targeting' scheduler configs on existing

@@ -195,35 +195,21 @@ export default function OnboardingUser() {
   if (finalizing) {
     return (
       <div className="onboarding-overlay">
-        <PageJsWrapper style={{ height: '100%', width: '100%' }}>
-          <div
+        <PageJsWrapper $fullScreen style={{ flexDirection: 'column', gap: 8 }}>
+          <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
+            <text x="50%" y="50%" dy=".35em" textAnchor="middle">
+              Bid Bison
+            </text>
+          </svg>
+          <span
             style={{
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
+              color: 'var(--color-text-muted)',
+              fontSize: 14,
+              textAlign: 'center',
             }}
           >
-            <svg style={{ maxHeight: 220 }}>
-              <text
-                x="50%"
-                y="50%"
-                dy=".35em"
-                textAnchor="middle"
-                style={{
-                  fontSize: window.innerWidth >= 992 ? '90px' : '60px',
-                  fontWeight: 800,
-                }}
-              >
-                Bid Bison
-              </text>
-            </svg>
-            <span style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
-              Finalizing your setup and fetching your account details…
-            </span>
-          </div>
+            Finalizing your setup and fetching your account details…
+          </span>
         </PageJsWrapper>
       </div>
     );

@@ -25,7 +25,18 @@ export const users = mysqlTable('users', {
   address: varchar('address', { length: 255 }),
   verification_code: int('verification_code'),
   email_verify: int('email_verify'),
+  // 0 = pending, 1 = full tenant schema applied, 2 = failed after all retries.
+  // Backend bookkeeping only: findActiveWithDb() and the email pollers treat 1 as
+  // "every tenant table exists", which is what lets the scheduler register report
+  // jobs. Do NOT gate the UI on this — see core_migration_status.
   migration_status: int('migration_status').notNull().default(1),
+  // 0 = pending, 1 = the tables onboarding needs exist, 2 = failed.
+  // This is the user-facing gate: it flips within about a second of signup, while
+  // migration_status is still 0 and the remaining ~87 report tables are being
+  // created in the background. Splitting the two is what removes the multi-minute
+  // setup screen without letting the scheduler loose on a half-built tenant.
+  // Defaults to 1 so every pre-existing user stays valid with no backfill.
+  core_migration_status: int('core_migration_status').notNull().default(1),
   company_registration_number: varchar('company_registration_number', { length: 255 }),
   company_name: varchar('company_name', { length: 255 }),
   status: int('status').default(0),

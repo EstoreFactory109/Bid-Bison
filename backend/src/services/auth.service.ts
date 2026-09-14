@@ -6,7 +6,6 @@ import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.
 import { emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
-import { schedulerService } from './scheduler.service.js';
 import { agencyAccessService } from './agency-access.service.js';
 import { logger } from '../utils/logger.js';
 import { jwtConfig } from '../config/jwt.config.js';
@@ -83,6 +82,8 @@ export const authService = {
 
     const pendingUser = await userRepository.upsertPendingSignup({
       name:         input.name,
+      first_name:   input.first_name,
+      last_name:    input.last_name,
       email:        input.email,
       password:     hashedPassword,
       contact_no:   input.contact_no,
@@ -142,11 +143,21 @@ export const authService = {
     const verifiedUser = await userRepository.findById(user.id);
     if (!verifiedUser) throw new Error('User not found');
 
-    // Wire BullMQ recurring jobs for the new user (token refresh, recommendations,
-    // rules, campaign sync, report sync). Non-fatal — server restart rescans all users.
-    if (verifiedUser.db_name) {
-      schedulerService.registerForUser(String(verifiedUser.id), verifiedUser.db_name).catch(() => {});
-    }
+    // Deliberately NOT calling schedulerService.registerForUser() here.
+    //
+    // It schedules one set of recurring jobs per connected marketplace, reading
+    // them from the tenant's user_credentials — which at this exact moment is an
+    // empty table, because the user has not been through onboarding yet. So it
+    // always scheduled nothing. What it did do was call getTenantPool(), and that
+    // opens a tenant pool (TENANT_DB_POOL_LIMIT, default 5) which is cached for
+    // the life of the process and never evicted. Every signup therefore leaked
+    // five permanent connections to run one query that could only return zero
+    // rows — a real contributor to hitting the server's connection ceiling.
+    //
+    // Nothing is lost by skipping it: user-setting.service calls registerForUser
+    // once an Amazon account is actually connected (which is the first moment
+    // there is anything to schedule), and schedulerService.start() re-scans every
+    // provisioned tenant at boot.
 
     // No-card mode: when the admin "collect card at checkout" toggle is OFF,
     // start the 90-day no-card free trial immediately so the user lands in the

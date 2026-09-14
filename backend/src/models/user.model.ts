@@ -20,7 +20,10 @@ export type UserPublic = Omit<
 export type OtpPurpose = 'signup' | 'forgot_password';
 
 export interface SignupInput {
+  /** Composed by the controller from first + last; the app's single display name. */
   name: string;
+  first_name?: string | undefined;
+  last_name?: string | undefined;
   email: string;
   password: string;
   contact_no?: string | undefined;
