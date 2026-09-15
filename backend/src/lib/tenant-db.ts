@@ -101,6 +101,10 @@ export function getTenantPool(dbName: string): mysql.Pool {
       // it. Resting cost is now one connection per recently-active tenant.
       maxIdle:            1,
       idleTimeout:        60_000,
+      // Same reasoning as the main pool in config/db.ts: recycling bounds how long a
+      // dropped connection can sit in the pool, keepalive stops it being dropped.
+      enableKeepAlive:        true,
+      keepAliveInitialDelay:  10_000,
       // Cap at 50 to prevent unbounded queuing against a broken/missing DB.
       // If all connections are in-use, the 51st request throws immediately
       // instead of waiting forever (which cascades into MySQL max_connections).

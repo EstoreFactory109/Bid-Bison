@@ -17,6 +17,22 @@ export const pool = mysql.createPool({
   database:           process.env['DB_NAME'] ?? 'bidbison',
   waitForConnections: true,
   connectionLimit:    mainDbPoolLimit(),
+  // Keep idle connections alive, and retire the ones that go stale anyway.
+  //
+  // Without this the pool holds a connection open indefinitely between requests,
+  // and anything on the path to the database — a NAT gateway, a VPN, a home
+  // router — silently drops the idle TCP session. The pool does not notice: it
+  // hands the dead socket to the next caller, which fails with ECONNRESET. Since
+  // userRepository.findById() runs on this pool for EVERY authenticated request,
+  // one dropped connection reads to the user as the whole app losing its data —
+  // every page showing "No data", with the real cause three layers down.
+  //
+  // Keepalive probes stop the drop happening; idleTimeout is the backstop for
+  // when it happens anyway. tenant-db.ts already recycles its pools this way,
+  // which is why tenant queries survived while main-DB ones did not.
+  enableKeepAlive:        true,
+  keepAliveInitialDelay:  10_000,
+  idleTimeout:            60_000,
   typeCast(field, next) {
     if (field.type === 'TINY' && field.length === 1) {
       return field.string() === '1';
