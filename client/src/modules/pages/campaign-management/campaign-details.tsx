@@ -71,7 +71,9 @@ const CampaignDetails = (props) => {
                 </div>
                 <div className="card-toolbar">
                   <Tabs
-                    defaultActiveKey="ad_group"
+                    // Controlled by the URL, not just seeded from it — landing on
+                    // ?tab=product_ads must highlight that tab, not "Ad Group".
+                    activeKey={isVisible}
                     items={items}
                     onChange={(e) => {
                       setIsVisible(e);
