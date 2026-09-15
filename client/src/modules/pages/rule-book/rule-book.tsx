@@ -1,6 +1,7 @@
 import { Input, Modal as AntModal, Popconfirm, Select, Switch, message } from "antd";
 import dayjs from "dayjs";
 import React, { useContext, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import EsfTable from "../../../component/esf-table";
@@ -54,7 +55,21 @@ const getAdTypeLabel = (description?: string | null): string => {
 };
 
 const RuleBook = () => {
-  const [activeTab, setActiveTab] = useState<TabKey>("ai-strategies");
+  // The open tab IS the path -- /automation/ai-strategies, /automation/rule-book,
+  // /automation/stock-rules -- rather than component state. Every tab used to share the
+  // single address /automation/rule-book, so a tab could not be linked to, a refresh
+  // always landed back on AI Strategies, and the address bar disagreed with the screen.
+  //
+  // The three paths are registered as separate routes onto this same component, so the
+  // last segment is the tab name and needs no parsing beyond a whitelist check.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const segment = location.pathname.split("/").filter(Boolean).pop() as TabKey | undefined;
+  const activeTab: TabKey =
+    segment && TABS.some((t) => t.key === segment) ? segment : "ai-strategies";
+  // replace: true so flicking between tabs does not bury the page the user arrived from
+  // under a stack of history entries -- Back should leave Automation, not walk the tabs.
+  const setActiveTab = (key: TabKey) => navigate(`/automation/${key}`, { replace: true });
   const contextValue = useContext(GlobalContext);
   const isAgency = contextValue?.data?.user_type == 2;
 

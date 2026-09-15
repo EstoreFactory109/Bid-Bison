@@ -3,6 +3,7 @@ import {
   char,
   date,
   float,
+  index,
   int,
   mysqlTable,
   text,
@@ -53,4 +54,28 @@ export const advAppliedRuleLogs = mysqlTable(
     created_at: bigint('created_at', { mode: 'number' }),
     updated_at: bigint('updated_at', { mode: 'number' }),
   },
+  (table) => [
+    // This table had no index but its primary key, and it is the biggest one a tenant
+    // accumulates — every rule run appends a row per entity it touched, so a live
+    // account reaches hundreds of thousands within months.
+    //
+    // Every read here filters by marketplace and a rule, which without an index means
+    // scanning the whole table AND reading each row's full width (two TEXT columns
+    // among them) until the matching rows turn up. Measured on a 593k-row tenant:
+    // COUNT(*) 1.9s, but the same filter selecting the actual columns took 87s —
+    // enough that the log modal timed out at the proxy and showed a failure rather
+    // than logs. The count was fast for the same reason the select was slow: it never
+    // had to read the rows.
+    //
+    // created_at is the trailing column so the ORDER BY the log list uses is served by
+    // the index too, rather than sorting the matches afterwards.
+    index('idx-applied_rule_logs-mkt_master_created')
+      .on(table.marketplace_id, table.master_rule_id, table.created_at),
+    // The per-sub-rule view filters by rule_id instead of the master.
+    index('idx-applied_rule_logs-mkt_rule_created')
+      .on(table.marketplace_id, table.rule_id, table.created_at),
+    // getActionLogs groups by date across a marketplace, and several callers pass a
+    // date range with no rule at all.
+    index('idx-applied_rule_logs-mkt_date').on(table.marketplace_id, table.date),
+  ],
 );

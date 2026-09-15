@@ -3040,6 +3040,22 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
       // 'search_term' handled by keyword harvesting (separate feature)
     }
 
+    // When the rule last actually ran, stamped on EVERY route into here — scheduled or
+    // "Run now", live or preview. Separate from the scheduling anchor below on purpose:
+    // that one must not move for a manual run, but "Last Run" has to, or a manual-mode
+    // rule (which the sweep never touches) reads "Not run yet" no matter how often the
+    // user runs it. Best-effort — a missing display timestamp is not worth failing a
+    // completed run over.
+    await pool.query(
+      `UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?`,
+      [masterId],
+    ).catch((err) => {
+      logger.warn(
+        `rule-eval: could not stamp last_run_at for master=${masterId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+
     // Stamp the run. previous_execution_time is what anchors an "every N days"
     // schedule, so without this write such a rule would be due every day forever;
     // next_execution_time is derived from the same predicate the skip above uses,

@@ -10,26 +10,31 @@ import Forgotpassword from "./modules/pages/reset-password/forgot-password";
 import Resetpassword from "./modules/pages/reset-password/reset-password";
 import Pricing from "./modules/pages/pricing";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
+import MobileGate from "./modules/layout/mobile-gate";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
 
 function AppRouter() {
   return (
     // basename="/egas"
     <BrowserRouter>
-      <AnnouncementBanner />
-      <Routes>
-        <Route path="/sign-in" element={<Login />} />
-        <Route path="/sign-up" element={<SignUp />} />
-        <Route path="/account-setup" element={<AccountSetup />} />
-        <Route path="/forgot-password" element={<Forgotpassword />} />
-        <Route path="/reset-password" element={<Resetpassword />} />
-        <Route path="/pricing" element={<Pricing />} />
-        {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}
-        <Route path="/callback-ads" element={<ClientInvitation />} />
-        {/* <Route path="/sign-up" component={SignUp} exact /> */}
-        <Route path="/" element={<PageIndex />} />
-        <Route path="*" element={<PageIndex />} />
-      </Routes>
+      {/* Inside the router so it can read the path: the Amazon OAuth callbacks
+          have to render on a phone even though nothing else does. */}
+      <MobileGate>
+        <AnnouncementBanner />
+        <Routes>
+          <Route path="/sign-in" element={<Login />} />
+          <Route path="/sign-up" element={<SignUp />} />
+          <Route path="/account-setup" element={<AccountSetup />} />
+          <Route path="/forgot-password" element={<Forgotpassword />} />
+          <Route path="/reset-password" element={<Resetpassword />} />
+          <Route path="/pricing" element={<Pricing />} />
+          {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}
+          <Route path="/callback-ads" element={<ClientInvitation />} />
+          {/* <Route path="/sign-up" component={SignUp} exact /> */}
+          <Route path="/" element={<PageIndex />} />
+          <Route path="*" element={<PageIndex />} />
+        </Routes>
+      </MobileGate>
     </BrowserRouter>
   );
 }

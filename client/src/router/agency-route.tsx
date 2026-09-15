@@ -25,6 +25,9 @@ export default [
   { path: "/callbackads", component: <Setting />, exact: true },
   { path: "/subscription/checkout-success", component: <SubscriptionSuccess />, exact: true },
   { path: "/subscription/checkout-cancel", component: <CancelPayment />, exact: true },
+  // Same three tab paths as the seller routes — see user-route.tsx.
+  { path: "/automation/ai-strategies", component: <RuleBook />, exact: true },
   { path: "/automation/rule-book", component: <RuleBook />, exact: true },
+  { path: "/automation/stock-rules", component: <RuleBook />, exact: true },
   { path: "/automation/day-parting", component: <Dayparting />, exact: true },
 ];

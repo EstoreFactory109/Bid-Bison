@@ -13,6 +13,8 @@ import { userTimezone } from '../migration/user_migrations/user_timezone.js';
 import { advertisingNegativeKeywords } from '../migration/user_migrations/advertising_negative_keywords.js';
 import { advertisingNegativeProductTargeting } from '../migration/user_migrations/advertising_negative_product_targeting.js';
 import { advertisingProductAds } from '../migration/user_migrations/advertising_product_ads.js';
+import { advAppliedRuleLogs } from '../migration/user_migrations/adv_applied_rule_logs.js';
+import { masterRuleData } from '../migration/user_migrations/master_rule_data.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
@@ -543,6 +545,15 @@ export const schemaIndexBackfillService = {
       // carried an index, so without this every list page load and every toggle would
       // full-scan it. The index is non-unique on purpose — see the table definition.
       advertisingProductAds               as unknown as DrizzleTable,
+      // The rule-log table grows without bound (a row per entity per rule run) and
+      // carried no index at all, so the Rule Book / Stock Rules log modal degraded
+      // into a full scan that read every row's full width — 87s on a 593k-row tenant,
+      // which the proxy cut off as a failure. Tenant migrations only run at signup,
+      // so existing tenants only get these indexes from here.
+      advAppliedRuleLogs                  as unknown as DrizzleTable,
+      // last_run_at is a new column. Without it here, every existing tenant's rule
+      // queries would fail with "Unknown column" the moment this ships.
+      masterRuleData                      as unknown as DrizzleTable,
     ];
     const mainDb = process.env['DB_NAME'] ?? 'bidbison';
     let applied = 0;

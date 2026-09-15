@@ -24,6 +24,7 @@ export const QUEUE_NAMES = {
   BID_SYNC:              'bid-sync',
   NEGATIVE_SYNC:         'negative-sync',
   FIRST_ANALYSIS_EMAIL:  'first-analysis-email',
+  LOG_RETENTION:         'log-retention',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -67,3 +68,7 @@ export const negativeSyncQueue      = makeQueue<{ userId: string; dbName: string
 // First-analysis-email check: periodic sweep that sends the "your first analysis is
 // ready" (or "please reconnect") email once a new user's first fetch has settled.
 export const firstAnalysisEmailQueue = makeQueue<Record<string, never>>(QUEUE_NAMES.FIRST_ANALYSIS_EMAIL, 2, 60_000, 'fixed');
+// Trims adv_applied_rule_logs, which nothing else ever deletes from. Fixed backoff and
+// few attempts on purpose: a nightly sweep that misses one night simply deletes a little
+// more the next, so there is nothing to retry hard for.
+export const logRetentionQueue      = makeQueue<Record<string, never>>(QUEUE_NAMES.LOG_RETENTION, 2, 60_000, 'fixed');

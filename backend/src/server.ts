@@ -23,6 +23,7 @@ import './workers/bid-sync.worker.js';
 import './workers/negative-sync.worker.js';
 import './workers/email-sequence.worker.js';
 import './workers/first-analysis-email.worker.js';
+import './workers/log-retention.worker.js';  // nightly trim of adv_applied_rule_logs
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.

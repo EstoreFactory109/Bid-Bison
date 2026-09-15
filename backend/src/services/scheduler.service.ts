@@ -11,6 +11,7 @@ import {
   keywordHarvestingQueue,
   seederQueue,
   firstAnalysisEmailQueue,
+  logRetentionQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
@@ -501,6 +502,29 @@ async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
 }
 
 /**
+ * Register the nightly rule-log trim.
+ *
+ * 03:30 UTC: after the daily rule sweeps have finished writing and well before the
+ * working day, since this deletes from a table those sweeps write to.
+ */
+async function scheduleLogRetention(): Promise<void> {
+  await purgeStaleRepeatables(logRetentionQueue, 'log-retention');
+
+  await logRetentionQueue
+    .add(
+      'purge-old-rule-logs',
+      {},
+      {
+        jobId:  'daily-log-retention',
+        repeat: { pattern: '30 3 * * *' },
+      },
+    )
+    .catch((err: Error) =>
+      logger.warn(`scheduler: failed to register log-retention job: ${err.message}`),
+    );
+}
+
+/**
  * Register the end-of-day team digest: one email listing every recent signup
  * that has not connected Amazon and every one with no card on file.
  *
@@ -634,6 +658,7 @@ export const schedulerService = {
       scheduleKeywordHarvesting(users),
       scheduleEventSeeding(),
       scheduleFirstAnalysisEmailCheck(),
+      scheduleLogRetention(),
       scheduleWeeklyEmails(users),
     ]);
 

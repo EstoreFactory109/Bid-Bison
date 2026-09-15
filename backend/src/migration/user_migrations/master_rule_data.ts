@@ -24,7 +24,19 @@ export const masterRuleData = mysqlTable(
     schedule_week_days: text('schedule_week_days'),
     schedule_week_day_index: int('schedule_week_day_index'),
     next_execution_time: bigint('next_execution_time', { mode: 'number' }),
+    // The SCHEDULING anchor: when the scheduled sweep last ran this rule, and what an
+    // "every N days" schedule counts forward from. Only the sweep writes it — an
+    // on-demand "Run now" deliberately leaves it alone, because moving the anchor would
+    // silently push the next scheduled run back by however long the gap was.
     previous_execution_time: bigint('previous_execution_time', { mode: 'number' }),
+    // When the rule last actually ran, by any route — scheduled or "Run now", live or
+    // preview. This is what the UI's "Last Run" shows.
+    //
+    // Separate from previous_execution_time because the two answer different questions.
+    // A manual-mode rule is never touched by the sweep, so its anchor stays null
+    // forever: one such rule had run 863 times and still displayed "Not run yet". Using
+    // the anchor for display was reading a scheduling detail as a fact about the rule.
+    last_run_at: bigint('last_run_at', { mode: 'number' }),
     marketplace_name: varchar('marketplace_name', { length: 50 }),
     marketplace_id: varchar('marketplace_id', { length: 30 }),
     created_at: bigint('created_at', { mode: 'number' }),

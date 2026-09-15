@@ -171,8 +171,20 @@ export default [
     component: <AiStrategies />,
     exact: true,
   },
+  // One page, three tabs, three paths. The tab is part of the address so it can be
+  // linked and survives a refresh; RuleBook reads it from the last path segment.
+  {
+    path: "/automation/ai-strategies",
+    component: <RuleBook />,
+    exact: true,
+  },
   {
     path: "/automation/rule-book",
+    component: <RuleBook />,
+    exact: true,
+  },
+  {
+    path: "/automation/stock-rules",
     component: <RuleBook />,
     exact: true,
   },

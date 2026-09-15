@@ -1333,6 +1333,7 @@ export const advertisingRepository = {
       `SELECT id, name, description, rule_type, rule_status, rule_mode, marketplace_id,
               marketplace_name, campaign_list, asin_included, schedule_type, schedule_day,
               schedule_day_name, schedule_week_days, next_execution_time, previous_execution_time,
+              last_run_at,
               created_at, updated_at
        FROM master_rule_data ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
@@ -1350,6 +1351,7 @@ export const advertisingRepository = {
       `SELECT id, name, description, rule_type, rule_status, rule_mode, marketplace_id,
               marketplace_name, campaign_list, asin_included, schedule_type, schedule_day,
               schedule_day_name, schedule_week_days, next_execution_time, previous_execution_time,
+              last_run_at,
               created_at, updated_at
        FROM master_rule_data WHERE id = ? AND deleted_at IS NULL`,
       [id],
@@ -1366,7 +1368,7 @@ export const advertisingRepository = {
               budget_rule_type, budget_date_range, budget_recommended_events, recurrence,
               performance_metric, increase_by_percentage, increased_budget_amount,
               rule_status, marketplace_id, marketplace_name,
-              next_execution_time, previous_execution_time, created_at, updated_at
+              next_execution_time, previous_execution_time, last_run_at, created_at, updated_at
        FROM rule_management WHERE master_rule_id = ? AND deleted_at IS NULL`,
       [id],
     ).catch(() => [[] as RowDataPacket[], null]);

@@ -287,10 +287,17 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Last run",
       width: 130,
-      render: (row: any) =>
-        row?.previous_execution_time
-          ? dayjs(Number(row.previous_execution_time) * 1000).format("MMM DD, YYYY")
-          : <span className="text-muted fs-8">Not run yet</span>,
+      // last_run_at is stamped by every run — scheduled or "Run now". This column used
+      // to read previous_execution_time, which only the scheduled sweep writes, so a
+      // stock rule in manual mode (the sweep never touches those) said "Not run yet"
+      // however many times it had been run. previous_execution_time remains the
+      // fallback for rules that ran before the column existed.
+      render: (row: any) => {
+        const ts = row?.last_run_at || row?.previous_execution_time;
+        return ts
+          ? dayjs(Number(ts) * 1000).format("MMM DD, YYYY")
+          : <span className="text-muted fs-8">Not run yet</span>;
+      },
     },
     {
       title: "Active",

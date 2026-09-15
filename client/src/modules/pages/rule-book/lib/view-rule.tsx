@@ -318,10 +318,14 @@ export default function (props) {
                   </Text>
                 </Flex>
                 <Text strong style={{ fontSize: "15px", color: "#a1a1a1" }}>
-                  {data?.previous_execution_time
-                    ? dayjs(Number(data.previous_execution_time) * 1000).format(
-                        "MMM DD, YYYY"
-                      )
+                  {/* last_run_at is stamped by every run; previous_execution_time only
+                      by the scheduled sweep, so a manual-mode rule showed "Not run yet"
+                      however often it had been run. Falling back to the old field keeps
+                      rules that ran before this column existed from losing their date. */}
+                  {data?.last_run_at || data?.previous_execution_time
+                    ? dayjs(
+                        Number(data.last_run_at || data.previous_execution_time) * 1000
+                      ).format("MMM DD, YYYY")
                     : "Not run yet"}
                 </Text>
               </Flex>

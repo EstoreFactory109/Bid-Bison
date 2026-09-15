@@ -12,13 +12,16 @@ export default [
     label: "Automation",
     children: [
       {
-        key: "/automation/rule-book",
+        // Points at the first tab, which is what the page actually opens on. The other
+        // two tab paths map back to this key for highlighting — see selectedMenu() in
+        // sidebar/index.tsx.
+        key: "/automation/ai-strategies",
         icon: (
           <span className="menu-bullet">
             <span className="bullet bullet-dot" />
           </span>
         ),
-        label: GetLinks("/automation/rule-book", "AI Strategies & Rules"),
+        label: GetLinks("/automation/ai-strategies", "AI Strategies & Rules"),
       },
       {
         key: "/automation/day-parting",

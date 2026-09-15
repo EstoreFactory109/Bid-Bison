@@ -53,14 +53,20 @@ const Sidebar = (props) => {
       ? payload.agency
       : [...getUerTypeMenus(payload.users, contextValue?.data?.user_type)];
 
+  // Paths that are a different address for the same menu entry. Automation's three
+  // tabs are separate routes, so without this the sidebar item stops highlighting the
+  // moment the user switches away from the first tab.
+  const MENU_ALIASES: Record<string, string> = {
+    "/callbacksp": "/setting",
+    "/callbackads": "/setting",
+    "/subscription-plan": "/setting",
+    "/automation/rule-book": "/automation/ai-strategies",
+    "/automation/stock-rules": "/automation/ai-strategies",
+  };
+
   const selectedMenu = () => {
-    const selectedPathName =
-      location?.pathname === "/callbacksp" ||
-      location?.pathname === "/callbackads" ||
-      location?.pathname === "/subscription-plan"
-        ? "/setting"
-        : location?.pathname || "/";
-    return selectedPathName || "/";
+    const path = location?.pathname || "/";
+    return MENU_ALIASES[path] ?? path;
   };
 
   return (
