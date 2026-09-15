@@ -15,7 +15,8 @@ import type {
   NegativeTargetingQuery, DeleteNegativeTargetingRequest,
   KeywordStateUpdateRequest, KeywordTargetingQuery, SearchTermQuery,
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
-  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
+  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery, ProductAdStateUpdateRequest,
+  ProductAdSkuStateUpdateRequest,
   DaypartingQuery,
   KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
   CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
@@ -87,6 +88,11 @@ export const advertisingController = {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on get all portfolios';
       const status = msg.includes('not found') ? 404 : 500;
+      // This is one of the first calls every data page makes, so when the tenant DB is
+      // unreachable it is the failure the user hits first — worth naming in the log.
+      if (status === 500) {
+        logger.error(`getAllPortfolios: failed for user ${req.user?.id}`, { error: msg });
+      }
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -1099,6 +1105,76 @@ export const advertisingController = {
       }
       const data = await advertisingService.getProductAds(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/product-ads/:id/status
+  async updateProductAdState(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as ProductAdStateUpdateRequest;
+      const state = String(body?.state ?? '').trim().toUpperCase();
+      if (!body?.marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      if (state !== 'ENABLED' && state !== 'PAUSED') {
+        res.status(400).json({ success: false, message: "state must be 'ENABLED' or 'PAUSED'" });
+        return;
+      }
+      const data = await advertisingService.updateProductAdState(
+        req.user!.id, String(req.params['id'] ?? ''), { ...body, state },
+      );
+      res.status(200).json({
+        success: true,
+        message: `Product ${state === 'PAUSED' ? 'paused' : 'enabled'} on Amazon.`,
+        data,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/product-ads/sku-scope
+  async getSkuAdScope(req: Request, res: Response): Promise<void> {
+    try {
+      const { marketplace_id, asin } = req.query as { marketplace_id?: string; asin?: string };
+      if (!marketplace_id || !asin) {
+        res.status(400).json({ success: false, message: 'marketplace_id and asin are required' });
+        return;
+      }
+      const data = await advertisingService.getSkuAdScope(req.user!.id, marketplace_id, asin);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/advertising/product-ads/sku-status
+  async updateSkuAdStates(req: Request, res: Response): Promise<void> {
+    try {
+      const body = req.body as ProductAdSkuStateUpdateRequest;
+      const state = String(body?.state ?? '').trim().toUpperCase();
+      if (!body?.marketplace_id || !body?.asin) {
+        res.status(400).json({ success: false, message: 'marketplace_id and asin are required' });
+        return;
+      }
+      if (state !== 'ENABLED' && state !== 'PAUSED') {
+        res.status(400).json({ success: false, message: "state must be 'ENABLED' or 'PAUSED'" });
+        return;
+      }
+      const data = await advertisingService.updateSkuAdStates(req.user!.id, { ...body, state });
+      // The counts carry the whole story, so the message states them rather than a bare
+      // "done": "paused 88, left 2 alone" is what the user needs to trust the action.
+      const verb = state === 'PAUSED' ? 'paused' : 'enabled';
+      const parts = [`${data.applied} ad${data.applied === 1 ? '' : 's'} ${verb} on Amazon`];
+      if (data.skipped) parts.push(`${data.skipped} left unchanged`);
+      if (data.failed) parts.push(`${data.failed} rejected by Amazon`);
+      res.status(200).json({ success: true, message: `${parts.join(', ')}.`, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

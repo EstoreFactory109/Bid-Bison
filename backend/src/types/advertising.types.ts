@@ -1256,6 +1256,36 @@ export interface ProductAnalyticsQuery extends PaginationQuery, DateRangeQuery {
   metric_filter?: string;
 }
 
+/**
+ * Body of PUT /advertising/product-ads/:id/status — pause or enable one advertised
+ * product. The id in the path is Amazon's ad id; the identity fields below are what
+ * the local row is filled in with the first time we see that ad, and are optional
+ * because Amazon only needs the id.
+ */
+export interface ProductAdStateUpdateRequest {
+  marketplace_id: string;
+  state: string;
+  profile_id?: string;
+  campaign_id?: string;
+  ad_group_id?: string;
+  asin?: string;
+  sku?: string;
+}
+
+/**
+ * Body of PUT /advertising/product-ads/sku-status — pause or enable every product ad
+ * carrying one ASIN, within one marketplace.
+ *
+ * Scoped to a marketplace because an Advertising credential is per-marketplace; there
+ * is no cross-marketplace call to make here even if the ASIN is sold in several.
+ */
+export interface ProductAdSkuStateUpdateRequest {
+  marketplace_id: string;
+  asin: string;
+  state: string;
+  profile_id?: string;
+}
+
 // Day-parting
 export type DaypartingStatus = 'ACTIVE' | 'INACTIVE';
 

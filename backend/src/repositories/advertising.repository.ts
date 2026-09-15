@@ -13,6 +13,27 @@ import { logger } from '../utils/logger.js';
 // Tenant DBs whose sb_campaigns_list unique index has been ensured this process.
 const sbCampaignIndexEnsured = new Set<string>();
 
+/**
+ * One row of advertising_product_ads, as the state read/write helpers address it.
+ *
+ * `state` is nullable on purpose: an ad id Amazon no longer returns (archived, or
+ * deleted outside Bid-Bison) is recorded with a null state so the list stops asking
+ * Amazon about it on every page load, while still rendering as unknown rather than
+ * guessing ENABLED.
+ */
+export interface ProductAdStateEntry {
+  marketplace_id: string;
+  product_ad_id: string;
+  state: string | null;
+  campaign_id?: string | null;
+  ad_group_id?: string | null;
+  asin?: string | null;
+  sku?: string | null;
+  advertising_type?: string | null;
+  /** 'manual' | 'sku_bulk'. Omitted for a plain hydration from Amazon. */
+  state_source?: string | null;
+}
+
 /** One row written into sb_campaigns_list. `creative`/`landing_page` are JSON strings. */
 export interface SbCampaignUpsertRow {
   campaign_id: string;
@@ -2924,6 +2945,15 @@ export const advertisingRepository = {
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT ad_id, advertised_asin AS asin, advertised_sku AS sku, campaign_status,
+              -- Correlated scalar subquery, never a JOIN: this query SUM()s metrics with
+              -- GROUP BY, so a join matching two ad-group rows would double every metric
+              -- on the row. A scalar subquery can only contribute one value, and takes no
+              -- bind parameter, so the ordering below is untouched. Same pattern as
+              -- adGroupMeta() in the ad-group list. It is here because a product ad whose
+              -- ad group is paused is not running, however ENABLED the ad itself is — the
+              -- UI needs all three levels to state that honestly.
+              (SELECT ag.ad_group_state FROM advertising_campaign_ad_groups ag
+                WHERE ag.ad_group_id = sp_advertised_product_report.ad_group_id LIMIT 1) AS ad_group_state,
               'SPONSORED_PRODUCTS' AS campaign_type,
               campaign_id, campaign_name, ad_group_id, ad_group_name, marketplace,
               p.item_name, p.image_url, p.price, p.parent_asin,
@@ -2948,6 +2978,190 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return { rows: rows as RowDataPacket[], total };
+  },
+
+  // ── Per-product ad state (advertising_product_ads) ─────────────────────────
+  //
+  // Deliberately kept OUT of the listProductAds query above. That query SUMs report
+  // metrics grouped by ad_id, so LEFT JOINing a table that can hold more than one row
+  // per ad id — the legacy PHP app wrote here and may have left duplicates — would
+  // silently multiply spend, clicks and sales on the rows it matched. Reading the
+  // states in a separate keyed lookup keeps the metrics query exactly as it was.
+
+  /**
+   * Current local state for each of the given ad ids, plus when it was last written.
+   *
+   * `updated_at` comes back with the state because the caller uses it to decide whether
+   * to re-check Amazon: a row nobody has refreshed in hours is worth revalidating, a
+   * fresh one is not.
+   */
+  async getProductAdStates(
+    dbName: string,
+    marketplaceId: string,
+    adIds: string[],
+  ): Promise<Map<string, { state: string | null; updated_at: number }>> {
+    const out = new Map<string, { state: string | null; updated_at: number }>();
+    const ids = [...new Set(adIds.map(id => String(id ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return out;
+
+    const pool = getTenantPool(dbName);
+    const placeholders = ids.map(() => '?').join(',');
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT product_ad_id, product_ads_state, updated_at
+         FROM advertising_product_ads
+        WHERE marketplace_id = ? AND product_ad_id IN (${placeholders})
+        ORDER BY id ASC`,
+      [marketplaceId, ...ids],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    // Highest id wins — with duplicates possible, the most recently inserted row is
+    // the one the app itself wrote.
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['product_ad_id']), {
+        state: (r['product_ads_state'] as string | null) || null,
+        updated_at: Number(r['updated_at'] ?? 0),
+      });
+    }
+    return out;
+  },
+
+  /**
+   * Every product ad carrying this ASIN in one marketplace, with the ad group and
+   * campaign it sits in.
+   *
+   * Amazon has no "SKU" entity — a SKU being advertised is N independent product ads,
+   * one per ad group it was added to. This is what turns "pause this SKU" into the set
+   * of ad ids that actually has to be sent. The advertised-product report is the source
+   * because it is the same set the list renders, so the count shown in the confirmation
+   * matches what the user can see.
+   *
+   * Deliberately NOT date-filtered: "all ads for this SKU" has to mean all of them, not
+   * only the ones that happened to serve in the last 30 days.
+   */
+  async listProductAdsByAsin(
+    dbName: string,
+    marketplaceId: string,
+    asin: string,
+  ): Promise<Array<{ ad_id: string; asin: string; sku: string | null; campaign_id: string | null; ad_group_id: string | null }>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT ad_id,
+              MAX(advertised_asin) AS asin,
+              MAX(advertised_sku)  AS sku,
+              MAX(campaign_id)     AS campaign_id,
+              MAX(ad_group_id)     AS ad_group_id
+         FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND advertised_asin = ?
+        GROUP BY ad_id`,
+      [marketplaceId, asin],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return (rows as RowDataPacket[]).map(r => ({
+      ad_id:        String(r['ad_id']),
+      asin:         String(r['asin'] ?? ''),
+      sku:          (r['sku'] as string | null) ?? null,
+      campaign_id:  (r['campaign_id'] as string | null) ?? null,
+      ad_group_id:  (r['ad_group_id'] as string | null) ?? null,
+    }));
+  },
+
+  /**
+   * Local state plus what last set it, for a set of ad ids.
+   *
+   * `state_source` is the part that matters to a SKU-level enable: an ad whose last
+   * change was 'manual' was switched off deliberately and must stay off.
+   */
+  async getProductAdStateSources(
+    dbName: string,
+    marketplaceId: string,
+    adIds: string[],
+  ): Promise<Map<string, { state: string | null; source: string | null }>> {
+    const out = new Map<string, { state: string | null; source: string | null }>();
+    const ids = [...new Set(adIds.map(id => String(id ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return out;
+
+    const pool = getTenantPool(dbName);
+    const placeholders = ids.map(() => '?').join(',');
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT product_ad_id, product_ads_state, state_source
+         FROM advertising_product_ads
+        WHERE marketplace_id = ? AND product_ad_id IN (${placeholders})
+        ORDER BY id ASC`,
+      [marketplaceId, ...ids],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['product_ad_id']), {
+        state:  (r['product_ads_state'] as string | null) || null,
+        source: (r['state_source'] as string | null) || null,
+      });
+    }
+    return out;
+  },
+
+  /** Creates rows for ad ids that have no local row yet. Caller must know they are absent. */
+  async insertProductAdStates(dbName: string, entries: ProductAdStateEntry[]): Promise<void> {
+    if (!entries.length) return;
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    const values = entries.map(e => [
+      e.advertising_type ?? 'SPONSORED_PRODUCTS',
+      e.campaign_id ?? null,
+      e.ad_group_id ?? null,
+      e.product_ad_id,
+      e.state,
+      e.sku ?? null,
+      e.asin ?? null,
+      e.marketplace_id,
+      e.state_source ?? null,
+      now,
+      now,
+    ]);
+    await pool.query(
+      `INSERT INTO advertising_product_ads
+         (advertising_type, campaign_id, ad_group_id, product_ad_id, product_ads_state,
+          sku, asin, marketplace_id, state_source, created_at, updated_at)
+       VALUES ?`,
+      [values],
+    ).catch((err: unknown) => {
+      // A state we failed to cache is a "—" in the UI, never a failed page.
+      logger.warn(`insertProductAdStates(${dbName}): ${(err as Error).message}`);
+      return null;
+    });
+  },
+
+  /**
+   * Writes the state onto every local row for this ad id.
+   *
+   * Every row on purpose: if legacy duplicates exist they all converge on the value
+   * Amazon just confirmed, instead of leaving a stale one behind for the next reader
+   * to pick up. Identity columns are only filled in where they are still empty, so a
+   * caller that does not know the campaign/ad group cannot blank out what we have.
+   */
+  async updateProductAdState(dbName: string, entry: ProductAdStateEntry): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    const [res] = await pool.query<ResultSetHeader>(
+      `UPDATE advertising_product_ads
+          SET product_ads_state = ?,
+              updated_at        = ?,
+              -- Only a deliberate action stamps the source. A hydration passes null and
+              -- leaves whatever set the state last in place, so re-reading Amazon never
+              -- erases the record of who paused an ad.
+              state_source      = COALESCE(?, state_source),
+              campaign_id       = COALESCE(NULLIF(campaign_id, ''), ?),
+              ad_group_id       = COALESCE(NULLIF(ad_group_id, ''), ?),
+              asin              = COALESCE(NULLIF(asin, ''), ?),
+              sku               = COALESCE(NULLIF(sku, ''), ?)
+        WHERE marketplace_id = ? AND product_ad_id = ?`,
+      [
+        entry.state, now, entry.state_source ?? null,
+        entry.campaign_id ?? null, entry.ad_group_id ?? null,
+        entry.asin ?? null, entry.sku ?? null,
+        entry.marketplace_id, entry.product_ad_id,
+      ],
+    );
+    return res.affectedRows;
   },
 
   // ── Wave 8: Placement Report ───────────────────────────────────────────────

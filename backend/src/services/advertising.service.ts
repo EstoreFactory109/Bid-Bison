@@ -1,6 +1,7 @@
 import { userRepository } from '../repositories/user.repository.js';
 import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, negativeSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
+import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
 import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
@@ -49,7 +50,8 @@ import type {
   CreateProductTargetsRequest, CreateCategoryTargetsRequest, ProductTargetingQuery,
   NegativeTargetingQuery, DeleteNegativeTargetingRequest,
   NegativeDeleteOutcome, NegativeDeleteTarget, NegativeResourceKey,
-  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery,
+  PortfolioCampaignsQuery, BidSuggestionsQuery, ProductAnalyticsQuery, ProductAdStateUpdateRequest,
+  ProductAdSkuStateUpdateRequest,
   DaypartingQuery, MutationResult,
   KeywordTargetingSuggestionsRequest, ProductTargetingSuggestionsRequest,
   CategoryTargetingSuggestionsRequest, BrandListRequest, AdGroupListRequest,
@@ -69,6 +71,126 @@ async function requireDb(userId: string): Promise<{ dbName: string }> {
   const user = await userRepository.findById(userId);
   if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
   return { dbName: user.db_name };
+}
+
+// ── Per-product ad state ─────────────────────────────────────────────────────
+//
+// The advertised-product report carries no per-ad state — only the campaign's. So the
+// state shown per row comes from advertising_product_ads, which these helpers keep in
+// step with Amazon: unseen ads are fetched on first view, known ones are revalidated
+// in the background once stale, and a toggle writes through immediately.
+//
+// Every failure path here is a warning and a null state. This runs inside the product
+// list; an Amazon outage must cost the user their state column, never their page.
+
+/** How long a locally cached product-ad state is trusted before Amazon is re-checked. */
+const PRODUCT_AD_STATE_TTL_SECONDS = 12 * 60 * 60;
+
+type ProductAdIdentity = Pick<ProductAdStateEntry, 'campaign_id' | 'ad_group_id' | 'asin' | 'sku'>;
+
+/**
+ * Reads the live state of `adIds` from Amazon and persists it.
+ *
+ * `existing` says which write the caller needs — rows it already saw take an UPDATE,
+ * rows it knows are absent take one bulk INSERT. Splitting it that way avoids an
+ * exists-check per ad id, and the caller always knows the answer already.
+ */
+async function syncProductAdStates(
+  dbName: string,
+  marketplaceId: string,
+  profileId: string | undefined,
+  adIds: string[],
+  identityByAdId: Map<string, ProductAdIdentity>,
+  existing: boolean,
+): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  if (!adIds.length) return out;
+
+  try {
+    const client = new AmazonAdvertisingClient(dbName, marketplaceId, profileId);
+    const live = await client.listSpProductAds({ adIds });
+    const liveById = new Map(live.map(a => [a.adId, a.state || null]));
+
+    const entries: ProductAdStateEntry[] = adIds.map(id => ({
+      ...(identityByAdId.get(id) ?? {}),
+      marketplace_id: marketplaceId,
+      product_ad_id:  id,
+      // An id Amazon did not return is archived, or deleted outside Bid-Bison. Recorded
+      // as unknown so the next page load stops asking, and revalidated when it goes stale.
+      state: liveById.get(id) ?? null,
+    }));
+    for (const e of entries) out.set(e.product_ad_id, e.state);
+
+    if (existing) {
+      for (const e of entries) await advertisingRepository.updateProductAdState(dbName, e);
+    } else {
+      await advertisingRepository.insertProductAdStates(dbName, entries);
+    }
+  } catch (err) {
+    logger.warn(`productAdState: sync failed for ${dbName}/${marketplaceId} — ${(err as Error).message}`);
+  }
+  return out;
+}
+
+/**
+ * Adds `product_ads_state` to each product-ads row.
+ *
+ * Ads with no local row are fetched from Amazon before returning — one call for the
+ * whole page — so the column is populated on first view rather than after a refresh.
+ * Ads whose cached state has gone stale render from cache and revalidate in the
+ * background: a state that is twelve hours old is still worth far more than a spinner.
+ */
+async function attachProductAdStates(
+  dbName: string,
+  marketplaceId: string,
+  profileId: string | undefined,
+  rows: Array<Record<string, unknown>>,
+): Promise<Array<Record<string, unknown>>> {
+  if (!rows.length) return rows;
+
+  const identityByAdId = new Map<string, ProductAdIdentity>();
+  for (const r of rows) {
+    const id = String(r['ad_id'] ?? '').trim();
+    // Rows for non-advertised products carry no ad id — there is nothing to toggle.
+    if (!id || identityByAdId.has(id)) continue;
+    identityByAdId.set(id, {
+      campaign_id: (r['campaign_id'] as string) ?? null,
+      ad_group_id: (r['ad_group_id'] as string) ?? null,
+      asin:        (r['asin'] as string) ?? null,
+      sku:         (r['sku'] as string) ?? null,
+    });
+  }
+  const adIds = [...identityByAdId.keys()];
+  // Nothing advertised on this page. The field is still stamped on, so a row's shape
+  // does not depend on what else happened to be on the page with it.
+  if (!adIds.length) return rows.map(r => ({ ...r, product_ads_state: null }));
+
+  let known = new Map<string, { state: string | null; updated_at: number }>();
+  try {
+    known = await advertisingRepository.getProductAdStates(dbName, marketplaceId, adIds);
+  } catch (err) {
+    logger.warn(`productAdState: local read failed for ${dbName} — ${(err as Error).message}`);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const missing = adIds.filter(id => !known.has(id));
+  const stale = adIds.filter(id => {
+    const entry = known.get(id);
+    return entry !== undefined && now - entry.updated_at > PRODUCT_AD_STATE_TTL_SECONDS;
+  });
+
+  if (missing.length) {
+    const fetched = await syncProductAdStates(dbName, marketplaceId, profileId, missing, identityByAdId, false);
+    for (const [id, state] of fetched) known.set(id, { state, updated_at: now });
+  }
+  if (stale.length) {
+    void syncProductAdStates(dbName, marketplaceId, profileId, stale, identityByAdId, true);
+  }
+
+  return rows.map(r => ({
+    ...r,
+    product_ads_state: known.get(String(r['ad_id'] ?? '').trim())?.state ?? null,
+  }));
 }
 
 /**
@@ -3087,7 +3209,209 @@ export const advertisingService = {
       },
       limit, offset,
     );
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    const records = await attachProductAdStates(dbName, q.marketplace_id, q.profile_id, rows);
+    return { records, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  /**
+   * Pause or enable ONE advertised product — a single SKU inside a single ad group.
+   *
+   * The narrowest lever there is: pausing the ad group or the campaign would silence
+   * every other ASIN sharing it. The same SKU advertised in three ad groups has three
+   * ad ids, and this touches exactly the one passed in.
+   *
+   * Amazon first, our database second, and only on a confirmed success. Amazon returns
+   * 207 for a partial failure, so the per-item code has to be read — treating the HTTP
+   * status as the answer would let us record a pause that never happened, which is the
+   * one outcome worse than an error: the user sees "Paused" while spend continues.
+   */
+  async updateProductAdState(
+    userId: string,
+    adId: string,
+    body: ProductAdStateUpdateRequest,
+  ): Promise<{ product_ad_id: string; state: string }> {
+    const { dbName } = await requireDb(userId);
+    const productAdId = String(adId ?? '').trim();
+    if (!productAdId) throw new Error('product ad id is required');
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+
+    const state = String(body.state ?? '').trim().toUpperCase();
+    // ARCHIVED is intentionally not offered: it cannot be undone on Amazon, and this
+    // control is a toggle the user is expected to flip back.
+    if (state !== 'ENABLED' && state !== 'PAUSED') {
+      throw new Error("state must be 'ENABLED' or 'PAUSED'");
+    }
+
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, body.profile_id);
+    const results = await client.bulkUpdateProductAdStates([{ adId: productAdId, state }]);
+
+    // normalizeUpdateResponse reads product-ad responses by adId; fall back to the single
+    // entry when Amazon echoes no id at all, so a nameless failure still surfaces.
+    const result = results.find(r => String(r.adId ?? r.campaignId ?? '') === productAdId) ?? results[0];
+    if (!result || result.code !== 'SUCCESS') {
+      throw new Error(result?.details || result?.code || 'Amazon rejected the state change');
+    }
+
+    const entry = {
+      marketplace_id: body.marketplace_id,
+      product_ad_id:  productAdId,
+      state,
+      campaign_id:    body.campaign_id ?? null,
+      ad_group_id:    body.ad_group_id ?? null,
+      asin:           body.asin ?? null,
+      sku:            body.sku ?? null,
+      // Stamped so a later whole-SKU enable leaves this ad alone — a per-ad decision
+      // outranks a bulk one.
+      state_source:   'manual',
+    };
+    // Amazon has already accepted the change, so a failure to cache it locally is not a
+    // failure of the request — reporting one would have the user retry something that
+    // already happened. The state is re-read from Amazon on the next list load anyway,
+    // so the local copy heals itself.
+    try {
+      const updated = await advertisingRepository.updateProductAdState(dbName, entry);
+      if (updated === 0) await advertisingRepository.insertProductAdStates(dbName, [entry]);
+    } catch (err) {
+      logger.warn(`productAdState: local write failed for ${productAdId} — ${(err as Error).message}`);
+    }
+
+    return { product_ad_id: productAdId, state };
+  },
+
+  /**
+   * How far a whole-SKU pause would reach, for the confirmation the user sees.
+   *
+   * Read-only, and fetched when the choice is opened rather than carried on every list
+   * row: counting each row's sibling ads inside the list query would mean a correlated
+   * count over the whole report for all twenty rows on the page.
+   */
+  async getSkuAdScope(userId: string, marketplaceId: string, asin: string) {
+    const { dbName } = await requireDb(userId);
+    if (!marketplaceId) throw new Error('marketplace_id is required');
+    const cleanAsin = String(asin ?? '').trim().toUpperCase();
+    if (!cleanAsin) throw new Error('asin is required');
+
+    const ads = await advertisingRepository.listProductAdsByAsin(dbName, marketplaceId, cleanAsin);
+    const adGroups = new Set(ads.map(a => a.ad_group_id).filter(Boolean));
+    const campaigns = new Set(ads.map(a => a.campaign_id).filter(Boolean));
+
+    const known = await advertisingRepository
+      .getProductAdStateSources(dbName, marketplaceId, ads.map(a => a.ad_id))
+      .catch(() => new Map<string, { state: string | null; source: string | null }>());
+
+    let enabled = 0, paused = 0, unknown = 0, pausedManually = 0;
+    for (const a of ads) {
+      const k = known.get(a.ad_id);
+      if (!k?.state) { unknown++; continue; }
+      if (k.state === 'ENABLED') enabled++;
+      else {
+        paused++;
+        if (k.source === 'manual') pausedManually++;
+      }
+    }
+
+    return {
+      asin: cleanAsin,
+      total_ads: ads.length,
+      ad_groups: adGroups.size,
+      campaigns: campaigns.size,
+      enabled, paused, unknown,
+      // Surfaced so the confirmation can say these will be left alone on an enable.
+      paused_individually: pausedManually,
+    };
+  },
+
+  /**
+   * Pause or enable EVERY product ad carrying one ASIN, in one marketplace.
+   *
+   * Amazon has no SKU-level switch — a SKU is N independent product ads — so this
+   * resolves the set and sends it as one bulk update (chunked at 100 by the client).
+   *
+   * The rule that makes this safe to reverse:
+   *   - Pausing skips ads a user already paused on their own, leaving their
+   *     'manual' marker intact, and stamps only the ads it actually pauses.
+   *   - Enabling touches only the ads this action paused. An ad switched off
+   *     individually stays off.
+   * Without that, one "enable this SKU" would silently undo every per-ad decision the
+   * user had made, and nothing in the UI would show what had been reversed.
+   */
+  async updateSkuAdStates(
+    userId: string,
+    body: ProductAdSkuStateUpdateRequest,
+  ): Promise<{ asin: string; state: string; requested: number; applied: number; skipped: number; failed: number }> {
+    const { dbName } = await requireDb(userId);
+    if (!body.marketplace_id) throw new Error('marketplace_id is required');
+
+    const asin = String(body.asin ?? '').trim().toUpperCase();
+    if (!asin) throw new Error('asin is required');
+
+    const state = String(body.state ?? '').trim().toUpperCase();
+    if (state !== 'ENABLED' && state !== 'PAUSED') {
+      throw new Error("state must be 'ENABLED' or 'PAUSED'");
+    }
+
+    const ads = await advertisingRepository.listProductAdsByAsin(dbName, body.marketplace_id, asin);
+    if (!ads.length) throw new Error('No product ads found for this ASIN in this marketplace');
+
+    const known = await advertisingRepository
+      .getProductAdStateSources(dbName, body.marketplace_id, ads.map(a => a.ad_id))
+      .catch(() => new Map<string, { state: string | null; source: string | null }>());
+
+    const targets = ads.filter(a => {
+      const k = known.get(a.ad_id);
+      if (state === 'PAUSED') {
+        // Already paused by hand: leave it, and leave its 'manual' marker, so enabling
+        // the SKU later does not turn it back on.
+        return !(k?.state === 'PAUSED' && k.source === 'manual');
+      }
+      // Enabling: only what this action paused. A null source means nobody here changed
+      // it, so it is already in whatever state Amazon has and needs no call.
+      return k?.source === 'sku_bulk';
+    });
+
+    const skipped = ads.length - targets.length;
+    if (!targets.length) {
+      return { asin, state, requested: ads.length, applied: 0, skipped, failed: 0 };
+    }
+
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, body.profile_id);
+    const results = await client.bulkUpdateProductAdStates(
+      targets.map(a => ({ adId: a.ad_id, state })),
+    );
+
+    // Per-item codes, not the HTTP status: Amazon answers each ad independently inside
+    // one 207, so only the ads it confirmed may be written locally.
+    const ok = new Set<string>();
+    for (const r of results) {
+      const id = String(r.adId ?? r.campaignId ?? '');
+      if (id && r.code === 'SUCCESS') ok.add(id);
+    }
+
+    const confirmed = targets.filter(a => ok.has(a.ad_id));
+    for (const a of confirmed) {
+      const entry = {
+        marketplace_id: body.marketplace_id,
+        product_ad_id:  a.ad_id,
+        state,
+        campaign_id:    a.campaign_id,
+        ad_group_id:    a.ad_group_id,
+        asin:           a.asin,
+        sku:            a.sku,
+        state_source:   'sku_bulk',
+      };
+      try {
+        const updated = await advertisingRepository.updateProductAdState(dbName, entry);
+        if (updated === 0) await advertisingRepository.insertProductAdStates(dbName, [entry]);
+      } catch (err) {
+        logger.warn(`skuAdState: local write failed for ${a.ad_id} — ${(err as Error).message}`);
+      }
+    }
+
+    const failed = targets.length - confirmed.length;
+    if (failed > 0) {
+      logger.warn(`skuAdState: ${failed}/${targets.length} ads rejected by Amazon for ${asin} (${dbName})`);
+    }
+    return { asin, state, requested: ads.length, applied: confirmed.length, skipped, failed };
   },
 
   // ── Wave 8: Day-Parting ────────────────────────────────────────────────────

@@ -12,6 +12,7 @@ import { userDataScheduler } from '../migration/user_migrations/user_data_schedu
 import { userTimezone } from '../migration/user_migrations/user_timezone.js';
 import { advertisingNegativeKeywords } from '../migration/user_migrations/advertising_negative_keywords.js';
 import { advertisingNegativeProductTargeting } from '../migration/user_migrations/advertising_negative_product_targeting.js';
+import { advertisingProductAds } from '../migration/user_migrations/advertising_product_ads.js';
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
@@ -537,6 +538,11 @@ export const schemaIndexBackfillService = {
       // cleanly and the ALTERs are instant.
       advertisingNegativeKeywords         as unknown as DrizzleTable,
       advertisingNegativeProductTargeting as unknown as DrizzleTable,
+      // Per-product pause/enable reads and writes product_ads_state keyed by
+      // (marketplace_id, product_ad_id). The table has existed since signup but never
+      // carried an index, so without this every list page load and every toggle would
+      // full-scan it. The index is non-unique on purpose — see the table definition.
+      advertisingProductAds               as unknown as DrizzleTable,
     ];
     const mainDb = process.env['DB_NAME'] ?? 'bidbison';
     let applied = 0;

@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import dayjs from "dayjs";
 import {
@@ -14,13 +14,27 @@ import {
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import RangePickerESF from "../../../component/range-picker";
-import { Button, Input, Popover, Select, Table, Tag } from "antd";
+import {
+  Alert,
+  Button,
+  Input,
+  Popover,
+  Select,
+  Switch,
+  Table,
+  Tag,
+  message,
+} from "antd";
 import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
 import TableSkeleton from "../../../component/table-skeleton";
-import { getCached, setCached } from "../../../utils/api-cache";
+import {
+  clearCacheByPrefix,
+  getCached,
+  setCached,
+} from "../../../utils/api-cache";
 const ProductAdsList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
@@ -80,6 +94,19 @@ const ProductAdsList = (props) => {
 
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
+  // Ad id currently being toggled on Amazon — keeps that one row's switch busy and
+  // disabled without locking the rest of the table.
+  const [updatingAdId, setUpdatingAdId] = useState(null);
+  // Which row has the scope chooser open, and the counts fetched for it.
+  const [openScopeFor, setOpenScopeFor] = useState(null);
+  const [skuScope, setSkuScope] = useState(null);
+  const [skuScopeLoading, setSkuScopeLoading] = useState(false);
+
+  // The state control belongs on the standalone Product Ads List only. The same file
+  // also renders inside a campaign and inside a portfolio, where the list is already
+  // filtered to one campaign — offering a whole-SKU action there would act far outside
+  // the campaign the user is looking at, which is exactly the confusion to avoid.
+  const showStateControl = !selctedCampaignData?.campaign_id;
 
   useEffect(() => {
     localStorage.setItem("token_type", "");
@@ -176,6 +203,169 @@ const ProductAdsList = (props) => {
       setLoading(false);
       setInitialLoading(false);
       // DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  // The three free-text filters, as one comparable value. Grouped because they share a
+  // single debounce: typing in one and then another should still be one request.
+  const searchKeyOf = (f) =>
+    JSON.stringify([f?.search ?? "", f?.ad_group_name ?? "", f?.campaign_name ?? ""]);
+
+  // Search as the user types, not on Enter alone.
+  //
+  // All three boxes ran their search only from onPressEnter, so typing a name and
+  // waiting did nothing — no request, no spinner. With no search button beside them
+  // there was nothing to suggest a key had to be pressed, so they read as broken.
+  //
+  // The ref holds the terms the list currently reflects. It starts null so the first
+  // run only records the initial value; GetMarketplace has already issued that load.
+  const lastSearchedText = useRef(null);
+  const searchKey = searchKeyOf(all_filters);
+  useEffect(() => {
+    const key = searchKey;
+    if (lastSearchedText.current === null) {
+      lastSearchedText.current = key;
+      return;
+    }
+    if (lastSearchedText.current === key) return;
+
+    const timer = setTimeout(() => {
+      // Re-checked inside the timer: pressing Enter searches immediately and stamps the
+      // ref, and this timer is already in flight by then.
+      if (lastSearchedText.current === key) return;
+      lastSearchedText.current = key;
+      setLoading(true);
+      GetProductsAds({
+        ...all_filters,
+        page: 1,
+        "per-page": DefaultPerPage,
+        start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
+        end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
+        metric_filter:
+          metrics_filter_obj?.length > 0 ? JSON.stringify(metrics_filter_obj) : [],
+        campaign_id: selctedCampaignData?.campaign_id,
+        order_key: sortOrderColumns,
+        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+      });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [searchKey]);
+
+  // Pause or enable ONE advertised product. Amazon's narrowest lever: it silences this
+  // SKU in this ad group only — the same SKU advertised in another ad group keeps
+  // running, which is why the confirmation names the ad group it is about to affect.
+  const UpdateProductAdState = async (record, nextState) => {
+    setUpdatingAdId(record?.ad_id);
+    message.destroy();
+    message.loading("Updating on Amazon...", 0);
+    const response = await MakeApiCall(
+      `advertising/product-ads/${record?.ad_id}/status`,
+      "put",
+      {
+        marketplace_id: selected_marketplace,
+        profile_id: getProfileId(),
+        state: nextState,
+        campaign_id: record?.campaign_id,
+        ad_group_id: record?.ad_group_id,
+        asin: record?.asin,
+        sku: record?.sku,
+      },
+      true,
+      false
+    );
+    message.destroy();
+    setUpdatingAdId(null);
+
+    if (response?.status) {
+      // The backend only returns success once Amazon has confirmed AND our own row is
+      // written, so the new state can be shown straight away instead of refetching.
+      set_list((prev) =>
+        prev?.map((row) =>
+          row?.ad_id === record?.ad_id
+            ? { ...row, product_ads_state: nextState }
+            : row
+        )
+      );
+      // The list is cached for five minutes; without this, paging away and back would
+      // replay the pre-toggle state and make the change look like it was lost.
+      clearCacheByPrefix("advertising/product-analytics/ads");
+      DisplayNotification(
+        "success",
+        "Updated Successfully",
+        nextState === "PAUSED"
+          ? "Product ad paused on Amazon."
+          : "Product ad enabled on Amazon."
+      );
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
+  // How far a whole-SKU action would reach. Fetched when the user opens the choice
+  // rather than carried on every row: the count is a per-ASIN aggregate over the whole
+  // report, which is far too expensive to compute twenty times per page.
+  const GetSkuScope = async (record) => {
+    setSkuScope(null);
+    setSkuScopeLoading(true);
+    const response = await MakeApiCall(
+      `advertising/product-ads/sku-scope?marketplace_id=${selected_marketplace}&asin=${record?.asin}`,
+      "get",
+      null,
+      true
+    );
+    setSkuScopeLoading(false);
+    if (response?.status) setSkuScope((response?.data as any)?.data ?? null);
+  };
+
+  // Pause or enable EVERY ad for this SKU in this marketplace. Amazon has no SKU switch,
+  // so the backend resolves the ASIN to its product ads and sends them as one bulk call.
+  const UpdateSkuState = async (record, nextState) => {
+    setUpdatingAdId(record?.ad_id);
+    message.destroy();
+    message.loading("Updating all ads for this SKU on Amazon...", 0);
+    const response = await MakeApiCall(
+      "advertising/product-ads/sku-status",
+      "put",
+      {
+        marketplace_id: selected_marketplace,
+        profile_id: getProfileId(),
+        asin: record?.asin,
+        state: nextState,
+      },
+      true,
+      false
+    );
+    message.destroy();
+    setUpdatingAdId(null);
+    setOpenScopeFor(null);
+
+    if (response?.status) {
+      const data = (response?.data as any)?.data;
+      // Every row for this ASIN moves, not just the one that was clicked — but only the
+      // ads the backend actually changed. An ad it deliberately left alone (paused by
+      // hand) must not appear to have flipped.
+      if (data?.applied > 0) {
+        set_list((prev) =>
+          prev?.map((row) =>
+            row?.asin === record?.asin &&
+            !(nextState === "ENABLED" && row?.product_ads_state === "PAUSED" && row?.ad_id !== record?.ad_id)
+              ? { ...row, product_ads_state: nextState }
+              : row
+          )
+        );
+      }
+      clearCacheByPrefix("advertising/product-analytics/ads");
+      // The backend's message carries the counts ("88 ads paused, 2 left unchanged"),
+      // which is the part the user needs in order to trust what just happened.
+      DisplayNotification(
+        "success",
+        "Updated Successfully",
+        response?.message ?? "SKU updated on Amazon."
+      );
+      // Numbers on screen are now stale; the next open re-reads them.
+      setSkuScope(null);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
     }
   };
 
@@ -293,7 +483,9 @@ const ProductAdsList = (props) => {
     },
 
     {
-      title: "Product Ad State",
+      // Renamed from "Product Ad State": this never showed a state, it shows whether the
+      // product is in a campaign at all. The real per-ad state is the column below.
+      title: "Advertising Status",
       width: 150,
       render: (record) =>
         record?.campaign_name ? (
@@ -306,6 +498,145 @@ const ProductAdsList = (props) => {
           </Tag>
         ),
     },
+    ...(showStateControl
+      ? [
+          {
+            title: "Ad State",
+            dataIndex: "product_ads_state",
+            key: "product_ads_state",
+            width: 210,
+            render: (text, record) => {
+              // Non-advertised products have no ad on Amazon, so there is nothing to toggle.
+              if (!record?.ad_id) return "-";
+
+              const isEnabled = text === "ENABLED";
+              const nextState = isEnabled ? "PAUSED" : "ENABLED";
+              const isUpdating = updatingAdId === record?.ad_id;
+
+              // Amazon gates serving at all three levels, and pausing a parent does not
+              // change the child's own state — so an ad can read ENABLED while its
+              // campaign is paused and it serves nothing. Naming the level that is
+              // actually holding it is the only honest way to show this.
+              const blockedBy =
+                record?.campaign_status && record.campaign_status !== "ENABLED"
+                  ? "campaign"
+                  : record?.ad_group_state && record.ad_group_state !== "ENABLED"
+                  ? "ad group"
+                  : null;
+
+              const scopeOpen = openScopeFor === record?.ad_id;
+
+              return (
+                <div className="d-flex align-items-center gap-2">
+                  <Popover
+                    open={scopeOpen}
+                    trigger="click"
+                    placement="left"
+                    onOpenChange={(open) => {
+                      setOpenScopeFor(open ? record?.ad_id : null);
+                      if (open) GetSkuScope(record);
+                    }}
+                    title={isEnabled ? "Pause this product" : "Enable this product"}
+                    content={
+                      <div style={{ maxWidth: "340px" }}>
+                        <div className="mb-3">
+                          <button
+                            className="btn btn-sm btn-primary w-100"
+                            onClick={() => {
+                              setOpenScopeFor(null);
+                              UpdateProductAdState(record, nextState);
+                            }}
+                          >
+                            {isEnabled ? "Pause" : "Enable"} in this ad group only
+                          </button>
+                          <div className="fs-8 text-muted mt-1">
+                            Ad group <b>{record?.ad_group_name || "—"}</b>
+                            {record?.campaign_name ? (
+                              <>
+                                {" "}· campaign <b>{record?.campaign_name}</b>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="separator separator-dashed my-2" />
+
+                        <div>
+                          <button
+                            className="btn btn-sm btn-light-danger w-100"
+                            disabled={skuScopeLoading || !skuScope?.total_ads}
+                            onClick={() => UpdateSkuState(record, nextState)}
+                          >
+                            {isEnabled ? "Pause" : "Enable"} this SKU everywhere
+                            {skuScope?.total_ads ? ` (${skuScope.total_ads} ads)` : ""}
+                          </button>
+                          <div className="fs-8 text-muted mt-1">
+                            {skuScopeLoading ? (
+                              "Counting ads for this SKU…"
+                            ) : skuScope ? (
+                              <>
+                                <b>{record?.asin}</b> runs in {skuScope.ad_groups} ad
+                                group{skuScope.ad_groups === 1 ? "" : "s"} across{" "}
+                                {skuScope.campaigns} campaign
+                                {skuScope.campaigns === 1 ? "" : "s"}.
+                                {/* Individually paused ads are deliberately left alone by an
+                                    enable, so the user is told before, not after. */}
+                                {!isEnabled && skuScope.paused_individually > 0 ? (
+                                  <>
+                                    {" "}
+                                    {skuScope.paused_individually} ad
+                                    {skuScope.paused_individually === 1 ? "" : "s"} you
+                                    paused individually will stay paused.
+                                  </>
+                                ) : null}
+                              </>
+                            ) : (
+                              "Could not read the ad count for this SKU."
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <Switch
+                      size="small"
+                      checked={isEnabled}
+                      loading={isUpdating}
+                      disabled={isUpdating || !text}
+                    />
+                  </Popover>
+
+                  {text ? (
+                    <Tag className="fw-bold" color={isEnabled ? "#4e8935" : "#8c6d1f"}>
+                      {text}
+                    </Tag>
+                  ) : (
+                    // No state cached yet and Amazon could not be reached for it. Showing
+                    // "—" is the honest answer; a default of ENABLED would invite a user
+                    // to "pause" something that is already paused.
+                    <span className="text-muted">—</span>
+                  )}
+
+                  {blockedBy && isEnabled ? (
+                    <Popover
+                      content={
+                        <div style={{ maxWidth: "260px" }}>
+                          This ad is enabled, but its {blockedBy} is paused, so it is not
+                          serving. Re-enable the {blockedBy} to bring it back.
+                        </div>
+                      }
+                    >
+                      <Tag className="fw-bold" color="#8c8c8c">
+                        not serving
+                      </Tag>
+                    </Popover>
+                  ) : null}
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
     {
       title: "Ad Group Name",
       dataIndex: "ad_group_name",
@@ -543,6 +874,9 @@ const ProductAdsList = (props) => {
                             "YYYY-MM-DD"
                           ),
                         };
+                        // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                        lastSearchedText.current = searchKeyOf(apiObj);
                         setLoading(true);
                         GetProductsAds(apiObj);
                       }}
@@ -580,6 +914,9 @@ const ProductAdsList = (props) => {
                               "YYYY-MM-DD"
                             ),
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -614,6 +951,9 @@ const ProductAdsList = (props) => {
                               "YYYY-MM-DD"
                             ),
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -655,6 +995,9 @@ const ProductAdsList = (props) => {
                               ? "SORT_ASC"
                               : "SORT_DESC",
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -688,6 +1031,9 @@ const ProductAdsList = (props) => {
                               "YYYY-MM-DD"
                             ),
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -724,6 +1070,9 @@ const ProductAdsList = (props) => {
                               "YYYY-MM-DD"
                             ),
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -768,6 +1117,9 @@ const ProductAdsList = (props) => {
                               "YYYY-MM-DD"
                             ),
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -808,6 +1160,9 @@ const ProductAdsList = (props) => {
                               ? "SORT_ASC"
                               : "SORT_DESC",
                           };
+                          // This request already carries the current search terms, so the pending
+                        // debounce timer must not fire a second, identical one.
+                          lastSearchedText.current = searchKeyOf(apiObj);
                           setLoading(true);
                           GetProductsAds(apiObj);
                         }}
@@ -1033,6 +1388,18 @@ const ProductAdsList = (props) => {
                 </div>
               </div>
               {/*end::Header*/}
+              {/* The one thing a user cannot infer from the control itself: a row is one
+                  SKU in one ad group, not the SKU. Pausing a row and then seeing the
+                  product still spending is the failure this prevents. */}
+              {showStateControl ? (
+                <div className="px-6 pt-3">
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="Each row is one product in one ad group — pausing it does not stop the same SKU running in other ad groups. Use the toggle to choose: this ad group only, or the SKU everywhere."
+                  />
+                </div>
+              ) : null}
               <div className="separator separator-dashed my-2"></div>
               {/*begin::Body*/}
               <div className="card-body py-2">
@@ -1096,6 +1463,13 @@ const ProductAdsList = (props) => {
                       </Table.Summary>
                     )}
                   />
+                  ) : loading ? (
+                    // A refetch replaces the rows before the response lands, so search,
+                    // filter and sort all flashed "No data" mid-request — which reads as
+                    // "nothing matched" at the one moment we do not know yet. EsfTable's
+                    // own loading overlay cannot cover it: it is only mounted when there
+                    // are already rows to show.
+                    <TableSkeleton columns={columns} rowCount={10} />
                   ) : (
                     <NoDataTable columns={columns} type="no-data" />
                   )}

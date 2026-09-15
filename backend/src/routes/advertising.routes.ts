@@ -188,6 +188,20 @@ router.get("/advertising/product-analytics/list", authMiddleware, (req, res) =>
 router.get("/advertising/product-analytics/ads", authMiddleware, (req, res) =>
   advertisingController.getProductAds(req, res),
 );
+// How far a whole-SKU pause reaches — read by the confirmation before it is shown.
+// Registered BEFORE the `:id` route so "sku-scope" is not read as a product-ad id.
+router.get("/advertising/product-ads/sku-scope", authMiddleware, (req, res) =>
+  advertisingController.getSkuAdScope(req, res),
+);
+// Pause/enable every product ad for one ASIN in this marketplace.
+router.put("/advertising/product-ads/sku-status", authMiddleware, (req, res) =>
+  advertisingController.updateSkuAdStates(req, res),
+);
+// Pause/enable a single advertised product. `:id` is Amazon's product-ad id, which is
+// the narrowest thing that can be paused — see advertisingService.updateProductAdState.
+router.put("/advertising/product-ads/:id/status", authMiddleware, (req, res) =>
+  advertisingController.updateProductAdState(req, res),
+);
 router.post("/advertising/sync-product-images", authMiddleware, (req, res) =>
   advertisingController.syncProductImages(req, res),
 );
