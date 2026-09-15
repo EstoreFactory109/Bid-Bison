@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
 import ManageNegatives from "./lib/manage-negatives";
@@ -43,7 +44,21 @@ const tabStyle = (active: boolean): React.CSSProperties => ({
 });
 
 const KeywordTargeting = (props) => {
-  const [mode, setMode] = useState("keyword-targeting");
+  // The open tab IS the path -- /keyword-management/keyword-harvesting/<tab> -- rather
+  // than component state. All three tabs used to share one address, so a tab could not
+  // be linked to, a refresh always dropped back to the first one, and the address bar
+  // disagreed with what was on screen.
+  //
+  // Read from the last path segment, which also makes the legacy
+  // /keyword-management/keyword-targeting resolve to the first tab with no redirect.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const segment = location.pathname.split("/").filter(Boolean).pop();
+  const mode = TABS.some((t) => t.key === segment) ? segment : "keyword-targeting";
+  // replace: true so flicking between tabs does not bury the page the user came from
+  // under a stack of history entries.
+  const setMode = (key: string) =>
+    navigate(`/keyword-management/keyword-harvesting/${key}`, { replace: true });
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [selected_marketplace, set_selected_marketplace] = useState(null);

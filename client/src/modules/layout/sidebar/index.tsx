@@ -62,6 +62,14 @@ const Sidebar = (props) => {
     "/subscription-plan": "/setting",
     "/automation/rule-book": "/automation/ai-strategies",
     "/automation/stock-rules": "/automation/ai-strategies",
+    "/keyword-management/keyword-harvesting/keyword-targeting":
+      "/keyword-management/keyword-harvesting",
+    "/keyword-management/keyword-harvesting/negative-keyword-targeting":
+      "/keyword-management/keyword-harvesting",
+    "/keyword-management/keyword-harvesting/manage-negatives":
+      "/keyword-management/keyword-harvesting",
+    // The address this page used to live at, still reachable from old links.
+    "/keyword-management/keyword-targeting": "/keyword-management/keyword-harvesting",
   };
 
   const selectedMenu = () => {

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { DesktopOutlined } from "@ant-design/icons";
+import { useTheme } from "../../../app/theme/ThemeContext";
+import { brand, getThemeTokens } from "../../../app/theme/tokens";
 
 /**
  * Blocks the app below laptop width and asks the visitor to switch.
@@ -14,6 +16,11 @@ import { DesktopOutlined } from "@ant-design/icons";
  * which is neither reliable nor the thing that actually matters; the width is.
  * It also means a narrowed desktop window gets the same answer, and gets it back
  * the moment the window is widened — no reload.
+ *
+ * Colours come from the app's own tokens rather than fixed hex values, so this
+ * screen follows the light/dark switch like everything else. It is the first
+ * thing some visitors ever see of the product, and a stray white page in a dark
+ * app reads as a crash.
  */
 
 /** Below this the layout stops working, so this is where the notice starts. */
@@ -44,6 +51,8 @@ function readIsNarrow(): boolean {
 const MobileGate = ({ children }: { children: React.ReactNode }) => {
   const [isNarrow, setIsNarrow] = useState(readIsNarrow);
   const { pathname } = useLocation();
+  const { mode } = useTheme();
+  const t = getThemeTokens(mode);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -73,24 +82,51 @@ const MobileGate = ({ children }: { children: React.ReactNode }) => {
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "32px 24px",
-        background: "#f5f7fa",
+        padding: "40px 24px",
+        background: t.appBg,
         textAlign: "center",
       }}
     >
-      <div style={{ maxWidth: 420 }}>
-        <DesktopOutlined style={{ fontSize: 48, color: "#1677ff" }} />
+      <div style={{ maxWidth: 560, width: "100%" }}>
+        {/* A tinted disc rather than a bare glyph — the same treatment the app
+            gives its own empty states, and it keeps the icon legible on both
+            backgrounds. */}
+        <div
+          style={{
+            width: 96,
+            height: 96,
+            margin: "0 auto 28px",
+            borderRadius: "50%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: t.primarySoft,
+            border: `1px solid ${t.border}`,
+          }}
+        >
+          <DesktopOutlined style={{ fontSize: 44, color: brand.primary }} />
+        </div>
+
         <h1
           style={{
-            margin: "20px 0 10px",
-            fontSize: 22,
+            margin: "0 0 16px",
+            fontSize: 32,
+            lineHeight: 1.25,
             fontWeight: 600,
-            color: "#1f2937",
+            color: t.textPrimary,
           }}
         >
           Please switch to a desktop or laptop
         </h1>
-        <p style={{ margin: 0, fontSize: 15, lineHeight: 1.6, color: "#4b5563" }}>
+
+        <p
+          style={{
+            margin: 0,
+            fontSize: 18,
+            lineHeight: 1.65,
+            color: t.textSecondary,
+          }}
+        >
           Bid Bison is built for a larger screen — the campaign tables, rule
           builder and reports need the room. Open it on a desktop or laptop to
           continue.

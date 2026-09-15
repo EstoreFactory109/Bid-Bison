@@ -11,14 +11,16 @@ export default [
     label: "Keyword Management",
     children: [
       {
-        key: "/keyword-management/keyword-targeting",
+        // Matches the label. The tab paths below it map back to this key for
+        // highlighting — see selectedMenu() in sidebar/index.tsx.
+        key: "/keyword-management/keyword-harvesting",
         icon: (
           <span className="menu-bullet">
             <span className="bullet bullet-dot" />
           </span>
         ),
         label: GetLinks(
-          "/keyword-management/keyword-targeting",
+          "/keyword-management/keyword-harvesting",
           "Keyword Harvesting"
         ),
       },

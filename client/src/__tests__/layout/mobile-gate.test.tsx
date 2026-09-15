@@ -1,3 +1,4 @@
+/// <reference types="@testing-library/jest-dom" />
 /**
  * Tests for the below-laptop-width gate.
  *
@@ -15,6 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import MobileGate from '../../modules/layout/mobile-gate';
+import { ThemeContext } from '../../app/theme/ThemeContext';
+import { brand, darkTokens, lightTokens } from '../../app/theme/tokens';
 
 /** Drives window.matchMedia so the component sees the width we want. */
 function setViewport(narrow: boolean) {
@@ -127,5 +130,64 @@ describe('MobileGate — degrades safely', () => {
     renderAt('/dashboard');
 
     expect(screen.getByText('the app')).toBeInTheDocument();
+  });
+});
+
+describe('MobileGate — follows the app theme', () => {
+  /**
+   * This screen is the first thing some visitors see, and a white page inside a
+   * dark app reads as a crash rather than a message. The colours come from the
+   * same tokens every other surface uses, so it cannot drift when the palette
+   * changes — which a hand-picked hex value silently would.
+   */
+  const renderThemed = (mode: 'dark' | 'light') =>
+    render(
+      <ThemeContext.Provider
+        value={{ mode, toggleTheme: () => {}, setThemeMode: () => {} }}
+      >
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <MobileGate>
+            <div>the app</div>
+          </MobileGate>
+        </MemoryRouter>
+      </ThemeContext.Provider>,
+    );
+
+  /** jsdom normalises every colour it stores to rgb(), so compare in that form. */
+  const rgb = (hex: string) => {
+    const n = Number.parseInt(hex.replace('#', ''), 16);
+    return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+  };
+
+  const screenBg = () =>
+    (screen.getByText(NOTICE).closest('div')?.parentElement as HTMLElement).style.background;
+
+  it('paints the dark background in dark mode', () => {
+    setViewport(true);
+    renderThemed('dark');
+
+    expect(screenBg()).toBe(rgb(darkTokens.appBg));
+  });
+
+  it('paints the light background in light mode', () => {
+    setViewport(true);
+    renderThemed('light');
+
+    expect(screenBg()).toBe(rgb(lightTokens.appBg));
+  });
+
+  it('uses the brand colour for the icon, not an Ant Design default', () => {
+    setViewport(true);
+    const { container } = renderThemed('dark');
+
+    const icon = container.querySelector('.anticon') as HTMLElement;
+    expect(icon.style.color).toBe(rgb(brand.primary));
+  });
+
+  it('reads the heading at a size meant for a phone, not body text', () => {
+    setViewport(true);
+    renderThemed('dark');
+
+    expect(Number.parseInt(screen.getByText(NOTICE).style.fontSize, 10)).toBeGreaterThanOrEqual(28);
   });
 });

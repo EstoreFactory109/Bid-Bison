@@ -193,6 +193,31 @@ export default [
     component: <Dayparting />,
     exact: true,
   },
+  // Keyword Harvesting is one page with three tabs, and the tab is part of the address
+  // so it can be linked and survives a refresh. KeywordTargeting reads it from the last
+  // path segment, which is why the legacy path below resolves to the first tab on its
+  // own — old links and bookmarks keep working without a redirect.
+  {
+    path: "/keyword-management/keyword-harvesting",
+    component: <KeywordTargeting />,
+    exact: true,
+  },
+  {
+    path: "/keyword-management/keyword-harvesting/keyword-targeting",
+    component: <KeywordTargeting />,
+    exact: true,
+  },
+  {
+    path: "/keyword-management/keyword-harvesting/negative-keyword-targeting",
+    component: <KeywordTargeting />,
+    exact: true,
+  },
+  {
+    path: "/keyword-management/keyword-harvesting/manage-negatives",
+    component: <KeywordTargeting />,
+    exact: true,
+  },
+  // Legacy address, kept so existing links still open the page.
   {
     path: "/keyword-management/keyword-targeting",
     component: <KeywordTargeting />,
