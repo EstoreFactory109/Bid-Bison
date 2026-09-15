@@ -16,7 +16,7 @@ import {
 } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -391,6 +391,47 @@ const CampaignList = (props) => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
+  // Search as the user types, not on Enter alone.
+  //
+  // The box used to run the search only from onPressEnter, so typing a campaign name
+  // and waiting did nothing at all — no request, no spinner, no empty state. With no
+  // search button next to it there was nothing to suggest a key had to be pressed, so
+  // the feature read as broken. Enter still works and is still instant; this is the
+  // path for everyone who does not think to press it.
+  //
+  // The ref holds the term the list currently reflects. It starts null so the first
+  // run only records the initial value — GetMarketplace has already issued that load,
+  // and firing here too would double every page open.
+  const lastSearchedName = useRef<string | null>(null);
+  useEffect(() => {
+    const name = all_filters?.campaign_name ?? "";
+    if (lastSearchedName.current === null) {
+      lastSearchedName.current = name;
+      return;
+    }
+    if (lastSearchedName.current === name) return;
+
+    // Long enough that typing a name is one request rather than twenty, short enough
+    // that it still feels like a response to what was typed.
+    const timer = setTimeout(() => {
+      // Re-checked here, not just above: pressing Enter runs the search immediately and
+      // stamps the ref, and this timer is already in flight by then. Without the check
+      // every Enter would cost a second, identical request.
+      if (lastSearchedName.current === name) return;
+      lastSearchedName.current = name;
+      setLoading(true);
+      GetCampaignList({
+        ...all_filters,
+        campaign_name: name,
+        start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
+        end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
+        order_column: sortOrderColumns,
+        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+      });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [all_filters?.campaign_name]);
+
   const GetPortfolioList = async (marketplace_id) => {
     const response = await MakeApiCall(
       `advertising/all-portfolios?marketplace_id=${marketplace_id}`,
@@ -1526,6 +1567,9 @@ const CampaignList = (props) => {
                       set_all_filters(apiObj);
                     }}
                     onPressEnter={(e) => {
+                      // Tell the debounce this term is already being searched, so its
+                      // pending timer does not repeat the request.
+                      lastSearchedName.current = (e.target as HTMLInputElement).value;
                       const apiObj = {
                         ...all_filters,
                         start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
@@ -1989,6 +2033,22 @@ const CampaignList = (props) => {
                       }}
                     /> */}
                   </>
+                ) : loading ? (
+                  // A refetch empties the list before the request goes out, so search,
+                  // filter and sort all flashed "No data" while still loading — which
+                  // reads as "nothing matched" at the one moment we do not know yet.
+                  // The Table's own loading overlay cannot cover this: it is only
+                  // mounted when there are already rows to show.
+                  <TableSkeleton
+                    columns={[
+                      ...defaultColumns,
+                      ...columns?.filter((d) =>
+                        selectedFilterCheckbox?.includes(d?.dataIndex)
+                      ),
+                      ...actionColumns,
+                    ]}
+                    rowCount={10}
+                  />
                 ) : (
                   <>
                     <NoDataTable columns={columns} type="no-data" />
@@ -2170,6 +2230,9 @@ const CampaignList = (props) => {
                   portfolio_id: null,
                   state: null,
                 };
+                // This clears the search box too, which the debounce would otherwise
+                // pick up and re-run as a second identical request.
+                lastSearchedName.current = "";
                 set_all_filters(apiObj);
                 set_metrics_filter_obj([
                   {
