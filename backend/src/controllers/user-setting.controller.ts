@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { userSettingService } from '../services/user-setting.service.js';
+import { logger } from '../utils/logger.js';
 
 export const userSettingController = {
   // GET /api/v1/user-credentials?credential_type=SP-API|Advertising-API
@@ -11,6 +12,12 @@ export const userSettingController = {
       // and response.data.app_config without an extra nesting level.
       res.status(200).json(data);
     } catch (err) {
+      // The response below deliberately says nothing specific, so without this line the
+      // endpoint fails completely silently: no terminal output, no reason in the body,
+      // and every data page in the app breaks with nothing to go on.
+      logger.error(`getUserCredentials: failed for user ${req.user?.id}`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
       res.status(500).json({ success: false, message: 'Something went wrong on get apps' });
     }
   },
@@ -42,6 +49,7 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'User Credentials Added' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on add user credentials';
+      logger.error(`generateRefreshToken: failed for user ${req.user?.id}`, { error: msg });
       const status = msg.includes('already') ? 400 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -68,6 +76,7 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'User Credentials Added' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on update user credentials';
+      logger.error(`updateSpCredential: failed for user ${req.user?.id}`, { error: msg });
       const status = msg.includes('already') ? 400 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -96,6 +105,7 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'Advertising Profile Data', data: profiles });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on add user advertising credentials';
+      logger.error(`generateAdRefreshToken: failed for user ${req.user?.id}`, { error: msg });
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -112,6 +122,7 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'Account removed successfully' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
+      logger.error(`deleteCredential: failed for user ${req.user?.id}`, { error: msg });
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -130,6 +141,7 @@ export const userSettingController = {
       res.status(200).json({ success: true, message: 'Ad Profile Id has been Added' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong on add advertising profile id';
+      logger.error(`saveAdProfile: failed for user ${req.user?.id}`, { error: msg });
       const status = msg.includes('already') || msg.includes('allowed') || msg.includes('not found') ? 400 : 500;
       res.status(status).json({ success: false, message: msg });
     }
