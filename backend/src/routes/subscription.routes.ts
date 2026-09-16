@@ -54,7 +54,9 @@ router.post('/subscription/select-plan', authMiddleware, subscriptionController.
 router.get('/subscription/check-plan-id', subscriptionController.checkPlanId);
 
 // GET /api/v1/subscription/checkout-success
-router.get('/subscription/checkout-success', subscriptionController.checkoutSuccess);
+// Authenticated: it now answers whether the session belongs to the CALLER, which is
+// meaningless -- and leaky -- without knowing who is asking.
+router.get('/subscription/checkout-success', authMiddleware, subscriptionController.checkoutSuccess);
 
 // GET /api/v1/subscription/checkout-cancel
 router.get('/subscription/checkout-cancel', subscriptionController.checkoutCancel);

@@ -348,11 +348,18 @@ export const subscriptionController = {
     }
   },
 
+  /**
+   * Answers whether this user really just completed this checkout session.
+   *
+   * The success page calls it before showing anything or reporting a conversion. It used
+   * to return the raw Stripe session to anyone who asked, unauthenticated -- which both
+   * leaked session detail and let the page be faked by typing its URL.
+   */
   async checkoutSuccess(req: Request, res: Response): Promise<void> {
     try {
       const { session_id } = req.query as { session_id?: string };
       if (!session_id) { res.status(400).json({ message: 'session_id is required' }); return; }
-      const result = await subscriptionService.checkoutSuccess(session_id);
+      const result = await subscriptionService.verifyCheckoutSession(req.user!.id, session_id);
       res.json({ data: result });
     } catch (err) {
       serviceError(res, err);

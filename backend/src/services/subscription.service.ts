@@ -1590,16 +1590,49 @@ async function checkPlanId(
 
 // ── Checkout session lookup ───────────────────────────────────────────────────
 
-async function checkoutSuccess(
+/**
+ * Confirms that a checkout session is real, finished, and belongs to the caller.
+ *
+ * The success page is a plain route, so anyone can type its URL with any session_id and
+ * be shown "Payment Successful" — and, worse, fire the conversion pixel that sits on it.
+ * A pixel that can be triggered by visiting a URL does not measure conversions, it
+ * measures curiosity, so the page has to be able to tell a real return from Stripe apart
+ * from a typed address.
+ *
+ * Ownership is the part that matters: retrieving the session alone only proves the id
+ * exists somewhere in the Stripe account, which any of its sessions would. Comparing the
+ * session's customer with this user's stripe_id is what ties it to the person looking at
+ * the page.
+ *
+ * Returns a verdict rather than throwing, so the page can redirect quietly instead of
+ * showing an error to someone who simply opened an old bookmark.
+ */
+async function verifyCheckoutSession(
+  userId: string,
   sessionId: string,
-): Promise<Record<string, unknown>> {
-  const session = await stripeClient.getCheckoutSession(sessionId);
+): Promise<{ verified: boolean; reason?: string; mode?: string; status?: string }> {
+  const session = await stripeClient.getCheckoutSession(sessionId).catch(() => null);
+  if (!session) return { verified: false, reason: 'unknown_session' };
+
+  // 'complete' covers both flows that land here: a subscription checkout and the
+  // setup-mode session used to attach a card to an existing subscription.
+  if (session.status !== 'complete') {
+    return { verified: false, reason: 'incomplete', status: session.status ?? undefined };
+  }
+
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  const customerId = typeof session.customer === 'string'
+    ? session.customer
+    : session.customer?.id ?? null;
+
+  if (!stripeInfo?.stripe_id || !customerId || stripeInfo.stripe_id !== customerId) {
+    return { verified: false, reason: 'not_yours' };
+  }
+
   return {
-    session_id: session.id,
-    payment_status: session.payment_status,
-    customer: session.customer,
-    subscription: session.subscription,
-    status: session.status,
+    verified: true,
+    mode: session.mode ?? undefined,
+    status: session.status ?? undefined,
   };
 }
 
@@ -1647,7 +1680,7 @@ export const subscriptionService = {
   changePlan,
   selectPlan,
   checkPlanId,
-  checkoutSuccess,
+  verifyCheckoutSession,
   listInvoices,
   updatePaymentMethod,
   addPlan,

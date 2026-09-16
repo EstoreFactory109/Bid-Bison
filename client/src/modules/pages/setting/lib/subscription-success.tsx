@@ -10,6 +10,59 @@ const SubscriptionSuccess = () => {
   const [countdown, setCountdown] = useState(5);
   const [showConfetti, setShowConfetti] = useState(false);
 
+  // Nothing is shown until Stripe's own record says this user really did complete this
+  // checkout. The route is otherwise public to anyone signed in, so without this the
+  // "Payment Successful" screen — and the conversion pixel on it — could be produced by
+  // typing the URL. A pixel that fires on a typed address does not measure conversions.
+  //
+  // `null` = still checking, `false` = not a real return from Checkout (redirect away),
+  // `true` = confirmed.
+  const [verified, setVerified] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const sessionId = new URLSearchParams(window.location.search).get("session_id");
+
+    // No session id at all: nobody came through Checkout. Leave without a flicker of
+    // success, and without an error — an old bookmark is not a mistake worth reporting.
+    if (!sessionId) {
+      navigate("/subscription-plan", { replace: true });
+      return;
+    }
+
+    (MakeApiCall(
+      `subscription/checkout-success?session_id=${encodeURIComponent(sessionId)}`,
+      "get", null, true,
+    ) as Promise<any>)
+      .then((res) => {
+        if (cancelled) return;
+        const ok = Boolean(res?.status && res?.data?.data?.verified);
+        setVerified(ok);
+        if (!ok) { navigate("/subscription-plan", { replace: true }); return; }
+
+        // Confirmed conversion. Reported at most once per checkout session: Stripe
+        // stamps session_id onto the redirect, so a refresh, a Back navigation and
+        // React's double-mount in development all carry the same one, and none of them
+        // is a second conversion.
+        const key = `oaiq_trial_started:${sessionId}`;
+        try {
+          if (localStorage.getItem(key)) return;
+          localStorage.setItem(key, String(Date.now()));
+        } catch {
+          // Storage unavailable (private window): report it rather than lose the
+          // conversion, and accept a possible double-count in that rare case.
+        }
+        (window as any).oaiq?.("measure", "trial_started", { type: "plan_enrollment" });
+      })
+      .catch(() => {
+        // Verification itself failed — the network, not the user. Showing success we
+        // cannot stand behind is worse than sending them to the billing page.
+        if (!cancelled) { setVerified(false); navigate("/subscription-plan", { replace: true }); }
+      });
+
+    return () => { cancelled = true; };
+  }, [navigate]);
+
   // This page is the Stripe Checkout landing, so the session's cached
   // stripe_status is by definition stale here — the user paid seconds ago and
   // localStorage still says otherwise. Refresh it rather than gating on it:
@@ -46,7 +99,10 @@ const SubscriptionSuccess = () => {
     };
   }, []);
 
+  // Countdown starts only once the session is confirmed — otherwise an unverified
+  // visitor would watch a redirect timer on a page they are about to be sent away from.
   useEffect(() => {
+    if (verified !== true) return;
     setShowConfetti(true);
 
     const timer = setInterval(() => {
@@ -61,9 +117,13 @@ const SubscriptionSuccess = () => {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [navigate]);
+  }, [navigate, verified]);
 
   const handleGoToPlans = () => navigate("/subscription-plan", { replace: true });
+
+  // Render nothing until Stripe has confirmed the session. A brief blank beats a flash
+  // of "Payment Successful!" for someone who never paid.
+  if (verified !== true) return null;
 
   return (
     <div id="kt_content_container" className="container-fluid">
