@@ -834,7 +834,14 @@ export class AmazonAdvertisingClient {
       // adGroupId fallback so existing keyword/ad-group callers are unaffected.
       const entry = {
         code: 'SUCCESS',
-        keywordId: s?.keywordId ?? s?.adGroupId,
+        // `negativeKeywordId` is what the negative-keyword create actually returns —
+        // verified live: {"negativeKeywords":{"success":[{"index":0,"negativeKeywordId":"..."}]}}.
+        // Reading only `keywordId` meant every negative was created and its id thrown away,
+        // so it could not be written locally and stayed invisible in Manage negatives until
+        // the next daily sync — long enough that one added by mistake could not be undone.
+        // The negative-target spellings are here for the same reason, ahead of any caller.
+        keywordId: s?.keywordId ?? s?.negativeKeywordId ?? s?.campaignNegativeKeywordId
+          ?? s?.negativeTargetId ?? s?.campaignNegativeTargetingClauseId ?? s?.adGroupId,
         ...(s?.campaignId !== undefined && { campaignId: String(s.campaignId) }),
         ...(s?.adGroupId  !== undefined && { adGroupId:  String(s.adGroupId) }),
         ...(s?.adId       !== undefined && { adId:       String(s.adId) }),

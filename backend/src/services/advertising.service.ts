@@ -2717,6 +2717,44 @@ export const advertisingService = {
           keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
           is_negative: true,
         })));
+
+        // Record the new negatives where Manage negatives reads them, immediately.
+        //
+        // That list is filled by the negative-sync worker, which runs once a day. Until
+        // this was added, a negative was live on Amazon the moment it was created but did
+        // not appear in the app for up to 24 hours — so a user who added one by mistake
+        // could see it blocking nothing they could reach, and had no way to take it back.
+        // Adding something you cannot then remove is the wrong half of a feature.
+        //
+        // Only ids Amazon actually returned are written: the row is addressed by its
+        // Amazon id everywhere afterwards, and a row without one could never be deleted.
+        const newRows = body.negative_keywords
+          .map((k, i) => ({ k, id: results[i]?.keywordId }))
+          .filter((x): x is { k: typeof body.negative_keywords[number]; id: string } => Boolean(x.id))
+          .map(({ k, id }) => ({
+            amazon_id: String(id),
+            level: 'AD_GROUP' as const,
+            entity: 'keyword' as const,
+            campaign_id: String(k.campaign_id),
+            ad_group_id: String(k.ad_group_id),
+            keyword_text: k.keyword_text,
+            match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
+            expression_type: null,
+            expression_value: null,
+            state: 'ENABLED',
+          }));
+
+        if (newRows.length) {
+          // Best-effort: the negative exists on Amazon either way, and the next sync would
+          // pick it up regardless. Failing the create over a local bookkeeping write would
+          // tell the user nothing happened when it did.
+          await advertisingRepository.upsertNegatives(
+            dbName, body.marketplace_id, null, newRows, Math.floor(Date.now() / 1000),
+          ).catch((e: unknown) => {
+            logger.warn(`createNegativeKeywords: local write failed — ${(e as Error).message}`);
+            return 0;
+          });
+        }
       } catch (err) {
         for (const kw of body.negative_keywords) {
           const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE_NEGATIVE', null, kw as unknown as Record<string, unknown>, mode);
