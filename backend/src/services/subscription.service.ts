@@ -28,6 +28,7 @@ import { toPublic } from './auth.service.js';
 import {
   sendSubscriptionCancelledNotification,
   sendAccountAtRiskNotification,
+  sendCardConnectedNotification,
   type AccountRiskKind,
 } from './mail.service.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
@@ -479,18 +480,20 @@ async function attachPaymentMethodFromSetup(
     isStripeSub ? subscriptionId : undefined,
   );
 
+  let wasResumed = false;
   if (isStripeSub) {
     // Re-read from Stripe: the tenant row may lag behind a pause that happened
     // when the trial ended.
     const stripeSub = await stripeClient.getSubscription(subscriptionId);
-    const resumed =
-      stripeSub.status === 'paused'
-        ? await stripeClient.resumeSubscription(subscriptionId)
-        : stripeSub;
+    wasResumed = stripeSub.status === 'paused';
+    const resumed = wasResumed
+      ? await stripeClient.resumeSubscription(subscriptionId)
+      : stripeSub;
     await syncSubscriptionFromStripe(ctx, resumed);
   }
 
   logger.info(`setup-checkout: payment method attached userId=${ctx.userId}`);
+  await notifyCardConnected(ctx, paymentMethodId, 'existing_subscription', wasResumed);
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -868,6 +871,54 @@ async function handleWebhook(payload: Buffer, signature: string): Promise<void> 
 
 // ── Webhook sub-handlers ──────────────────────────────────────────────────────
 
+/**
+ * Tell the team a card is now on file, at the moment Stripe confirms it.
+ *
+ * Sent straight from the webhook rather than queued: the counterpart alerts (the
+ * one-shot no-card nudge and the daily digest) both put an account on someone's
+ * call list, and this is what takes it off. A day's delay would have someone
+ * chasing a customer who has already paid.
+ *
+ * Every failure is swallowed. The webhook's job is to record a payment method;
+ * letting an SMTP problem throw would make Stripe retry the whole event and
+ * re-run everything around it, which is a far worse outcome than a missed email.
+ */
+async function notifyCardConnected(
+  ctx: { userId: string; dbName: string },
+  paymentMethodId: string | null,
+  via: 'new_subscription' | 'existing_subscription',
+  resumed: boolean,
+): Promise<void> {
+  try {
+    const user = await subscriptionRepository.getUserRow(ctx.userId);
+    if (!user) return;
+
+    // Card detail is decoration — a failure here must not cost the whole alert.
+    let card: string | null = null;
+    if (paymentMethodId) {
+      const pm = await stripeClient.getPaymentMethod(paymentMethodId).catch(() => null);
+      if (pm?.card) {
+        const brand = pm.card.brand ? pm.card.brand[0]!.toUpperCase() + pm.card.brand.slice(1) : 'Card';
+        card = `${brand} ending ${pm.card.last4 ?? '????'}`;
+      }
+    }
+
+    await sendCardConnectedNotification({
+      name:   String(user['name'] ?? user['seller_name'] ?? 'Unknown'),
+      email:  String(user['email'] ?? ''),
+      userId: ctx.userId,
+      card,
+      via,
+      resumed,
+    });
+  } catch (err) {
+    logger.warn(
+      `card-connected notification failed for userId=${ctx.userId}: ` +
+      `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 async function resolveUserByCustomer(
   customerId: string,
 ): Promise<{ userId: string; dbName: string } | null> {
@@ -920,6 +971,17 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
   }
 
   logger.info(`webhook: checkout completed userId=${ctx.userId} subscriptionId=${subscriptionId}`);
+
+  // A subscription checkout only reaches "completed" when Stripe collected a card
+  // (payment_method_collection is 'always' in card mode; the no-card trial never goes
+  // through Checkout at all). Confirm it against the customer rather than assume, so a
+  // future checkout configured without collection cannot report a card that is not there.
+  const defaultPm = await stripeClient
+    .getCustomerDefaultPaymentMethod(customerId)
+    .catch(() => null);
+  if (defaultPm) {
+    await notifyCardConnected(ctx, defaultPm, 'new_subscription', false);
+  }
 }
 
 async function handleSubscriptionUpsert(stripeSub: Stripe.Subscription): Promise<void> {

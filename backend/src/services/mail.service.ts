@@ -2002,6 +2002,80 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
   }
 }
 
+// ─── Card connected notification (sent to NOTIFY_EMAILS list) ────────────────
+
+export interface CardConnectedNotice {
+  name: string;
+  email: string;
+  userId: string | number;
+  /** e.g. "Visa ending 4242" — null when Stripe did not return the card detail. */
+  card: string | null;
+  /** How the card arrived: a new subscription, or added to one that already existed. */
+  via: 'new_subscription' | 'existing_subscription';
+  /** True when the account was paused for want of a card and this released it. */
+  resumed: boolean;
+}
+
+/**
+ * Team alert: this account now has a card Stripe can charge.
+ *
+ * The counterpart to sendCardNotConnectedNotification, and the reason it is worth
+ * sending at all: the no-card alert and the daily digest both ask someone to chase an
+ * account, and nothing until now told them to stop. Sent at the moment Stripe confirms
+ * the card rather than from a sweep, so the follow-up list is never a day stale.
+ */
+export async function sendCardConnectedNotification(notice: CardConnectedNotice): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+
+  const connectedAt = new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short',
+  }) + ' IST';
+
+  const rows: Array<[string, string]> = [
+    ['Name',    escHtml(notice.name)],
+    ['Email',   `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['User ID', escHtml(String(notice.userId))],
+    ['Card',    escHtml(notice.card ?? 'Card details unavailable')],
+    ['Added',   connectedAt],
+    ['Context', notice.via === 'new_subscription'
+      ? 'Card collected while starting a subscription'
+      : 'Card added to an existing subscription'],
+  ];
+
+  const note = notice.resumed
+    ? 'The subscription was paused for want of a card and has been resumed — the account is unlocked.'
+    : 'No further action needed. Drop this account from any no-card follow-up list.';
+
+  const body = `${adminInfoCard(rows)}
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #16A34A;background-color:#F0FDF4;border-radius:6px;">
+              <tr><td style="padding:18px 24px;">
+                <div style="font-size:10px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">What this means</div>
+                <div style="font-size:15px;color:#0F1923;line-height:1.6;">${escHtml(note)}</div>
+              </td></tr>
+            </table>`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `Card connected — ${notice.name} (${notice.email})`,
+      html:    adminShell({
+        title:      'Card Connected — Bid Bison',
+        badge:      '&#10003; Card Connected',
+        badgeBg:    '#DCFCE7',
+        badgeColor: '#166534',
+        heading:    'This account now has a payment method',
+        intro:      'Sent the moment Stripe confirms the card.',
+        body,
+      }),
+    });
+    console.log(`[mail] card-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] Failed to send card-connected notification:`, err);
+    throw err;
+  }
+}
+
 // ─── Daily ops digest (sent to NOTIFY_EMAILS list) ───────────────────────────
 
 export type OpsDigestAccount = {

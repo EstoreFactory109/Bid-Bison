@@ -107,6 +107,38 @@ export class StripeClient {
     return stripe.setupIntents.retrieve(setupIntentId);
   }
 
+  /**
+   * One payment method, for describing a card in a notification ("Visa ending 4242").
+   * Cosmetic detail only, so every caller treats a failure as "card unknown" rather
+   * than a reason to abandon what it was doing.
+   */
+  async getPaymentMethod(paymentMethodId: string): Promise<Stripe.PaymentMethod> {
+    const stripe = getStripe();
+    return stripe.paymentMethods.retrieve(paymentMethodId);
+  }
+
+  /**
+   * The id of the card Stripe would charge, or null when there is none.
+   *
+   * Same lookup as hasDefaultPaymentMethod, returning the id instead of a yes/no, for
+   * callers that need to describe the card rather than merely know one exists. Kept
+   * separate so the boolean's many callers are not made to care about an id.
+   */
+  async getCustomerDefaultPaymentMethod(customerId: string): Promise<string | null> {
+    const stripe = getStripe();
+    try {
+      const customer = await stripe.customers.retrieve(customerId);
+      if (!customer.deleted) {
+        const pm = customer.invoice_settings?.default_payment_method;
+        if (pm) return typeof pm === 'string' ? pm : pm.id;
+      }
+      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+      return methods.data[0]?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether the customer has any card Stripe could charge. */
   async hasDefaultPaymentMethod(customerId: string): Promise<boolean> {
     const stripe = getStripe();
