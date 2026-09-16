@@ -16,7 +16,12 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sendCardConnectedNotification = vi.fn(async () => undefined);
+// The parameter is declared, not inferred: `vi.fn(async () => undefined)` records calls
+// as a zero-length tuple, so reading `mock.calls[0][0]` is a type error even though it is
+// exactly what the assertions below need.
+const sendCardConnectedNotification = vi.fn(
+  async (_notice: Record<string, unknown>): Promise<void> => undefined,
+);
 const getPaymentMethod = vi.fn();
 const getCustomerDefaultPaymentMethod = vi.fn();
 const getUserRow = vi.fn();
@@ -78,7 +83,10 @@ async function notifyCardConnected(
 
 const CTX = { userId: '192', dbName: 'esf_db_test' };
 const USER = { name: 'Rohit Rathi', email: 'rohit@example.com' };
-const notice = () => sendCardConnectedNotification.mock.calls[0]?.[0] as Record<string, unknown>;
+/** The notice passed to the first call. `{}` when nothing was sent, so a wrong
+ *  expectation fails on the missing field rather than on a null dereference. */
+const notice = (): Record<string, unknown> =>
+  sendCardConnectedNotification.mock.calls[0]?.[0] ?? {};
 
 beforeEach(() => {
   vi.clearAllMocks();
