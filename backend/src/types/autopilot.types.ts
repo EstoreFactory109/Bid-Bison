@@ -1,0 +1,197 @@
+/**
+ * autopilot.types.ts — shared shapes for the Autopilot planner.
+ *
+ * UNITS, once, for everything in this file:
+ *   - every ACoS figure (`targetAcos`, `breakEven`, `acos`, `acos7d`, `acos30d`) is PERCENT.
+ *     30 means 30%. This matches the engine, which computes acos as
+ *     (SUM(cost) / SUM(sales14d)) * 100 in rule-evaluation.worker.ts.
+ *   - `bidFloor` / `bidCeiling` are CURRENCY, in the marketplace's own currency.
+ *
+ * Nothing here has runtime behaviour — these are interfaces only, so the guard and prompt
+ * utils can stay importable without dragging in a database.
+ */
+
+import type { KpiSnapshot } from './advertising.types.js';
+
+export type AutopilotMode = 'off' | 'suggest' | 'auto';
+export type Aggressiveness = 'conservative' | 'balanced' | 'aggressive';
+export type PlanTrigger = 'weekly' | 'first' | 'manual';
+export type PlanSource = 'ai' | 'rule_based';
+export type PlanStatus = 'pending' | 'staged' | 'applied' | 'discarded' | 'failed' | 'superseded';
+export type AdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORED_DISPLAY';
+
+/** A row of `autopilot_settings`, as the service sees it. */
+export interface AutopilotSettings {
+  id?:                  number;
+  marketplace_id:       string;
+  mode:                 AutopilotMode;
+  target_acos:          number | null;      // PERCENT
+  break_even_acos:      number | null;      // PERCENT
+  bid_floor:            number;             // CURRENCY
+  bid_ceiling:          number;             // CURRENCY
+  aggressiveness:       Aggressiveness;
+  max_actions_per_run:  number;
+  max_bid_change_pct:   number;             // stored, not enforced
+  excluded_campaigns:   string[];
+  harvesting_enabled:   boolean;
+  negation_enabled:     boolean;
+  dayparting_enabled:   boolean;
+  last_planned_at:      number | null;
+  paused_at:            number | null;
+  paused_reason:        string | null;
+}
+
+/** One campaign as the planner sees it. Never keyword-level — that is the whole cost story. */
+export interface AutopilotCampaignSnapshot {
+  campaignId:   string;
+  campaignName: string;
+  adType:       AdType;
+  state:        string;
+  dailyBudget:  number;
+  /**
+   * Days since the campaign started, or null when unknown.
+   *
+   * Load-bearing: without it the planner cannot tell "this campaign is losing money" from
+   * "this campaign is nine days old and has not accumulated conversions yet", and will
+   * liquidate new launches. Null is distinct from 0 — see ageDaysFrom() in
+   * autopilot.service.ts for why unknown must never read as young.
+   */
+  ageDays:      number | null;
+  metrics:      KpiSnapshot;
+  trend: {
+    acos7d:        number;   // PERCENT
+    acos30d:       number;   // PERCENT
+    spendTrendPct: number;   // % change in spend, last 7d vs prior 7d
+  };
+  /** The Autopilot strategy currently on this campaign, if any. Drives the churn guard. */
+  currentStrategy: { presetKey: string; appliedAt: number } | null;
+  /** Deferred to Phase 3 — always null for now. It is what makes the loop self-correcting. */
+  lastPlanOutcome: { acosBefore: number; acosAfter: number } | null;
+}
+
+export interface AutopilotSnapshot {
+  marketplaceId: string;
+  currency:      string;
+  settings: {
+    targetAcos:     number;           // PERCENT
+    breakEven:      number | null;    // PERCENT
+    bidFloor:       number;           // CURRENCY
+    bidCeiling:     number;           // CURRENCY
+    aggressiveness: Aggressiveness;
+  };
+  dateRange: { start: string; end: string };
+  account:   KpiSnapshot;
+  campaigns: AutopilotCampaignSnapshot[];
+}
+
+export interface PlanAssignment {
+  campaignId: string;
+  presetKey:  string;
+  reason:     string;
+  confidence: 'low' | 'medium' | 'high';
+}
+
+export interface PlanHarvesting {
+  enabled:         boolean;
+  campaignIds:     string[];
+  minClicks:       number;
+  maxAcosMultiple: number;   // multiple of target ACoS, e.g. 1.2
+}
+
+export interface PlanNegation {
+  enabled:         boolean;
+  minClicksNoSale: number;
+  matchType:       'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+}
+
+export interface AutopilotPlan {
+  summary:     string;
+  assignments: PlanAssignment[];
+  harvesting:  PlanHarvesting;
+  negation:    PlanNegation;
+  notes:       string[];
+}
+
+export const REJECTION_CODES = [
+  'SCHEMA_INVALID',
+  'UNKNOWN_CAMPAIGN',
+  'CAMPAIGN_EXCLUDED',
+  'CAMPAIGN_NOT_ELIGIBLE',
+  'CAMPAIGN_MANUALLY_MANAGED',
+  'CONTRADICTS_METRICS',
+  'UNKNOWN_PRESET',
+  'AD_TYPE_MISMATCH',
+  'BREAK_EVEN_REQUIRED',
+  'DUPLICATE_CAMPAIGN',
+  'ACTION_CAP',
+  'CHURN_GUARD',
+  'VALUE_CLAMPED',
+  'SETTINGS_INVALID',
+] as const;
+
+export type RejectionCode = typeof REJECTION_CODES[number];
+
+export interface Rejection {
+  code:        RejectionCode;
+  campaignId?: string;
+  field?:      string;
+  detail:      string;
+}
+
+/**
+ * Everything the guard needs, as plain data. No clock, no database, no logger —
+ * that is what lets the guard be tested with zero mocks.
+ */
+export interface GuardContext {
+  campaigns: Array<{
+    campaignId:             string;
+    adType:                 AdType;
+    /** ENABLED | PAUSED | ARCHIVED. Only ENABLED campaigns may be assigned a strategy. */
+    state:                  string;
+    currentPresetKey:       string | null;
+    currentPresetAppliedAt: number | null;
+    // ── the numbers the semantic check reasons about ──
+    /** PERCENT, 30-day. */
+    acos:                   number;
+    orders:                 number;
+    ageDays:                number | null;
+    /**
+     * What the deterministic planner would have chosen for this campaign.
+     *
+     * Carried as data so the guard can substitute it when the model's choice contradicts
+     * the campaign's own numbers — the guard stays free of any dependency on the planner,
+     * and the plan can never come out worse than thresholds alone would have produced.
+     */
+    fallbackPresetKey:      string | null;
+  }>;
+  /** PERCENT. The account's target, which every contradiction is measured against. */
+  targetAcos:          number;
+  excludedCampaignIds: string[];
+  /**
+   * Campaigns already covered by a strategy the seller applied by hand from the AI
+   * Strategies page. Kept separate from excludedCampaignIds so the rejection says which
+   * of the two reasons applied — they look identical in effect and mean different things.
+   */
+  manuallyManagedCampaignIds?: string[];
+  breakEvenAcos:       number | null;
+  maxActionsPerRun:    number;
+  bidFloor:            number;
+  bidCeiling:          number;
+  /** Injected, never read from the clock, so churn-guard boundaries are testable exactly. */
+  now:                 number;
+  churnWindowDays?:    number;
+}
+
+export interface GuardResult {
+  ok:         boolean;
+  plan:       AutopilotPlan | null;
+  rejections: Rejection[];
+}
+
+/** Job payload for the `autopilot` queue. */
+export interface AutopilotJobData {
+  userId:        string;
+  dbName:        string;
+  marketplaceId: string;
+  trigger:       PlanTrigger;
+}

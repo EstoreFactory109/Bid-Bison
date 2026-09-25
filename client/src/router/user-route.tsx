@@ -3,6 +3,7 @@ import AddAmazonAccount from "../modules/pages/add-amazon-account";
 import BookACallPage from "../modules/pages/book-a-call";
 import AdvertisementReport from "../modules/pages/advertisement-report/advertisement-report";
 import AiStrategies from "../modules/pages/ai-strategies/ai-strategies";
+import Autopilot from "../modules/pages/autopilot/autopilot";
 import CentralLog from "../modules/pages/application-logs/central-log";
 import SystemErrorLog from "../modules/pages/application-logs/system-error-log";
 import AdGroupList from "../modules/pages/campaign-analytics-details/ad_group";
@@ -186,6 +187,11 @@ export default [
   {
     path: "/automation/stock-rules",
     component: <RuleBook />,
+    exact: true,
+  },
+  {
+    path: "/automation/autopilot",
+    component: <Autopilot />,
     exact: true,
   },
   {

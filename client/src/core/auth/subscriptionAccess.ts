@@ -41,6 +41,10 @@ const UNLOCKED_PATHS = new Set([
   "/onboarding-user",
   "/callbacksp",
   "/callbackads",
+  // Autopilot changes bids on a schedule. A seller whose subscription lapsed must still
+  // be able to reach the page and switch it off — the backend route for pause/resume is
+  // mounted above dataGuard for the same reason (see autopilot-pause.routes.ts).
+  "/automation/autopilot",
 ]);
 
 export function isSubscriptionActive(status: unknown): boolean {

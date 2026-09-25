@@ -1,0 +1,223 @@
+/**
+ * autopilot.controller.ts — HTTP surface for Autopilot.
+ *
+ * Thin by design: every decision lives in autopilot.service.ts. These handlers read
+ * req.user, coerce query params, and map thrown errors onto status codes.
+ *
+ * Response envelope is the house `{ success, message, data }`.
+ */
+
+import type { Request, Response } from 'express';
+import { autopilotService } from '../services/autopilot.service.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { logger } from '../utils/logger.js';
+import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
+
+/**
+ * Validation failures and missing rows must not read as server faults — a seller who
+ * typed a bad ACoS should see 400, and the ops dashboard should not count it as a 5xx.
+ */
+function statusFor(message: string): number {
+  if (/not found/i.test(message)) return 404;
+  if (/required|must be|valid|greater than|not active|nothing to/i.test(message)) return 400;
+  return 500;
+}
+
+function fail(res: Response, err: unknown, context: string, correlationId?: string): void {
+  const message = err instanceof Error ? err.message : 'Something went wrong';
+  const status = statusFor(message);
+  if (status >= 500) {
+    logger.error(`autopilot-controller: ${context} failed — ${message}`, { correlationId });
+  }
+  res.status(status).json({ success: false, message });
+}
+
+/**
+ * Whether Autopilot can actually do anything for this account right now.
+ *
+ * Folds the two independent gates — the platform switch and the pilot allowlist — into the
+ * single flag the UI already renders a notice for. From a seller's side the distinction is
+ * meaningless: either way nothing will be planned, and being told "on" while nothing
+ * happens is the failure worth preventing.
+ */
+async function resolvePlatformEnabled(userId: string): Promise<boolean> {
+  if (!isUserAllowedNow(userId)) return false;
+  return appSettingsRepository.getAutopilotEnabled();
+}
+
+function requireMarketplace(req: Request): string {
+  const raw = (req.query['marketplace_id'] ?? (req.body as Record<string, unknown>)?.['marketplace_id']) ?? '';
+  const id = String(raw).trim();
+  if (!id) throw new Error('marketplace_id is required');
+  return id;
+}
+
+export const autopilotController = {
+  // GET /api/v1/autopilot/settings?marketplace_id=
+  async getSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const [data, platformEnabled] = await Promise.all([
+        autopilotService.getSettings(req.user!.id, marketplaceId),
+        resolvePlatformEnabled(req.user!.id),
+      ]);
+      // `platform_enabled` rides along so the UI can say so plainly. Without it a seller
+      // during beta would switch Autopilot on, see it reported as on, and watch nothing
+      // ever happen — the switch would be lying.
+      //
+      // A never-configured marketplace is a normal state, not a 404 — the setup screen
+      // needs a 200 with null settings so it can render its defaults.
+      res.status(200).json({
+        success: true,
+        message: data ? 'Data Found.' : 'Autopilot is not configured.',
+        data: data ? { ...data, platform_enabled: platformEnabled } : { platform_enabled: platformEnabled },
+      });
+    } catch (err) {
+      fail(res, err, 'getSettings', req.correlationId);
+    }
+  },
+
+  // PUT /api/v1/autopilot/settings
+  async saveSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const body = req.body as Partial<AutopilotSettings>;
+      const [data, platformEnabled] = await Promise.all([
+        autopilotService.saveSettings(req.user!.id, marketplaceId, body),
+        resolvePlatformEnabled(req.user!.id),
+      ]);
+      logger.info(`autopilot: settings saved userId=${req.user!.id} mkt=${marketplaceId} mode=${data.mode}`);
+      // Carries platform_enabled for the same reason getSettings does, and because the UI
+      // replaces its state from this response: without it the "not available yet" notice
+      // would disappear the moment the seller pressed Save, while still being true.
+      res.status(200).json({
+        success: true,
+        message: 'Autopilot settings saved.',
+        data: { ...data, platform_enabled: platformEnabled },
+      });
+    } catch (err) {
+      fail(res, err, 'saveSettings', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/plans?marketplace_id=&status=&page=&limit=
+  async listPlans(req: Request, res: Response): Promise<void> {
+    try {
+      const page  = Math.max(1, Number(req.query['page'] ?? 1));
+      const limit = Math.min(100, Math.max(1, Number(req.query['limit'] ?? 25)));
+      const marketplaceId = String(req.query['marketplace_id'] ?? '').trim();
+      const status = String(req.query['status'] ?? '').trim();
+
+      const data = await autopilotService.listPlans(
+        req.user!.id,
+        {
+          ...(marketplaceId ? { marketplace_id: marketplaceId } : {}),
+          ...(status ? { status: status as PlanStatus } : {}),
+        },
+        limit,
+        (page - 1) * limit,
+      );
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'listPlans', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/plans/:id
+  async getPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await autopilotService.getPlan(req.user!.id, Number(req.params['id']));
+      if (!data) { res.status(404).json({ success: false, message: 'Plan not found' }); return; }
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/generate
+  async generateNow(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const settings = await autopilotService.getSettings(req.user!.id, marketplaceId);
+      if (!settings) throw new Error('Autopilot is not configured for this marketplace.');
+
+      // Run inline rather than enqueueing: the seller pressed a button and is waiting for
+      // a plan id to navigate to. The weekly path goes through the queue as usual.
+      const { dbName } = await autopilotService.resolveDb(req.user!.id);
+      const data = await autopilotService.generatePlan(req.user!.id, dbName, marketplaceId, 'manual');
+      res.status(201).json({ success: true, message: 'Plan generated.', data });
+    } catch (err) {
+      fail(res, err, 'generateNow', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/:id/activate
+  async activatePlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await autopilotService.activatePlan(req.user!.id, Number(req.params['id']));
+      // Activation can partially or wholly fail (Amazon rejects, a master vanished). Saying
+      // "Plan applied" regardless is the one thing a feature built on trust cannot do.
+      if (data.activated === 0) {
+        res.status(502).json({
+          success: false,
+          message: 'No strategy could be activated. Your previous strategies were left running.',
+          data,
+        });
+        return;
+      }
+      res.status(200).json({ success: true, message: 'Plan applied.', data });
+    } catch (err) {
+      fail(res, err, 'activatePlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/:id/discard
+  async discardPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await autopilotService.discardPlan(req.user!.id, Number(req.params['id']));
+      res.status(200).json({ success: true, message: 'Plan discarded.', data });
+    } catch (err) {
+      fail(res, err, 'discardPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/:id/revert
+  async revertPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await autopilotService.revertPlan(req.user!.id, Number(req.params['id']));
+      // Deliberately precise wording: this stops further changes; it does not restore bids
+      // already written to Amazon. The UI copy must not promise more than this does.
+      res.status(200).json({
+        success: true,
+        message: 'Autopilot will make no further changes from this plan. Bids already sent to Amazon are unchanged.',
+        data,
+      });
+    } catch (err) {
+      fail(res, err, 'revertPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/pause  — reachable by a lapsed account, see app.ts mount order
+  async pause(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const reason = String((req.body as Record<string, unknown>)?.['reason'] ?? 'Paused by user');
+      const data = await autopilotService.pause(req.user!.id, marketplaceId, reason);
+      res.status(200).json({ success: true, message: 'Autopilot paused.', data });
+    } catch (err) {
+      fail(res, err, 'pause', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/resume
+  async resume(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      await autopilotService.resume(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Autopilot resumed.', data: { marketplace_id: marketplaceId } });
+    } catch (err) {
+      fail(res, err, 'resume', req.correlationId);
+    }
+  },
+};

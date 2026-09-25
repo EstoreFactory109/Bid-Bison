@@ -1866,6 +1866,12 @@ export interface AiCompletionOptions {
   maxTokens?:   number;
   temperature?: number;
   systemPrompt?: string;
+  /**
+   * Enforced structured output. When set, the provider constrains the reply to this
+   * JSON Schema instead of merely asking for JSON in the system prompt, so a malformed
+   * response becomes impossible rather than unlikely. Callers that omit it are unaffected.
+   */
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
 }
 
 export interface AiCompletionResult {

@@ -282,6 +282,50 @@ export class AdminController {
     }
   }
 
+  // GET /api/v1/admin/settings/autopilot
+  async getAutopilotSetting(req: Request, res: Response): Promise<void> {
+    try {
+      const enabled = await adminService.getAutopilotEnabled();
+      res.json({ data: { autopilot_enabled: enabled } });
+    } catch (err) {
+      logger.error(
+        "admin: getAutopilotSetting failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to retrieve Autopilot setting" });
+    }
+  }
+
+  // POST /api/v1/admin/settings/autopilot  { autopilot_enabled: boolean }
+  async setAutopilotSetting(req: Request, res: Response): Promise<void> {
+    try {
+      const { autopilot_enabled } = req.body as { autopilot_enabled?: unknown };
+      if (typeof autopilot_enabled !== "boolean") {
+        res.status(400).json({ error: "autopilot_enabled (boolean) is required" });
+        return;
+      }
+      await adminService.setAutopilotEnabled(autopilot_enabled);
+      logger.info(
+        `admin: autopilot_enabled set to ${autopilot_enabled} by user=${req.user?.id}`,
+      );
+      res.json({
+        status: true,
+        message: autopilot_enabled
+          ? "Autopilot enabled — sellers who have switched it on will be planned for."
+          : "Autopilot disabled platform-wide — no new plans will be generated for anyone.",
+        data: { autopilot_enabled },
+      });
+    } catch (err) {
+      logger.error(
+        "admin: setAutopilotSetting failed",
+        { error: String(err) },
+        req.correlationId,
+      );
+      res.status(500).json({ error: "Failed to update Autopilot setting" });
+    }
+  }
+
   // GET /api/v1/admin/users/connection-status?user_ids=1,2,3
   async getUserConnectionStatus(req: Request, res: Response): Promise<void> {
     try {

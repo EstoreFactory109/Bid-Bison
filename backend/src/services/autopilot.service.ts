@@ -1,0 +1,1029 @@
+/**
+ * autopilot.service.ts — every Autopilot decision lives here.
+ *
+ * Layering, following first-analysis-email.{service,worker}.ts:
+ *   repository → SQL for the two autopilot tables only
+ *   service    → THIS FILE: readiness, snapshot assembly, the AI call and its fallback
+ *                ladder, guard invocation, supersede-then-apply ordering, plan bookkeeping
+ *   worker     → one await into here
+ *   util       → pure functions (guard, prompt)
+ *
+ * UNITS: every ACoS is PERCENT (30 = 30%), matching the engine's (cost/sales)*100.
+ * Bid floor/ceiling are currency.
+ *
+ * The one rule that governs the whole file: the AI writes CONFIGURATION, never actions.
+ * Nothing here talks to Amazon. Strategies are created through rulePresetService, exactly
+ * as a human using the AI Strategies screen would create them, and the existing rule
+ * engine remains the only thing that writes a bid.
+ */
+
+import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { rulePresetService } from './rule-preset.service.js';
+import { aiProvider } from '../lib/ai-provider.js';
+import { autopilotQueue } from '../lib/queue.js';
+import { validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import { buildAutopilotMessages, buildFallbackPlan, fallbackPresetFor } from '../utils/autopilot-prompt.util.js';
+import { getPresetByKey } from '../config/rule-presets.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
+import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { logger } from '../utils/logger.js';
+import type { RowDataPacket } from 'mysql2/promise';
+import type { KpiSnapshot } from '../types/advertising.types.js';
+import type {
+  AutopilotSettings,
+  AutopilotSnapshot,
+  AutopilotCampaignSnapshot,
+  AutopilotPlan,
+  AdType,
+  GuardContext,
+  GuardResult,
+  PlanTrigger,
+  PlanSource,
+  PlanStatus,
+  Rejection,
+} from '../types/autopilot.types.js';
+
+const SECONDS_PER_DAY = 86_400;
+
+/** Spend circuit breaker. Both must trip together — growth alone is not a fault. */
+const SPEND_SPIKE_PCT = 50;
+
+/**
+ * Output cap for a plan. A 60-campaign plan is roughly 60 assignments of ~40 tokens plus a
+ * summary and notes, so 4k was close enough to the edge that a verbose model would be cut
+ * mid-JSON — which reads as an invalid plan and silently demotes the account to the
+ * rule-based planner. Output tokens are billed only when generated, so headroom is free.
+ */
+const PLAN_MAX_TOKENS = 12_000;
+
+/**
+ * Zero, not the provider default.
+ *
+ * OpenAI defaults to 1.0 — maximum variation — and this is a classification task over
+ * numbers, where variation is only a source of error. Left unset, the first real plan for a
+ * live account came back assigning `reduce_acos` to campaigns at 9.6% and 6.7% ACoS against
+ * a 25% target, with reasoning that called 6.7% "high". Same prompt, same data, a different
+ * answer each run is not judgement; it is noise.
+ */
+const PLAN_TEMPERATURE = 0;
+
+const nowSec = (): number => Math.floor(Date.now() / 1000);
+
+/** Same helper every service in this codebase carries; deliberately not shared. */
+async function requireDb(userId: string): Promise<{ dbName: string }> {
+  const user = await userRepository.findById(userId);
+  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
+  return { dbName: user.db_name };
+}
+
+function ymd(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** A window of `days` ending yesterday, offset back by `endingDaysAgo`. */
+export function dateWindow(now: number, days: number, endingDaysAgo = 1): { start: string; end: string } {
+  const end = new Date((now - endingDaysAgo * SECONDS_PER_DAY) * 1000);
+  const start = new Date(end.getTime() - (days - 1) * SECONDS_PER_DAY * 1000);
+  return { start: ymd(start), end: ymd(end) };
+}
+
+function rowToKpi(r: RowDataPacket): KpiSnapshot {
+  return {
+    impressions: Number(r['impressions'] ?? 0),
+    clicks:      Number(r['clicks'] ?? 0),
+    spend:       Number(r['spend'] ?? 0),
+    sales:       Number(r['sales'] ?? 0),
+    orders:      Number(r['orders'] ?? 0),
+    acos:        Number(r['acos'] ?? 0),
+    roas:        Number(r['roas'] ?? 0),
+    cpc:         Number(r['cpc'] ?? 0),
+    ctr:         Number(r['ctr'] ?? 0),
+    cvr:         Number(r['cvr'] ?? 0),
+  };
+}
+
+const EMPTY_KPI: KpiSnapshot = {
+  impressions: 0, clicks: 0, spend: 0, sales: 0, orders: 0, acos: 0, roas: 0, cpc: 0, ctr: 0, cvr: 0,
+};
+
+function sumKpi(list: KpiSnapshot[]): KpiSnapshot {
+  const t = list.reduce((acc, k) => ({
+    ...acc,
+    impressions: acc.impressions + k.impressions,
+    clicks:      acc.clicks + k.clicks,
+    spend:       acc.spend + k.spend,
+    sales:       acc.sales + k.sales,
+    orders:      acc.orders + k.orders,
+  }), { ...EMPTY_KPI });
+
+  // Derived figures must be recomputed from the totals, never averaged from the parts —
+  // averaging per-campaign ACoS weights a $2 campaign the same as a $2,000 one.
+  t.acos = t.sales > 0 ? (t.spend / t.sales) * 100 : 0;
+  t.roas = t.spend > 0 ? t.sales / t.spend : 0;
+  t.cpc  = t.clicks > 0 ? t.spend / t.clicks : 0;
+  t.ctr  = t.impressions > 0 ? (t.clicks / t.impressions) * 100 : 0;
+  t.cvr  = t.clicks > 0 ? (t.orders / t.clicks) * 100 : 0;
+  return t;
+}
+
+/** Flattens the repository's {sp,sb,sd} buckets — the bucket IS the ad type. */
+function flattenBuckets(
+  buckets: { sp: RowDataPacket[]; sb: RowDataPacket[]; sd: RowDataPacket[] },
+): Map<string, { adType: AdType; name: string; kpi: KpiSnapshot }> {
+  const out = new Map<string, { adType: AdType; name: string; kpi: KpiSnapshot }>();
+  const add = (rows: RowDataPacket[], adType: AdType) => {
+    for (const r of rows) {
+      const id = String(r['campaign_id'] ?? '');
+      if (!id) continue;
+      out.set(id, { adType, name: String(r['campaign_name'] ?? id), kpi: rowToKpi(r) });
+    }
+  };
+  add(buckets.sp, 'SPONSORED_PRODUCTS');
+  add(buckets.sb, 'SPONSORED_BRANDS');
+  add(buckets.sd, 'SPONSORED_DISPLAY');
+  return out;
+}
+
+/**
+ * Days since the campaign started, or null when we genuinely do not know.
+ *
+ * Null rather than 0 on purpose. A campaign missing from all_campaign_list (sync lag, or a
+ * row with no start_date) previously read as "0 days old", which the new_launch branch of
+ * the fallback planner treats as a brand-new campaign to be nursed rather than trimmed. A
+ * long-running campaign quietly bleeding money would have been protected by the very rule
+ * meant to protect launches. Unknown must not masquerade as young.
+ */
+function ageDaysFrom(startDate: unknown, now: number): number | null {
+  if (!startDate) return null;
+  const parsed = Date.parse(String(startDate));
+  if (Number.isNaN(parsed)) return null;
+  const days = Math.floor((now * 1000 - parsed) / (SECONDS_PER_DAY * 1000));
+  return days > 0 ? days : 0;
+}
+
+/** The GuardContext implied by a snapshot plus the seller's settings. */
+export function guardContextFrom(
+  snapshot: AutopilotSnapshot,
+  settings: AutopilotSettings,
+  now: number,
+  manuallyManaged: string[] = [],
+): GuardContext {
+  return {
+    campaigns: snapshot.campaigns.map((c) => ({
+      campaignId:             c.campaignId,
+      adType:                 c.adType,
+      state:                  c.state,
+      currentPresetKey:       c.currentStrategy?.presetKey ?? null,
+      currentPresetAppliedAt: c.currentStrategy?.appliedAt ?? null,
+      acos:                   c.metrics.acos ?? 0,
+      orders:                 c.metrics.orders ?? 0,
+      ageDays:                c.ageDays,
+      // Computed here, not inside the guard: the guard must not depend on the planner,
+      // or the two would be free to disagree about what the deterministic answer is.
+      fallbackPresetKey:      fallbackPresetFor(c, settings.target_acos ?? 0)?.presetKey ?? null,
+    })),
+    targetAcos:          settings.target_acos ?? 0,
+    excludedCampaignIds: settings.excluded_campaigns,
+    manuallyManagedCampaignIds: manuallyManaged,
+    breakEvenAcos:       settings.break_even_acos,
+    maxActionsPerRun:    settings.max_actions_per_run,
+    bidFloor:            settings.bid_floor,
+    bidCeiling:          settings.bid_ceiling,
+    now,
+  };
+}
+
+/**
+ * Compares the last 7 days with the 7 before them.
+ *
+ * Exported and pure so the breaker can be tested without a database. Both conditions must
+ * hold: spend can legitimately jump when a seller raises budgets or a launch lands, and a
+ * worsening ACoS alone is normal noise. Together they mean the last plan made things worse,
+ * and a fresh plan is unlikely to fix what a stop will.
+ */
+export function shouldTripCircuitBreaker(
+  recent: KpiSnapshot,
+  prior: KpiSnapshot,
+): { trip: boolean; reason: string } {
+  if (prior.spend <= 0) return { trip: false, reason: 'no prior spend to compare' };
+
+  const spendChangePct = ((recent.spend - prior.spend) / prior.spend) * 100;
+  const acosWorsened = recent.acos > prior.acos;
+
+  if (spendChangePct > SPEND_SPIKE_PCT && acosWorsened) {
+    return {
+      trip: true,
+      reason: `Spend rose ${spendChangePct.toFixed(1)}% (${prior.spend.toFixed(2)} → ${recent.spend.toFixed(2)}) ` +
+              `while ACoS worsened ${prior.acos.toFixed(1)}% → ${recent.acos.toFixed(1)}%.`,
+    };
+  }
+  return { trip: false, reason: 'within tolerance' };
+}
+
+export const autopilotService = {
+  /**
+   * Exposed so the controller can run a plan inline without duplicating the user lookup.
+   * generatePlan takes dbName rather than resolving it itself because the worker already
+   * has it on the job payload and re-reading the users row per tick would be wasteful.
+   */
+  async resolveDb(userId: string): Promise<{ dbName: string }> {
+    return requireDb(userId);
+  },
+
+  async getSettings(userId: string, marketplaceId: string): Promise<AutopilotSettings | null> {
+    const { dbName } = await requireDb(userId);
+    return autopilotRepository.getSettings(dbName, marketplaceId);
+  },
+
+  /**
+   * Persists settings and, when Autopilot is being switched ON, enqueues a plan straight
+   * away.
+   *
+   * This — not the first-analysis-email hook — is the PRIMARY trigger. A seller who
+   * enables Autopilot months after signing up never passes through that sweep, because it
+   * only ever looks at accounts whose first data has not yet been claimed.
+   */
+  async saveSettings(
+    userId: string,
+    marketplaceId: string,
+    input: Partial<AutopilotSettings>,
+  ): Promise<AutopilotSettings> {
+    const { dbName } = await requireDb(userId);
+    const existing = await autopilotRepository.getSettings(dbName, marketplaceId);
+
+    const merged = {
+      target_acos:     input.target_acos     ?? existing?.target_acos     ?? null,
+      break_even_acos: input.break_even_acos ?? existing?.break_even_acos ?? null,
+      bid_floor:       input.bid_floor       ?? existing?.bid_floor       ?? 0.2,
+      bid_ceiling:     input.bid_ceiling     ?? existing?.bid_ceiling     ?? 2.5,
+    };
+    const nextMode = input.mode ?? existing?.mode ?? 'off';
+
+    // Only validate numbers when Autopilot will actually run on them. A seller switching
+    // OFF must never be blocked by a target ACoS they have not filled in yet.
+    if (nextMode !== 'off') {
+      const check = validateSettings(merged);
+      if (!check.ok) throw new Error(check.errors.join(' '));
+    }
+
+    await autopilotRepository.upsertSettings(dbName, marketplaceId, {
+      mode: nextMode,
+      ...merged,
+      ...(input.aggressiveness      !== undefined ? { aggressiveness: input.aggressiveness } : {}),
+      ...(input.max_actions_per_run !== undefined ? { max_actions_per_run: input.max_actions_per_run } : {}),
+      ...(input.excluded_campaigns  !== undefined ? { excluded_campaigns: input.excluded_campaigns } : {}),
+      ...(input.harvesting_enabled  !== undefined ? { harvesting_enabled: input.harvesting_enabled } : {}),
+      ...(input.negation_enabled    !== undefined ? { negation_enabled: input.negation_enabled } : {}),
+    });
+
+    // Switching OFF must actually stop the bid changes, not just stop new plans.
+    //
+    // Without this, "Off" left every strategy Autopilot had already activated running, and
+    // the rule engine went on adjusting bids daily — so the most obvious control in the
+    // feature did less than its label promised, and the seller would have had to find the
+    // separate Pause button to get what they thought they had just done.
+    const turningOff = nextMode === 'off' && (existing?.mode ?? 'off') !== 'off';
+    if (turningOff) {
+      const stopped = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
+      logger.info(`autopilot: switched off userId=${userId} mkt=${marketplaceId} — deactivated ${stopped} strategy(ies)`);
+    }
+
+    const turningOn = nextMode !== 'off' && (existing?.mode ?? 'off') === 'off';
+    if (turningOn) {
+      await autopilotQueue.add(
+        'first-plan',
+        { userId, dbName, marketplaceId, trigger: 'first' as PlanTrigger },
+        { jobId: `autopilot_first_${userId}_${marketplaceId}` },
+      ).catch((err: Error) =>
+        logger.warn(`autopilot: failed to enqueue first plan userId=${userId} mkt=${marketplaceId}: ${err.message}`),
+      );
+    }
+
+    const saved = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!saved) throw new Error('Failed to save Autopilot settings.');
+    return saved;
+  },
+
+  /**
+   * Builds the planner's input from data that already exists.
+   *
+   * Three existing reads, no new SQL: getCampaignMetricsSnapshot for the numbers (called
+   * three times for the 30-day window and the two 7-day windows the trend and the circuit
+   * breaker need), listAllCampaignsMeta for ad type / state / start date, and
+   * listActiveStrategies for what is already running.
+   */
+  async buildSnapshot(
+    userId: string,
+    marketplaceId: string,
+    settings: AutopilotSettings,
+    now = nowSec(),
+  ): Promise<{
+    snapshot: AutopilotSnapshot;
+    recent7: KpiSnapshot;
+    prior7: KpiSnapshot;
+    /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
+    manuallyManaged: string[];
+  }> {
+    const { dbName } = await requireDb(userId);
+
+    const w30    = dateWindow(now, 30);
+    const wRecent = dateWindow(now, 7);
+    const wPrior  = dateWindow(now, 7, 8);
+
+    const [buckets30, bucketsRecent, bucketsPrior, meta, strategies] = await Promise.all([
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w30.start, w30.end),
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wRecent.start, wRecent.end),
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wPrior.start, wPrior.end),
+      advertisingRepository.listAllCampaignsMeta(dbName, { marketplace_id: marketplaceId }),
+      rulePresetService.listActiveStrategies(userId, marketplaceId).catch(() => ({ records: [], total: 0 })),
+    ]);
+
+    const m30     = flattenBuckets(buckets30);
+    const mRecent = flattenBuckets(bucketsRecent);
+    const mPrior  = flattenBuckets(bucketsPrior);
+
+    // campaign_id → the Autopilot strategy currently managing it. A strategy's
+    // campaign_list is a {campaignId: name} map, and one strategy may cover many campaigns.
+    //
+    // ONLY ACTIVE masters count. listActiveStrategies does not filter on rule_status
+    // despite its name, so without this check a plan that was staged and never approved
+    // would register as the campaign's "current strategy" — and the churn guard would then
+    // refuse to propose anything different for 14 days. One ignored plan would quietly
+    // suspend planning for a fortnight, which is the opposite of what the guard is for.
+    const ownMasterIds = await autopilotRepository.listOwnMasterIds(dbName, marketplaceId);
+
+    const currentByCampaign = new Map<string, { presetKey: string; appliedAt: number }>();
+    // Campaigns an ACTIVE strategy covers that Autopilot did NOT create — i.e. ones the
+    // seller applied themselves from the AI Strategies page. Autopilot leaves these alone:
+    // an explicit human choice for a specific campaign outranks a weekly guess, and the
+    // alternative is two strategies fighting over the same keywords.
+    const manuallyManaged = new Set<string>();
+
+    for (const s of strategies.records as Array<Record<string, unknown>>) {
+      if (String(s['rule_status'] ?? '') !== 'ACTIVE') continue;
+      const presetKey = s['preset_key'] ? String(s['preset_key']) : null;
+      if (!presetKey) continue;
+      const appliedAt = Number(s['updated_at'] ?? s['created_at'] ?? 0);
+      const list = (s['campaign_list'] ?? {}) as Record<string, unknown>;
+      const isOurs = ownMasterIds.has(Number(s['id']));
+
+      for (const campaignId of Object.keys(list)) {
+        if (isOurs) currentByCampaign.set(campaignId, { presetKey, appliedAt });
+        else manuallyManaged.add(campaignId);
+      }
+    }
+
+    const metaById = new Map<string, RowDataPacket>();
+    for (const row of meta) {
+      const id = String(row['campaign_id'] ?? '');
+      if (id && !metaById.has(id)) metaById.set(id, row);
+    }
+
+    const campaigns: AutopilotCampaignSnapshot[] = [];
+    for (const [campaignId, entry] of m30) {
+      const metaRow = metaById.get(campaignId);
+      // The metrics bucket is authoritative for ad type; all_campaign_list is the
+      // fallback, and normalizeAdType guards against legacy pipeline spellings there.
+      const adType = entry.adType ?? normalizeAdType(metaRow?.['ad_type']) ?? 'SPONSORED_PRODUCTS';
+
+      const recent = mRecent.get(campaignId)?.kpi ?? EMPTY_KPI;
+      const prior  = mPrior.get(campaignId)?.kpi ?? EMPTY_KPI;
+      const spendTrendPct = prior.spend > 0 ? ((recent.spend - prior.spend) / prior.spend) * 100 : 0;
+
+      campaigns.push({
+        campaignId,
+        campaignName: String(metaRow?.['campaign_name'] ?? entry.name),
+        adType,
+        state:        String(metaRow?.['state'] ?? 'ENABLED').toUpperCase(),
+        dailyBudget:  Number(metaRow?.['budget_amount'] ?? 0),
+        ageDays:      ageDaysFrom(metaRow?.['start_date'], now),
+        metrics:      entry.kpi,
+        trend: {
+          acos7d:  recent.acos,
+          acos30d: entry.kpi.acos,
+          spendTrendPct,
+        },
+        currentStrategy: currentByCampaign.get(campaignId) ?? null,
+        // Phase 3 owns this — it is what turns the planner into a feedback loop.
+        lastPlanOutcome: null,
+      });
+    }
+
+    const snapshot: AutopilotSnapshot = {
+      marketplaceId,
+      // The real marketplace currency, not a hardcoded USD. Bid floor and ceiling are
+      // denominated in it, so telling a UK or German seller's planner "USD" states
+      // something false about the only figures it is asked to respect.
+      currency: getMarketplaceById(marketplaceId)?.currency_code ?? 'USD',
+      settings: {
+        targetAcos:     settings.target_acos ?? 0,
+        breakEven:      settings.break_even_acos,
+        bidFloor:       settings.bid_floor,
+        bidCeiling:     settings.bid_ceiling,
+        aggressiveness: settings.aggressiveness,
+      },
+      dateRange: w30,
+      account:   sumKpi(campaigns.map((c) => c.metrics)),
+      campaigns,
+    };
+
+    return {
+      snapshot,
+      recent7: sumKpi([...mRecent.values()].map((v) => v.kpi)),
+      prior7:  sumKpi([...mPrior.values()].map((v) => v.kpi)),
+      manuallyManaged: [...manuallyManaged],
+    };
+  },
+
+  /**
+   * The main entry point, called by the worker.
+   *
+   * Fallback ladder — every branch writes exactly ONE autopilot_plans row, so a plan is
+   * never silently not produced:
+   *   provider disabled   → rule-based, no network call at all
+   *   provider throws     → rule-based
+   *   reply unparseable   → one retry with a corrective nudge, then rule-based
+   */
+  async generatePlan(
+    userId: string,
+    dbName: string,
+    marketplaceId: string,
+    trigger: PlanTrigger,
+  ): Promise<{ planId: number; source: PlanSource; status: string; rejections: Rejection[] }> {
+    // Platform kill switch, checked first and uncached so switching it off stops the very
+    // next tick rather than the next deploy. Defaults to false during beta.
+    if (!(await appSettingsRepository.getAutopilotEnabled())) {
+      throw new Error('Autopilot is not enabled on this platform.');
+    }
+
+    // Defence in depth behind the worker's own check: this also covers the direct
+    // "Plan now" API path, which does not go through the queue at all.
+    if (!isUserAllowedNow(userId)) {
+      throw new Error('Autopilot is not enabled for this account.');
+    }
+
+    // CROSS-TENANT GUARD. Everything below this line assumes userId and dbName describe the
+    // same account, and two different sources feed them:
+    //
+    //   - `dbName` arrives on the job payload (or a CLI argument), and is used to read
+    //     settings and write autopilot_plans;
+    //   - `userId` is what rulePresetService uses, and it derives the database itself.
+    //
+    // If they ever disagree, Autopilot reads ONE seller's target ACoS, bid floor and
+    // ceiling and applies them to ANOTHER seller's campaigns. Nothing downstream could
+    // detect that, because each half is internally consistent.
+    //
+    // They can disagree for two mundane reasons: a repeatable job carries its payload
+    // indefinitely, so a tenant re-provisioned to a new db_name keeps a stale name until
+    // the next restart re-registers it; and scripts/triggerAutopilotPlan.ts takes the two
+    // as separate arguments, where a mistyped database name is silent.
+    const expected = await requireDb(userId);
+    if (expected.dbName !== dbName) {
+      throw new Error(
+        `Refusing to plan: database mismatch for user ${userId} — job says "${dbName}", account is "${expected.dbName}".`,
+      );
+    }
+
+    const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!settings || settings.mode === 'off' || settings.paused_at != null) {
+      throw new Error('Autopilot is not active for this marketplace.');
+    }
+
+    const now = nowSec();
+    const { snapshot, recent7, prior7, manuallyManaged } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+
+    let source: PlanSource = 'rule_based';
+    let rawContent: string | null = null;
+    let model: string | null = null;
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let aiError: string | null = null;
+    let planCandidate: AutopilotPlan | unknown = null;
+    // The guard result that goes with planCandidate.
+    //
+    // Carried forward rather than recomputed. validatePlan SUBSTITUTES a contradictory
+    // assignment with the deterministic one, so re-validating its own output finds a clean
+    // plan and returns zero rejections — silently erasing the record of every correction it
+    // just made. The plan stayed right; the audit trail did not, and rejection-code
+    // frequency is the whole early-warning system for a drifting prompt.
+    let validated: GuardResult | null = null;
+
+    if (!aiProvider.isEnabled()) {
+      aiError = 'AI provider not configured — used rule-based planner.';
+      planCandidate = buildFallbackPlan(snapshot);
+    } else {
+      const { systemPrompt, messages, jsonSchema } = buildAutopilotMessages(snapshot);
+      try {
+        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE });
+        rawContent   = result.content;
+        model        = result.model;
+        inputTokens  = result.usage?.inputTokens ?? null;
+        outputTokens = result.usage?.outputTokens ?? null;
+
+        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+        const firstPass = validatePlan(result.content, ctx);
+
+        if (firstPass.ok) {
+          source = 'ai';
+          planCandidate = firstPass.plan;
+          validated = firstPass;
+        } else {
+          // One corrective retry, carrying the model's own bad reply back as the assistant
+          // turn. Without it "your previous reply" refers to nothing the model can see, and
+          // the correction is just the original request repeated. A second failure means
+          // the fallback is the right answer.
+          const retry = await aiProvider.complete(
+            [
+              ...messages,
+              { role: 'assistant', content: result.content.slice(0, 2000) },
+              { role: 'user', content: `That reply was rejected: ${firstPass.rejections[0]?.detail ?? 'it was not valid JSON'}. Reply with the plan JSON only, matching the schema exactly.` },
+            ],
+            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE },
+          );
+          rawContent   = retry.content;
+          model        = retry.model;
+          inputTokens  = (inputTokens ?? 0) + (retry.usage?.inputTokens ?? 0);
+          outputTokens = (outputTokens ?? 0) + (retry.usage?.outputTokens ?? 0);
+
+          const secondPass = validatePlan(retry.content, ctx);
+          if (secondPass.ok) {
+            source = 'ai';
+            planCandidate = secondPass.plan;
+            validated = secondPass;
+          } else {
+            aiError = `AI plan rejected twice (${secondPass.rejections[0]?.detail ?? 'unknown'}) — used rule-based planner.`;
+            planCandidate = buildFallbackPlan(snapshot);
+          }
+        }
+      } catch (err) {
+        aiError = `AI call failed (${err instanceof Error ? err.message : String(err)}) — used rule-based planner.`;
+        planCandidate = buildFallbackPlan(snapshot);
+      }
+    }
+
+    // Only the fallback still needs validating here — an AI plan already carries the
+    // result of the pass that produced it. The fallback is expected to come through with
+    // zero rejections (pinned by its own test); running it through anyway keeps a single
+    // definition of what a written plan must satisfy.
+    if (!validated) {
+      const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+      validated = validatePlan(planCandidate, ctx);
+    }
+
+    const planId = await autopilotRepository.insertPlan(dbName, {
+      marketplace_id: marketplaceId,
+      status:         'pending',
+      source,
+      trigger,
+      snapshot:       JSON.stringify(snapshot),
+      raw_plan:       rawContent,
+      validated_plan: validated.plan ? JSON.stringify(validated.plan) : null,
+      rejections:     JSON.stringify(validated.rejections),
+      model,
+      input_tokens:   inputTokens,
+      output_tokens:  outputTokens,
+      error:          aiError,
+    });
+
+    // Delete the INACTIVE masters left behind by any earlier plan that was staged and never
+    // approved, BEFORE marking those plans superseded.
+    //
+    // Without this they are unreachable but permanent: supersedeOpenPlans only changes the
+    // plan row's status, so every weekly cycle in suggest mode would leave another full set
+    // of dead master_rule_data + rule_management rows behind — one per preset per campaign,
+    // forever, on an account that never even switched Autopilot on properly.
+    await this.cleanupStagedPlans(userId, dbName, marketplaceId, planId);
+
+    await autopilotRepository.supersedeOpenPlans(dbName, marketplaceId, planId);
+    await autopilotRepository.touchLastPlanned(dbName, marketplaceId, now);
+
+    logger.info(
+      `autopilot: plan=${planId} source=${source} trigger=${trigger} ` +
+      `assignments=${validated.plan?.assignments.length ?? 0} rejections=${validated.rejections.length} ` +
+      `userId=${userId} mkt=${marketplaceId}`,
+    );
+
+    if (!validated.ok || !validated.plan || validated.plan.assignments.length === 0) {
+      // Nothing actionable. The row stays `pending` as a record that we looked and
+      // decided nothing needed doing — which is a legitimate outcome, not a failure.
+      return { planId, source, status: 'pending', rejections: validated.rejections };
+    }
+
+    // The circuit breaker runs BEFORE anything is written, not between staging and
+    // activation. Checked later it would fire after the account's live strategies had
+    // already been superseded, stranding it with no automation at all — the safety
+    // mechanism would cause the outage it exists to prevent.
+    if (settings.mode === 'auto') {
+      const breaker = shouldTripCircuitBreaker(recent7, prior7);
+      if (breaker.trip) {
+        await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
+        await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
+        logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} — ${breaker.reason}`);
+        return { planId, source, status: 'failed', rejections: validated.rejections };
+      }
+    }
+
+    const staged = await this.stagePlan(userId, dbName, planId);
+
+    // Staging can legitimately fail (every bulkApplyPreset threw). Nothing live was changed
+    // in that case, so the account keeps running what it was running; just stop here rather
+    // than throwing and burning a worker retry on something a retry cannot fix.
+    if (staged.status !== 'staged') {
+      return { planId, source, status: staged.status, rejections: validated.rejections };
+    }
+
+    if (settings.mode === 'auto') {
+      const applied = await this.activatePlan(userId, planId, dbName);
+      // activatePlan rolls itself back and marks the plan failed when nothing could be
+      // activated, so report what actually happened rather than assuming success.
+      return {
+        planId,
+        source,
+        status: applied.activated > 0 ? 'applied' : 'failed',
+        rejections: validated.rejections,
+      };
+    }
+
+    return { planId, source, status: 'staged', rejections: validated.rejections };
+  },
+
+  /**
+   * Writes the plan's strategies as INACTIVE masters and enqueues a dry-run of each.
+   *
+   * Staging before approval is forced by how preview works: previewStrategy needs a
+   * master_rule_id, so there is no way to dry-run a strategy that does not yet exist. It
+   * is safe because the rule engine only ever sweeps ACTIVE masters.
+   *
+   * Assignments are grouped BY PRESET, not per campaign: the engine already fans out over
+   * campaign_list via `campaign_id IN (...)`, so eleven calls cover any plan, however many
+   * campaigns it touches.
+   */
+  async stagePlan(
+    userId: string,
+    dbName: string,
+    planId: number,
+  ): Promise<{ status: PlanStatus; appliedIds: number[] }> {
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    if (!row?.validated_plan) throw new Error('Plan not found or has nothing to apply.');
+
+    const settings = await autopilotRepository.getSettings(dbName, row.marketplace_id);
+    if (!settings) throw new Error('Autopilot settings not found for this marketplace.');
+
+    const plan = JSON.parse(row.validated_plan) as AutopilotPlan;
+
+    const byPreset = new Map<string, Array<{ campaign_id: string; campaign_name: string }>>();
+    const snapshot = row.snapshot ? (JSON.parse(row.snapshot) as AutopilotSnapshot) : null;
+    const nameById = new Map((snapshot?.campaigns ?? []).map((c) => [c.campaignId, c.campaignName]));
+
+    for (const a of plan.assignments) {
+      const list = byPreset.get(a.presetKey) ?? [];
+      list.push({ campaign_id: a.campaignId, campaign_name: nameById.get(a.campaignId) ?? a.campaignId });
+      byPreset.set(a.presetKey, list);
+    }
+
+    // NOTHING LIVE CHANGES HERE. Superseding the strategies a campaign is currently running
+    // happens in activatePlan, not at staging time, and that separation is load-bearing:
+    //
+    //   - in suggest mode, merely PROPOSING a plan would otherwise switch the seller's
+    //     working automation off and leave it off until they got round to approving;
+    //   - in auto mode, the circuit breaker runs between staging and activation, so a trip
+    //     would leave the old strategies deactivated and the new ones never activated —
+    //     the safety mechanism would strand the account with no automation at all;
+    //   - and a failure inside the create loop below would do the same.
+    //
+    // Staging writes only INACTIVE rows, which the rule engine never sweeps. It is inert.
+    const appliedIds: number[] = [];
+    for (const [presetKey, campaigns] of byPreset) {
+      const preset = getPresetByKey(presetKey);
+      if (!preset) continue;
+      try {
+        const result = await rulePresetService.bulkApplyPreset(userId, {
+          preset_key:     presetKey,
+          marketplace_id: row.marketplace_id,
+          campaigns,
+          target_acos:    settings.target_acos ?? 0,
+          ...(settings.break_even_acos != null ? { break_even: settings.break_even_acos } : {}),
+          bid_floor:      settings.bid_floor,
+          bid_ceiling:    settings.bid_ceiling,
+          // Always INACTIVE here. `auto` mode activates in a separate, explicit step so
+          // the circuit breaker gets a chance to run between staging and activation.
+          activate:       false,
+          run_now:        false,
+        });
+        // ids is plural: a campaign list too large for the TEXT column is chunked into
+        // several masters, and every one of them must be tracked for revert to work.
+        appliedIds.push(...(result.ids ?? []));
+      } catch (err) {
+        logger.error(`autopilot: bulkApplyPreset failed preset=${presetKey} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // A plan that proposed assignments but created nothing is a failure, not a staged plan.
+    // Left as 'staged' the seller would press Apply, activate zero masters, and be told it
+    // worked — the worst possible outcome for a feature whose whole value is trust.
+    if (plan.assignments.length > 0 && appliedIds.length === 0) {
+      await autopilotRepository.updatePlan(dbName, planId, {
+        status: 'failed',
+        error: `Could not create any strategy from ${plan.assignments.length} assignment(s). See the logs for the per-preset failures.`,
+      });
+      logger.error(`autopilot: staging produced no strategies plan=${planId} userId=${userId}`);
+      // Nothing live was touched, so the account keeps running whatever it was running.
+      return { status: 'failed', appliedIds: [] };
+    }
+
+    await autopilotRepository.updatePlan(dbName, planId, {
+      status: 'staged',
+      applied_master_ids: appliedIds,
+      staged_at: nowSec(),
+    });
+
+    // Dry-run each staged strategy so the seller sees what would change. Results land in
+    // adv_applied_rule_logs with status='dry_run' and are read through the existing
+    // get-applied-rule-logs endpoint — no new endpoint needed.
+    for (const masterId of appliedIds) {
+      await rulePresetService.previewStrategy(userId, masterId, row.marketplace_id)
+        .catch((err: Error) => logger.warn(`autopilot: preview failed master=${masterId}: ${err.message}`));
+    }
+
+    logger.info(`autopilot: staged plan=${planId} masters=${appliedIds.length} userId=${userId}`);
+    // Returns what it just wrote rather than re-reading the row. The caller only needs to
+    // know whether staging succeeded, and a re-read is both a wasted query and a chance
+    // for the answer to disagree with the write that produced it.
+    return { status: 'staged', appliedIds };
+  },
+
+  /**
+   * Removes the strategies created by earlier plans that are still sitting `staged` —
+   * i.e. written but never approved — so a superseded plan leaves nothing behind.
+   *
+   * Only `staged` plans are touched. An `applied` plan's masters are live and are handled
+   * by the supersede-before-apply step in stagePlan instead; deleting them here would take
+   * a campaign's working strategy away and leave it unmanaged until the new plan lands.
+   */
+  async cleanupStagedPlans(
+    userId: string,
+    dbName: string,
+    marketplaceId: string,
+    exceptPlanId: number,
+  ): Promise<number> {
+    const { rows } = await autopilotRepository
+      .listPlans(dbName, { marketplace_id: marketplaceId, status: 'staged' }, 50, 0)
+      .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
+
+    let removed = 0;
+    for (const plan of rows) {
+      if (plan.id === exceptPlanId) continue;
+      for (const masterId of plan.applied_master_ids) {
+        await rulePresetService.deleteStrategy(userId, masterId)
+          .then(() => { removed += 1; })
+          .catch((err: Error) =>
+            logger.warn(`autopilot: cleanup failed master=${masterId} plan=${plan.id}: ${err.message}`),
+          );
+      }
+      // A staged plan supersedes nothing (that only happens at activation), so this loop is
+      // normally empty. Kept as a safety net for any row that recorded ids before the
+      // supersede step moved out of stagePlan.
+      for (const masterId of plan.superseded_master_ids) {
+        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+          .catch((err: Error) =>
+            logger.warn(`autopilot: cleanup restore failed master=${masterId} plan=${plan.id}: ${err.message}`),
+          );
+      }
+    }
+
+    if (removed) logger.info(`autopilot: cleaned up ${removed} stale staged master(s) userId=${userId} mkt=${marketplaceId}`);
+    return removed;
+  },
+
+  /**
+   * Flips a staged plan's masters to ACTIVE. This is what the UI's "Apply" really does, and
+   * it is the ONLY point at which anything the rule engine can see changes.
+   *
+   * Supersede-then-activate, in that order. Two ACTIVE masters over one campaign means two
+   * sets of tiers bidding against each other in the same daily sweep, with whichever ran
+   * last winning by accident. Deactivating first makes that impossible rather than unlikely.
+   *
+   * The gap is deliberately the short way round: a campaign is briefly unmanaged between
+   * the two calls, rather than unmanaged for however long a staged plan sits unapproved.
+   */
+  async activatePlan(userId: string, planId: number, dbNameHint?: string): Promise<{ id: number; activated: number; superseded: number }> {
+    const dbName = dbNameHint ?? (await requireDb(userId)).dbName;
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    if (!row) throw new Error('Plan not found');
+    if (row.status !== 'staged') throw new Error(`Plan is ${row.status}, so there is nothing to activate.`);
+
+    const plan = row.validated_plan
+      ? (JSON.parse(row.validated_plan) as AutopilotPlan)
+      : { assignments: [] as AutopilotPlan['assignments'] } as AutopilotPlan;
+    const targeted = new Set(plan.assignments.map((a) => a.campaignId));
+    const newMasters = new Set(row.applied_master_ids);
+
+    const superseded: number[] = [];
+    const [existing, owned] = await Promise.all([
+      rulePresetService.listActiveStrategies(userId, row.marketplace_id)
+        .catch(() => ({ records: [] as Array<Record<string, unknown>>, total: 0 })),
+      autopilotRepository.listOwnMasterIds(dbName, row.marketplace_id),
+    ]);
+
+    for (const s of existing.records as Array<Record<string, unknown>>) {
+      if (String(s['rule_status'] ?? '') !== 'ACTIVE') continue;
+      const masterId = Number(s['id']);
+      // Autopilot supersedes only what Autopilot created. A strategy the seller applied
+      // themselves from the AI Strategies page is an explicit decision, and replacing it
+      // without being asked is not Autopilot's call — buildSnapshot keeps those campaigns
+      // out of the plan entirely, so reaching one here would already be a bug.
+      if (!owned.has(masterId)) continue;
+      // Never deactivate a master this same plan created — they are INACTIVE at this point,
+      // so the status check already excludes them, but the guard costs nothing and the
+      // failure it prevents (a plan superseding itself) is silent and total.
+      if (newMasters.has(masterId)) continue;
+      const list = (s['campaign_list'] ?? {}) as Record<string, unknown>;
+      if (!Object.keys(list).some((id) => targeted.has(id))) continue;
+      try {
+        await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE');
+        superseded.push(masterId);
+      } catch (err) {
+        logger.warn(`autopilot: failed to supersede master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    let activated = 0;
+    for (const masterId of row.applied_master_ids) {
+      try {
+        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE');
+        activated += 1;
+      } catch (err) {
+        logger.warn(`autopilot: activate failed master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    // If not one new strategy could be activated, put back what was just superseded rather
+    // than leaving the campaign with nothing running at all.
+    if (activated === 0 && superseded.length > 0) {
+      for (const masterId of superseded) {
+        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+          .catch((err: Error) => logger.warn(`autopilot: rollback restore failed master=${masterId}: ${err.message}`));
+      }
+      await autopilotRepository.updatePlan(dbName, planId, {
+        status: 'failed',
+        error: 'No strategy could be activated; the previous strategies were restored.',
+      });
+      logger.error(`autopilot: activation failed entirely plan=${planId} userId=${userId} — restored ${superseded.length} strategy(ies)`);
+      return { id: planId, activated: 0, superseded: 0 };
+    }
+
+    await autopilotRepository.updatePlan(dbName, planId, {
+      status: 'applied',
+      superseded_master_ids: superseded,
+      applied_at: nowSec(),
+    });
+    logger.info(`autopilot: applied plan=${planId} masters=${activated}/${row.applied_master_ids.length} superseded=${superseded.length} userId=${userId}`);
+    return { id: planId, activated, superseded: superseded.length };
+  },
+
+  /** Rejects a staged plan: delete what it created, restore what it superseded. */
+  async discardPlan(userId: string, planId: number): Promise<{ id: number; removed: number; restored: number }> {
+    const { dbName } = await requireDb(userId);
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    if (!row) throw new Error('Plan not found');
+
+    let removed = 0;
+    for (const masterId of row.applied_master_ids) {
+      await rulePresetService.deleteStrategy(userId, masterId)
+        .then(() => { removed += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: discard failed master=${masterId}: ${err.message}`));
+    }
+
+    let restored = 0;
+    for (const masterId of row.superseded_master_ids) {
+      await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+        .then(() => { restored += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: restore failed master=${masterId}: ${err.message}`));
+    }
+
+    await autopilotRepository.updatePlan(dbName, planId, { status: 'discarded' });
+    return { id: planId, removed, restored };
+  },
+
+  /**
+   * Reverts an APPLIED plan.
+   *
+   * Be precise about what this does: it deactivates the strategies the plan created and
+   * reactivates the ones it replaced. It does NOT restore bids already written to Amazon —
+   * that would need a per-entity snapshot taken before each run. The UI copy must say
+   * "stops further changes", never "undoes changes".
+   */
+  async revertPlan(userId: string, planId: number): Promise<{ id: number; deactivated: number; restored: number }> {
+    const { dbName } = await requireDb(userId);
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    if (!row) throw new Error('Plan not found');
+
+    let deactivated = 0;
+    for (const masterId of row.applied_master_ids) {
+      await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE')
+        .then(() => { deactivated += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: revert failed master=${masterId}: ${err.message}`));
+    }
+
+    let restored = 0;
+    for (const masterId of row.superseded_master_ids) {
+      await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+        .then(() => { restored += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: restore failed master=${masterId}: ${err.message}`));
+    }
+
+    await autopilotRepository.updatePlan(dbName, planId, { status: 'discarded' });
+    logger.info(`autopilot: reverted plan=${planId} deactivated=${deactivated} restored=${restored} userId=${userId}`);
+    return { id: planId, deactivated, restored };
+  },
+
+  /**
+   * Deactivates every strategy Autopilot currently has running for this marketplace, and
+   * nothing else.
+   *
+   * Shared by the Pause button and by switching the mode to `off`, because both must mean
+   * the same thing to a seller: Autopilot stops changing my bids. Ownership is taken from
+   * autopilot_plans, never from rule_mode — see listOwnMasterIds.
+   */
+  async deactivateOwnStrategies(userId: string, dbName: string, marketplaceId: string): Promise<number> {
+    const [strategies, owned] = await Promise.all([
+      rulePresetService.listActiveStrategies(userId, marketplaceId)
+        .catch(() => ({ records: [] as Array<Record<string, unknown>>, total: 0 })),
+      autopilotRepository.listOwnMasterIds(dbName, marketplaceId),
+    ]);
+
+    let deactivated = 0;
+    for (const s of strategies.records as Array<Record<string, unknown>>) {
+      if (String(s['rule_status'] ?? '') !== 'ACTIVE') continue;
+      const masterId = Number(s['id']);
+      if (!owned.has(masterId)) continue;
+      await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE')
+        .then(() => { deactivated += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: deactivate failed master=${masterId}: ${err.message}`));
+    }
+    return deactivated;
+  },
+
+  /**
+   * Kill switch: stop planning AND deactivate everything Autopilot currently runs.
+   *
+   * Only masters carrying rule_mode='AI_STRATEGY' are touched — setStrategyStatus refuses
+   * anything else — so a seller's hand-written rules survive a pause untouched.
+   */
+  async pause(userId: string, marketplaceId: string, reason = 'Paused by user'): Promise<{ deactivated: number }> {
+    const { dbName } = await requireDb(userId);
+    await autopilotRepository.pauseAutopilot(dbName, marketplaceId, reason);
+
+    const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
+    logger.info(`autopilot: paused userId=${userId} mkt=${marketplaceId} deactivated=${deactivated} — ${reason}`);
+    return { deactivated };
+  },
+
+  /** Clears the pause. Strategies are NOT auto-reactivated — the next plan decides. */
+  async resume(userId: string, marketplaceId: string): Promise<void> {
+    const { dbName } = await requireDb(userId);
+    await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
+    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
+  },
+
+  async listPlans(
+    userId: string,
+    q: { marketplace_id?: string; status?: AutopilotPlanRow['status'] },
+    limit = 25,
+    offset = 0,
+  ): Promise<{ rows: AutopilotPlanRow[]; total: number }> {
+    const { dbName } = await requireDb(userId);
+    return autopilotRepository.listPlans(dbName, q, limit, offset);
+  },
+
+  async getPlan(userId: string, planId: number): Promise<AutopilotPlanRow | null> {
+    const { dbName } = await requireDb(userId);
+    return autopilotRepository.getPlanById(dbName, planId);
+  },
+
+  /**
+   * The SECONDARY trigger, called from the first-analysis-email sweep when a new account's
+   * data settles.
+   *
+   * Deliberately self-contained and fire-and-forget-safe: it is a no-op when Autopilot is
+   * off, paused, or has already planned, and it uses a deterministic jobId so BullMQ
+   * dedupes repeat calls. That is what keeps it from entangling with the email feature —
+   * that service gains one import and one `if`, and nothing about its own latch changes.
+   */
+  async enqueueFirstPlan(userId: string, dbName: string): Promise<void> {
+    const all = await autopilotRepository.listSettings(dbName);
+    for (const s of all) {
+      if (s.mode === 'off' || s.paused_at != null || s.last_planned_at != null) continue;
+      await autopilotQueue.add(
+        'first-plan',
+        { userId, dbName, marketplaceId: s.marketplace_id, trigger: 'first' as PlanTrigger },
+        { jobId: `autopilot_first_${userId}_${s.marketplace_id}` },
+      ).catch((err: Error) =>
+        logger.warn(`autopilot: first-plan enqueue failed userId=${userId} mkt=${s.marketplace_id}: ${err.message}`),
+      );
+    }
+  },
+};

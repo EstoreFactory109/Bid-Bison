@@ -249,6 +249,18 @@ export class AdminService {
   async setStripeCollectCard(collect: boolean): Promise<void> {
     await appSettingsRepository.setStripeCollectCard(collect);
   }
+
+  // ── Autopilot ─────────────────────────────────────────────────────────────
+
+  /** Platform-wide Autopilot switch. Defaults to OFF — see the repository comment. */
+  async getAutopilotEnabled(): Promise<boolean> {
+    return appSettingsRepository.getAutopilotEnabled();
+  }
+
+  /** Flip Autopilot on or off for every tenant at once, without a deploy. */
+  async setAutopilotEnabled(enabled: boolean): Promise<void> {
+    await appSettingsRepository.setAutopilotEnabled(enabled);
+  }
 }
 
 export const adminService = new AdminService();

@@ -1,0 +1,75 @@
+/**
+ * autopilot.routes.ts — the guarded half of the Autopilot API.
+ *
+ * Mounted under /api/v1 WITH dataGuard. The pause/resume endpoints deliberately live in
+ * autopilot-pause.routes.ts instead, mounted above the first dataGuard mount, because a
+ * seller whose subscription lapsed must still be able to stop the automation — see the
+ * mount-order comment in app/app.ts.
+ *
+ * Dry-run results need no endpoint here: a staged plan's masters are read through the
+ * existing `rule-management/get-applied-rule-logs?master_rule_id=…` with status='dry_run',
+ * exactly as the AI Strategies preview modal already does.
+ */
+
+import { Router } from 'express';
+import { z } from 'zod';
+import { authMiddleware } from '../middleware/auth.middleware.js';
+import { validate } from '../middleware/validate.middleware.js';
+import { autopilotController } from '../controllers/autopilot.controller.js';
+
+/**
+ * Bounds here are sanity limits, not business rules — the authoritative check is
+ * validateSettings() in autopilot-guard.util.ts, which the service calls before writing.
+ * Duplicating the real thresholds would give two places to change them.
+ *
+ * NOTE: target_acos and break_even_acos are PERCENT (30 = 30%).
+ */
+const SettingsSchema = z.object({
+  marketplace_id:      z.string().min(1, 'marketplace_id is required'),
+  mode:                z.enum(['off', 'suggest', 'auto']).optional(),
+  target_acos:         z.number().positive().max(1000).nullable().optional(),
+  break_even_acos:     z.number().positive().max(1000).nullable().optional(),
+  bid_floor:           z.number().positive().optional(),
+  bid_ceiling:         z.number().positive().optional(),
+  aggressiveness:      z.enum(['conservative', 'balanced', 'aggressive']).optional(),
+  max_actions_per_run: z.number().int().min(1).max(1000).optional(),
+  excluded_campaigns:  z.array(z.string()).optional(),
+  harvesting_enabled:  z.boolean().optional(),
+  negation_enabled:    z.boolean().optional(),
+});
+
+const MarketplaceBodySchema = z.object({
+  marketplace_id: z.string().min(1, 'marketplace_id is required'),
+});
+
+const router = Router();
+
+router.get('/autopilot/settings', authMiddleware, (req, res) =>
+  autopilotController.getSettings(req, res),
+);
+router.put('/autopilot/settings', authMiddleware, validate({ body: SettingsSchema }), (req, res) =>
+  autopilotController.saveSettings(req, res),
+);
+
+router.get('/autopilot/plans', authMiddleware, (req, res) =>
+  autopilotController.listPlans(req, res),
+);
+router.post('/autopilot/plans/generate', authMiddleware, validate({ body: MarketplaceBodySchema }), (req, res) =>
+  autopilotController.generateNow(req, res),
+);
+
+// Registered AFTER /plans/generate so Express does not read "generate" as an :id.
+router.get('/autopilot/plans/:id', authMiddleware, (req, res) =>
+  autopilotController.getPlan(req, res),
+);
+router.post('/autopilot/plans/:id/activate', authMiddleware, (req, res) =>
+  autopilotController.activatePlan(req, res),
+);
+router.post('/autopilot/plans/:id/discard', authMiddleware, (req, res) =>
+  autopilotController.discardPlan(req, res),
+);
+router.post('/autopilot/plans/:id/revert', authMiddleware, (req, res) =>
+  autopilotController.revertPlan(req, res),
+);
+
+export default router;

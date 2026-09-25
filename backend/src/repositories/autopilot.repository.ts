@@ -1,0 +1,373 @@
+/**
+ * autopilot.repository.ts
+ *
+ * SQL for `autopilot_settings` and `autopilot_plans` — and nothing else.
+ *
+ * Deliberately NOT part of advertising.repository.ts, which is already 4,600 lines. It
+ * also deliberately carries no snapshot query: everything the planner needs already
+ * exists there (`getCampaignMetricsSnapshot`, `listAllCampaignsMeta`) and in
+ * rulePresetService.listActiveStrategies(). Adding a fourth, parallel aggregate here
+ * would be a second source of truth for the same numbers.
+ *
+ * UNITS: target_acos / break_even_acos are PERCENT; bid_floor / bid_ceiling are currency.
+ *
+ * Reads degrade to null/empty on failure, matching the house style — with ONE exception
+ * called out on getSettings, where swallowing the error would be actively harmful.
+ */
+
+import { getTenantPool } from '../lib/tenant-db.js';
+import { logger } from '../utils/logger.js';
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type {
+  AutopilotSettings,
+  AutopilotMode,
+  Aggressiveness,
+  PlanStatus,
+  PlanSource,
+  PlanTrigger,
+} from '../types/autopilot.types.js';
+
+const nowSec = (): number => Math.floor(Date.now() / 1000);
+
+function safeJsonArray(raw: unknown): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map(String);
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toSettings(row: RowDataPacket): AutopilotSettings {
+  return {
+    id:                  Number(row['id']),
+    marketplace_id:      String(row['marketplace_id']),
+    mode:                (String(row['mode'] ?? 'off') as AutopilotMode),
+    target_acos:         row['target_acos'] == null ? null : Number(row['target_acos']),
+    break_even_acos:     row['break_even_acos'] == null ? null : Number(row['break_even_acos']),
+    bid_floor:           Number(row['bid_floor'] ?? 0.2),
+    bid_ceiling:         Number(row['bid_ceiling'] ?? 2.5),
+    aggressiveness:      (String(row['aggressiveness'] ?? 'balanced') as Aggressiveness),
+    max_actions_per_run: Number(row['max_actions_per_run'] ?? 200),
+    max_bid_change_pct:  Number(row['max_bid_change_pct'] ?? 25),
+    excluded_campaigns:  safeJsonArray(row['excluded_campaigns']),
+    harvesting_enabled:  Number(row['harvesting_enabled'] ?? 1) === 1,
+    negation_enabled:    Number(row['negation_enabled'] ?? 1) === 1,
+    dayparting_enabled:  Number(row['dayparting_enabled'] ?? 0) === 1,
+    last_planned_at:     row['last_planned_at'] == null ? null : Number(row['last_planned_at']),
+    paused_at:           row['paused_at'] == null ? null : Number(row['paused_at']),
+    paused_reason:       row['paused_reason'] == null ? null : String(row['paused_reason']),
+  };
+}
+
+export interface AutopilotPlanRow {
+  id:                    number;
+  marketplace_id:        string;
+  status:                PlanStatus;
+  source:                PlanSource | null;
+  trigger:               PlanTrigger | null;
+  snapshot:              string | null;
+  raw_plan:              string | null;
+  validated_plan:        string | null;
+  rejections:            string | null;
+  applied_master_ids:    number[];
+  superseded_master_ids: number[];
+  model:                 string | null;
+  input_tokens:          number | null;
+  output_tokens:         number | null;
+  error:                 string | null;
+  created_at:            number | null;
+  staged_at:             number | null;
+  applied_at:            number | null;
+}
+
+function toPlan(row: RowDataPacket): AutopilotPlanRow {
+  return {
+    id:                    Number(row['id']),
+    marketplace_id:        String(row['marketplace_id']),
+    status:                String(row['status']) as PlanStatus,
+    source:                row['source'] == null ? null : (String(row['source']) as PlanSource),
+    trigger:               row['trigger'] == null ? null : (String(row['trigger']) as PlanTrigger),
+    snapshot:              row['snapshot'] == null ? null : String(row['snapshot']),
+    raw_plan:              row['raw_plan'] == null ? null : String(row['raw_plan']),
+    validated_plan:        row['validated_plan'] == null ? null : String(row['validated_plan']),
+    rejections:            row['rejections'] == null ? null : String(row['rejections']),
+    applied_master_ids:    safeJsonArray(row['applied_master_ids']).map(Number).filter(Number.isFinite),
+    superseded_master_ids: safeJsonArray(row['superseded_master_ids']).map(Number).filter(Number.isFinite),
+    model:                 row['model'] == null ? null : String(row['model']),
+    input_tokens:          row['input_tokens'] == null ? null : Number(row['input_tokens']),
+    output_tokens:         row['output_tokens'] == null ? null : Number(row['output_tokens']),
+    error:                 row['error'] == null ? null : String(row['error']),
+    created_at:            row['created_at'] == null ? null : Number(row['created_at']),
+    staged_at:             row['staged_at'] == null ? null : Number(row['staged_at']),
+    applied_at:            row['applied_at'] == null ? null : Number(row['applied_at']),
+  };
+}
+
+export interface SettingsPatch {
+  mode?:                AutopilotMode;
+  target_acos?:         number | null;
+  break_even_acos?:     number | null;
+  bid_floor?:           number;
+  bid_ceiling?:         number;
+  aggressiveness?:      Aggressiveness;
+  max_actions_per_run?: number;
+  excluded_campaigns?:  string[];
+  harvesting_enabled?:  boolean;
+  negation_enabled?:    boolean;
+  dayparting_enabled?:  boolean;
+}
+
+export interface NewPlanRow {
+  marketplace_id:        string;
+  status:                PlanStatus;
+  source?:               PlanSource | null;
+  trigger?:              PlanTrigger | null;
+  snapshot?:             string | null;
+  raw_plan?:             string | null;
+  validated_plan?:       string | null;
+  rejections?:           string | null;
+  model?:                string | null;
+  input_tokens?:         number | null;
+  output_tokens?:        number | null;
+  error?:                string | null;
+}
+
+export interface PlanPatch {
+  status?:                PlanStatus;
+  validated_plan?:        string | null;
+  rejections?:            string | null;
+  applied_master_ids?:    number[];
+  superseded_master_ids?: number[];
+  error?:                 string | null;
+  staged_at?:             number | null;
+  applied_at?:            number | null;
+}
+
+export const autopilotRepository = {
+  /**
+   * Settings for one marketplace, or null when Autopilot was never configured.
+   *
+   * This read does NOT swallow its error. A missing `autopilot_settings` table means the
+   * tenant never received the backfill, and returning null there would present a broken
+   * tenant as a merely-unconfigured one — so the settings endpoint would answer "off"
+   * forever and the real fault would never surface. Let it throw.
+   */
+  async getSettings(dbName: string, marketplaceId: string): Promise<AutopilotSettings | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM autopilot_settings WHERE marketplace_id = ? LIMIT 1`,
+      [marketplaceId],
+    );
+    const row = (rows as RowDataPacket[])[0];
+    return row ? toSettings(row) : null;
+  },
+
+  /** Every configured marketplace for this tenant. Used by the first-plan enqueue sweep. */
+  async listSettings(dbName: string): Promise<AutopilotSettings[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM autopilot_settings ORDER BY id ASC`,
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map(toSettings);
+  },
+
+  /**
+   * Create-or-update, keyed on the unique marketplace_id index.
+   *
+   * Only the columns present in `patch` are written, so a partial save (say, flipping
+   * mode) cannot blank out a seller's floor and ceiling — which an INSERT-with-defaults
+   * ON DUPLICATE KEY UPDATE of every column silently would.
+   */
+  async upsertSettings(dbName: string, marketplaceId: string, patch: SettingsPatch): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const ts = nowSec();
+
+    const cols: Record<string, unknown> = {};
+    if (patch.mode                !== undefined) cols['mode']                = patch.mode;
+    if (patch.target_acos         !== undefined) cols['target_acos']         = patch.target_acos;
+    if (patch.break_even_acos     !== undefined) cols['break_even_acos']     = patch.break_even_acos;
+    if (patch.bid_floor           !== undefined) cols['bid_floor']           = patch.bid_floor;
+    if (patch.bid_ceiling         !== undefined) cols['bid_ceiling']         = patch.bid_ceiling;
+    if (patch.aggressiveness      !== undefined) cols['aggressiveness']      = patch.aggressiveness;
+    if (patch.max_actions_per_run !== undefined) cols['max_actions_per_run'] = patch.max_actions_per_run;
+    if (patch.excluded_campaigns  !== undefined) cols['excluded_campaigns']  = JSON.stringify(patch.excluded_campaigns);
+    if (patch.harvesting_enabled  !== undefined) cols['harvesting_enabled']  = patch.harvesting_enabled ? 1 : 0;
+    if (patch.negation_enabled    !== undefined) cols['negation_enabled']    = patch.negation_enabled ? 1 : 0;
+    if (patch.dayparting_enabled  !== undefined) cols['dayparting_enabled']  = patch.dayparting_enabled ? 1 : 0;
+
+    const names  = Object.keys(cols);
+    const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
+    const insertVals = [marketplaceId, ...names.map((n) => cols[n]), ts, ts];
+    const updates = [...names.map((n) => `${n} = VALUES(${n})`), 'updated_at = VALUES(updated_at)'];
+
+    await pool.query(
+      `INSERT INTO autopilot_settings (${insertCols.join(', ')})
+       VALUES (${insertCols.map(() => '?').join(', ')})
+       ON DUPLICATE KEY UPDATE ${updates.join(', ')}`,
+      insertVals,
+    );
+  },
+
+  /** Autopilot's own latch. Never shared with the first-analysis email's. */
+  async touchLastPlanned(dbName: string, marketplaceId: string, ts: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE autopilot_settings SET last_planned_at = ?, updated_at = ? WHERE marketplace_id = ?`,
+      [ts, nowSec(), marketplaceId],
+    );
+  },
+
+  /** Kill switch. Independent of `mode`, so the seller's configuration survives a pause. */
+  async pauseAutopilot(dbName: string, marketplaceId: string, reason: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE autopilot_settings SET paused_at = ?, paused_reason = ?, updated_at = ? WHERE marketplace_id = ?`,
+      [nowSec(), reason.slice(0, 255), nowSec(), marketplaceId],
+    );
+  },
+
+  async resumeAutopilot(dbName: string, marketplaceId: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE autopilot_settings SET paused_at = NULL, paused_reason = NULL, updated_at = ? WHERE marketplace_id = ?`,
+      [nowSec(), marketplaceId],
+    );
+  },
+
+  async insertPlan(dbName: string, row: NewPlanRow): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `INSERT INTO autopilot_plans
+         (marketplace_id, status, source, \`trigger\`, snapshot, raw_plan, validated_plan,
+          rejections, model, input_tokens, output_tokens, error, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        row.marketplace_id, row.status, row.source ?? null, row.trigger ?? null,
+        row.snapshot ?? null, row.raw_plan ?? null, row.validated_plan ?? null,
+        row.rejections ?? null, row.model ?? null, row.input_tokens ?? null,
+        row.output_tokens ?? null, row.error ?? null, nowSec(),
+      ],
+    );
+    return result.insertId;
+  },
+
+  async updatePlan(dbName: string, id: number, patch: PlanPatch): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+
+    if (patch.status                !== undefined) { sets.push('status = ?');                params.push(patch.status); }
+    if (patch.validated_plan        !== undefined) { sets.push('validated_plan = ?');        params.push(patch.validated_plan); }
+    if (patch.rejections            !== undefined) { sets.push('rejections = ?');            params.push(patch.rejections); }
+    if (patch.applied_master_ids    !== undefined) { sets.push('applied_master_ids = ?');    params.push(JSON.stringify(patch.applied_master_ids)); }
+    if (patch.superseded_master_ids !== undefined) { sets.push('superseded_master_ids = ?'); params.push(JSON.stringify(patch.superseded_master_ids)); }
+    if (patch.error                 !== undefined) { sets.push('error = ?');                 params.push(patch.error); }
+    if (patch.staged_at             !== undefined) { sets.push('staged_at = ?');             params.push(patch.staged_at); }
+    if (patch.applied_at            !== undefined) { sets.push('applied_at = ?');            params.push(patch.applied_at); }
+
+    if (!sets.length) return;
+
+    const pool = getTenantPool(dbName);
+    await pool.query(`UPDATE autopilot_plans SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+  },
+
+  async getPlanById(dbName: string, id: number): Promise<AutopilotPlanRow | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM autopilot_plans WHERE id = ? LIMIT 1`, [id],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const row = (rows as RowDataPacket[])[0];
+    return row ? toPlan(row) : null;
+  },
+
+  /**
+   * Paged plan history. `snapshot`, `raw_plan` and `validated_plan` are mediumtext and
+   * are excluded from the list query on purpose — a 50-row page carrying three blobs each
+   * is megabytes over the wire for a screen that shows status and a summary.
+   */
+  async listPlans(
+    dbName: string,
+    q: { marketplace_id?: string; status?: PlanStatus },
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: AutopilotPlanRow[]; total: number }> {
+    const pool = getTenantPool(dbName);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.marketplace_id) { conds.push('marketplace_id = ?'); params.push(q.marketplace_id); }
+    if (q.status)         { conds.push('status = ?');         params.push(q.status); }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM autopilot_plans ${where}`, params,
+    ).catch(() => [[{ total: 0 }] as unknown as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, marketplace_id, status, source, \`trigger\`, rejections,
+              applied_master_ids, superseded_master_ids, model, input_tokens, output_tokens,
+              error, created_at, staged_at, applied_at
+       FROM autopilot_plans ${where}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    return {
+      rows: (rows as RowDataPacket[]).map(toPlan),
+      total: Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0),
+    };
+  },
+
+  /**
+   * Marks still-open plans as superseded when a newer one arrives.
+   *
+   * Only `pending` and `staged` are touched. An `applied` plan is a historical fact and
+   * must keep its status — the masters it created are what the next plan supersedes, and
+   * that is tracked per-master, not per-plan.
+   */
+  /**
+   * Every master rule id Autopilot has ever created for this marketplace.
+   *
+   * This is Autopilot's ownership record, and it exists because `rule_mode` cannot serve as
+   * one: the manual "AI Strategies" page writes the SAME `rule_mode = 'AI_STRATEGY'` marker
+   * that Autopilot does, since both go through rulePresetService. Filtering on rule_mode
+   * alone, Autopilot would treat a strategy the seller applied by hand as its own — and its
+   * pause switch would then deactivate the seller's explicit choices along with its own.
+   *
+   * Reads across ALL plan rows, not just live ones: a master created by a plan that was
+   * later superseded is still an Autopilot master, and still Autopilot's to clean up.
+   */
+  async listOwnMasterIds(dbName: string, marketplaceId?: string): Promise<Set<number>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT applied_master_ids FROM autopilot_plans
+        ${marketplaceId ? 'WHERE marketplace_id = ?' : ''}`,
+      marketplaceId ? [marketplaceId] : [],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    const owned = new Set<number>();
+    for (const r of rows as RowDataPacket[]) {
+      for (const id of safeJsonArray(r['applied_master_ids'])) {
+        const n = Number(id);
+        if (Number.isFinite(n)) owned.add(n);
+      }
+    }
+    return owned;
+  },
+
+  async supersedeOpenPlans(dbName: string, marketplaceId: string, exceptId: number): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const [result] = await pool.query<ResultSetHeader>(
+      `UPDATE autopilot_plans
+       SET status = 'superseded'
+       WHERE marketplace_id = ? AND id <> ? AND status IN ('pending', 'staged')`,
+      [marketplaceId, exceptId],
+    ).catch((err: Error) => {
+      logger.warn(`autopilot-repo: supersedeOpenPlans failed for ${dbName}/${marketplaceId} — ${err.message}`);
+      return [{ affectedRows: 0 } as ResultSetHeader, null] as [ResultSetHeader, null];
+    });
+    return result.affectedRows ?? 0;
+  },
+};

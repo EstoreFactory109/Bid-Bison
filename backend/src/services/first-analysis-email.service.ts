@@ -2,6 +2,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
+import { autopilotService } from './autopilot.service.js';
 import { logger } from '../utils/logger.js';
 
 // The report event_names whose data the FIRST dashboard actually needs. If these
@@ -127,6 +128,23 @@ async function processCandidate(u: { id: number; db_name: string; email: string;
     .catch((err: Error) =>
       logger.warn(`first-analysis-email: failed to enqueue ${type} for userId=${u.id}: ${err.message}`),
     );
+
+  // Autopilot's first plan, for the narrow case of a seller who enabled Autopilot during
+  // onboarding — before any data had landed for it to plan against.
+  //
+  // Deliberately kept to one call and fire-and-forget. All the conditions live inside
+  // enqueueFirstPlan (off / paused / already planned), it uses its own latch rather than
+  // this feature's, and a failure here must never affect whether the email was sent.
+  //
+  // This is the SECONDARY trigger. The primary one is saveSettings(): `claimed` above
+  // returns false for anyone already emailed, so a seller who enables Autopilot weeks
+  // later never reaches this line at all.
+  if (ready && u.db_name) {
+    void autopilotService.enqueueFirstPlan(String(u.id), u.db_name)
+      .catch((err: Error) =>
+        logger.warn(`first-analysis-email: autopilot first-plan enqueue failed userId=${u.id}: ${err.message}`),
+      );
+  }
 }
 
 export const firstAnalysisEmailService = {

@@ -4,7 +4,17 @@ import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Trims adv_applied_rule_logs, the one tenant table that grows without bound.
+ * The nightly tenant retention sweep. Two things per tenant, in one pass over the tenant
+ * list so the connection churn is paid once:
+ *
+ *   1. adv_applied_rule_logs — rows deleted past LOG_RETENTION_DAYS (the original job,
+ *      described below).
+ *   2. autopilot_plans — the two large JSON blobs stripped past
+ *      AUTOPILOT_BLOB_RETENTION_DAYS, rows kept. See purgeAutopilotBlobs.
+ *
+ * ── adv_applied_rule_logs, the table this service was written for ──
+ *
+ * The one tenant table that grew without bound.
  *
  * Every rule run appends a row per entity it touched, so a single bid rule on a large
  * account writes ~9,000 rows a day. The tenant this was written against reached 592,963
@@ -24,6 +34,14 @@ import { logger } from '../utils/logger.js';
 
 /** Retention window. Rows dated before this many days ago are removed. */
 export const LOG_RETENTION_DAYS = 60;
+
+/**
+ * How long an Autopilot plan keeps its full snapshot and raw model reply.
+ *
+ * Longer than the rule-log window because a plan is occasionally re-read to understand a
+ * change weeks later, and because the row itself survives — only the bulky JSON is dropped.
+ */
+export const AUTOPILOT_BLOB_RETENTION_DAYS = 90;
 
 /**
  * Rows deleted per statement.
@@ -77,6 +95,40 @@ export const logRetentionService = {
    * trimmed. Nothing here is urgent enough to retry hard — a missed night simply deletes
    * a little more the next.
    */
+  /**
+   * Strips the two large JSON blobs from old Autopilot plans.
+   *
+   * `autopilot_plans.snapshot` holds every campaign's metrics for that run — a few hundred
+   * kilobytes on a mid-size account, megabytes on a large one — and `raw_plan` the model's
+   * full reply. One row per marketplace per week, forever, and nothing else deletes from
+   * this table.
+   *
+   * The ROWS are kept: status, source, rejections, token counts and the master ids revert
+   * needs are all small, and the plan history is the audit trail that answers "why did my
+   * bids change". Only the two blobs go, and only once they are far past any window in
+   * which someone would re-open the plan to review it. `validated_plan` stays for the same
+   * reason — it is what the history screen renders, and it is a fraction of the size.
+   */
+  async purgeAutopilotBlobs(dbName: string, days = AUTOPILOT_BLOB_RETENTION_DAYS): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const cutoff = Math.floor(Date.now() / 1000) - days * 86_400;
+
+    const [res] = await pool.query<ResultSetHeader>(
+      `UPDATE autopilot_plans
+          SET snapshot = NULL, raw_plan = NULL
+        WHERE created_at < ?
+          AND (snapshot IS NOT NULL OR raw_plan IS NOT NULL)
+        LIMIT ?`,
+      [cutoff, DELETE_CHUNK],
+    ).catch(() => {
+      // A tenant that predates Autopilot has no such table. That is expected, not a fault,
+      // and must not abort the rule-log purge this sweep also performs.
+      return [{ affectedRows: 0 } as ResultSetHeader, null] as [ResultSetHeader, null];
+    });
+
+    return Number(res?.affectedRows ?? 0);
+  },
+
   async run(days = LOG_RETENTION_DAYS): Promise<void> {
     const tenants = await userRepository.findActiveWithDb().catch((err: unknown) => {
       logger.error(`log-retention: could not list tenants — ${(err as Error).message}`);
@@ -96,6 +148,11 @@ export const logRetentionService = {
         swept += 1;
         if (n > 0) {
           logger.info(`log-retention: removed ${n} rule logs older than ${days}d from ${tenant.db_name}`);
+        }
+
+        const blobs = await this.purgeAutopilotBlobs(tenant.db_name);
+        if (blobs > 0) {
+          logger.info(`log-retention: stripped ${blobs} old Autopilot snapshot blob(s) from ${tenant.db_name}`);
         }
       } catch (err) {
         failed += 1;

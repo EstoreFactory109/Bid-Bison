@@ -139,6 +139,10 @@ const ManageUser = () => {
   // Global Stripe "collect card at checkout" toggle (null = not yet loaded).
   const [collectCard, setCollectCard] = useState<boolean | null>(null);
   const [cardToggleLoading, setCardToggleLoading] = useState(false);
+  // Platform-wide Autopilot switch. null = not loaded yet, which keeps the control
+  // disabled rather than showing a confident "Off" it has not actually read.
+  const [autopilotEnabled, setAutopilotEnabled] = useState<boolean | null>(null);
+  const [autopilotToggleLoading, setAutopilotToggleLoading] = useState(false);
   const [exportLoading, setExportLoading] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean; brand_name?: string | null } | null>>({});
   const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
@@ -383,6 +387,57 @@ const ManageUser = () => {
   useEffect(() => {
     GetCardCollection();
   }, [GetCardCollection]);
+
+  // ── Autopilot platform switch -------------------------------------------
+
+  const GetAutopilotSetting = useCallback(async () => {
+    const response = await MakeApiCall("admin/settings/autopilot", "get", null, true);
+    if (!response?.status) {
+      DisplayNotification(
+        "error",
+        "Error",
+        response?.message || "Could not load the Autopilot setting"
+      );
+      return;
+    }
+    // Same double-envelope as the card toggle: the controller replies
+    // `{ data: { autopilot_enabled } }` and MakeApiCall wraps it again, so the flag
+    // sits at data.data. The `??` tolerates either depth.
+    const body = (response?.data as any) ?? {};
+    const value = body?.data?.autopilot_enabled ?? body?.autopilot_enabled;
+    setAutopilotEnabled(Boolean(value));
+  }, []);
+
+  useEffect(() => {
+    GetAutopilotSetting();
+  }, [GetAutopilotSetting]);
+
+  const ToggleAutopilot = async (next: boolean) => {
+    setAutopilotToggleLoading(true);
+    const response = await MakeApiCall(
+      "admin/settings/autopilot",
+      "post",
+      { autopilot_enabled: next },
+      true
+    );
+    setAutopilotToggleLoading(false);
+    if (response?.status) {
+      setAutopilotEnabled(next);
+      DisplayNotification(
+        "success",
+        "Saved",
+        next
+          ? "Autopilot is on. Sellers who have switched it on will be planned for on the weekly cycle."
+          : "Autopilot is off platform-wide. No new plans will be generated for anyone."
+      );
+    } else {
+      DisplayNotification(
+        "error",
+        "Error",
+        response?.message || "Could not update the Autopilot setting"
+      );
+    }
+  };
 
   useEffect(() => {
     MakeApiCall("user/country-stats", "get", null, true).then((res: any) => {
@@ -928,6 +983,25 @@ const ManageUser = () => {
                         checkedChildren="On"
                         unCheckedChildren="Off"
                         onChange={ToggleCardCollection}
+                      />
+                    </div>
+                  </Tooltip>
+
+                  {/* Autopilot platform switch. Off by default: Autopilot spends real ad
+                      budget unattended, so turning it on must be a deliberate act, never
+                      the side effect of a deploy. Takes effect on the next planning tick —
+                      the value is read fresh each time, never cached. */}
+                  <Tooltip title="Master switch for Autopilot across every account. When OFF, no plans are generated for anyone, whatever an individual seller has configured. Turning it ON only affects sellers who have switched Autopilot on themselves — and, while AUTOPILOT_ALLOWED_USER_IDS is set, only the accounts on that list.">
+                    <div className="d-flex align-items-center justify-content-end gap-2 mt-2">
+                      <span className="fw-semibold fs-8 text-gray-700">Autopilot (all accounts)</span>
+                      <Switch
+                        size="small"
+                        checked={autopilotEnabled ?? false}
+                        loading={autopilotToggleLoading || autopilotEnabled === null}
+                        disabled={autopilotEnabled === null}
+                        checkedChildren="On"
+                        unCheckedChildren="Off"
+                        onChange={ToggleAutopilot}
                       />
                     </div>
                   </Tooltip>

@@ -13,6 +13,7 @@ import { logger } from '../utils/logger.js';
 
 /** Toggle: when 'true' Stripe checkout collects a card; when 'false' it does not. */
 export const STRIPE_COLLECT_CARD_KEY = 'stripe_collect_card';
+export const AUTOPILOT_ENABLED_KEY = 'autopilot_enabled';
 
 let tableEnsured = false;
 
@@ -67,5 +68,26 @@ export const appSettingsRepository = {
 
   async setStripeCollectCard(collect: boolean): Promise<void> {
     await appSettingsRepository.setValue(STRIPE_COLLECT_CARD_KEY, collect ? 'true' : 'false');
+  },
+
+  /**
+   * Platform-wide Autopilot switch.
+   *
+   * Defaults to FALSE — the opposite of the flag above, and deliberately so. Autopilot
+   * spends a seller's advertising budget without asking, so during beta an unset flag must
+   * mean "off everywhere", not "on for everyone who upgrades". Turning it on is a decision
+   * someone makes; it must never be the consequence of a deploy.
+   *
+   * Read at the point of decision with no caching, so flipping it off takes effect on the
+   * next planner tick rather than the next restart.
+   */
+  async getAutopilotEnabled(): Promise<boolean> {
+    const raw = await appSettingsRepository.getValue(AUTOPILOT_ENABLED_KEY);
+    if (raw === null) return false;
+    return raw === 'true' || raw === '1';
+  },
+
+  async setAutopilotEnabled(enabled: boolean): Promise<void> {
+    await appSettingsRepository.setValue(AUTOPILOT_ENABLED_KEY, enabled ? 'true' : 'false');
   },
 };

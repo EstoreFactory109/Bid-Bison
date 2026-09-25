@@ -12,6 +12,7 @@ import {
   seederQueue,
   firstAnalysisEmailQueue,
   logRetentionQueue,
+  autopilotQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
@@ -428,6 +429,39 @@ async function scheduleNegativeSync(
   }
 }
 
+/**
+ * Autopilot weekly planner.
+ *
+ * Registered for EVERY user, not only those who enabled Autopilot — the same approach
+ * hourly day-parting takes. The alternative (create the repeatable when a seller switches
+ * Autopilot on) needs a second code path that purgeStaleRepeatables would delete on the
+ * next boot anyway. The worker's shouldSkip() makes the tick free for everyone else.
+ *
+ * Monday 07:xx, jittered: after the 06:00 harvest and before the 09:00 campaign sync, so a
+ * plan is built against data that has already settled for the week.
+ */
+async function scheduleAutopilot(
+  users: UserWithMarketplaces[],
+): Promise<void> {
+  await purgeStaleRepeatables(autopilotQueue, 'autopilot');
+
+  for (const user of users) {
+    // Leaf queue — independent per user+marketplace, full 0-59 window.
+    for (const { marketplace_id } of user.marketplaces) {
+      const jobData = {
+        userId: user.id,
+        dbName: user.db_name,
+        marketplaceId: marketplace_id,
+        trigger: 'weekly' as const,
+      };
+      await autopilotQueue.add('weekly-plan', jobData, {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'weekly'),
+        repeat: { pattern: `${jitterMinute(`${user.id}:${marketplace_id}`)} 7 * * 1` },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
+    }
+  }
+}
+
 async function scheduleWeeklyEmails(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -596,6 +630,7 @@ async function warnOnSchedulerBloat(users: UserWithMarketplaces[]): Promise<void
     [negativeSyncQueue,     QUEUE_NAMES.NEGATIVE_SYNC,   pairs],
     [tokenRefreshQueue,     QUEUE_NAMES.TOKEN_REFRESH,   pairs * 2],  // SP-API + Advertising-API
     [targetingSyncQueue,    QUEUE_NAMES.TARGETING_SYNC,  users.length], // per-user, not per-marketplace
+    [autopilotQueue,        QUEUE_NAMES.AUTOPILOT,       pairs],
   ];
 
   for (const [queue, label, want] of expected) {
@@ -656,6 +691,7 @@ export const schedulerService = {
       scheduleNegativeSync(users),
       scheduleDayparting(users),
       scheduleKeywordHarvesting(users),
+      scheduleAutopilot(users),
       scheduleEventSeeding(),
       scheduleFirstAnalysisEmailCheck(),
       scheduleLogRetention(),
@@ -801,6 +837,16 @@ export const schedulerService = {
         { userId, dbName, marketplaceId: marketplace_id },
         { jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${userId}:${marketplace_id}`, repeat: { pattern: `${jitterMinute(seed)} * * * *` } },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add dayparting job: ${err.message}`));
+
+      // Autopilot: weekly planner, Monday 07:xx, jittered (leaf queue). The jobId MUST be
+      // byte-identical to the one scheduleAutopilot() uses, or a user registered here would
+      // end up with two schedulers — one of which the next boot's purge would not recognise.
+      // No immediate one-shot: enabling Autopilot enqueues its own first plan, and firing
+      // one here would plan for an account that has not configured the feature.
+      await autopilotQueue.add('weekly-plan',
+        { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const },
+        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'), repeat: { pattern: `${jitterMinute(seed)} 7 * * 1` } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
 
       logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
     }

@@ -1,0 +1,121 @@
+/**
+ * autopilot.worker.ts
+ *
+ * Weekly planner, plus the one-shots fired when a seller enables Autopilot and when a new
+ * account's first data settles.
+ *
+ * Deliberately thin: it decides whether to run at all, then hands off to the service.
+ * Everything worth testing lives either in the service or in the two pure helpers exported
+ * below — processJob itself is untested here, matching the convention in
+ * keyword-harvesting.worker.ts and rule-evaluation.worker.ts.
+ *
+ * On concurrency: no lock is taken. utils/worker-lock.util.ts exists but has zero call
+ * sites anywhere in the backend; exclusivity in this codebase comes from `concurrency: 1`
+ * plus deterministic jobIds, and a lone user of a dead utility would be a worse precedent
+ * than following the established one.
+ */
+
+import { Worker } from 'bullmq';
+import { redisConnection } from '../queues/redis.js';
+import { QUEUE_NAMES } from '../lib/queue.js';
+import { autopilotService } from '../services/autopilot.service.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import { isUserAllowedNow, AUTOPILOT_ALLOWLIST_ENV } from '../utils/autopilot-access.util.js';
+import { logger } from '../utils/logger.js';
+import type { AutopilotJobData, AutopilotSettings } from '../types/autopilot.types.js';
+
+const SECONDS_PER_DAY = 86_400;
+
+/** The trailing window a plan is built from, ending yesterday. Pure, so it is testable. */
+export function snapshotWindow(now: number, days = 30): { start: string; end: string } {
+  const end = new Date((now - SECONDS_PER_DAY) * 1000);
+  const start = new Date(end.getTime() - (days - 1) * SECONDS_PER_DAY * 1000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { start: fmt(start), end: fmt(end) };
+}
+
+/**
+ * Whether this tick should do nothing.
+ *
+ * The schedule is registered for EVERY user, exactly as hourly day-parting is, rather than
+ * being created and destroyed as sellers toggle the feature — that second code path would
+ * be deleted by purgeStaleRepeatables on the next boot. This early return is what makes
+ * the weekly sweep free for the large majority who never switch Autopilot on.
+ */
+export function shouldSkip(s: AutopilotSettings | null): { skip: boolean; reason: string } {
+  if (!s) return { skip: true, reason: 'not configured' };
+  if (s.mode === 'off') return { skip: true, reason: 'mode=off' };
+  if (s.paused_at != null) return { skip: true, reason: `paused: ${s.paused_reason ?? 'no reason recorded'}` };
+  return { skip: false, reason: '' };
+}
+
+async function runAutopilot(data: AutopilotJobData): Promise<void> {
+  const { userId, dbName, marketplaceId, trigger } = data;
+
+  // Checked here as well as inside generatePlan, and for a different reason: generatePlan
+  // THROWS when the platform switch is off, which is right for a direct API call but wrong
+  // for a scheduled sweep. Left to throw, every tenant who enabled Autopilot during beta
+  // would produce a failed job every week, burn both retries, and bury real failures in
+  // the admin queue dashboard. A disabled platform is an expected state, not an error.
+  if (!(await appSettingsRepository.getAutopilotEnabled())) {
+    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — disabled platform-wide`);
+    return;
+  }
+
+  // Pilot allowlist. The schedule is registered for every user, so this is what keeps a
+  // weekly tick from planning for an account nobody intended — including from a developer
+  // machine, which points at the same database as production.
+  if (!isUserAllowedNow(userId)) {
+    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — not on ${AUTOPILOT_ALLOWLIST_ENV}`);
+    return;
+  }
+
+  const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
+  const verdict = shouldSkip(settings);
+  if (verdict.skip) {
+    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — ${verdict.reason}`);
+    return;
+  }
+
+  const result = await autopilotService.generatePlan(userId, dbName, marketplaceId, trigger);
+  logger.info(
+    `autopilot: plan=${result.planId} status=${result.status} source=${result.source} ` +
+    `rejections=${result.rejections.length} userId=${userId} mkt=${marketplaceId}`,
+  );
+}
+
+let lastError = '';
+
+const autopilotWorker = new Worker<AutopilotJobData>(
+  QUEUE_NAMES.AUTOPILOT,
+  async (job) => {
+    await runAutopilot(job.data);
+  },
+  {
+    connection: redisConnection,
+    concurrency: 1,
+    autorun: false,
+  },
+);
+
+autopilotWorker.on('completed', (job) => {
+  logger.info(`autopilot completed jobId=${job.id} userId=${job.data.userId}`);
+});
+
+autopilotWorker.on('failed', (job, err) => {
+  logger.error(`autopilot failed jobId=${job?.id} userId=${job?.data.userId}: ${err.message}`);
+});
+
+autopilotWorker.on('error', (err) => {
+  const text = err.message || String(err);
+  if (text === lastError) return;
+  lastError = text;
+  logger.error(`autopilot worker error: ${text}`);
+});
+
+void autopilotWorker.run().catch((err) => {
+  logger.error(`autopilot worker failed to start: ${String(err)}`);
+});
+
+export { autopilotWorker };

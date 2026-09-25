@@ -109,6 +109,10 @@ describe('purgeForTenant', () => {
 });
 
 describe('run — the nightly sweep', () => {
+  // The sweep now does TWO statements per tenant: the rule-log delete, then the Autopilot
+  // blob strip. These counts assert "every tenant got a full pass", not a magic number.
+  const STATEMENTS_PER_TENANT = 2;
+
   it('trims every tenant that has a database', async () => {
     repo.findActiveWithDb.mockResolvedValue([
       { db_name: 'esf_db_a' }, { db_name: 'esf_db_b' },
@@ -117,7 +121,7 @@ describe('run — the nightly sweep', () => {
 
     await logRetentionService.run();
 
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(2 * STATEMENTS_PER_TENANT);
   });
 
   it('skips a tenant row with no database rather than failing', async () => {
@@ -128,7 +132,7 @@ describe('run — the nightly sweep', () => {
 
     await logRetentionService.run();
 
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1 * STATEMENTS_PER_TENANT);
   });
 
   // One unreachable tenant must not cost the other two hundred their trim.
@@ -137,12 +141,31 @@ describe('run — the nightly sweep', () => {
       { db_name: 'esf_db_a' }, { db_name: 'esf_db_b' }, { db_name: 'esf_db_c' },
     ]);
     query
-      .mockResolvedValueOnce(deleted(2))
-      .mockRejectedValueOnce(new Error('Unknown database'))
-      .mockResolvedValueOnce(deleted(7));
+      .mockResolvedValueOnce(deleted(2))                            // A: rule logs
+      .mockResolvedValueOnce(deleted(0))                            // A: autopilot blobs
+      .mockRejectedValueOnce(new Error('Unknown database'))         // B: rule logs — throws
+      .mockResolvedValueOnce(deleted(7))                            // C: rule logs
+      .mockResolvedValueOnce(deleted(0));                           // C: autopilot blobs
 
     await expect(logRetentionService.run()).resolves.toBeUndefined();
-    expect(query).toHaveBeenCalledTimes(3);
+
+    // B aborted after its first statement, so its blob strip never ran — A and C still got
+    // their full pass, which is the property that matters.
+    expect(query).toHaveBeenCalledTimes(5);
+  });
+
+  it('a missing autopilot_plans table does not cost the tenant its rule-log trim', async () => {
+    // Tenants provisioned before Autopilot shipped have no such table. That is expected,
+    // not a fault, and must not abort the sweep that was already working for them.
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }, { db_name: 'esf_db_b' }]);
+    query
+      .mockResolvedValueOnce(deleted(3))
+      .mockRejectedValueOnce(new Error("Table 'autopilot_plans' doesn't exist"))
+      .mockResolvedValueOnce(deleted(3))
+      .mockRejectedValueOnce(new Error("Table 'autopilot_plans' doesn't exist"));
+
+    await expect(logRetentionService.run()).resolves.toBeUndefined();
+    expect(query).toHaveBeenCalledTimes(4);
   });
 
   it('touches nothing when the tenant list cannot be read', async () => {
