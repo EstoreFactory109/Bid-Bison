@@ -310,7 +310,17 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           <div className="card-header align-items-center">
             <div className="card-title flex-column">
               <h3 className="fw-bold mb-1">Plan history</h3>
-              <span className="text-muted fs-7">Every plan Autopilot has produced, and what happened to it.</span>
+              <span className="text-muted fs-7">
+                Every plan Autopilot has produced, and what happened to it.
+              </span>
+              {/* The cadence is invisible otherwise: a seller sees a plan appear and has no
+                  way to know when the next one is due, or that an unapproved one is replaced
+                  rather than kept. Both facts change whether they act on it today. */}
+              <span className="text-muted fs-8 mt-1">
+                A new plan is prepared every <strong>Monday</strong>, or whenever you press
+                {" "}<strong>Plan now</strong>. A plan you have not applied is replaced by the
+                next one, so review it before then.
+              </span>
             </div>
           </div>
           <div className="card-body pt-0">

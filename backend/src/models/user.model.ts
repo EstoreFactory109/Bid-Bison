@@ -37,7 +37,17 @@ export interface LoginInput {
 
 export interface AuthResponse {
   auth_token: string;
-  user_data: UserPublic & { login_source: string; agency_state?: 'active' | 'inactive' | null };
+  user_data: UserPublic & {
+    login_source: string;
+    agency_state?: 'active' | 'inactive' | null;
+    /**
+     * Whether this account may use Autopilot — the platform switch AND the pilot allowlist,
+     * resolved together. Set on the token refresh only; the sidebar reads it to decide
+     * whether to show the menu entry at all, since the allowlist lives in the environment
+     * and the client cannot see it. Optional: absent means "no", which is the safe default.
+     */
+    autopilot_enabled?: boolean;
+  };
 }
 
 export type SignupResponse = AuthResponse;

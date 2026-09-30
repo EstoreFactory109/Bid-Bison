@@ -7,6 +7,8 @@ import { emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { agencyAccessService } from './agency-access.service.js';
+import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
@@ -336,9 +338,27 @@ export const authService = {
     if (!user) throw new Error('User not found');
 
     const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
+
+    // Whether this account can actually use Autopilot, resolved server-side because the
+    // pilot allowlist lives in the environment and the client cannot see it.
+    //
+    // The sidebar needs this: without it every tenant is shown an "Autopilot" menu entry
+    // that leads to a page telling them it is not available, which during a pilot is a dead
+    // link for all but a handful of accounts. Under admin "Switch Account" the token
+    // carries the TARGET user id, so this resolves for the account being viewed — an admin
+    // inspecting a pilot seller sees exactly what that seller sees.
+    const autopilotEnabled = isUserAllowedNow(user.id)
+      ? await appSettingsRepository.getAutopilotEnabled().catch(() => false)
+      : false;
+
     return {
       auth_token: generateToken(user),
-      user_data:  { ...toPublic(user), login_source: 'token_refresh', agency_state: agencyState },
+      user_data:  {
+        ...toPublic(user),
+        login_source: 'token_refresh',
+        agency_state: agencyState,
+        autopilot_enabled: autopilotEnabled,
+      },
     };
   },
 };

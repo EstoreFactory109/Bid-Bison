@@ -10,7 +10,13 @@
  * from a developer's laptop, since a local `pnpm dev` points at the same RDS instance as
  * production. This narrows it to an explicit list of user ids.
  *
- * ENV: AUTOPILOT_ALLOWED_USER_IDS="192,207"
+ * ENV: AUTOPILOT_ALLOWED_USER_IDS="187,188,191,192"
+ *
+ * The current pilot cohort, for whoever maintains that variable:
+ *   187  Ankan Mandal    ankanmandal2001@gmail.com   (Wellness Heavens LLC)
+ *   188  Ankan M         ankanmandal20@gmail.com     (Idyllic Grace)
+ *   191  Ayan Mukherjee  arunm102435@gmail.com
+ *   192  Rohit Rathi     nodes38713@heavty.com
  *
  *   set   → ONLY those user ids may be planned for. Everyone else is skipped, silently
  *           and safely, exactly as if the platform switch were off for them.
