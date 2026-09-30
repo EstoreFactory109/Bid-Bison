@@ -30,7 +30,7 @@ const getSidebarPayload = () => {
     users: [
       ...dashboard,
       ...campaignManagement,
-      ...ruleManagement,
+      ...ruleManagement(),
       // ...masterTable,
       // ...productAnalytics,
       // ...productDetails,
@@ -47,7 +47,7 @@ const getSidebarPayload = () => {
     admin: [...manageUser, ...manageAgencies],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).
-    agency: [...userAccounts, ...ruleManagement],
+    agency: [...userAccounts, ...ruleManagement()],
   };
 };
 

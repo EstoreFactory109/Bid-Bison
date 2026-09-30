@@ -19,7 +19,17 @@ function autopilotEnabled(): boolean {
   }
 }
 
-export default [
+/**
+ * A FUNCTION, not an array.
+ *
+ * This module used to export the menu as a module-level array, which meant
+ * autopilotEnabled() ran once when the bundle loaded — before PageIndex's token refresh
+ * had written the flag into user_data. The answer was therefore always false and baked in
+ * for the life of the page, so Autopilot was hidden from every account including the pilot
+ * ones. getSidebarPayload() is already called on every render, so exporting a function is
+ * all that was needed for the flag to be read when it is actually known.
+ */
+const ruleManagementMenu = () => [
   {
     key: "/automation",
     icon: (
@@ -95,3 +105,5 @@ export default [
 //     label: GetLinks("/automation", "Rule Management"),
 //   },
 // ];
+
+export default ruleManagementMenu;
