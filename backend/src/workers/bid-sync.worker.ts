@@ -4,6 +4,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 
 interface BidSyncJobData {
   userId: string;
@@ -103,6 +104,7 @@ let lastError = '';
 const bidSyncWorker = new Worker<BidSyncJobData>(
   QUEUE_NAMES.BID_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'bid-sync')) return;
     await syncKeywordBids(job.data);
   },
   {

@@ -42,6 +42,12 @@ import { campaignSyncQueue } from '../lib/queue.js';
 import { pool } from '../config/db.js';
 import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
+import {
+  dataFetchGate,
+  isFetchAllowedRow,
+  NO_CARD_FETCH_DAYS,
+  RESUME_BACKFILL_DAYS,
+} from './data-fetch-gate.service.js';
 
 // ── Event-type string constants (mirror scripts/schedulers/constants.py) ──────
 
@@ -556,6 +562,15 @@ export const eventSeederService = {
 
     for (const user of users) {
       try {
+        // The day-30 no-card cut-off is a pure passage of time — no event marks
+        // it — so this nightly pass is where it gets latched. It also catches a
+        // resume the Stripe webhook missed.
+        const allowed = await this.reconcileFetchState(String(user.id)).catch((err: Error) => {
+          logger.warn(`eventSeeder: reconcileFetchState failed userId=${user.id}: ${err.message}`);
+          return true;
+        });
+        if (!allowed) continue;
+
         const n = await this.seedForUser(String(user.id), user.db_name);
         totalCreated += n;
       } catch (err) {
@@ -588,6 +603,14 @@ export const eventSeederService = {
    * @returns Number of new event rows created for this user.
    */
   async seedForUser(userId: string, dbName: string): Promise<number> {
+    // Checked here rather than only in seedAll so a credential (re)connect —
+    // user-setting routes stay reachable on a locked account — cannot restart
+    // fetching for a seller who is past the no-card window.
+    if (!(await dataFetchGate.isAllowed(userId))) {
+      logger.info(`eventSeeder: seedForUser skipped userId=${userId} — no card, data fetching paused`);
+      return 0;
+    }
+
     const configs = await eventSeederRepository.getActiveConfigs(dbName);
     if (!configs.length) return 0;
 
@@ -703,6 +726,57 @@ export const eventSeederService = {
     await eventSeederRepository.deactivatePreviousStatus(dbName);
 
     return inserted;
+  },
+
+  /**
+   * Apply the no-card data-fetch rule (data-fetch-gate.service.ts) to one user
+   * and act on a change:
+   *  - newly disallowed → latch users.data_fetch_paused_at. Nothing else to do:
+   *    every fetch path checks the gate itself.
+   *  - allowed again after a cut-off → release the latch, re-open the backfill
+   *    at RESUME_BACKFILL_DAYS on every scheduler row and seed now. Each report
+   *    keeps its usual skip rule inside that window: the snapshot SP reports
+   *    fetch only the missed days, while the advertising and orders reports —
+   *    which re-seed DONE dates anyway — re-download the whole window once,
+   *    overwriting rather than duplicating.
+   *
+   * Called nightly by seedAll and from the Stripe webhook, so a new card starts
+   * the gap filling within seconds rather than at the next 01:00 run.
+   *
+   * @returns Whether background fetching is allowed for this user.
+   */
+  async reconcileFetchState(userId: string): Promise<boolean> {
+    const row = await userRepository.findFetchGateRow(userId);
+    if (!row) return true;
+
+    if (!isFetchAllowedRow(row)) {
+      if (row.data_fetch_paused_at == null && (await userRepository.markDataFetchPaused(userId))) {
+        logger.info(`eventSeeder: data fetching paused userId=${userId} — no card after ${NO_CARD_FETCH_DAYS} days`);
+      }
+      return false;
+    }
+
+    if (row.data_fetch_paused_at == null || !row.db_name) return true;
+    // Only the caller that clears the latch runs the backfill — a webhook and
+    // the nightly pass racing each other must not both seed it.
+    if (!(await userRepository.clearDataFetchPaused(userId))) return true;
+
+    try {
+      await eventSeederRepository.reactivateBackfillForUser(row.db_name, RESUME_BACKFILL_DAYS);
+    } catch (err) {
+      // Re-latch so the next reconcile retries: with the latch gone and the
+      // window never opened, the gap would silently never be filled.
+      await userRepository.markDataFetchPaused(userId).catch(() => false);
+      throw err;
+    }
+
+    const pausedDays = Math.round((Date.now() / 1000 - row.data_fetch_paused_at) / 86_400);
+    logger.info(
+      `eventSeeder: data fetching resumed userId=${userId} after ${pausedDays}d — ` +
+      `back-filling up to ${RESUME_BACKFILL_DAYS} days`,
+    );
+    await this.seedForUser(userId, row.db_name);
+    return true;
   },
 };
 

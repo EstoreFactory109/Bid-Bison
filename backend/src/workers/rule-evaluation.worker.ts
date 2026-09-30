@@ -31,6 +31,7 @@ import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { logger }                       from '../utils/logger.js';
+import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -3098,7 +3099,10 @@ let lastError = '';
 
 const ruleEvaluationWorker = new Worker<RuleEvaluationJobData>(
   QUEUE_NAMES.RULE_EVALUATION,
-  async (job) => { await runRuleEvaluation(job.data); },
+  async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'rule-evaluation')) return;
+    await runRuleEvaluation(job.data);
+  },
   { connection: redisConnection, concurrency: 2, autorun: false },
 );
 

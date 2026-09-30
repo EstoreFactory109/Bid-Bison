@@ -6,6 +6,7 @@ import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import {
   sendWelcomeConnectedEmail,
@@ -295,8 +296,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
+      // The insight is computed live from the Amazon Ads API. A seller past the
+      // no-card window can still reconnect (credential routes stay open on a
+      // locked account), so gate the call; the email goes out without it, as it
+      // already does when the insight fails.
       let insight: { headline: string; detail: string } | null = null;
-      if (user?.db_name && marketplaceId) {
+      if (user?.db_name && marketplaceId && (await dataFetchGate.isAllowed(userId))) {
         try {
           const result = await computeStructuralInsight(user.db_name, marketplaceId);
           if (result.available) insight = { headline: result.headline, detail: result.detail };
@@ -389,6 +394,13 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
 
       if (user.email_subscribed === 0) {
         logger.info(`email-worker: skipping weekly-performance for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      // Once fetching is paused the numbers stop moving; a weekly report of
+      // frozen data would read as a broken product, not a reason to add a card.
+      if (!(await dataFetchGate.isAllowed(userId))) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (data fetching paused)`);
         return;
       }
 

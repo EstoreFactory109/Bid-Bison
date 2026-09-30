@@ -6,6 +6,7 @@ import { QUEUE_NAMES } from '../lib/queue.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { AmazonNegativeRow, NegativeEntity, NegativeResourceKey } from '../types/advertising.types.js';
 
 interface NegativeSyncJobData {
@@ -131,6 +132,7 @@ let lastError = '';
 const negativeSyncWorker = new Worker<NegativeSyncJobData>(
   QUEUE_NAMES.NEGATIVE_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'negative-sync')) return;
     await syncNegatives(job.data);
   },
   {

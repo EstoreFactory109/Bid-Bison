@@ -384,6 +384,27 @@ export const eventSeederRepository = {
   },
 
   /**
+   * Re-open the historical backfill on EVERY scheduler row in this tenant, with
+   * a `days` window. Used when fetching resumes after a no-card cut-off: the next
+   * seedForUser seeds the window under each report's usual skip rule, which
+   * covers the gap, and deactivatePreviousStatus closes it again afterwards.
+   *
+   * Throws on failure: the caller has already released the cut-off latch and must
+   * put it back, or the gap would never be filled.
+   */
+  async reactivateBackfillForUser(dbName: string, days: number): Promise<void> {
+    const pool = getTenantPool(dbName);
+    const now  = Math.floor(Date.now() / 1000);
+    await pool.query(
+      `UPDATE user_data_scheduler
+       SET    previous_status = 'active',
+              previous_days   = ?,
+              updated_at      = ?`,
+      [days, now],
+    );
+  },
+
+  /**
    * Set `previous_status = 'active'` for every scheduler config row belonging
    * to the given marketplace / profile so the 30-day historical backfill fires
    * again on the NEXT `seedForUser` call.

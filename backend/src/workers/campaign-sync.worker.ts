@@ -5,6 +5,7 @@ import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { mapAmazonSbAd, summarizeSbAds } from '../utils/sb-creative.util.js';
 import type { CampaignSyncJobData, SbAdRecord } from '../types/advertising.types.js';
@@ -711,6 +712,7 @@ function isInfraFailure(message: string): boolean {
 const campaignSyncWorker = new Worker<CampaignSyncJobData>(
   QUEUE_NAMES.CAMPAIGN_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'campaign-sync')) return;
     await syncCampaigns(job.data);
   },
   {
