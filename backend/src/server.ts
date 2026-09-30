@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
@@ -24,6 +24,7 @@ import './workers/negative-sync.worker.js';
 import './workers/email-sequence.worker.js';
 import './workers/first-analysis-email.worker.js';
 import './workers/log-retention.worker.js';  // nightly trim of adv_applied_rule_logs
+import './workers/autopilot.worker.js';     // weekly AI planner; writes strategies, never bids
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.
@@ -112,6 +113,14 @@ mainDbMigrationService.syncSchema()
         .then(() => inventoryGuardStateBackfillService.ensureForAllTenants()
           .then(() => logger.info('adv_inventory_guard_state backfill complete'))
           .catch((err: Error) => logger.error(`adv_inventory_guard_state backfill failed: ${err.message}`))
+        )
+        // autopilot_settings / autopilot_plans. Harsher than the two above if skipped:
+        // those degrade to "that feature is dead on this tenant", these degrade to
+        // "GET /autopilot/settings returns 500 and the weekly worker dies every run",
+        // because both read the settings table before doing anything else.
+        .then(() => autopilotSchemaBackfillService.ensureForAllTenants()
+          .then(() => logger.info('autopilot schema backfill complete'))
+          .catch((err: Error) => logger.error(`autopilot schema backfill failed: ${err.message}`))
         )
         // Widen the rolling refresh windows on existing tenants: the orders
         // report over the range a seller looks at, the advertising reports over

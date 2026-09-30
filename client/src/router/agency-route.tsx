@@ -4,6 +4,7 @@ import SubscriptionSuccess from "../modules/pages/setting/lib/subscription-succe
 import CancelPayment from "../modules/pages/setting/lib/cancel-payment";
 import RuleBook from "../modules/pages/rule-book/rule-book";
 import Dayparting from "../modules/pages/day-parting/day-parting";
+import Autopilot from "../modules/pages/autopilot/autopilot";
 
 /**
  * Restricted route table for AGENCY accounts (user_type = 2).
@@ -29,5 +30,8 @@ export default [
   { path: "/automation/ai-strategies", component: <RuleBook />, exact: true },
   { path: "/automation/rule-book", component: <RuleBook />, exact: true },
   { path: "/automation/stock-rules", component: <RuleBook />, exact: true },
+  // Required because the Automation menu (sidebar/lib/rule-management.tsx) is spread into
+  // the agency menu too — without this entry the sidebar would link an agency to a 404.
+  { path: "/automation/autopilot", component: <Autopilot />, exact: true },
   { path: "/automation/day-parting", component: <Dayparting />, exact: true },
 ];

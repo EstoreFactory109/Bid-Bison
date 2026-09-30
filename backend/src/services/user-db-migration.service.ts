@@ -20,6 +20,8 @@ import { dayPartingData } from '../migration/user_migrations/day_parting_data.js
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
 import { advInventoryGuardState } from '../migration/user_migrations/adv_inventory_guard_state.js';
 import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
+import { autopilotSettings } from '../migration/user_migrations/autopilot_settings.js';
+import { autopilotPlans } from '../migration/user_migrations/autopilot_plans.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
@@ -750,6 +752,61 @@ export const inventoryGuardStateBackfillService = {
       }
     }
     logger.info(`inventoryGuardStateBackfill: ensured for ${applied}/${tenants.length} tenants`);
+  },
+};
+
+/**
+ * Creates `autopilot_settings` and `autopilot_plans` on every tenant DB provisioned before
+ * Autopilot shipped.
+ *
+ * Load-bearing, and in a harsher way than the two backfills above. Those degrade to "that
+ * feature is dead on this tenant". These do not: autopilotRepository.getSettings() is the
+ * first thing both the settings endpoint and the weekly worker call, so without the tables
+ * a pre-existing tenant gets a 500 on GET /autopilot/settings and a worker that exhausts
+ * its 2 attempts and dies on every scheduled run — with no signal beyond a queue failure
+ * count. It degrades to "endpoint broken", not "feature off".
+ *
+ * Which is why these tables and this backfill must ship in the SAME release. Never a
+ * follow-up.
+ *
+ * Both tables share one connection because neither is useful without the other.
+ */
+export const autopilotSchemaBackfillService = {
+  /**
+   * Applies the two Autopilot tables to ONE tenant.
+   *
+   * Exposed separately so a single account can be migrated without sweeping every tenant —
+   * needed to pilot the feature on one seller, and useful afterwards for support. Throws
+   * rather than swallowing, because a caller asking for one specific tenant wants to know
+   * it failed; the all-tenants sweep below does the catching.
+   */
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
+      await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'autopilotSchemaBackfill');
+    }
+  },
+
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    if (!tenants.length) return;
+
+    let applied = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      try {
+        await this.ensureForTenant(tenant.db_name);
+        applied += 1;
+      } catch (err) {
+        logger.warn(`autopilotSchemaBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+      }
+    }
+    logger.info(`autopilotSchemaBackfill: ensured for ${applied}/${tenants.length} tenants`);
   },
 };
 

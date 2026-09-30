@@ -1,0 +1,949 @@
+/**
+ * autopilot.service.test.ts
+ *
+ * Four behaviours here are load-bearing and would each cause real damage if they
+ * regressed silently:
+ *
+ *  1. SUPERSEDE BEFORE APPLY. Two ACTIVE strategies over one campaign means two sets of
+ *     tiers bidding against each other in the same daily sweep, and whichever ran last
+ *     wins by accident. The ordering is asserted directly, not inferred.
+ *  2. STAGE INACTIVE. Every bulkApplyPreset must pass activate:false. If a staged plan
+ *     came up ACTIVE, `suggest` mode would apply changes the seller never approved.
+ *  3. GROUPED BY PRESET. The engine fans out over campaign_list, so N campaigns sharing a
+ *     preset is ONE call. Per-campaign calls would create N masters for no reason.
+ *  4. THE FALLBACK LADDER. Every branch — provider off, provider throwing, unparseable
+ *     reply — must still write exactly one plan row. A plan is never silently not produced.
+ *
+ * Note the vitest config sets mockReset: true, so mock implementations are wiped between
+ * tests and every resolved value is re-installed in beforeEach.
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { AutopilotSettings } from '../../types/autopilot.types.js';
+
+// ── Mocks ────────────────────────────────────────────────────────────────────
+// Recorded call order across the two modules whose sequencing matters.
+const order: string[] = [];
+
+vi.mock('../../repositories/autopilot.repository.js', () => ({
+  autopilotRepository: {
+    getSettings: vi.fn(),
+    listSettings: vi.fn(),
+    upsertSettings: vi.fn(),
+    touchLastPlanned: vi.fn(),
+    pauseAutopilot: vi.fn(),
+    resumeAutopilot: vi.fn(),
+    insertPlan: vi.fn(),
+    updatePlan: vi.fn(),
+    getPlanById: vi.fn(),
+    listPlans: vi.fn(),
+    supersedeOpenPlans: vi.fn(),
+    listOwnMasterIds: vi.fn(),
+  },
+}));
+
+vi.mock('../../repositories/advertising.repository.js', () => ({
+  advertisingRepository: {
+    getCampaignMetricsSnapshot: vi.fn(),
+    listAllCampaignsMeta: vi.fn(),
+  },
+}));
+
+vi.mock('../../repositories/user.repository.js', () => ({
+  userRepository: { findById: vi.fn() },
+}));
+
+vi.mock('../../services/rule-preset.service.js', () => ({
+  rulePresetService: {
+    listActiveStrategies: vi.fn(),
+    setStrategyStatus: vi.fn(),
+    bulkApplyPreset: vi.fn(),
+    previewStrategy: vi.fn(),
+    deleteStrategy: vi.fn(),
+  },
+}));
+
+vi.mock('../../repositories/app-settings.repository.js', () => ({
+  appSettingsRepository: { getAutopilotEnabled: vi.fn(), setAutopilotEnabled: vi.fn() },
+}));
+
+vi.mock('../../lib/ai-provider.js', () => ({
+  aiProvider: { isEnabled: vi.fn(), complete: vi.fn(), completeJson: vi.fn() },
+}));
+
+vi.mock('../../lib/queue.js', () => ({
+  QUEUE_NAMES: { AUTOPILOT: 'autopilot' },
+  autopilotQueue: { add: vi.fn() },
+}));
+
+import { autopilotService, shouldTripCircuitBreaker, dateWindow } from '../../services/autopilot.service.js';
+import { autopilotRepository } from '../../repositories/autopilot.repository.js';
+import { advertisingRepository } from '../../repositories/advertising.repository.js';
+import { userRepository } from '../../repositories/user.repository.js';
+import { rulePresetService } from '../../services/rule-preset.service.js';
+import { aiProvider } from '../../lib/ai-provider.js';
+import { appSettingsRepository } from '../../repositories/app-settings.repository.js';
+import { autopilotQueue } from '../../lib/queue.js';
+
+// ── Fixtures ─────────────────────────────────────────────────────────────────
+
+const USER = '42';
+const DB   = 'esf_db_abc_test';
+const MKT  = 'ATVPDKIKX0DER';
+
+function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
+  return {
+    id: 1,
+    marketplace_id: MKT,
+    mode: 'suggest',
+    target_acos: 30,
+    break_even_acos: null,
+    bid_floor: 0.2,
+    bid_ceiling: 2.5,
+    aggressiveness: 'balanced',
+    max_actions_per_run: 200,
+    max_bid_change_pct: 25,
+    excluded_campaigns: [],
+    harvesting_enabled: true,
+    negation_enabled: true,
+    dayparting_enabled: false,
+    last_planned_at: null,
+    paused_at: null,
+    paused_reason: null,
+    ...over,
+  };
+}
+
+/** Three SP campaigns that the rule-based planner will all land on `maintain_acos`. */
+function metricRow(campaign_id: string, over: Record<string, unknown> = {}) {
+  return {
+    campaign_id, campaign_name: `Campaign ${campaign_id}`,
+    impressions: 5000, clicks: 200, orders: 20, sales: 1000, spend: 280,
+    cpc: 1.4, ctr: 4, cvr: 10, roas: 3.6, acos: 28,
+    ...over,
+  };
+}
+
+function metaRow(campaign_id: string, over: Record<string, unknown> = {}) {
+  return {
+    campaign_id, campaign_name: `Campaign ${campaign_id}`,
+    ad_type: 'SPONSORED_PRODUCTS', state: 'ENABLED',
+    start_date: '2024-01-01', budget_amount: 50,
+    ...over,
+  };
+}
+
+function installHappyPath(opts: { campaigns?: string[]; settingsOver?: Partial<AutopilotSettings> } = {}) {
+  const ids = opts.campaigns ?? ['c1', 'c2', 'c3'];
+
+  vi.mocked(userRepository.findById).mockResolvedValue({ id: USER, db_name: DB } as never);
+  vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings(opts.settingsOver));
+  vi.mocked(autopilotRepository.listSettings).mockResolvedValue([]);
+  vi.mocked(autopilotRepository.insertPlan).mockResolvedValue(7);
+  vi.mocked(autopilotRepository.updatePlan).mockResolvedValue(undefined);
+  vi.mocked(autopilotRepository.supersedeOpenPlans).mockResolvedValue(0);
+  vi.mocked(autopilotRepository.touchLastPlanned).mockResolvedValue(undefined);
+  vi.mocked(autopilotRepository.pauseAutopilot).mockResolvedValue(undefined);
+
+  vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({
+    sp: ids.map((id) => metricRow(id)) as never,
+    sb: [] as never,
+    sd: [] as never,
+  });
+  vi.mocked(advertisingRepository.listAllCampaignsMeta).mockResolvedValue(ids.map((id) => metaRow(id)) as never);
+
+  vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({ records: [], total: 0 } as never);
+  vi.mocked(rulePresetService.setStrategyStatus).mockImplementation(async (...a: unknown[]) => {
+    order.push(`setStrategyStatus:${String(a[1])}:${String(a[2])}`);
+    return { id: Number(a[1]), rule_status: String(a[2]), message: '' } as never;
+  });
+  vi.mocked(rulePresetService.bulkApplyPreset).mockImplementation(async (...a: unknown[]) => {
+    const input = a[1] as { preset_key: string; campaigns: unknown[] };
+    order.push(`bulkApplyPreset:${input.preset_key}:${input.campaigns.length}`);
+    return { applied: 1, failed: 0, master_id: 900, ids: [900], campaigns: input.campaigns.length,
+             strategies: 1, status: 'INACTIVE', errors: [], message: '' } as never;
+  });
+  vi.mocked(rulePresetService.previewStrategy).mockResolvedValue({ jobId: 'j1' } as never);
+  vi.mocked(rulePresetService.deleteStrategy).mockResolvedValue({ id: 900, message: '' } as never);
+
+  vi.mocked(autopilotQueue.add).mockResolvedValue({ id: 'job-1' } as never);
+  vi.mocked(appSettingsRepository.getAutopilotEnabled).mockResolvedValue(true);
+  // No leftover staged plans unless a test installs some.
+  vi.mocked(autopilotRepository.listPlans).mockResolvedValue({ rows: [], total: 0 } as never);
+  // Default: every AI_STRATEGY master in sight belongs to Autopilot. Tests that care
+  // about the manual/Autopilot boundary override this.
+  vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([500, 501, 600, 700, 701, 900]));
+
+  // The staged plan the service reads back inside stagePlan.
+  vi.mocked(autopilotRepository.getPlanById).mockImplementation(async () => ({
+    id: 7, marketplace_id: MKT, status: 'pending', source: 'rule_based', trigger: 'manual',
+    snapshot: JSON.stringify({ campaigns: ids.map((id) => ({ campaignId: id, campaignName: `Campaign ${id}` })) }),
+    raw_plan: null,
+    validated_plan: JSON.stringify({
+      summary: 's',
+      assignments: ids.map((id) => ({ campaignId: id, presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' })),
+      harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+      negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+      notes: [],
+    }),
+    rejections: '[]', applied_master_ids: [], superseded_master_ids: [],
+    model: null, input_tokens: null, output_tokens: null, error: null,
+    created_at: 1, staged_at: null, applied_at: null,
+  } as never));
+}
+
+beforeEach(() => {
+  order.length = 0;
+  installHappyPath();
+  vi.mocked(aiProvider.isEnabled).mockReturnValue(false);
+});
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+describe('generatePlan — the fallback ladder always writes exactly one plan row', () => {
+  it('uses the rule-based planner and makes NO network call when the provider is disabled', async () => {
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(false);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'manual');
+
+    expect(r.source).toBe('rule_based');
+    expect(aiProvider.complete).not.toHaveBeenCalled();
+    expect(autopilotRepository.insertPlan).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1]?.error).toMatch(/not configured/i);
+  });
+
+  it('falls back when the provider throws, and records why on the plan row', async () => {
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(true);
+    vi.mocked(aiProvider.complete).mockRejectedValue(new Error('upstream exploded'));
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.source).toBe('rule_based');
+    expect(autopilotRepository.insertPlan).toHaveBeenCalledTimes(1);
+    const row = vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1];
+    expect(row?.error).toMatch(/upstream exploded/);
+  });
+
+  it('retries ONCE on an unparseable reply, then falls back', async () => {
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(true);
+    vi.mocked(aiProvider.complete).mockResolvedValue({
+      content: 'I think you should raise bids.', model: 'gpt-test',
+      usage: { inputTokens: 10, outputTokens: 5 }, durationMs: 1,
+    } as never);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(aiProvider.complete).toHaveBeenCalledTimes(2);
+    expect(r.source).toBe('rule_based');
+    const row = vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1];
+    expect(row?.error).toMatch(/rejected twice/i);
+  });
+
+  it('stores the corrections the guard made, not an empty list', async () => {
+    // validatePlan SUBSTITUTES a contradictory assignment with the deterministic one.
+    // Re-validating its own output therefore finds a clean plan and reports nothing —
+    // which silently erased every correction from the audit trail, and rejection-code
+    // frequency is the only early warning that a prompt has started drifting.
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(true);
+    vi.mocked(aiProvider.complete).mockResolvedValue({
+      content: JSON.stringify({
+        summary: 'ai plan',
+        // c1 is at 28% ACoS against a 30% target with 20 orders — scaling it is a
+        // contradiction the guard replaces rather than accepts.
+        assignments: [{ campaignId: 'c1', presetKey: 'scale_winners', reason: 'looks good', confidence: 'high' }],
+        harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+        negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+        notes: [],
+      }),
+      model: 'gpt-test', usage: { inputTokens: 100, outputTokens: 50 }, durationMs: 1,
+    } as never);
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({
+      sp: [metricRow('c1', { acos: 80, orders: 20 })] as never, sb: [] as never, sd: [] as never,
+    });
+
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    const row = vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1];
+    const rejections = JSON.parse(String(row?.rejections ?? '[]'));
+    expect(rejections.length, 'the correction must survive into the stored plan').toBeGreaterThan(0);
+    expect(rejections[0].code).toBe('CONTRADICTS_METRICS');
+  });
+
+  it('uses the AI plan when it validates, and records model and token usage', async () => {
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(true);
+    vi.mocked(aiProvider.complete).mockResolvedValue({
+      content: JSON.stringify({
+        summary: 'ai plan',
+        assignments: [{ campaignId: 'c1', presetKey: 'scale_winners', reason: 'profitable', confidence: 'high' }],
+        harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+        negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+        notes: [],
+      }),
+      model: 'gpt-test', usage: { inputTokens: 1200, outputTokens: 300 }, durationMs: 5,
+    } as never);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.source).toBe('ai');
+    expect(aiProvider.complete).toHaveBeenCalledTimes(1);
+    const row = vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1];
+    expect(row?.model).toBe('gpt-test');
+    expect(row?.input_tokens).toBe(1200);
+    expect(row?.output_tokens).toBe(300);
+  });
+
+  it('records the plan even when every assignment is dropped, and applies nothing', async () => {
+    vi.mocked(aiProvider.isEnabled).mockReturnValue(true);
+    // Every campaign id is fictitious, so the guard drops all of them.
+    vi.mocked(aiProvider.complete).mockResolvedValue({
+      content: JSON.stringify({
+        summary: 'bad plan',
+        assignments: [{ campaignId: 'ghost', presetKey: 'maintain_acos', reason: '', confidence: 'low' }],
+        harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+        negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+        notes: [],
+      }),
+      model: 'gpt-test', usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1,
+    } as never);
+    // With no valid assignments the fallback also runs; force it to find nothing either.
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({ sp: [] as never, sb: [] as never, sd: [] as never });
+    vi.mocked(advertisingRepository.listAllCampaignsMeta).mockResolvedValue([] as never);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.status).toBe('pending');
+    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
+    expect(autopilotRepository.insertPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to plan when the job database does not match the account', async () => {
+    // The one failure that could cross a tenant boundary: settings (target ACoS, bid floor
+    // and ceiling) are read from the payload's dbName, while the rules are written by
+    // rulePresetService, which derives the database from userId. Disagreeing, they would
+    // apply one seller's bid limits to another seller's campaigns — and each half would
+    // look perfectly consistent on its own.
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: USER, db_name: 'esf_db_someone_else' } as never);
+
+    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly'))
+      .rejects.toThrow(/database mismatch/i);
+
+    expect(autopilotRepository.getSettings).not.toHaveBeenCalled();
+    expect(autopilotRepository.insertPlan).not.toHaveBeenCalled();
+    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
+  });
+
+  it('proceeds when the job database matches the account', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: USER, db_name: DB } as never);
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(r.planId).toBe(7);
+  });
+
+  it('refuses to plan for a user who is not on the pilot allowlist', async () => {
+    // The schedule is registered for every user, so without this a weekly tick would plan
+    // for whoever happened to have settings — including from a laptop pointed at prod.
+    vi.stubEnv('AUTOPILOT_ALLOWED_USER_IDS', '999');
+
+    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly')).rejects.toThrow(/not enabled for this account/i);
+    expect(advertisingRepository.getCampaignMetricsSnapshot).not.toHaveBeenCalled();
+    expect(autopilotRepository.insertPlan).not.toHaveBeenCalled();
+    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
+  });
+
+  it('plans normally for a user who IS on the allowlist', async () => {
+    vi.stubEnv('AUTOPILOT_ALLOWED_USER_IDS', `${USER},999`);
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(r.planId).toBe(7);
+  });
+
+  it('plans normally when no allowlist is configured at all', async () => {
+    vi.stubEnv('AUTOPILOT_ALLOWED_USER_IDS', '');
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(r.planId).toBe(7);
+  });
+
+  it('refuses to plan when the platform switch is off, before touching anything', async () => {
+    vi.mocked(appSettingsRepository.getAutopilotEnabled).mockResolvedValue(false);
+
+    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly')).rejects.toThrow(/not enabled on this platform/i);
+    expect(advertisingRepository.getCampaignMetricsSnapshot).not.toHaveBeenCalled();
+    expect(autopilotRepository.insertPlan).not.toHaveBeenCalled();
+    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
+  });
+
+  it('refuses to plan when Autopilot is off or paused', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'off' }));
+    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly')).rejects.toThrow(/not active/i);
+
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ paused_at: 123 }));
+    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly')).rejects.toThrow(/not active/i);
+  });
+
+  it('supersedes older open plans and stamps its own latch', async () => {
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(autopilotRepository.supersedeOpenPlans).toHaveBeenCalledWith(DB, MKT, 7);
+    expect(autopilotRepository.touchLastPlanned).toHaveBeenCalled();
+  });
+});
+
+/**
+ * Staging must be INERT. Nothing the rule engine can see may change until a plan is
+ * activated — see the comment block in stagePlan for the three ways the earlier
+ * supersede-at-staging design broke an account.
+ */
+describe('stagePlan — inert until approved', () => {
+  it('does NOT deactivate the strategies a campaign is currently running', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'Campaign c1' }, updated_at: 1 },
+      ],
+      total: 1,
+    } as never);
+
+    await autopilotService.stagePlan(USER, DB, 7);
+
+    // Merely proposing a plan must not switch the seller's working automation off.
+    expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  it('records no superseded ids at staging time', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+    const patch = vi.mocked(autopilotRepository.updatePlan).mock.calls.at(-1)?.[2];
+    expect(patch?.superseded_master_ids).toBeUndefined();
+  });
+
+  it('always stages INACTIVE and defers the run — never applies on the seller behalf here', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+
+    for (const call of vi.mocked(rulePresetService.bulkApplyPreset).mock.calls) {
+      const input = call[1] as { activate: boolean; run_now: boolean };
+      expect(input.activate).toBe(false);
+      expect(input.run_now).toBe(false);
+    }
+  });
+
+  it('issues ONE call for three campaigns that share a preset', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+
+    expect(rulePresetService.bulkApplyPreset).toHaveBeenCalledTimes(1);
+    expect(order.filter((o) => o.startsWith('bulkApplyPreset'))).toEqual(['bulkApplyPreset:maintain_acos:3']);
+  });
+
+  it('passes the seller floor and ceiling through to every strategy', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+    const input = vi.mocked(rulePresetService.bulkApplyPreset).mock.calls[0]?.[1] as { bid_floor: number; bid_ceiling: number; target_acos: number };
+    expect(input.bid_floor).toBe(0.2);
+    expect(input.bid_ceiling).toBe(2.5);
+    expect(input.target_acos).toBe(30);
+  });
+
+  it('enqueues a dry-run for each staged master so the seller can preview', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+    expect(rulePresetService.previewStrategy).toHaveBeenCalledWith(USER, 900, MKT);
+  });
+
+  it('records the created master ids for later activation and revert', async () => {
+    await autopilotService.stagePlan(USER, DB, 7);
+
+    const patch = vi.mocked(autopilotRepository.updatePlan).mock.calls.at(-1)?.[2];
+    expect(patch?.status).toBe('staged');
+    expect(patch?.applied_master_ids).toEqual([900]);
+  });
+});
+
+/** Activation is the only moment anything live changes. */
+describe('activatePlan — supersede then activate', () => {
+  const stagedPlan = (over: Record<string, unknown> = {}) => ({
+    id: 7, marketplace_id: MKT, status: 'staged', source: 'rule_based', trigger: 'manual',
+    snapshot: '{}', raw_plan: null,
+    validated_plan: JSON.stringify({
+      summary: 's',
+      assignments: [{ campaignId: 'c1', presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' }],
+      harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+      negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+      notes: [],
+    }),
+    rejections: '[]', applied_master_ids: [900], superseded_master_ids: [],
+    model: null, input_tokens: null, output_tokens: null, error: null,
+    created_at: 1, staged_at: 2, applied_at: null,
+    ...over,
+  });
+
+  it('deactivates the overlapping live strategy BEFORE activating the new one', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+
+    await autopilotService.activatePlan(USER, 7, DB);
+
+    const off = order.indexOf('setStrategyStatus:500:INACTIVE');
+    const on  = order.indexOf('setStrategyStatus:900:ACTIVE');
+    expect(off).toBeGreaterThanOrEqual(0);
+    expect(on).toBeGreaterThanOrEqual(0);
+    expect(off, 'the old strategy must be switched off before the new one comes on').toBeLessThan(on);
+  });
+
+  it('leaves a non-overlapping strategy alone', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 600, rule_status: 'ACTIVE', preset_key: 'liquidate', campaign_list: { other: 'Other' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+
+    await autopilotService.activatePlan(USER, 7, DB);
+
+    expect(order).not.toContain('setStrategyStatus:600:INACTIVE');
+  });
+
+  it('records the superseded ids so revert can put them back', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+
+    await autopilotService.activatePlan(USER, 7, DB);
+
+    const patch = vi.mocked(autopilotRepository.updatePlan).mock.calls.at(-1)?.[2];
+    expect(patch?.status).toBe('applied');
+    expect(patch?.superseded_master_ids).toEqual([500]);
+  });
+
+  it('restores the superseded strategies when not one new strategy could be activated', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+    // Superseding works; activating does not. The account must not be left with nothing.
+    vi.mocked(rulePresetService.setStrategyStatus).mockImplementation(async (...a: unknown[]) => {
+      order.push(`setStrategyStatus:${String(a[1])}:${String(a[2])}`);
+      if (Number(a[1]) === 900 && String(a[2]) === 'ACTIVE') throw new Error('Amazon said no');
+      return { id: Number(a[1]), rule_status: String(a[2]), message: '' } as never;
+    });
+
+    const r = await autopilotService.activatePlan(USER, 7, DB);
+
+    expect(r.activated).toBe(0);
+    expect(order).toContain('setStrategyStatus:500:ACTIVE'); // put back
+    const patch = vi.mocked(autopilotRepository.updatePlan).mock.calls.at(-1)?.[2];
+    expect(patch?.status).toBe('failed');
+  });
+
+  it('refuses to activate a plan that is not staged', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan({ status: 'applied' }) as never);
+    await expect(autopilotService.activatePlan(USER, 7, DB)).rejects.toThrow(/nothing to activate/i);
+  });
+});
+
+describe('auto mode and the spend circuit breaker', () => {
+  it('activates the staged plan when spend is within tolerance', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto' }));
+    vi.mocked(autopilotRepository.getPlanById).mockImplementation(async () => ({
+      id: 7, marketplace_id: MKT, status: 'staged', source: 'rule_based', trigger: 'weekly',
+      snapshot: '{}', raw_plan: null,
+      validated_plan: JSON.stringify({
+        summary: 's',
+        assignments: [{ campaignId: 'c1', presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' }],
+        harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+        negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+        notes: [],
+      }),
+      rejections: '[]', applied_master_ids: [900], superseded_master_ids: [],
+      model: null, input_tokens: null, output_tokens: null, error: null,
+      created_at: 1, staged_at: 2, applied_at: null,
+    } as never));
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.status).toBe('applied');
+    expect(order.some((o) => o === 'setStrategyStatus:900:ACTIVE')).toBe(true);
+  });
+
+  it('does NOT activate, and pauses the account, when the breaker trips', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto' }));
+    // Recent 7d spends far more at a worse ACoS than the prior 7d.
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot)
+      .mockResolvedValueOnce({ sp: [metricRow('c1')] as never, sb: [] as never, sd: [] as never })                                    // 30d
+      .mockResolvedValueOnce({ sp: [metricRow('c1', { spend: 900, sales: 1000, acos: 90 })] as never, sb: [] as never, sd: [] as never }) // recent 7
+      .mockResolvedValueOnce({ sp: [metricRow('c1', { spend: 100, sales: 1000, acos: 10 })] as never, sb: [] as never, sd: [] as never }); // prior 7
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.status).toBe('failed');
+    expect(autopilotRepository.pauseAutopilot).toHaveBeenCalled();
+    expect(order.some((o) => o.endsWith(':ACTIVE'))).toBe(false);
+  });
+
+  it('a tripped breaker leaves the live strategies running and writes nothing', async () => {
+    // The whole point. Checked after staging, the breaker would fire once the account's
+    // working strategies had already been superseded and the replacements had not been
+    // activated — leaving it with no automation at all, and paused so it could not recover.
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto' }));
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot)
+      .mockResolvedValueOnce({ sp: [metricRow('c1')] as never, sb: [] as never, sd: [] as never })
+      .mockResolvedValueOnce({ sp: [metricRow('c1', { spend: 900, sales: 1000, acos: 90 })] as never, sb: [] as never, sd: [] as never })
+      .mockResolvedValueOnce({ sp: [metricRow('c1', { spend: 100, sales: 1000, acos: 10 })] as never, sb: [] as never, sd: [] as never });
+
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * These four were found by reviewing the code after it was written, not by the tests
+ * above — which is exactly why they are pinned here now.
+ */
+describe('regressions found in review', () => {
+  it('does NOT treat a never-approved staged strategy as the campaign current one', async () => {
+    // listActiveStrategies does not filter on rule_status despite its name. If an INACTIVE
+    // master counted as "current", the churn guard would block every different preset for
+    // 14 days — one plan the seller ignored would suspend planning for a fortnight.
+    // 800 is marked as Autopilot's own, so rule_status is the ONLY thing under test here.
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([800]));
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 800, rule_status: 'INACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1_700_000_000 },
+      ],
+      total: 1,
+    } as never);
+
+    const { snapshot } = await autopilotService.buildSnapshot(USER, MKT, settings());
+    const c1 = snapshot.campaigns.find((c) => c.campaignId === 'c1');
+    expect(c1?.currentStrategy).toBeNull();
+  });
+
+  it('does treat an ACTIVE strategy as the current one', async () => {
+    // Autopilot's own, and ACTIVE — the one combination that counts as "current".
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([800]));
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 800, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1_700_000_000 },
+      ],
+      total: 1,
+    } as never);
+
+    const { snapshot } = await autopilotService.buildSnapshot(USER, MKT, settings());
+    const c1 = snapshot.campaigns.find((c) => c.campaignId === 'c1');
+    expect(c1?.currentStrategy).toEqual({ presetKey: 'reduce_acos', appliedAt: 1_700_000_000 });
+  });
+
+  it('deletes the masters of an earlier staged plan instead of orphaning them', async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({
+      rows: [{ id: 5, status: 'staged', applied_master_ids: [111, 222], superseded_master_ids: [333] }],
+      total: 1,
+    } as never);
+
+    const removed = await autopilotService.cleanupStagedPlans(USER, DB, MKT, 7);
+
+    expect(removed).toBe(2);
+    expect(rulePresetService.deleteStrategy).toHaveBeenCalledWith(USER, 111);
+    expect(rulePresetService.deleteStrategy).toHaveBeenCalledWith(USER, 222);
+    // …and restores what that abandoned plan had deactivated, so the campaign is not left
+    // with no strategy at all in the gap.
+    expect(order).toContain('setStrategyStatus:333:ACTIVE');
+  });
+
+  it('never deletes the masters of an APPLIED plan — those are live', async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({
+      rows: [{ id: 5, status: 'applied', applied_master_ids: [111], superseded_master_ids: [] }],
+      total: 1,
+    } as never);
+
+    // listPlans is called with status:'staged', so an applied plan is never returned —
+    // assert the filter is actually passed rather than relying on the mock.
+    await autopilotService.cleanupStagedPlans(USER, DB, MKT, 7);
+    expect(autopilotRepository.listPlans).toHaveBeenCalledWith(
+      DB, expect.objectContaining({ status: 'staged' }), expect.any(Number), expect.any(Number),
+    );
+  });
+
+  it('marks a plan FAILED when every strategy creation threw, rather than staged-but-empty', async () => {
+    vi.mocked(rulePresetService.bulkApplyPreset).mockRejectedValue(new Error('Amazon rejected it'));
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+
+    const result = await autopilotService.stagePlan(USER, DB, 7);
+
+    expect(result.status).toBe('failed');
+    expect(result.appliedIds).toEqual([]);
+    const patch = vi.mocked(autopilotRepository.updatePlan).mock.calls.at(-1)?.[2];
+    expect(patch?.status).toBe('failed');
+    expect(patch?.error).toMatch(/Could not create any strategy/);
+    // And crucially: the account keeps whatever it was already running.
+    expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  it('reports the status it just wrote rather than re-reading the row', async () => {
+    const result = await autopilotService.stagePlan(USER, DB, 7);
+    expect(result.status).toBe('staged');
+    expect(result.appliedIds).toEqual([900]);
+  });
+
+  it('does not activate in auto mode when staging failed', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto' }));
+    vi.mocked(rulePresetService.bulkApplyPreset).mockRejectedValue(new Error('Amazon rejected it'));
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+
+    expect(r.status).not.toBe('applied');
+    expect(order.some((o) => o.endsWith(':ACTIVE'))).toBe(false);
+  });
+
+  it('getSettings still returns settings when the platform flag is off — only planning is gated', async () => {
+    // The seller must be able to configure Autopilot before it is switched on for them;
+    // what they must NOT get is a switch that reports "on" while nothing runs. That is the
+    // controller's `platform_enabled` flag, tested at the API level rather than here.
+    vi.mocked(appSettingsRepository.getAutopilotEnabled).mockResolvedValue(false);
+    const s = await autopilotService.getSettings(USER, MKT);
+    expect(s).not.toBeNull();
+  });
+
+  it('reports the real marketplace currency, not a hardcoded USD', async () => {
+    const uk = await autopilotService.buildSnapshot(USER, 'A1F83G8C2ARO7P', settings());
+    expect(uk.snapshot.currency).toBe('GBP');
+
+    const us = await autopilotService.buildSnapshot(USER, 'ATVPDKIKX0DER', settings());
+    expect(us.snapshot.currency).toBe('USD');
+  });
+});
+
+describe('shouldTripCircuitBreaker', () => {
+  const kpi = (spend: number, acos: number) => ({
+    impressions: 0, clicks: 0, spend, sales: 0, orders: 0, acos, roas: 0, cpc: 0, ctr: 0, cvr: 0,
+  });
+
+  it('trips only when spend spikes AND ACoS worsens', () => {
+    expect(shouldTripCircuitBreaker(kpi(200, 40), kpi(100, 20)).trip).toBe(true);
+  });
+
+  it('does not trip on a spend spike with improving ACoS — that is growth, not a fault', () => {
+    expect(shouldTripCircuitBreaker(kpi(200, 15), kpi(100, 20)).trip).toBe(false);
+  });
+
+  it('does not trip on worsening ACoS at flat spend — that is ordinary noise', () => {
+    expect(shouldTripCircuitBreaker(kpi(100, 40), kpi(100, 20)).trip).toBe(false);
+  });
+
+  it('does not trip at exactly the threshold', () => {
+    expect(shouldTripCircuitBreaker(kpi(150, 40), kpi(100, 20)).trip).toBe(false);
+  });
+
+  it('cannot divide by zero when there is no prior spend', () => {
+    expect(shouldTripCircuitBreaker(kpi(500, 90), kpi(0, 0)).trip).toBe(false);
+  });
+});
+
+describe('saveSettings', () => {
+  it('rejects an invalid configuration before anything is written', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(null);
+    await expect(
+      autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30, bid_floor: 2, bid_ceiling: 1 }),
+    ).rejects.toThrow(/ceiling must be greater/i);
+    expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
+  });
+
+  it('switching OFF also stops the strategies Autopilot already had running', async () => {
+    // "Off" has to mean off. Stopping only future plans while the already-activated
+    // strategies kept adjusting bids daily would make the most obvious control in the
+    // feature quietly do less than its label says.
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValueOnce(settings({ mode: 'auto' }));
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 700, rule_status: 'ACTIVE', preset_key: 'maintain_acos', campaign_list: {}, updated_at: 1 }, // ours
+        { id: 900, rule_status: 'ACTIVE', preset_key: 'scale_winners', campaign_list: {}, updated_at: 1 }, // theirs
+      ],
+      total: 2,
+    } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([700]));
+
+    await autopilotService.saveSettings(USER, MKT, { mode: 'off' });
+
+    expect(order).toContain('setStrategyStatus:700:INACTIVE');
+    // …and still only ours. Switching Autopilot off must not touch a hand-applied strategy.
+    expect(order).not.toContain('setStrategyStatus:900:INACTIVE');
+  });
+
+  it('does not deactivate anything when the mode was already off', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'off' }));
+    await autopilotService.saveSettings(USER, MKT, { mode: 'off' });
+    expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  it('does not deactivate anything when merely editing numbers while on', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
+    await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
+    expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  it('lets a seller switch OFF without a valid target ACoS', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ target_acos: null, mode: 'suggest' }));
+    await autopilotService.saveSettings(USER, MKT, { mode: 'off' });
+    expect(autopilotRepository.upsertSettings).toHaveBeenCalled();
+  });
+
+  it('enqueues a plan immediately when Autopilot is switched on — the primary trigger', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValueOnce(settings({ mode: 'off' }));
+    await autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 });
+
+    expect(autopilotQueue.add).toHaveBeenCalledWith(
+      'first-plan',
+      expect.objectContaining({ marketplaceId: MKT, trigger: 'first' }),
+      expect.objectContaining({ jobId: `autopilot_first_${USER}_${MKT}` }),
+    );
+  });
+
+  it('does not re-enqueue when Autopilot was already on', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
+    await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('enqueueFirstPlan — the secondary trigger, safe to call blind', () => {
+  it('does nothing when no marketplace has Autopilot on', async () => {
+    vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ mode: 'off' })]);
+    await autopilotService.enqueueFirstPlan(USER, DB);
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('skips a marketplace that has already been planned — its own latch, not the email one', async () => {
+    vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ last_planned_at: 1000 })]);
+    await autopilotService.enqueueFirstPlan(USER, DB);
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('skips a paused marketplace', async () => {
+    vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ paused_at: 1000 })]);
+    await autopilotService.enqueueFirstPlan(USER, DB);
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('uses a deterministic jobId so repeat calls are deduped by BullMQ', async () => {
+    vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings()]);
+    await autopilotService.enqueueFirstPlan(USER, DB);
+    await autopilotService.enqueueFirstPlan(USER, DB);
+
+    const jobIds = vi.mocked(autopilotQueue.add).mock.calls.map((c) => (c[2] as { jobId: string }).jobId);
+    expect(new Set(jobIds).size).toBe(1);
+  });
+});
+
+describe('pause — the kill switch', () => {
+  it('records the pause and deactivates every active Autopilot strategy', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 700, rule_status: 'ACTIVE',   preset_key: 'maintain_acos', campaign_list: {}, updated_at: 1 },
+        { id: 701, rule_status: 'INACTIVE', preset_key: 'reduce_acos',   campaign_list: {}, updated_at: 1 },
+      ],
+      total: 2,
+    } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([700, 701]));
+
+    const r = await autopilotService.pause(USER, MKT, 'user request');
+
+    expect(autopilotRepository.pauseAutopilot).toHaveBeenCalledWith(DB, MKT, 'user request');
+    expect(r.deactivated).toBe(1);
+    expect(order).toContain('setStrategyStatus:700:INACTIVE');
+  });
+});
+
+/**
+ * `rule_mode = 'AI_STRATEGY'` is written by BOTH the manual AI Strategies page and
+ * Autopilot, because both go through rulePresetService. So rule_mode cannot answer "is
+ * this ours". Autopilot's ownership record is autopilot_plans.applied_master_ids.
+ *
+ * Found on a real account: 6 hand-applied AI_STRATEGY masters with 386 successful bid
+ * applications, and an empty autopilot_plans table. Filtering on rule_mode alone, the
+ * pause button would have switched all six off.
+ */
+describe('ownership — Autopilot must not touch strategies the seller applied by hand', () => {
+  it('pause leaves a hand-applied strategy running', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 700, rule_status: 'ACTIVE', preset_key: 'maintain_acos', campaign_list: {}, updated_at: 1 }, // ours
+        { id: 900, rule_status: 'ACTIVE', preset_key: 'scale_winners', campaign_list: {}, updated_at: 1 }, // theirs
+      ],
+      total: 2,
+    } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([700]));
+
+    const r = await autopilotService.pause(USER, MKT);
+
+    expect(r.deactivated).toBe(1);
+    expect(order).toContain('setStrategyStatus:700:INACTIVE');
+    expect(order, 'a hand-applied strategy must survive Pause').not.toContain('setStrategyStatus:900:INACTIVE');
+  });
+
+  it('activation never supersedes a hand-applied strategy', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue({
+      id: 7, marketplace_id: MKT, status: 'staged', source: 'rule_based', trigger: 'manual',
+      snapshot: '{}', raw_plan: null,
+      validated_plan: JSON.stringify({
+        summary: 's',
+        assignments: [{ campaignId: 'c1', presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' }],
+        harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+        negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+        notes: [],
+      }),
+      rejections: '[]', applied_master_ids: [900], superseded_master_ids: [],
+      model: null, input_tokens: null, output_tokens: null, error: null,
+      created_at: 1, staged_at: 2, applied_at: null,
+    } as never);
+    // 500 covers the same campaign but was applied by the seller, not by Autopilot.
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [{ id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos', campaign_list: { c1: 'x' }, updated_at: 1 }],
+      total: 1,
+    } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([900]));
+
+    await autopilotService.activatePlan(USER, 7, DB);
+
+    expect(order).not.toContain('setStrategyStatus:500:INACTIVE');
+  });
+
+  it('a campaign held by a hand-applied strategy is reported as manually managed', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
+      records: [
+        { id: 500, rule_status: 'ACTIVE', preset_key: 'reduce_acos',   campaign_list: { c1: 'x' }, updated_at: 1 }, // theirs
+        { id: 700, rule_status: 'ACTIVE', preset_key: 'maintain_acos', campaign_list: { c2: 'y' }, updated_at: 1 }, // ours
+      ],
+      total: 2,
+    } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([700]));
+
+    const { snapshot, manuallyManaged } = await autopilotService.buildSnapshot(USER, MKT, settings());
+
+    expect(manuallyManaged).toContain('c1');
+    expect(manuallyManaged).not.toContain('c2');
+    // And a manually held campaign is NOT reported as carrying an Autopilot strategy,
+    // so the churn guard does not mistake someone else's choice for its own.
+    expect(snapshot.campaigns.find((c) => c.campaignId === 'c1')?.currentStrategy).toBeNull();
+    expect(snapshot.campaigns.find((c) => c.campaignId === 'c2')?.currentStrategy).not.toBeNull();
+  });
+});
+
+describe('dateWindow', () => {
+  it('produces a 30-day window ending yesterday', () => {
+    const now = Date.UTC(2026, 8, 17, 12, 0, 0) / 1000;
+    expect(dateWindow(now, 30)).toEqual({ start: '2026-08-18', end: '2026-09-16' });
+  });
+
+  it('offsets the prior week correctly, with no overlap against the recent week', () => {
+    const now = Date.UTC(2026, 8, 17, 12, 0, 0) / 1000;
+    const recent = dateWindow(now, 7);
+    const prior  = dateWindow(now, 7, 8);
+    expect(recent).toEqual({ start: '2026-09-10', end: '2026-09-16' });
+    expect(prior).toEqual({ start: '2026-09-03', end: '2026-09-09' });
+    expect(prior.end < recent.start).toBe(true);
+  });
+});

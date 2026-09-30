@@ -1,21 +1,63 @@
+/**
+ * ai-provider.ts — the single outbound LLM hop for the whole backend.
+ *
+ * Provider: OpenAI Chat Completions.
+ *
+ * The public surface (`isEnabled` / `complete` / `completeJson`) is deliberately
+ * unchanged from the previous Anthropic implementation so that every existing caller
+ * — today only `services/ai-optimization.service.ts` — keeps working untouched.
+ *
+ * Two things callers should know:
+ *
+ *  1. `complete()` returns `usage`. `completeJson()` does NOT — it throws the token
+ *     counts away. Anything that records cost per call (Autopilot does) must use
+ *     `complete()` and parse the content itself.
+ *  2. `opts.jsonSchema` turns on OpenAI's enforced structured output. That guarantees
+ *     the SHAPE of the reply and nothing else — it says nothing about whether the ids
+ *     inside are real or the numbers sane. Domain validation is still the caller's job.
+ */
+
 import { logger } from '../utils/logger.js';
 import type { AiMessage, AiCompletionOptions, AiCompletionResult } from '../types/advertising.types.js';
 
-const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
-const DEFAULT_MODEL      = 'claude-haiku-4-5-20251001';
+const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
+
+/**
+ * Overridable with OPENAI_MODEL. This constant is a known-valid id, not a
+ * recommendation — confirm the current best price/capability model for this workload
+ * before production rather than inheriting whatever was cheapest when this was written.
+ */
+const DEFAULT_MODEL      = 'gpt-4o-mini';
 const DEFAULT_MAX_TOKENS = 2048;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_RETRIES        = 2;
 
-interface AnthropicErrorBody {
-  error?: { message?: string; type?: string };
+interface OpenAiErrorBody {
+  error?: { message?: string; type?: string; code?: string };
 }
 
-interface AnthropicResponseBody {
+interface OpenAiResponseBody {
   id:      string;
   model:   string;
-  content: Array<{ type: string; text: string }>;
-  usage:   { input_tokens: number; output_tokens: number };
+  choices: Array<{
+    index:         number;
+    message:       { role: string; content: string | null; refusal?: string | null };
+    finish_reason: string;
+  }>;
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+}
+
+/**
+ * An error the retry loop must not swallow.
+ *
+ * The previous implementation threw a plain Error for a non-retryable 4xx and was then
+ * caught by its own `catch`, which fell through to the next iteration — so every
+ * "do not retry" case retried the full budget anyway, tripling the damage of a bad
+ * request instead of failing fast. Tagging the class is what makes the catch able to
+ * tell "this attempt failed" from "stop attempting".
+ */
+class NonRetryableAiError extends Error {
+  readonly nonRetryable = true;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -37,12 +79,12 @@ class AiProvider {
   private readonly enabled: boolean;
 
   constructor() {
-    this.apiKey  = process.env['ANTHROPIC_API_KEY'] ?? '';
-    this.model   = process.env['AI_MODEL'] ?? DEFAULT_MODEL;
+    this.apiKey  = process.env['OPENAI_API_KEY'] ?? '';
+    this.model   = process.env['OPENAI_MODEL'] ?? DEFAULT_MODEL;
     this.enabled = this.apiKey.length > 0;
 
     if (!this.enabled) {
-      logger.warn('ai-provider: ANTHROPIC_API_KEY not set — AI completions disabled, falling back to rule-based analysis');
+      logger.warn('ai-provider: OPENAI_API_KEY not set — AI completions disabled, falling back to rule-based analysis');
     }
   }
 
@@ -55,7 +97,7 @@ class AiProvider {
     opts: AiCompletionOptions = {},
   ): Promise<AiCompletionResult> {
     if (!this.enabled) {
-      throw new Error('AI provider is not configured. Set ANTHROPIC_API_KEY to enable AI features.');
+      throw new Error('AI provider is not configured. Set OPENAI_API_KEY to enable AI features.');
     }
 
     const start = Date.now();
@@ -67,27 +109,43 @@ class AiProvider {
       }
 
       try {
+        // OpenAI carries the system prompt as the first message rather than a
+        // top-level field, so it is prepended here instead of set alongside.
+        const chatMessages: Array<{ role: string; content: string }> = [];
+        if (opts.systemPrompt) {
+          chatMessages.push({ role: 'system', content: opts.systemPrompt });
+        }
+        for (const m of messages) {
+          chatMessages.push({ role: m.role, content: m.content });
+        }
+
         const body: Record<string, unknown> = {
           model:      this.model,
-          max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
-          messages,
+          max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+          messages:   chatMessages,
         };
-
-        if (opts.systemPrompt) {
-          body['system'] = opts.systemPrompt;
-        }
 
         if (opts.temperature !== undefined) {
           body['temperature'] = opts.temperature;
         }
 
+        if (opts.jsonSchema) {
+          body['response_format'] = {
+            type: 'json_schema',
+            json_schema: {
+              name:   opts.jsonSchema.name,
+              schema: opts.jsonSchema.schema,
+              strict: true,
+            },
+          };
+        }
+
         const response = await withTimeout(
-          fetch(ANTHROPIC_API_URL, {
+          fetch(OPENAI_API_URL, {
             method:  'POST',
             headers: {
-              'content-type':       'application/json',
-              'x-api-key':          this.apiKey,
-              'anthropic-version':  '2023-06-01',
+              'content-type':  'application/json',
+              'authorization': `Bearer ${this.apiKey}`,
             },
             body: JSON.stringify(body),
           }),
@@ -95,29 +153,43 @@ class AiProvider {
         );
 
         if (!response.ok) {
-          const errBody = (await response.json().catch(() => ({}))) as AnthropicErrorBody;
+          const errBody = (await response.json().catch(() => ({}))) as OpenAiErrorBody;
           const msg = errBody.error?.message ?? `HTTP ${response.status}`;
+          // 5xx and rate limits are worth another attempt; a 4xx is our own bug and is not.
           if (response.status >= 500 || response.status === 429) {
-            lastError = new Error(`Anthropic API error: ${msg}`);
+            lastError = new Error(`OpenAI API error: ${msg}`);
             continue;
           }
-          throw new Error(`Anthropic API error: ${msg}`);
+          throw new NonRetryableAiError(`OpenAI API error: ${msg}`);
         }
 
-        const data = (await response.json()) as AnthropicResponseBody;
-        const text = data.content.find((c) => c.type === 'text')?.text ?? '';
+        const data = (await response.json()) as OpenAiResponseBody;
+        const choice = data.choices?.[0];
+
+        // A refusal is a successful HTTP call that deliberately carries no answer.
+        // Surfacing it as an error routes the caller to its fallback instead of
+        // letting an empty string look like a valid empty result.
+        // Non-retryable: a model that declines this prompt declines it again. The
+        // caller's rule-based fallback is the right next step, not three more calls.
+        if (choice?.message?.refusal) {
+          throw new NonRetryableAiError(`OpenAI refused the request: ${choice.message.refusal}`);
+        }
 
         return {
-          content:   text,
+          content:   choice?.message?.content ?? '',
           model:     data.model,
           usage: {
-            inputTokens:  data.usage.input_tokens,
-            outputTokens: data.usage.output_tokens,
+            inputTokens:  data.usage?.prompt_tokens     ?? 0,
+            outputTokens: data.usage?.completion_tokens ?? 0,
           },
           durationMs: Date.now() - start,
         };
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        if (err instanceof NonRetryableAiError) {
+          logger.error(`ai-provider: non-retryable failure — ${lastError.message}`);
+          throw lastError;
+        }
         if (attempt < MAX_RETRIES) {
           logger.warn(`ai-provider: attempt ${attempt + 1} failed — ${lastError.message}`);
         }

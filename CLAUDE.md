@@ -216,7 +216,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `amazon-advertising.client.ts` | `AmazonAdvertisingClient` — wraps Amazon Advertising API. LWA token refresh (including 403 force-refresh), chunked bulk updates (100/batch), SP/SB/SD/TV CRUD, keyword/target bid updates, portfolio management, bid suggestions. Regions: na/eu/fe. |
 | `stripe.client.ts` | `StripeClient` — Stripe SDK wrapper. Customers, checkout, subscriptions, billing portal, invoices, prices, products, webhook verification, `createTrialSubscription`. API version `2026-04-22.dahlia`. |
 | `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
-| `ai-provider.ts` | `AiProvider` — Anthropic Claude API (`claude-haiku-4-5-20251001` default, override via `AI_MODEL`). Uses `ANTHROPIC_API_KEY`. Disabled gracefully if key absent. |
+| `ai-provider.ts` | `AiProvider` — OpenAI Chat Completions (`gpt-4o-mini` default, override via `OPENAI_MODEL`). Uses `OPENAI_API_KEY`. Disabled gracefully if key absent. `complete()` returns token `usage`; `completeJson()` discards it — anything recording cost per call must use `complete()`. Optional `opts.jsonSchema` enables enforced structured output. 4xx and refusals are non-retryable; 429/5xx retry twice. |
 | `redis.ts` (`queues/redis.ts`) | Singleton IORedis with 5s-capped reconnect, throttled error logging (1 log/30s). `REDIS_TLS` env (default true). |
 
 ### 1.11 Utils — `backend/src/utils/`
@@ -318,8 +318,8 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `STRIPE_SCALE_PRICE_ID/PRODUCT_ID` | Scale package — $129/mo, 3 marketplaces |
 | `STRIPE_UNLIMITED_PRICE_ID/PRODUCT_ID` | Unlimited package — $179/mo, unlimited marketplaces |
 | `STRIPE_LEGACY_PRICE_IDS` | Comma-separated retired price IDs; resolve to `unlimited` |
-| `ANTHROPIC_API_KEY` | Claude AI (optional; AI features disabled if absent) |
-| `AI_MODEL` | Override Claude model (default `claude-haiku-4-5-20251001`) |
+| `OPENAI_API_KEY` | OpenAI (optional; AI features fall back to rule-based analysis if absent) |
+| `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
 | `NODE_ENV` | `production` enables strict mode |
 | `LOG_LEVEL` | Logger level (default `info`) |

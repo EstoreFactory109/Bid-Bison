@@ -8,6 +8,7 @@ import type {
   CampaignSyncJobData,
   CampaignExecutionJobData,
 } from '../types/advertising.types.js';
+import type { AutopilotJobData } from '../types/autopilot.types.js';
 
 export const QUEUE_NAMES = {
   TOKEN_REFRESH:         'token-refresh',
@@ -25,6 +26,7 @@ export const QUEUE_NAMES = {
   NEGATIVE_SYNC:         'negative-sync',
   FIRST_ANALYSIS_EMAIL:  'first-analysis-email',
   LOG_RETENTION:         'log-retention',
+  AUTOPILOT:             'autopilot',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -72,3 +74,9 @@ export const firstAnalysisEmailQueue = makeQueue<Record<string, never>>(QUEUE_NA
 // few attempts on purpose: a nightly sweep that misses one night simply deletes a little
 // more the next, so there is nothing to retry hard for.
 export const logRetentionQueue      = makeQueue<Record<string, never>>(QUEUE_NAMES.LOG_RETENTION, 2, 60_000, 'fixed');
+// Autopilot planner. Weekly per user+marketplace, plus one-shots on enable and on first
+// data arrival. Fixed backoff and few attempts for the same reason as the sweeps above: a
+// weekly planner that misses a run simply plans next week, and hammering a failing LLM
+// provider on exponential backoff buys nothing the rule-based fallback does not already
+// give for free.
+export const autopilotQueue         = makeQueue<AutopilotJobData>(QUEUE_NAMES.AUTOPILOT, 2, 60_000, 'fixed');

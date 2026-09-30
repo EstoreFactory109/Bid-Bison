@@ -23,11 +23,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   campaignReportRuleMinute,
   jitterMinute,
   targetingBidSyncMinute,
 } from '../../services/scheduler.service.js';
+import { makeMarketplaceJobId } from '../../utils/job-id.util.js';
 
 describe('jitterMinute — range and determinism', () => {
   it('always lands in [0, 59], so it is a valid cron minute', () => {
@@ -251,5 +255,53 @@ describe('the hash itself', () => {
         expect(jitterMinute(seed, offset), `${seed}/${offset}`).toBe(reference(seed, offset));
       }
     }
+  });
+});
+
+/**
+ * The autopilot weekly schedule is registered from TWO places — scheduleAutopilot() at
+ * boot and registerForUser() when a tenant onboards afterwards. If those two ever build a
+ * different jobId for the same user+marketplace, the tenant ends up with two schedulers
+ * and the next boot's purge only recognises one of them. That is precisely the failure
+ * makeDailyJobId caused before it was removed (~15.6k live schedulers), so it is pinned
+ * here rather than left to review.
+ *
+ * Asserted against the source text because the alternative — booting the scheduler with a
+ * mocked BullMQ and diffing what it enqueued — tests the mock, not the contract. There is
+ * precedent for this in event-seeder.service.test.ts.
+ */
+describe('autopilot schedule registration', () => {
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '../../services/scheduler.service.ts'),
+    'utf8',
+  );
+
+  it('builds the autopilot jobId identically in both call sites', () => {
+    const matches = source.match(/makeMarketplaceJobId\(QUEUE_NAMES\.AUTOPILOT,[^)]*\)/g) ?? [];
+    expect(matches.length, 'expected exactly two autopilot jobId call sites').toBe(2);
+
+    // Normalise the variable spelling only — scheduleAutopilot reads `user.id` from the
+    // boot snapshot while registerForUser takes a bare `userId` argument.
+    const normalised = matches.map((m) => m.replace(/user\.id/g, 'userId').replace(/\s+/g, ' '));
+    expect(normalised[0]).toBe(normalised[1]);
+  });
+
+  it('never embeds a date in the autopilot repeatable jobId', () => {
+    const matches = source.match(/makeMarketplaceJobId\(QUEUE_NAMES\.AUTOPILOT,[^)]*\)/g) ?? [];
+    for (const m of matches) {
+      expect(m, `date-derived jobId in "${m}"`).not.toMatch(/today|Date|toISOString|getTime|now/i);
+    }
+  });
+
+  it('uses the same weekly cron pattern in both call sites', () => {
+    const patterns = source.match(/\$\{jitterMinute\([^)]*\)\} 7 \* \* 1/g) ?? [];
+    expect(patterns.length).toBe(2);
+  });
+
+  it('produces a stable jobId for a given user and marketplace', () => {
+    const a = makeMarketplaceJobId('autopilot', '42', 'ATVPDKIKX0DER', 'weekly');
+    const b = makeMarketplaceJobId('autopilot', '42', 'ATVPDKIKX0DER', 'weekly');
+    expect(a).toBe(b);
+    expect(a).toBe('autopilot_42_ATVPDKIKX0DER_weekly');
   });
 });

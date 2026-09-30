@@ -1,0 +1,78 @@
+import {
+  bigint,
+  float,
+  int,
+  mysqlTable,
+  text,
+  tinyint,
+  uniqueIndex,
+  varchar,
+} from 'drizzle-orm/mysql-core';
+
+/**
+ * Per-marketplace Autopilot configuration — the three numbers a seller supplies plus the
+ * guardrails the planner must respect.
+ *
+ * UNITS (the single most likely source of a 100x bug, so it is stated here and repeated
+ * in every consumer):
+ *   - `target_acos` and `break_even_acos` are PERCENT. 30 means 30%, not 0.30.
+ *     This matches the engine: rule-evaluation.worker.ts computes acos as
+ *     (SUM(cost) / SUM(sales14d)) * 100, and the client renders `${target_acos}%`.
+ *   - `bid_floor` and `bid_ceiling` are CURRENCY, in the marketplace's own currency.
+ *
+ * `mode` drives everything:
+ *   'off'     — no planning, no writes. The weekly sweep short-circuits on this.
+ *   'suggest' — a plan is generated and staged INACTIVE for the seller to review.
+ *   'auto'    — a plan is generated, staged, run past the spend circuit breaker, activated.
+ *
+ * `paused_at` is the kill switch and is checked independently of `mode`, so a circuit-breaker
+ * trip can stop an account without destroying the seller's chosen configuration.
+ *
+ * One row per marketplace, enforced by the unique index. Deliberately NOT keyed on
+ * profile_id as well: nothing in Phase 1 reads it, and a composite unique over a nullable
+ * column silently permits duplicate rows that the upsert would then fan out over.
+ *
+ * `max_bid_change_pct` is stored but NOT enforced anywhere: preset tiers carry fixed
+ * percentages and no code path consults a per-user cap. The column exists so enforcing it
+ * later needs no migration; it must not be surfaced as a control until something reads it.
+ */
+export const autopilotSettings = mysqlTable(
+  'autopilot_settings',
+  {
+    id:                  int('id').primaryKey().autoincrement(),
+    marketplace_id:      varchar('marketplace_id', { length: 50 }).notNull(),
+    // 'off' | 'suggest' | 'auto'
+    mode:                varchar('mode', { length: 16 }).default('off'),
+    // PERCENT — see the units note above.
+    target_acos:         float('target_acos'),
+    // PERCENT. Required only by the `liquidate` preset; null otherwise.
+    break_even_acos:     float('break_even_acos'),
+    // CURRENCY. Defaults mirror PRESET_DEFAULT_BID_FLOOR / _CEILING in config/rule-presets.ts.
+    bid_floor:           float('bid_floor').default(0.2),
+    bid_ceiling:         float('bid_ceiling').default(2.5),
+    // 'conservative' | 'balanced' | 'aggressive' — steers the planner, never a hard bound.
+    aggressiveness:      varchar('aggressiveness', { length: 16 }).default('balanced'),
+    // Hard cap on how many campaigns one plan may touch.
+    max_actions_per_run: int('max_actions_per_run').default(200),
+    // Stored, not enforced. See the note above before wiring a UI control to this.
+    max_bid_change_pct:  float('max_bid_change_pct').default(25),
+    // JSON array of campaign_id the planner must never assign a strategy to.
+    excluded_campaigns:  text('excluded_campaigns'),
+    harvesting_enabled:  tinyint('harvesting_enabled').default(1),
+    negation_enabled:    tinyint('negation_enabled').default(1),
+    // Off until an hourly-metrics history exists to derive a schedule from — see
+    // workers/hourly-sampler.worker.ts. Amazon's day-granular reports cannot supply it.
+    dayparting_enabled:  tinyint('dayparting_enabled').default(0),
+    // Autopilot's OWN latch. Never share the first-analysis email's latch: the two features
+    // must not be able to suppress each other.
+    last_planned_at:     bigint('last_planned_at', { mode: 'number' }),
+    // Kill switch. Non-null means "stop", whatever `mode` says.
+    paused_at:           bigint('paused_at', { mode: 'number' }),
+    paused_reason:       varchar('paused_reason', { length: 255 }),
+    created_at:          bigint('created_at', { mode: 'number' }),
+    updated_at:          bigint('updated_at', { mode: 'number' }),
+  },
+  (table) => [
+    uniqueIndex('udx_autopilot_settings_marketplace').on(table.marketplace_id),
+  ],
+);

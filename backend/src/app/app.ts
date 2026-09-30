@@ -9,6 +9,8 @@ import userSettingRoutes from '../routes/user-setting.routes.js';
 import advertisingRoutes from '../routes/advertising.routes.js';
 import ruleRoutes from '../routes/rule.routes.js';
 import rulePresetRoutes from '../routes/rule-preset.routes.js';
+import autopilotRoutes from '../routes/autopilot.routes.js';
+import autopilotPauseRoutes from '../routes/autopilot-pause.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
 import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
@@ -166,6 +168,10 @@ app.use('/api/v1', userSettingRoutes);
 // (or the frontend can't route them into the wizard) and contact support.
 app.use('/api/v1', supportRoutes);
 app.use('/api/v1', onboardingRoutes);
+// The Autopilot kill switch belongs up here for the same reason: the account most likely
+// to need the automation stopped is the one that just got locked out. Behind dataGuard it
+// would 403 exactly when it is needed. Every other Autopilot route is guarded below.
+app.use('/api/v1', autopilotPauseRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, advertisingRoutes);
@@ -175,6 +181,9 @@ app.use('/api/v1', dataGuard, ruleRoutes);
 
 // ── AI Strategies (ready-made rule presets) — additive, reuses the rule engine ─
 app.use('/api/v1', dataGuard, rulePresetRoutes);
+
+// ── Autopilot — plans which preset goes on which campaign, then applies via the above ─
+app.use('/api/v1', dataGuard, autopilotRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, recommendationRoutes);

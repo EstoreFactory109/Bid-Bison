@@ -32,6 +32,12 @@ router.get('/admin/workers',                                     ...auth, (req, 
 router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));
 router.post('/admin/settings/payment-collection',                ...auth, (req, res) => adminController.setPaymentCollection(req, res));
 
+// ── Autopilot platform switch ────────────────────────────────────────────────────────
+// Defaults to OFF. Autopilot spends seller budget unattended, so "on" must always be a
+// decision someone made, never the side effect of a deploy.
+router.get('/admin/settings/autopilot',                          ...auth, (req, res) => adminController.getAutopilotSetting(req, res));
+router.post('/admin/settings/autopilot',                         ...auth, (req, res) => adminController.setAutopilotSetting(req, res));
+
 // ── User connection status ───────────────────────────────────────────────────
 router.get('/admin/users/connection-status',                     ...auth, (req, res) => adminController.getUserConnectionStatus(req, res));
 router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
