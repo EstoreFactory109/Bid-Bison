@@ -6,6 +6,8 @@ import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendOtpEmail } from './mail.service.js';
 import { agencyAccessService } from './agency-access.service.js';
+import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
 import type { User } from '../models/user.model.js';
 import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
@@ -267,7 +269,26 @@ export const userManagementService = {
     const tokenOpts = impersonatedBy !== undefined ? { impersonatedBy } : undefined;
     const token = generateUserToken({ id: user.id, email: user.email }, tokenOpts);
     const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
-    const userData = { ...sanitize(user), login_source: 'switch_user', campaign_filter: null, is_user_credential: 0, agency_state: agencyState };
+
+    // Resolved here as well as on the token refresh, because a switch session never
+    // reaches that refresh: PageIndex skips it outright while `isAdmin` is set. Without
+    // this the flag is simply absent from user_data, the sidebar reads absent as "no", and
+    // an admin inspecting a pilot account cannot see the Autopilot tab the seller can.
+    //
+    // Resolved for the TARGET user, which is what an admin looking at that account should
+    // see — the same answer the seller gets, not the admin's own.
+    const autopilotEnabled = isUserAllowedNow(user.id)
+      ? await appSettingsRepository.getAutopilotEnabled().catch(() => false)
+      : false;
+
+    const userData = {
+      ...sanitize(user),
+      login_source: 'switch_user',
+      campaign_filter: null,
+      is_user_credential: 0,
+      agency_state: agencyState,
+      autopilot_enabled: autopilotEnabled,
+    };
 
     // Agency (`ROLE_USER` / 2): include first linked seller as sub_user when present
     if (isAgencyUserType(user.user_type)) {
