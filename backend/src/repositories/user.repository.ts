@@ -147,6 +147,78 @@ export const userRepository = {
   },
 
   /**
+   * Everything the data-fetch gate needs to rule on one user, in one read.
+   * `agency_managed` mirrors agencyAccessService: any mapping to a real agency.
+   */
+  async findFetchGateRow(id: string | number): Promise<{
+    id: number;
+    user_type: number;
+    parent: number | null;
+    stripe_status: string | null;
+    created_at: number | null;
+    db_name: string | null;
+    data_fetch_paused_at: number | null;
+    agency_managed: number | boolean | null;
+  } | undefined> {
+    const n = parseUserId(id);
+    if (n === null) return undefined;
+    const rows = await db
+      .select({
+        id:                   users.id,
+        user_type:            users.user_type,
+        parent:               users.parent,
+        stripe_status:        users.stripe_status,
+        created_at:           users.created_at,
+        db_name:              users.db_name,
+        data_fetch_paused_at: users.data_fetch_paused_at,
+        agency_managed: sql<number>`EXISTS (
+          SELECT 1 FROM agency_seller_mapping m
+           WHERE m.seller_id = ${users.id} AND m.agency_id <> 0
+        )`,
+      })
+      .from(users)
+      .where(eq(users.id, n))
+      .limit(1);
+    return rows[0];
+  },
+
+  /**
+   * Latch a data-fetch cut-off. Only the caller that flips it from null wins,
+   * so two overlapping reconcilers (webhook + nightly seeder) log it once.
+   */
+  async markDataFetchPaused(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ data_fetch_paused_at: now, updated_at: now })
+      .where(and(eq(users.id, n), isNull(users.data_fetch_paused_at)));
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
+  },
+
+  /**
+   * Release a data-fetch cut-off. Returns true only for the caller that cleared
+   * it — that caller alone runs the gap backfill, so it is never queued twice.
+   */
+  async clearDataFetchPaused(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ data_fetch_paused_at: null, updated_at: now })
+      .where(and(eq(users.id, n), isNotNull(users.data_fetch_paused_at)));
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
+  },
+
+  /**
    * Rows for the daily ops digest: self-serve accounts that signed up on or
    * after `signedUpAfter` (Unix seconds).
    *

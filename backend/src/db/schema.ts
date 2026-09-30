@@ -53,6 +53,10 @@ export const users = mysqlTable('users', {
   // owed. Existing users are back-filled to a non-null value once at rollout, so
   // only new onboardings can qualify — see integration-complete-email.service.ts.
   integration_complete_email_sent_at: bigint('integration_complete_email_sent_at', { mode: 'number' }),
+  // Unix seconds when background data fetching was cut off for this seller (no
+  // card 30 days after signup); null = fetching normally. Cleared, with a gap
+  // backfill, once a card-backed subscription goes live — see data-fetch-gate.service.ts.
+  data_fetch_paused_at: bigint('data_fetch_paused_at', { mode: 'number' }),
   default_marketplace: varchar('default_marketplace', { length: 25 }),
   campaign_filter: text('campaign_filter'),
   amazon_advertising_client_id: varchar('amazon_advertising_client_id', { length: 255 }),

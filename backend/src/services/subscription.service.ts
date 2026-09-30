@@ -32,6 +32,7 @@ import {
   type AccountRiskKind,
 } from './mail.service.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
+import { eventSeederService } from './event-seeder.service.js';
 import { logger } from '../utils/logger.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
@@ -866,6 +867,31 @@ async function handleWebhook(payload: Buffer, signature: string): Promise<void> 
     logger.error(`webhook: handler failed for ${event.type}: ${String(err)}`);
     // Re-throw so Stripe retries (non-2xx)
     throw err;
+  }
+
+  // Fire-and-forget: a resume seeds up to 60 days of events, which must not
+  // hold Stripe's request open.
+  void reconcileFetchStateForEvent(event);
+}
+
+/**
+ * Re-rule the no-card data-fetch gate for the customer behind a webhook, so a
+ * card that makes the subscription live resumes background fetching — and
+ * starts back-filling the gap — within seconds instead of at the nightly seed.
+ * The nightly seeder runs the same reconcile, so a miss here only delays it.
+ *
+ * Never throws: the webhook has already been acknowledged by this point.
+ */
+async function reconcileFetchStateForEvent(event: Stripe.Event): Promise<void> {
+  try {
+    const obj = event.data.object as { customer?: string | { id: string } | null };
+    const customerId = typeof obj.customer === 'string' ? obj.customer : obj.customer?.id;
+    if (!customerId) return;
+    const ctx = await resolveUserByCustomer(customerId);
+    if (!ctx) return;
+    await eventSeederService.reconcileFetchState(ctx.userId);
+  } catch (err) {
+    logger.warn(`webhook: data-fetch reconcile failed for ${event.type}: ${String(err)}`);
   }
 }
 

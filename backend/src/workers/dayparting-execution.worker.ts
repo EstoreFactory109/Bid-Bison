@@ -46,6 +46,7 @@ import { QUEUE_NAMES }                     from '../lib/queue.js';
 import { normalizeSchedule, getCurrentMultiplier } from '../utils/dayparting.util.js';
 import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
 import { logger }                          from '../utils/logger.js';
+import { dataFetchGate }                   from '../services/data-fetch-gate.service.js';
 
 const MIN_BID     = 0.02;   // Amazon's floor
 const BID_EPSILON = 0.005;  // bids are 2dp; anything below this is float noise
@@ -528,7 +529,10 @@ let lastError = '';
 
 const daypartingWorker = new Worker<DaypartingJobData>(
   QUEUE_NAMES.DAYPARTING_EXECUTION,
-  async (job) => { await runDaypartingExecution(job.data); },
+  async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'dayparting-execution')) return;
+    await runDaypartingExecution(job.data);
+  },
   { connection: redisConnection, concurrency: 2, autorun: false },
 );
 

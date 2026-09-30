@@ -3,6 +3,7 @@ import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { ReportSyncJobData, NormalisedReportRow } from '../types/advertising.types.js';
 
@@ -146,6 +147,7 @@ let lastError = '';
 const reportSyncWorker = new Worker<ReportSyncJobData>(
   QUEUE_NAMES.REPORT_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'report-sync')) return;
     await syncReport(job.data);
   },
   {

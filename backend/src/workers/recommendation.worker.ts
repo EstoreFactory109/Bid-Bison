@@ -6,6 +6,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
 import { getDefaultDateRange } from '../utils/date-range.util.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
 import { userRepository } from '../repositories/user.repository.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
@@ -738,6 +739,7 @@ let lastError = '';
 const recommendationWorker = new Worker<RecommendationJobData>(
   QUEUE_NAMES.RECOMMENDATION,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'recommendation')) return;
     await runRecommendations(job.data);
   },
   {

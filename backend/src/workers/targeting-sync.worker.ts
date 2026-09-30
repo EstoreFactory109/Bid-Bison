@@ -3,6 +3,7 @@ import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 
 interface TargetingSyncJobData {
   userId: string;
@@ -239,6 +240,7 @@ let lastError = '';
 const targetingSyncWorker = new Worker<TargetingSyncJobData>(
   QUEUE_NAMES.TARGETING_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'targeting-sync')) return;
     await syncTargetingLists(job.data);
   },
   {
