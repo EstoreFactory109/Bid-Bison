@@ -119,6 +119,17 @@ export default function OnboardingUser() {
         if (backendOk) {
           const spConnected = res?.data?.data?.spConnected;
           if (spConnected) {
+            // Login clears localStorage, taking the chosen marketplace with it.
+            // Restore it from the SP-API credential: the Ads step and the
+            // profile filter both need it, and with it empty no ad profile ever
+            // matches — "Reconnect Advertising" then loops back here forever,
+            // and the wizard has no Back button to re-pick it.
+            const spMarketplace = res?.data?.data?.spMarketplace;
+            if (spMarketplace?.id) {
+              setMarketplace({ id: spMarketplace.id, name: spMarketplace.name });
+              localStorage.setItem('onboarding_marketplace', spMarketplace.id);
+              localStorage.setItem('onboarding_marketplace_name', spMarketplace.name);
+            }
             setStep(3);
           } else {
             setStep(parseInt(localStorage.getItem('onboarding_current_step') || '1'));
