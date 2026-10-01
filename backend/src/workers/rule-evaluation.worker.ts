@@ -30,6 +30,7 @@ import { PAUSE_STREAK_DAYS, computeDaysOfStock, decideGuardAction, type DailyUni
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger }                       from '../utils/logger.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
@@ -408,6 +409,11 @@ async function executeBidRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
+  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
+  // floor. `minBid` is null only for a marketplace whose currency we do not record.
+  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  const bidFloor     = minBid ?? 0.02;
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
@@ -504,7 +510,10 @@ async function executeBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const currentBid = Math.max(Number(kw['current_bid'] ?? 0.02), 0.02);
+    // The floor AND the rounding both have to come from the marketplace. A yen bid rounded
+    // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
+    // ZERO, which is worse than the bug it replaces. The two go together or neither works.
+    const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
     const newBid     = computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
@@ -512,7 +521,7 @@ async function executeBidRule(
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    });
+    }, bidDecimals);
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
@@ -574,6 +583,9 @@ async function executeBudgetRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Same currency as the bids, so the same precision: a budget of ¥1,000.50 is no more a
+  // quantity than a bid of ¥1.50 is.
+  const budgetDecimals = getBidLimits(data.marketplaceId).decimals;
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
@@ -637,6 +649,7 @@ async function executeBudgetRule(
       currentBudget,
       Number(sub['increase_by_percentage'] ?? 0),
       sub['increased_budget_amount'] != null ? Number(sub['increased_budget_amount']) : undefined,
+      budgetDecimals,
     );
 
     if (newBudget === currentBudget) continue;
@@ -699,6 +712,9 @@ async function executePortfolioBudgetRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Same currency as the bids, so the same precision: a budget of ¥1,000.50 is no more a
+  // quantity than a bid of ¥1.50 is.
+  const budgetDecimals = getBidLimits(data.marketplaceId).decimals;
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean);
   if (!criteria.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no criteria, skipping`); return; }
@@ -781,7 +797,9 @@ async function executePortfolioBudgetRule(
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
 
-    const newCap = computeNewPortfolioBudget(currentCap, action as 'INCREASE' | 'DECREASE' | 'SET_TO', valueType, value);
+    const newCap = computeNewPortfolioBudget(
+      currentCap, action as 'INCREASE' | 'DECREASE' | 'SET_TO', valueType, value, undefined, budgetDecimals,
+    );
     if (newCap === currentCap) continue;
     const name = String(port?.['name'] ?? '');
     const disp = `Portfolio budget cap $${currentCap} → $${newCap}`;
@@ -2322,6 +2340,11 @@ async function executeSbBidRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
+  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
+  // floor. `minBid` is null only for a marketplace whose currency we do not record.
+  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  const bidFloor     = minBid ?? 0.02;
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
@@ -2440,7 +2463,7 @@ async function executeSbBidRule(
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    });
+    }, bidDecimals);
 
     if (newBid === currentBid) continue;
 
@@ -2496,6 +2519,11 @@ async function executeSdBidRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
+  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
+  // floor. `minBid` is null only for a marketplace whose currency we do not record.
+  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  const bidFloor     = minBid ?? 0.02;
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
@@ -2607,7 +2635,7 @@ async function executeSdBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const baseBid = Math.max(currentBid, 0.02);
+    const baseBid = Math.max(currentBid, bidFloor);
     const newBid  = computeNewBid(baseBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
@@ -2615,7 +2643,7 @@ async function executeSdBidRule(
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    });
+    }, bidDecimals);
 
     if (newBid === baseBid) continue;
 

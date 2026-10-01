@@ -47,8 +47,8 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     mode:                (String(row['mode'] ?? 'off') as AutopilotMode),
     target_acos:         row['target_acos'] == null ? null : Number(row['target_acos']),
     break_even_acos:     row['break_even_acos'] == null ? null : Number(row['break_even_acos']),
-    bid_floor:           Number(row['bid_floor'] ?? 0.2),
-    bid_ceiling:         Number(row['bid_ceiling'] ?? 2.5),
+    bid_floor:           row['bid_floor'] == null ? null : Number(row['bid_floor']),
+    bid_ceiling:         row['bid_ceiling'] == null ? null : Number(row['bid_ceiling']),
     aggressiveness:      (String(row['aggressiveness'] ?? 'balanced') as Aggressiveness),
     max_actions_per_run: Number(row['max_actions_per_run'] ?? 200),
     max_bid_change_pct:  Number(row['max_bid_change_pct'] ?? 25),
@@ -110,8 +110,8 @@ export interface SettingsPatch {
   mode?:                AutopilotMode;
   target_acos?:         number | null;
   break_even_acos?:     number | null;
-  bid_floor?:           number;
-  bid_ceiling?:         number;
+  bid_floor?:           number | null;
+  bid_ceiling?:         number | null;
   aggressiveness?:      Aggressiveness;
   max_actions_per_run?: number;
   excluded_campaigns?:  string[];

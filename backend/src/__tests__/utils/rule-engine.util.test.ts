@@ -63,6 +63,64 @@ describe('computeNewBid — PERCENTAGE', () => {
   });
 });
 
+describe('computeNewBid — currency precision', () => {
+  // JPY has no minor unit. Rounding a yen bid to 2 decimal places produces ¥120.75, a
+  // quantity that does not exist in the currency the bid is denominated in. Every caller
+  // that knows its marketplace passes getBidLimits(marketplaceId).decimals.
+  it('rounds to whole units when the currency has no minor unit', () => {
+    const rule = { bid_change_type: 'INCREASE', bid_value: 15, bid_value_type: 'PERCENTAGE' } as never;
+    expect(computeNewBid(105, rule, 0)).toBe(121);   // 120.75 → 121
+    expect(computeNewBid(105, rule)).toBe(120.75);   // default 2 dp, unchanged
+  });
+
+  it('rounds down as well as up', () => {
+    const rule = { bid_change_type: 'DECREASE', bid_value: 10, bid_value_type: 'PERCENTAGE' } as never;
+    expect(computeNewBid(123, rule, 0)).toBe(111);   // 110.7 → 111
+  });
+
+  it('keeps the min/max clamps whole too', () => {
+    const rule = {
+      bid_change_type: 'INCREASE', bid_value: 500, bid_value_type: 'PERCENTAGE', max_bid: 250,
+    } as never;
+    expect(computeNewBid(100, rule, 0)).toBe(250);
+  });
+
+  it('leaves the already-at-floor DECREASE short-circuit whole as well', () => {
+    const rule = {
+      bid_change_type: 'DECREASE', bid_value: 10, bid_value_type: 'PERCENTAGE', min_bid: 50,
+    } as never;
+    // currentBid is at/below the floor, so it is returned unchanged — but still rounded
+    // in the marketplace's own precision.
+    expect(computeNewBid(49.6, rule, 0)).toBe(50);
+  });
+
+  it('defaults to 2 decimals so every existing caller is unaffected', () => {
+    const rule = { bid_change_type: 'SET_TO', bid_value: 1.239, bid_value_type: 'FIXED' } as never;
+    expect(computeNewBid(1, rule)).toBe(1.24);
+  });
+});
+
+describe('budget maths — currency precision', () => {
+  // A budget is money in the same currency as the bids on it, so it needs the same
+  // precision. ¥1,000.50 is no more a budget than ¥1.50 is a bid.
+  it('rounds a campaign budget to whole units when the currency has no minor unit', () => {
+    expect(computeNewBudget(1000, 15, undefined, 0)).toBe(1150);
+    expect(computeNewBudget(1005, 15, undefined, 0)).toBe(1156);  // 1155.75 → 1156
+    expect(computeNewBudget(1005, 15)).toBe(1155.75);             // default unchanged
+  });
+
+  it('rounds a fixed-amount budget increase too', () => {
+    expect(computeNewBudget(1000, 0, 250.6, 0)).toBe(1251);
+    expect(computeNewBudget(1000, 0, 250.6)).toBe(1250.6);
+  });
+
+  it('rounds a portfolio budget cap in the marketplace precision', () => {
+    expect(computeNewPortfolioBudget(1000, 'INCREASE', 'PERCENTAGE', 15, undefined, 0)).toBe(1150);
+    expect(computeNewPortfolioBudget(1005, 'DECREASE', 'PERCENTAGE', 10, undefined, 0)).toBe(905);
+    expect(computeNewPortfolioBudget(1005, 'DECREASE', 'PERCENTAGE', 10)).toBe(904.5);
+  });
+});
+
 describe('computeNewBid — FIXED', () => {
   it('adds the fixed amount on INCREASE', () => {
     expect(computeNewBid(1.0, rule({ bid_change_type: 'INCREASE', bid_value: 0.25 }))).toBe(1.25);

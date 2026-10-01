@@ -555,6 +555,52 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...base, bid_ceiling: -1 }).ok).toBe(false);
   });
 
+  // The form leaves both blank so the seller supplies their own figures; blank must be
+  // refused with the same message as nonsense, never filled in with a house default.
+  it('rejects a missing floor or ceiling', () => {
+    const noFloor = validateSettings({ ...base, bid_floor: null });
+    expect(noFloor.ok).toBe(false);
+    expect(noFloor.errors.join(' ')).toMatch(/bid floor/i);
+
+    const noCeiling = validateSettings({ ...base, bid_ceiling: null });
+    expect(noCeiling.ok).toBe(false);
+    expect(noCeiling.errors.join(' ')).toMatch(/bid ceiling/i);
+
+    // Both blank reports both, rather than stopping at the first.
+    expect(validateSettings({ ...base, bid_floor: null, bid_ceiling: null }).errors).toHaveLength(2);
+  });
+
+  // Per-marketplace floor. The figure is in the marketplace's own currency, so a US cent is
+  // the wrong answer for Japan.
+  it('rejects a floor below the marketplace minimum', () => {
+    const jp = { currency: 'JPY', minBid: 2, decimals: 0 };
+    const r = validateSettings({ ...base, bid_floor: 0.2, bid_ceiling: 250 }, jp);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join(' ')).toMatch(/at least JPY 2/i);
+  });
+
+  it('accepts a floor at exactly the marketplace minimum', () => {
+    const jp = { currency: 'JPY', minBid: 2, decimals: 0 };
+    expect(validateSettings({ ...base, bid_floor: 2, bid_ceiling: 250 }, jp).ok).toBe(true);
+  });
+
+  it('rejects fractional bids in a currency with no minor unit', () => {
+    const jp = { currency: 'JPY', minBid: 2, decimals: 0 };
+    const r = validateSettings({ ...base, bid_floor: 2.5, bid_ceiling: 250 }, jp);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join(' ')).toMatch(/whole number/i);
+  });
+
+  it('checks nothing extra when the marketplace currency is unknown', () => {
+    const unknown = { currency: null, minBid: null, decimals: 2 };
+    expect(validateSettings({ ...base, bid_floor: 0.01, bid_ceiling: 2 }, unknown).ok).toBe(true);
+  });
+
+  it('applies no marketplace floor at all when none is passed', () => {
+    // The default argument keeps every existing caller behaving as it did.
+    expect(validateSettings({ ...base, bid_floor: 0.01, bid_ceiling: 2 }).ok).toBe(true);
+  });
+
   it('rejects a non-positive break-even when one is supplied', () => {
     expect(validateSettings({ ...base, break_even_acos: 0 }).ok).toBe(false);
     expect(validateSettings({ ...base, break_even_acos: 40 }).ok).toBe(true);

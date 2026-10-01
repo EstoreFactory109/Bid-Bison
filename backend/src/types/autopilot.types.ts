@@ -27,8 +27,11 @@ export interface AutopilotSettings {
   mode:                 AutopilotMode;
   target_acos:          number | null;      // PERCENT
   break_even_acos:      number | null;      // PERCENT
-  bid_floor:            number;             // CURRENCY
-  bid_ceiling:          number;             // CURRENCY
+  // Null until the seller has entered them. There is no house default: a bid floor and
+  // ceiling are the two numbers that bound every bid Autopilot causes, and guessing them
+  // on the seller's behalf is guessing what they are willing to pay per click.
+  bid_floor:            number | null;      // CURRENCY
+  bid_ceiling:          number | null;      // CURRENCY
   aggressiveness:       Aggressiveness;
   max_actions_per_run:  number;
   max_bid_change_pct:   number;             // stored, not enforced

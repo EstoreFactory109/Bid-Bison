@@ -11,6 +11,7 @@ import type { Request, Response } from 'express';
 import { autopilotService } from '../services/autopilot.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger } from '../utils/logger.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 
@@ -53,6 +54,17 @@ function requireMarketplace(req: Request): string {
   return id;
 }
 
+/**
+ * The marketplace's bid floor, flattened onto the settings payload.
+ *
+ * `min_bid` is null for the marketplaces whose currency we do not record — the form then
+ * asks only for a positive number rather than quoting a figure in the wrong money.
+ */
+function bidLimitFields(marketplaceId: string): { min_bid: number | null; bid_decimals: number; bid_currency: string | null } {
+  const limits = getBidLimits(marketplaceId);
+  return { min_bid: limits.minBid, bid_decimals: limits.decimals, bid_currency: limits.currency };
+}
+
 export const autopilotController = {
   // GET /api/v1/autopilot/settings?marketplace_id=
   async getSettings(req: Request, res: Response): Promise<void> {
@@ -71,7 +83,13 @@ export const autopilotController = {
       res.status(200).json({
         success: true,
         message: data ? 'Data Found.' : 'Autopilot is not configured.',
-        data: data ? { ...data, platform_enabled: platformEnabled } : { platform_enabled: platformEnabled },
+        // `min_bid` / `bid_decimals` ride along for the same reason: the setup form has to
+        // refuse a floor below the marketplace's minimum BEFORE the seller saves, and only
+        // the server knows the table. Sent on the unconfigured branch too — that is exactly
+        // when the seller is typing the two figures for the first time.
+        data: data
+          ? { ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId) }
+          : { platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'getSettings', req.correlationId);
@@ -94,7 +112,7 @@ export const autopilotController = {
       res.status(200).json({
         success: true,
         message: 'Autopilot settings saved.',
-        data: { ...data, platform_enabled: platformEnabled },
+        data: { ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'saveSettings', req.correlationId);

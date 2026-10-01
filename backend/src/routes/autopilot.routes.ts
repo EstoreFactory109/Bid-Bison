@@ -29,8 +29,12 @@ const SettingsSchema = z.object({
   mode:                z.enum(['off', 'suggest', 'auto']).optional(),
   target_acos:         z.number().positive().max(1000).nullable().optional(),
   break_even_acos:     z.number().positive().max(1000).nullable().optional(),
-  bid_floor:           z.number().positive().optional(),
-  bid_ceiling:         z.number().positive().optional(),
+  // Nullable, like target_acos above: the setup form leaves both blank until the seller
+  // fills them in and sends exactly that. Without `.nullable()` a first save — the one
+  // where the fields are still empty — is rejected at the schema with a type error, before
+  // validateSettings ever gets to explain what is missing.
+  bid_floor:           z.number().positive().nullable().optional(),
+  bid_ceiling:         z.number().positive().nullable().optional(),
   aggressiveness:      z.enum(['conservative', 'balanced', 'aggressive']).optional(),
   max_actions_per_run: z.number().int().min(1).max(1000).optional(),
   excluded_campaigns:  z.array(z.string()).optional(),

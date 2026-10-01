@@ -23,6 +23,9 @@
 
 import { z } from 'zod';
 import { RULE_PRESETS, getPresetByKey } from '../config/rule-presets.js';
+// Type-only: the bid-limit TABLE is passed in, never imported here, so this file keeps its
+// no-dependency property and its tests keep needing no mocks.
+import type { BidLimits } from './bid-limits.util.js';
 import type {
   AutopilotPlan,
   AutopilotSettings,
@@ -211,6 +214,7 @@ export function normalizeAdType(raw: unknown): AdType | null {
  */
 export function validateSettings(
   s: Pick<AutopilotSettings, 'target_acos' | 'bid_floor' | 'bid_ceiling' | 'break_even_acos'>,
+  limits: BidLimits = { currency: null, minBid: null, decimals: 2 },
 ): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
 
@@ -226,14 +230,43 @@ export function validateSettings(
     errors.push('Break-even ACoS must be a positive percentage when supplied.');
   }
 
-  if (!Number.isFinite(s.bid_floor) || s.bid_floor <= 0) {
+  // Null here means the seller has not filled the field in — the form leaves both blank on
+  // purpose, because nothing should pick the bounds on their bids for them. The message
+  // below is the same for blank and for nonsense, which is what the seller needs to hear.
+  const floor   = s.bid_floor   ?? NaN;
+  const ceiling = s.bid_ceiling ?? NaN;
+
+  if (!Number.isFinite(floor) || floor <= 0) {
     errors.push('Bid floor must be greater than zero.');
   }
-  if (!Number.isFinite(s.bid_ceiling) || s.bid_ceiling <= 0) {
+  if (!Number.isFinite(ceiling) || ceiling <= 0) {
     errors.push('Bid ceiling must be greater than zero.');
   }
-  if (Number.isFinite(s.bid_floor) && Number.isFinite(s.bid_ceiling) && s.bid_ceiling <= s.bid_floor) {
+  if (Number.isFinite(floor) && Number.isFinite(ceiling) && ceiling <= floor) {
     errors.push('Bid ceiling must be greater than bid floor.');
+  }
+
+  // The marketplace's own minimum, in the marketplace's own currency. A floor below it is
+  // not a cheap bid — it is a bid Amazon rejects outright, so every adjustment the rule
+  // engine derived from it would fail at the API and the seller would see nothing happen.
+  // `minBid` is null only where the currency is unknown; there we check nothing further
+  // rather than judge the figure against someone else's money.
+  const unit = limits.currency ? `${limits.currency} ` : '';
+  if (limits.minBid != null && Number.isFinite(floor) && floor > 0 && floor < limits.minBid) {
+    errors.push(`Bid floor must be at least ${unit}${limits.minBid} on this marketplace.`);
+  }
+  if (limits.minBid != null && Number.isFinite(ceiling) && ceiling > 0 && ceiling < limits.minBid) {
+    errors.push(`Bid ceiling must be at least ${unit}${limits.minBid} on this marketplace.`);
+  }
+
+  // Currencies with no minor unit (JPY). A fractional yen is not a bid Amazon accepts.
+  if (limits.decimals === 0) {
+    if (Number.isFinite(floor) && !Number.isInteger(floor)) {
+      errors.push(`Bid floor must be a whole number of ${limits.currency ?? 'units'}.`);
+    }
+    if (Number.isFinite(ceiling) && !Number.isInteger(ceiling)) {
+      errors.push(`Bid ceiling must be a whole number of ${limits.currency ?? 'units'}.`);
+    }
   }
 
   return { ok: errors.length === 0, errors };

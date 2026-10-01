@@ -77,6 +77,7 @@ vi.mock('../../lib/queue.js', () => ({
 }));
 
 import { autopilotService, shouldTripCircuitBreaker, dateWindow } from '../../services/autopilot.service.js';
+import type { RunnableSettings } from '../../services/autopilot.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { advertisingRepository } from '../../repositories/advertising.repository.js';
 import { userRepository } from '../../repositories/user.repository.js';
@@ -91,7 +92,7 @@ const USER = '42';
 const DB   = 'esf_db_abc_test';
 const MKT  = 'ATVPDKIKX0DER';
 
-function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
+function settings(over: Partial<AutopilotSettings> = {}): RunnableSettings {
   return {
     id: 1,
     marketplace_id: MKT,
@@ -111,7 +112,7 @@ function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
     paused_at: null,
     paused_reason: null,
     ...over,
-  };
+  } as RunnableSettings;
 }
 
 /** Three SP campaigns that the rule-based planner will all land on `maintain_acos`. */
@@ -783,6 +784,37 @@ describe('saveSettings', () => {
     vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
     await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
     expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  // The setup form now leaves bid floor and ceiling blank, so the very first save an
+  // account ever makes carries nulls. That has to be stored as "not set yet" — not
+  // backfilled with a house figure, and not rejected before the seller has done anything.
+  it('stores a blank floor and ceiling as blank rather than inventing defaults', async () => {
+    // First read is the pre-save lookup (nothing configured); the second is saveSettings
+    // re-reading what it just wrote.
+    vi.mocked(autopilotRepository.getSettings)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(settings({ mode: 'off' }));
+    await autopilotService.saveSettings(USER, MKT, { mode: 'off', bid_floor: null, bid_ceiling: null });
+
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch).toMatchObject({ bid_floor: null, bid_ceiling: null });
+  });
+
+  it('keeps a floor the seller already set when a later save omits it', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
+    await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
+
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch).toMatchObject({ bid_floor: 0.2, bid_ceiling: 2.5 });
+  });
+
+  it('refuses to switch ON while the floor is still blank', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(null);
+    await expect(
+      autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 }),
+    ).rejects.toThrow(/bid floor/i);
+    expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
   });
 
   it('lets a seller switch OFF without a valid target ACoS', async () => {

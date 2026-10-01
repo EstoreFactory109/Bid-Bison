@@ -45,10 +45,16 @@ import { AmazonAdvertisingClient }         from '../lib/amazon-advertising.clien
 import { QUEUE_NAMES }                     from '../lib/queue.js';
 import { normalizeSchedule, getCurrentMultiplier } from '../utils/dayparting.util.js';
 import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
+import { getBidLimits }                    from '../utils/bid-limits.util.js';
 import { logger }                          from '../utils/logger.js';
 
-const MIN_BID     = 0.02;   // Amazon's floor
-const BID_EPSILON = 0.005;  // bids are 2dp; anything below this is float noise
+// Fallback floor only, for a marketplace whose currency we do not record. The real floor
+// and precision come from getBidLimits(marketplaceId): 0.02 is a US cent, and a cent is
+// not a unit of yen.
+const MIN_BID     = 0.02;
+// Float noise threshold. Safe for whole-unit currencies too: two whole numbers that differ
+// at all differ by at least 1, so nothing real is ever mistaken for noise.
+const BID_EPSILON = 0.005;
 
 // ─── types ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +119,7 @@ async function getKeywordsForCampaign(
   campaignId: string,
   marketplaceId: string,
 ): Promise<KeywordBid[]> {
+  const floor = getBidLimits(marketplaceId).minBid ?? MIN_BID;
   // Use all_targeting_list as primary source (aggregated, has keyword_bid).
   // COALESCE(keyword, targeting) matches how the rest of the repository reads this table:
   // `keyword` is NULL for product/audience-targeting rows (in practice for every row on
@@ -137,7 +144,7 @@ async function getKeywordsForCampaign(
     adGroupName: String(r['ad_group_name'] ?? ''),
     campaignId:  String(r['campaign_id'] ?? ''),
     campaignName:String(r['campaign_name'] ?? ''),
-    currentBid:  Math.max(Number(r['keyword_bid'] ?? 0.02), 0.02),
+    currentBid:  Math.max(Number(r['keyword_bid'] ?? floor), floor),
   }));
 }
 
@@ -332,6 +339,13 @@ async function applyTargetBids(
   runDate: string,
   runHour: string,
 ): Promise<{ changed: number; skipped: number }> {
+  // Day-parting multiplies live bids every hour, so it is the single biggest writer of
+  // bids in the product. Rounding in the wrong precision here would misstate more bids
+  // than anywhere else in the codebase.
+  const { minBid, decimals } = getBidLimits(marketplaceId);
+  const floor  = minBid ?? MIN_BID;
+  const factor = 10 ** decimals;
+
   const updates: Array<{ keywordId: string; bid: number }> = [];
   const histEntries: Parameters<typeof writeHistory>[3] = [];
   const stateEntries: Parameters<typeof saveBidState>[5] = [];
@@ -344,7 +358,7 @@ async function applyTargetBids(
       ? prior.originalBid
       : kw.currentBid;
 
-    const targetBid = Math.max(Math.round(originalBid * multiplier * 100) / 100, MIN_BID);
+    const targetBid = Math.max(Math.round(originalBid * multiplier * factor) / factor, floor);
 
     // Already where it should be. Still record the baseline on first touch so the next cycle
     // has something to multiply, otherwise a keyword whose window multiplier happens to leave
@@ -423,7 +437,7 @@ async function applyTargetBids(
            updated_at = UNIX_TIMESTAMP()
        WHERE marketplace_id = ? AND keyword_id IN (${batch.map(() => '?').join(',')})`,
       [
-        ...batch.flatMap(id => [id, appliedBids.get(id) ?? MIN_BID]),
+        ...batch.flatMap(id => [id, appliedBids.get(id) ?? floor]),
         marketplaceId,
         ...batch,
       ],

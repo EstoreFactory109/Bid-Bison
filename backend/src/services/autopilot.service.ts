@@ -25,6 +25,7 @@ import { rulePresetService } from './rule-preset.service.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
 import { validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
 import { buildAutopilotMessages, buildFallbackPlan, fallbackPresetFor } from '../utils/autopilot-prompt.util.js';
 import { getPresetByKey } from '../config/rule-presets.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
@@ -164,10 +165,26 @@ function ageDaysFrom(startDate: unknown, now: number): number | null {
   return days > 0 ? days : 0;
 }
 
+/**
+ * Settings that carry the two numbers Autopilot cannot plan without.
+ *
+ * `bid_floor` and `bid_ceiling` are nullable in the table because "not configured yet" is a
+ * real state — the seller enters them, nothing invents them. Everything on the planning
+ * path needs them present, so the check happens once, at the entry points, and the rest of
+ * the path is typed against a shape where they cannot be null.
+ */
+export type RunnableSettings = AutopilotSettings & { bid_floor: number; bid_ceiling: number };
+
+export function assertRunnable(s: AutopilotSettings): asserts s is RunnableSettings {
+  if (s.bid_floor == null || s.bid_ceiling == null) {
+    throw new Error('Autopilot needs a bid floor and a bid ceiling before it can plan.');
+  }
+}
+
 /** The GuardContext implied by a snapshot plus the seller's settings. */
 export function guardContextFrom(
   snapshot: AutopilotSnapshot,
-  settings: AutopilotSettings,
+  settings: RunnableSettings,
   now: number,
   manuallyManaged: string[] = [],
 ): GuardContext {
@@ -257,15 +274,19 @@ export const autopilotService = {
     const merged = {
       target_acos:     input.target_acos     ?? existing?.target_acos     ?? null,
       break_even_acos: input.break_even_acos ?? existing?.break_even_acos ?? null,
-      bid_floor:       input.bid_floor       ?? existing?.bid_floor       ?? 0.2,
-      bid_ceiling:     input.bid_ceiling     ?? existing?.bid_ceiling     ?? 2.5,
+      // No fallback default. These used to land on 0.2 / 2.5 when the seller left them
+      // blank, which meant a missing bid ceiling was silently replaced by a house figure
+      // instead of being reported — and Autopilot then planned against a number nobody
+      // had chosen. Null flows through to validateSettings below, which says so plainly.
+      bid_floor:       input.bid_floor       ?? existing?.bid_floor       ?? null,
+      bid_ceiling:     input.bid_ceiling     ?? existing?.bid_ceiling     ?? null,
     };
     const nextMode = input.mode ?? existing?.mode ?? 'off';
 
     // Only validate numbers when Autopilot will actually run on them. A seller switching
     // OFF must never be blocked by a target ACoS they have not filled in yet.
     if (nextMode !== 'off') {
-      const check = validateSettings(merged);
+      const check = validateSettings(merged, getBidLimits(marketplaceId));
       if (!check.ok) throw new Error(check.errors.join(' '));
     }
 
@@ -318,7 +339,7 @@ export const autopilotService = {
   async buildSnapshot(
     userId: string,
     marketplaceId: string,
-    settings: AutopilotSettings,
+    settings: RunnableSettings,
     now = nowSec(),
   ): Promise<{
     snapshot: AutopilotSnapshot;
@@ -417,7 +438,10 @@ export const autopilotService = {
       // The real marketplace currency, not a hardcoded USD. Bid floor and ceiling are
       // denominated in it, so telling a UK or German seller's planner "USD" states
       // something false about the only figures it is asked to respect.
-      currency: getMarketplaceById(marketplaceId)?.currency_code ?? 'USD',
+      // 'unknown currency' rather than 'USD' for the one marketplace whose currency we do
+      // not record. The old fallback put a specific, wrong currency in front of the model
+      // next to the seller's bid floor and ceiling; saying we do not know is at least true.
+      currency: getMarketplaceById(marketplaceId)?.currency_code ?? 'unknown currency',
       settings: {
         targetAcos:     settings.target_acos ?? 0,
         breakEven:      settings.break_even_acos,
@@ -491,6 +515,10 @@ export const autopilotService = {
     if (!settings || settings.mode === 'off' || settings.paused_at != null) {
       throw new Error('Autopilot is not active for this marketplace.');
     }
+    // saveSettings already refuses a non-off mode without these, so this only catches a row
+    // written around the API — a hand-inserted test row, or a column added later with no
+    // value. Planning against an absent floor would mean no lower bound on any bid it sets.
+    assertRunnable(settings);
 
     const now = nowSec();
     const { snapshot, recent7, prior7, manuallyManaged } = await this.buildSnapshot(userId, marketplaceId, settings, now);
@@ -671,6 +699,7 @@ export const autopilotService = {
 
     const settings = await autopilotRepository.getSettings(dbName, row.marketplace_id);
     if (!settings) throw new Error('Autopilot settings not found for this marketplace.');
+    assertRunnable(settings);
 
     const plan = JSON.parse(row.validated_plan) as AutopilotPlan;
 
