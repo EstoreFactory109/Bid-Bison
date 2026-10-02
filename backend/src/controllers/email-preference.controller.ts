@@ -44,6 +44,30 @@ function unsubscribePage(title: string, message: string, success: boolean): stri
 }
 
 export const emailPreferenceController = {
+  /**
+   * RFC 8058 one-click unsubscribe. Every marketing email advertises
+   * `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, which tells Gmail and
+   * Yahoo to POST to the List-Unsubscribe URL (token in the query, form body
+   * `List-Unsubscribe=One-Click`) when the user clicks their own Unsubscribe
+   * button. That request comes from the mailbox provider, not a browser, so the
+   * answer is a bare status, not a page.
+   */
+  async oneClickUnsubscribe(req: Request, res: Response): Promise<void> {
+    const token = typeof req.query['token'] === 'string' ? req.query['token'] : undefined;
+    const userId = token ? verifyUnsubscribeToken(token) : null;
+    if (!userId) {
+      res.status(400).type('text/plain').send('Invalid unsubscribe link');
+      return;
+    }
+
+    try {
+      await userRepository.setEmailSubscribed(userId, 0);
+      res.status(200).type('text/plain').send('Unsubscribed');
+    } catch {
+      res.status(500).type('text/plain').send('Could not unsubscribe, please try again');
+    }
+  },
+
   async unsubscribe(req: Request, res: Response): Promise<void> {
     const token = typeof req.query['token'] === 'string' ? req.query['token'] : undefined;
 

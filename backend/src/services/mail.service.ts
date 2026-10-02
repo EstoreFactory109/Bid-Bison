@@ -11,7 +11,7 @@ const fromEmail = process.env['SUPPORT_EMAIL'] ?? smtpUser ?? 'no-reply@bidbison
 const appUrl    = process.env['APP_URL']  ?? 'https://members.bidbison.com/dashboard';
 const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
 
-function unsubscribeUrl(userId: string | number): string {
+export function unsubscribeUrl(userId: string | number): string {
   return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
 }
 
@@ -20,7 +20,7 @@ function unsubscribeUrl(userId: string | number): string {
  * destination is never encoded in the URL — the redirect endpoint maps linkType
  * to a fixed, allowlisted destination server-side (see email-track.controller.ts).
  */
-function trackUrl(userId: string | number, linkType: ClickLinkType, sourceEmail: string): string {
+export function trackUrl(userId: string | number, linkType: ClickLinkType, sourceEmail: string): string {
   return `${apiUrl}/api/v1/email-track/click?token=${generateClickToken(userId, linkType, sourceEmail)}`;
 }
 
@@ -118,6 +118,43 @@ const transporter = nodemailer.createTransport({
   secure: smtpPort === 465,
   auth: smtpUser && smtpPass ? { user: smtpUser, pass: smtpPass } : undefined,
 });
+
+// ─── Lifecycle flow emails (config/lifecycle-flows.ts) ───────────────────────
+
+export interface LifecycleMail {
+  to: string;
+  subject: string;
+  /** Fully rendered template HTML (email-template.service). */
+  html: string;
+  /** Display name: "Bid Bison", or "Jimi from BidBison" for the founder notes. */
+  fromName: string;
+  replyTo?: string;
+  /** Marketing and account emails carry List-Unsubscribe; transactional ones do not. */
+  listUnsubUrl?: string;
+  /** e.g. 'flow1_email02' — stamped in a header so a delivered message can be traced back. */
+  emailKey: string;
+}
+
+/** Sends one rendered lifecycle email and returns the SMTP message id. Throws on failure. */
+export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
+  const headers: Record<string, string> = { 'X-BidBison-Email': mail.emailKey };
+  // Optional: routes the message through an SES configuration set, which is
+  // what publishes delivered / bounced / opened events for it.
+  const configurationSet = process.env['SES_CONFIGURATION_SET'];
+  if (configurationSet) headers['X-SES-CONFIGURATION-SET'] = configurationSet;
+
+  const info = await send({
+    from:         `"${mail.fromName}" <${fromEmail}>`,
+    to:           mail.to,
+    subject:      mail.subject,
+    html:         mail.html,
+    replyTo:      mail.replyTo,
+    headers,
+    listUnsubUrl: mail.listUnsubUrl,
+  });
+  console.log(`[mail] lifecycle ${mail.emailKey} sent to ${mail.to} — ${info.messageId}`);
+  return String(info.messageId ?? '');
+}
 
 // ─── OTP email ────────────────────────────────────────────────────────────────
 

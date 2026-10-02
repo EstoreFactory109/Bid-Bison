@@ -1,0 +1,125 @@
+/**
+ * Loads and fills the lifecycle email templates in backend/email-templates/.
+ *
+ * Each file is a finished HTML email from the lifecycle spec. Its subject line
+ * and preheader live in HTML comments at the top, build notes in comments next
+ * to the part they apply to, and merge fields are written {{field_name}}.
+ *
+ * Rendering is all-or-nothing on purpose (spec global rule 5, "missing data
+ * means hold, not fallback"): if any field the template uses is empty, render
+ * returns the list of missing fields instead of an email, and the caller holds
+ * the send. A half-filled email ("your audit found 0 keywords") is worse than none.
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { appendUtm } from '../utils/lifecycle-links.util.js';
+
+// src/services → backend/email-templates, and the same from dist/services, so
+// it resolves whether run by tsx in dev or from the compiled build.
+const TEMPLATES_DIR =
+  process.env['EMAIL_TEMPLATES_DIR'] ?? fileURLToPath(new URL('../../email-templates/', import.meta.url));
+
+export interface EmailTemplate {
+  file: string;
+  subject: string;
+  preheader: string;
+  html: string;
+}
+
+export type MergeFields = Record<string, string | number | null | undefined>;
+
+export type RenderResult =
+  | { ok: true; subject: string; html: string }
+  | { ok: false; missing: string[] };
+
+const cache = new Map<string, EmailTemplate>();
+
+const COMMENT = /<!--[\s\S]*?-->/g;
+// The placeholder text wordmark every branded template carries in its header,
+// together with the build note asking for it to be swapped for the logo.
+const WORDMARK =
+  /<!--\s*Swap this text wordmark[\s\S]*?-->\s*<span[^>]*>Bid<span[^>]*>Bison<\/span><\/span>/g;
+const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+
+function commentValue(html: string, label: string): string | null {
+  const m = html.match(new RegExp(`<!--\\s*${label}:\\s*([\\s\\S]*?)\\s*-->`, 'i'));
+  return m?.[1]?.trim() || null;
+}
+
+/** Reads a template (path relative to email-templates/), cached after first read. */
+export function loadTemplate(file: string): EmailTemplate {
+  const cached = cache.get(file);
+  if (cached) return cached;
+
+  const html = readFileSync(join(TEMPLATES_DIR, file), 'utf8');
+  const subject = commentValue(html, 'Subject');
+  if (!subject) throw new Error(`email template ${file} has no "Subject:" comment`);
+
+  const template: EmailTemplate = { file, subject, preheader: commentValue(html, 'Preheader') ?? '', html };
+  cache.set(file, template);
+  return template;
+}
+
+/** Every {{field}} name used in `text`. */
+export function placeholdersIn(text: string): string[] {
+  return [...new Set([...text.matchAll(PLACEHOLDER)].map((m) => m[1]!))];
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isMissing(value: MergeFields[string]): boolean {
+  return value === null || value === undefined || String(value).trim() === '';
+}
+
+/**
+ * Fills a template. Build-note comments are stripped (they are for us, not the
+ * recipient). Values are HTML-escaped in the body and inserted raw in the
+ * subject. With `utm`, every absolute link is tagged except those starting with
+ * one of `skipUtmFor` (our own API: tracked and unsubscribe links). With
+ * `logoUrl`, the header's text wordmark is replaced by the logo image.
+ */
+export function renderTemplate(
+  template: EmailTemplate,
+  fields: MergeFields,
+  opts: { utm?: Record<string, string>; skipUtmFor?: string[]; logoUrl?: string } = {},
+): RenderResult {
+  // With a logo URL the header wordmark becomes the logo image (max 32px high,
+  // per the spec); without one the text wordmark stays, which renders fine.
+  const branded = opts.logoUrl
+    ? template.html.replace(
+      WORDMARK,
+      `<img src="${escapeHtml(opts.logoUrl)}" alt="BidBison" height="32" style="display:block;height:32px;width:auto;max-height:32px;border:0;outline:none;text-decoration:none;">`,
+    )
+    : template.html;
+  const body = branded.replace(COMMENT, '');
+
+  const used = [...new Set([...placeholdersIn(body), ...placeholdersIn(template.subject)])];
+  const missing = used.filter((name) => isMissing(fields[name]));
+  if (missing.length) return { ok: false, missing };
+
+  const subject = template.subject
+    .replace(PLACEHOLDER, (_m, name: string) => String(fields[name]))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let html = body.replace(PLACEHOLDER, (_m, name: string) => escapeHtml(String(fields[name])));
+
+  if (opts.utm) {
+    const utm = opts.utm;
+    const skip = opts.skipUtmFor ?? [];
+    html = html.replace(/href="(https?:\/\/[^"]+)"/g, (whole, url: string) =>
+      skip.some((prefix) => url.startsWith(prefix)) ? whole : `href="${appendUtm(url, utm, '&amp;')}"`,
+    );
+  }
+
+  return { ok: true, subject, html };
+}

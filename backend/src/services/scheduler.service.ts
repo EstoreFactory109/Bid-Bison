@@ -11,6 +11,7 @@ import {
   keywordHarvestingQueue,
   seederQueue,
   firstAnalysisEmailQueue,
+  lifecycleEmailQueue,
   logRetentionQueue,
   autopilotQueue,
   QUEUE_NAMES,
@@ -21,6 +22,7 @@ import { eventSeederService } from './event-seeder.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { makeJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
 import { logger } from '../utils/logger.js';
+import { enabledLifecycleFlows } from '../config/lifecycle-flows.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { Queue } from 'bullmq';
 
@@ -536,6 +538,29 @@ async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
 }
 
 /**
+ * Register the lifecycle email sweep (config/lifecycle-flows.ts), every 15 minutes.
+ * Only while at least one flow is switched on via LIFECYCLE_FLOWS. The purge runs
+ * either way, so switching every flow off and restarting also stops the sweep.
+ */
+async function scheduleLifecycleEmailSweep(): Promise<void> {
+  await purgeStaleRepeatables(lifecycleEmailQueue, 'lifecycle-email');
+  if (!enabledLifecycleFlows().size) return;
+
+  await lifecycleEmailQueue
+    .add(
+      'sweep',
+      {},
+      {
+        jobId:  'lifecycle-email-sweep',
+        repeat: { pattern: '*/15 * * * *' },
+      },
+    )
+    .catch((err: Error) =>
+      logger.warn(`scheduler: failed to register lifecycle-email sweep: ${err.message}`),
+    );
+}
+
+/**
  * Register the nightly rule-log trim.
  *
  * 03:30 UTC: after the daily rule sweeps have finished writing and well before the
@@ -694,6 +719,7 @@ export const schedulerService = {
       scheduleAutopilot(users),
       scheduleEventSeeding(),
       scheduleFirstAnalysisEmailCheck(),
+      scheduleLifecycleEmailSweep(),
       scheduleLogRetention(),
       scheduleWeeklyEmails(users),
     ]);

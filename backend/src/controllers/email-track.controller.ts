@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { verifyClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { emailClickEventRepository } from '../repositories/email-click-event.repository.js';
+import { appendUtm, isLifecycleSource, lifecycleUtm } from '../utils/lifecycle-links.util.js';
 
 const appUrl     = process.env['APP_URL'] ?? 'https://members.bidbison.com/dashboard';
 const demoCalUrl = process.env['DEMO_CALENDAR_URL'] ?? 'https://calendly.com/bidbison-support/30min';
@@ -31,7 +32,12 @@ export const emailTrackController = {
       return;
     }
 
-    const destination = DESTINATIONS[payload.linkType] ?? fallback;
+    const base = DESTINATIONS[payload.linkType] ?? fallback;
+    // Lifecycle flow emails (flow1_email02 …) carry UTM tags to the destination;
+    // the older sequence's sources (email1 …) redirect exactly as before.
+    const destination = isLifecycleSource(payload.sourceEmail)
+      ? appendUtm(base, lifecycleUtm(payload.sourceEmail))
+      : base;
 
     // Fire-and-forget: never let a tracking-write failure block the user's navigation.
     void emailClickEventRepository.insert(payload.userId, payload.linkType, payload.sourceEmail);

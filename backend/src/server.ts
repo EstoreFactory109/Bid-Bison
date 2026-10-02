@@ -25,6 +25,7 @@ import './workers/email-sequence.worker.js';
 import './workers/first-analysis-email.worker.js';
 import './workers/log-retention.worker.js';  // nightly trim of adv_applied_rule_logs
 import './workers/autopilot.worker.js';     // weekly AI planner; writes strategies, never bids
+import './workers/lifecycle-email.worker.js'; // lifecycle flow emails; idle unless LIFECYCLE_FLOWS is set
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.

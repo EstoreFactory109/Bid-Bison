@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index, uniqueIndex } from 'drizzle-orm/mysql-core';
 
 /** Main `users` table — aligned with live MySQL (legacy Yii app). */
 export const users = mysqlTable('users', {
@@ -224,4 +224,75 @@ export const subscriptionCancellations = mysqlTable('subscription_cancellations'
   // happened to agency_broadcast_status on the live DB.
   index('idx-subscription_cancellations-user_id').on(t.user_id),
   index('idx-subscription_cancellations-canceled_at').on(t.canceled_at),
+]);
+
+// ─── Lifecycle email flows (see config/lifecycle-flows.ts) ────────────────────
+
+/**
+ * Which lifecycle flow (1-4) each user is in. One row per user: the spec allows
+ * at most one of flows 1-4 at a time, and entering a new flow overwrites the
+ * row, which is what ends the previous one. `entered_at` is the clock every
+ * delay in the flow is counted from.
+ */
+export const lifecycleFlowState = mysqlTable('lifecycle_flow_state', {
+  user_id:     int('user_id').primaryKey(),
+  flow:        int('flow').notNull(),
+  // The event that started the flow, e.g. 'signed_up'.
+  entry_event: varchar('entry_event', { length: 40 }).notNull(),
+  entered_at:  bigint('entered_at', { mode: 'number' }).notNull(),
+  // NULL while the flow is running. Set when the user exits (did what the flow
+  // asks), finishes every email, or leaves for another flow.
+  ended_at:    bigint('ended_at', { mode: 'number' }),
+  end_reason:  varchar('end_reason', { length: 60 }),
+  created_at:  bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:  bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-lifecycle_flow_state-ended_at-flow').on(t.ended_at, t.flow),
+]);
+
+/** Append-only record of the lifecycle events the app emits (spec section 3). */
+export const lifecycleEvents = mysqlTable('lifecycle_events', {
+  id:          int('id').primaryKey().autoincrement(),
+  user_id:     int('user_id').notNull(),
+  event:       varchar('event', { length: 40 }).notNull(),
+  // JSON-encoded; NULL when the event carries nothing.
+  payload:     text('payload'),
+  occurred_at: bigint('occurred_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-lifecycle_events-user_id-event').on(t.user_id, t.event),
+]);
+
+/**
+ * One row per lifecycle email per flow run, whatever happened to it: sent, held
+ * (a merge field was missing), skipped (condition not met, unsubscribed,
+ * superseded) or failed (SMTP error, retried). The unique key is what makes a
+ * send exactly-once — a sweep claims the row before it sends.
+ */
+export const lifecycleEmailLog = mysqlTable('lifecycle_email_log', {
+  id:                int('id').primaryKey().autoincrement(),
+  user_id:           int('user_id').notNull(),
+  flow:              int('flow').notNull(),
+  // lifecycle_flow_state.entered_at of the run this belongs to, so a user who
+  // re-enters a flow later gets that flow's emails again.
+  flow_entered_at:   bigint('flow_entered_at', { mode: 'number' }).notNull(),
+  // e.g. 'flow1_email02' — also the utm_campaign value.
+  email_key:         varchar('email_key', { length: 40 }).notNull(),
+  // 'sending' | 'sent' | 'held' | 'skipped' | 'failed'
+  status:            varchar('status', { length: 20 }).notNull(),
+  reason:            varchar('reason', { length: 255 }),
+  // 'marketing' | 'account' | 'transactional'
+  category:          varchar('category', { length: 20 }).notNull(),
+  // Stored rather than looked up, so changing the catalogue later never
+  // re-counts history against the one-per-day limit.
+  counts_toward_cap: boolean('counts_toward_cap').notNull().default(true),
+  due_at:            bigint('due_at', { mode: 'number' }),
+  attempts:          int('attempts').notNull().default(0),
+  last_attempt_at:   bigint('last_attempt_at', { mode: 'number' }),
+  sent_at:           bigint('sent_at', { mode: 'number' }),
+  message_id:        varchar('message_id', { length: 255 }),
+  created_at:        bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:        bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('udx-lifecycle_email_log-user-email-run').on(t.user_id, t.email_key, t.flow_entered_at),
+  index('idx-lifecycle_email_log-user_id-sent_at').on(t.user_id, t.sent_at),
 ]);
