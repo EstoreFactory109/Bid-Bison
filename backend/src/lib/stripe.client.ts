@@ -153,6 +153,23 @@ export class StripeClient {
   }
 
   /**
+   * Same check as hasDefaultPaymentMethod, but null — not false — when Stripe
+   * cannot be asked. For callers where "no card" triggers an action (the
+   * lifecycle emails nudge card-less users), so an outage must not read as "no card".
+   */
+  async hasPaymentMethodOrUnknown(customerId: string): Promise<boolean | null> {
+    const stripe = getStripe();
+    try {
+      const customer = await stripe.customers.retrieve(customerId);
+      if (!customer.deleted && customer.invoice_settings?.default_payment_method) return true;
+      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+      return methods.data.length > 0;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Make `paymentMethodId` the default for both the customer's future invoices
    * and the given subscription, so the next billing attempt actually has a card
    * to charge.

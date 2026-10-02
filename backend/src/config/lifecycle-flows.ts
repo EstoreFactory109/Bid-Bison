@@ -19,7 +19,14 @@ import { hoursAfterOutsideQuiet, localTimeDaysAfter } from '../utils/lifecycle-t
 
 export type LifecycleCategory = 'marketing' | 'account' | 'transactional';
 export type LifecycleSender = 'team' | 'jimi';
-export type LifecycleEvent = 'signed_up' | 'apis_connected';
+export type LifecycleEvent = 'signed_up' | 'apis_connected' | 'audit_ready' | 'card_added';
+
+/**
+ * Raw values an email's send condition is judged on (numbers before they are
+ * formatted into merge fields). A value of null means unknown — the email is
+ * then held for its missing field rather than skipped.
+ */
+export type LifecycleFacts = Record<string, number | string | boolean | null | undefined>;
 
 export interface ScheduleContext {
   /** lifecycle_flow_state.entered_at — Unix seconds. */
@@ -42,6 +49,16 @@ export interface LifecycleEmailDef {
    * reason and the rest of the flow carries on (spec rule 8).
    */
   blockedReason?: string;
+  /**
+   * The spec's per-email condition. Returns why the email should be skipped,
+   * or null to send. A skipped email is final and does not move the schedule.
+   */
+  skipIf?: (facts: LifecycleFacts) => string | null;
+  /**
+   * Like skipIf, but the email is logged as held: it is not wrong to send, it
+   * is waiting on something we have to supply (copy, a decision).
+   */
+  holdIf?: (facts: LifecycleFacts) => string | null;
 }
 
 export interface LifecycleFlowDef {
@@ -121,8 +138,97 @@ const FLOW_1: LifecycleFlowDef = {
   ],
 };
 
+// ─── Flow 2: APIs connected, card not added ───────────────────────────────────
+// Entry audit_ready (the first sync and audit are done — email 01 needs the
+// numbers). Exit card_added: a card on file AND automation switched on.
+const notPositive = (n: unknown) => typeof n === 'number' && n <= 0;
+
+// Emails 01, 03, 04, 05 and 07 say "add your card — your 14 day free trial starts
+// then". True when checkout collects the card (the 14-day trial starts there);
+// false in no-card mode, where the user is already 90 days into a trial they
+// started at signup. Spec: "if billing works differently, the same sentence needs
+// changing in emails 01, 03, 04, 05 and 07" — until it is, hold rather than send it.
+const trialCopyNeedsCardMode = (f: LifecycleFacts) =>
+  f['collect_card'] === false ? 'trial copy assumes card-at-checkout billing; no-card mode is on' : null;
+
+const FLOW_2: LifecycleFlowDef = {
+  flow: 2,
+  name: 'Convert',
+  entryEvent: 'audit_ready',
+  emails: [
+    {
+      // On audit_ready, any time of day.
+      key: 'flow2_email01',
+      file: 'flow-2/01-audit-ready.html',
+      dueAt: (ctx) => ctx.enteredAt,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: false,
+      holdIf: trialCopyNeedsCardMode,
+    },
+    {
+      key: 'flow2_email02',
+      file: 'flow-2/02-worst-keyword.html',
+      dueAt: atNine(2),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: (f) => (f['worst_keyword'] ? null : 'no zero-sale keyword in the audit'),
+    },
+    {
+      key: 'flow2_email03',
+      file: 'flow-2/03-running-loss.html',
+      dueAt: atNine(4),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: trialCopyNeedsCardMode,
+      skipIf: (f) => (notPositive(f['est_loss']) ? 'estimated loss is not above zero' : null),
+    },
+    {
+      // The labelled-example version. 04-case-study-real-version.html replaces
+      // it once a real, permissioned case study exists.
+      key: 'flow2_email04',
+      file: 'flow-2/04-the-math.html',
+      dueAt: atNine(6),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: trialCopyNeedsCardMode,
+    },
+    {
+      key: 'flow2_email05',
+      file: 'flow-2/05-flat-fee-savings.html',
+      dueAt: atNine(8),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: trialCopyNeedsCardMode,
+      skipIf: (f) => (notPositive(f['yearly_savings']) ? 'BidBison would not save this account money' : null),
+    },
+    {
+      key: 'flow2_email06',
+      file: 'flow-2/06-founder-questions.html',
+      dueAt: atNine(11),
+      category: 'marketing',
+      sender: 'jimi',
+      countsTowardCap: true,
+    },
+    {
+      key: 'flow2_email07',
+      file: 'flow-2/07-final-recap.html',
+      dueAt: atNine(14),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: trialCopyNeedsCardMode,
+    },
+  ],
+};
+
 export const LIFECYCLE_FLOWS: Readonly<Record<number, LifecycleFlowDef>> = {
   1: FLOW_1,
+  2: FLOW_2,
 };
 
 /** Flows switched on by LIFECYCLE_FLOWS. Read per call so a test can stub the env. */

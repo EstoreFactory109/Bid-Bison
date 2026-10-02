@@ -3,6 +3,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { autopilotService } from './autopilot.service.js';
+import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
 
 // The report event_names whose data the FIRST dashboard actually needs. If these
@@ -113,21 +114,28 @@ async function processCandidate(u: { id: number; db_name: string; email: string;
     await userRepository.claimIntegrationCompleteEmail(u.id).catch(() => false);
   }
 
-  const type = ready ? 'data-arrived' : 'first-analysis-failed';
-  await emailSequenceQueue
-    .add(
-      type,
-      { type, userId: String(u.id), email: u.email, name: u.name },
-      { jobId: `first-analysis-${u.id}` },
-    )
-    .then(() =>
-      logger.info(
-        `first-analysis-email: queued ${type} for userId=${u.id} (settled=${settled} maxWaited=${maxWaited} coreData=${state.coreData} coreFailed=${state.coreFailed})`,
-      ),
-    )
-    .catch((err: Error) =>
-      logger.warn(`first-analysis-email: failed to enqueue ${type} for userId=${u.id}: ${err.message}`),
-    );
+  // Lifecycle flow 2 (when switched on) starts here: its email 01 — "your ad
+  // audit is ready" — takes the place of data-arrived, but only when it will
+  // really go out. Otherwise data-arrived is sent exactly as before.
+  if (ready && (await lifecycleEventService.auditReady(u.id)).replacesDataArrived) {
+    logger.info(`first-analysis-email: userId=${u.id} entered lifecycle flow 2; its audit email replaces data-arrived`);
+  } else {
+    const type = ready ? 'data-arrived' : 'first-analysis-failed';
+    await emailSequenceQueue
+      .add(
+        type,
+        { type, userId: String(u.id), email: u.email, name: u.name },
+        { jobId: `first-analysis-${u.id}` },
+      )
+      .then(() =>
+        logger.info(
+          `first-analysis-email: queued ${type} for userId=${u.id} (settled=${settled} maxWaited=${maxWaited} coreData=${state.coreData} coreFailed=${state.coreFailed})`,
+        ),
+      )
+      .catch((err: Error) =>
+        logger.warn(`first-analysis-email: failed to enqueue ${type} for userId=${u.id}: ${err.message}`),
+      );
+  }
 
   // Autopilot's first plan, for the narrow case of a seller who enabled Autopilot during
   // onboarding — before any data had landed for it to plan against.

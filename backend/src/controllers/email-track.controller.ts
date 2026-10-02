@@ -14,6 +14,8 @@ const DESTINATIONS: Record<ClickLinkType, string> = {
   connect:      appUrl.replace('/dashboard', '/onboarding-user'),
   sample_data:  appUrl.replace('/dashboard', '/sample-preview'),
   call_booking: demoCalUrl,
+  activate:     appUrl.replace('/dashboard', '/subscription-plan'),
+  dashboard:    appUrl,
 };
 
 export const emailTrackController = {

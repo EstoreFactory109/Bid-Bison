@@ -6,10 +6,12 @@
  * of their flow is due, then applies the spec's global rules before sending:
  *
  *  - exit on behaviour, checked at send time: if the user has already done what
- *    the flow asks (flow 1: connected both APIs), the flow ends and nothing sends;
+ *    the flow asks (flow 1: connected both APIs; flow 2: card + automation on),
+ *    the flow ends and nothing sends;
  *  - unsubscribed users get no marketing email;
  *  - at most one lifecycle email per local calendar day — a capped email waits
  *    for the next day rather than being dropped;
+ *  - the email's own condition ("a zero-sale keyword exists") skips it;
  *  - a missing merge field holds the email (logged, never sent);
  *  - a skipped email never shifts the schedule — every due time is counted from
  *    the entry event. When the sweep falls behind (an outage, a capped day) and
@@ -33,6 +35,7 @@ import { localDayBounds, resolveUserTimeZone, SECONDS } from '../utils/lifecycle
 import { lifecycleUtm } from '../utils/lifecycle-links.util.js';
 import { loadTemplate, renderTemplate } from './email-template.service.js';
 import { lifecycleFields } from './lifecycle-fields.service.js';
+import { isActivated } from './lifecycle-account.service.js';
 import { sendLifecycleEmail, unsubscribeUrl } from './mail.service.js';
 import type { User } from '../models/user.model.js';
 import { logger } from '../utils/logger.js';
@@ -69,9 +72,29 @@ async function exitReason(flow: number, user: User): Promise<string | null | 'un
       if (state === null) return 'unknown';
       return state.both ? 'apis_connected' : null;
     }
+    case 2: {
+      // card_added: a card on file AND automation switched on.
+      const activated = await isActivated(user);
+      if (activated === null) return 'unknown';
+      return activated ? 'card_added' : null;
+    }
     default:
       return null;
   }
+}
+
+export type Prepared =
+  | { kind: 'send'; subject: string; html: string }
+  | { kind: 'skipped' | 'held'; reason: string };
+
+/** The checks that need no data: blocked, unsubscribed, no address. */
+function precheck(user: User, email: LifecycleEmailDef): Exclude<Prepared, { kind: 'send' }> | null {
+  if (email.blockedReason) return { kind: 'skipped', reason: email.blockedReason };
+  if (email.category === 'marketing' && user.email_subscribed === 0) {
+    return { kind: 'skipped', reason: 'unsubscribed from marketing email' };
+  }
+  if (!user.email) return { kind: 'held', reason: 'user has no email address' };
+  return null;
 }
 
 function senderFor(email: LifecycleEmailDef): { fromName: string; replyTo?: string } {
@@ -169,7 +192,7 @@ export const lifecycleSweepService = {
     // Catalogue order breaks ties (flow 1 emails 02 and 03 can fall due together).
     const next = current[0];
     if (!next) return;
-    await this.attempt(flow, user, next.email, entryFor(next.email, next.dueAt), log.get(next.email.key), timeZone, now);
+    await this.attempt(flow, user, next.email, entryFor(next.email, next.dueAt), log.get(next.email.key), state, timeZone, now);
   },
 
   async attempt(
@@ -178,19 +201,13 @@ export const lifecycleSweepService = {
     email: LifecycleEmailDef,
     entry: EmailLogEntry,
     existing: EmailLogRow | undefined,
+    state: FlowStateRow,
     timeZone: string,
     now: number,
   ): Promise<void> {
-    if (email.blockedReason) {
-      await lifecycleRepository.recordOutcome(entry, 'skipped', email.blockedReason, now);
-      return;
-    }
-    if (email.category === 'marketing' && user.email_subscribed === 0) {
-      await lifecycleRepository.recordOutcome(entry, 'skipped', 'unsubscribed from marketing email', now);
-      return;
-    }
-    if (!user.email) {
-      await lifecycleRepository.recordOutcome(entry, 'held', 'user has no email address', now);
+    const early = precheck(user, email);
+    if (early) {
+      await lifecycleRepository.recordOutcome(entry, early.kind, early.reason, now);
       return;
     }
 
@@ -200,16 +217,10 @@ export const lifecycleSweepService = {
       if (sentToday >= DAILY_LIFECYCLE_LIMIT) return; // tomorrow's tick picks it up
     }
 
-    const rendered = renderTemplate(loadTemplate(email.file), await lifecycleFields(user, email), {
-      utm: lifecycleUtm(email.key),
-      skipUtmFor: [API_URL],
-      // Hosted logo for the email header (absolute https URL, ideally ~2x for
-      // retina at 32px high). Unset: the templates' text wordmark is used.
-      logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined,
-    });
-    if (!rendered.ok) {
-      await lifecycleRepository.recordOutcome(entry, 'held', `missing: ${rendered.missing.join(', ')}`, now);
-      logger.warn(`lifecycle: held ${email.key} for user ${user.id} — missing ${rendered.missing.join(', ')}`);
+    const prepared = await this.prepare(user, state, email, timeZone, now);
+    if (prepared.kind !== 'send') {
+      await lifecycleRepository.recordOutcome(entry, prepared.kind, prepared.reason, now);
+      if (prepared.kind === 'held') logger.warn(`lifecycle: held ${email.key} for user ${user.id} — ${prepared.reason}`);
       return;
     }
 
@@ -220,9 +231,9 @@ export const lifecycleSweepService = {
 
     try {
       const messageId = await sendLifecycleEmail({
-        to: user.email,
-        subject: rendered.subject,
-        html: rendered.html,
+        to: user.email!,
+        subject: prepared.subject,
+        html: prepared.html,
         ...senderFor(email),
         listUnsubUrl: email.category === 'transactional' ? undefined : unsubscribeUrl(user.id),
         emailKey: email.key,
@@ -234,5 +245,32 @@ export const lifecycleSweepService = {
       await lifecycleRepository.markFailed(logId, reason, now);
       logger.warn(`lifecycle: ${email.key} send failed for user ${user.id}: ${reason}`);
     }
+  },
+
+  /**
+   * Everything that decides whether an email can go out, short of the daily
+   * limit and the claim: its conditions, its fields, the rendered result. Also
+   * used to ask "would this email send?" without sending it (audit_ready uses
+   * it to decide whether flow 2 email 01 replaces the data-arrived email).
+   */
+  async prepare(user: User, state: FlowStateRow, email: LifecycleEmailDef, timeZone: string, now: number): Promise<Prepared> {
+    const early = precheck(user, email);
+    if (early) return early;
+
+    const { fields, facts } = await lifecycleFields(user, email, { state, now, timeZone });
+    const skip = email.skipIf?.(facts);
+    if (skip) return { kind: 'skipped', reason: skip };
+    const hold = email.holdIf?.(facts);
+    if (hold) return { kind: 'held', reason: hold };
+
+    const rendered = renderTemplate(loadTemplate(email.file), fields, {
+      utm: lifecycleUtm(email.key),
+      skipUtmFor: [API_URL],
+      // Hosted logo for the email header (absolute https URL, ideally ~2x for
+      // retina at 32px high). Unset: the templates' text wordmark is used.
+      logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined,
+    });
+    if (!rendered.ok) return { kind: 'held', reason: `missing: ${rendered.missing.join(', ')}` };
+    return { kind: 'send', subject: rendered.subject, html: rendered.html };
   },
 };

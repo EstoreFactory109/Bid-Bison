@@ -52,6 +52,47 @@ describe('flow 1 schedule', () => {
   });
 });
 
+describe('flow 2 schedule and conditions', () => {
+  const flow2 = LIFECYCLE_FLOWS[2]!;
+  const by = Object.fromEntries(flow2.emails.map((e) => [e.key, e]));
+
+  it('sends 01 at audit_ready, any time of day, then 09:00 local on days 2, 4, 6, 8, 11, 14', () => {
+    const enteredAt = Date.parse('2026-10-05T23:15:00Z') / 1000; // 16:15 PDT, an evening audit
+    const at = (key: string) => iso(by[key]!.dueAt({ enteredAt, timeZone: 'America/Los_Angeles' }));
+    expect(at('flow2_email01')).toBe('2026-10-05T23:15:00.000Z');
+    expect(at('flow2_email02')).toBe('2026-10-07T16:00:00.000Z');
+    expect(at('flow2_email03')).toBe('2026-10-09T16:00:00.000Z');
+    expect(at('flow2_email04')).toBe('2026-10-11T16:00:00.000Z');
+    expect(at('flow2_email05')).toBe('2026-10-13T16:00:00.000Z');
+    expect(at('flow2_email06')).toBe('2026-10-16T16:00:00.000Z');
+    expect(at('flow2_email07')).toBe('2026-10-19T16:00:00.000Z');
+  });
+
+  it('has seven emails — the real-case-study 04 is not sent — and only 06 from Jimi', () => {
+    expect(flow2.emails.map((e) => e.file)).not.toContain('flow-2/04-case-study-real-version.html');
+    expect(flow2.emails).toHaveLength(7);
+    expect(flow2.emails.filter((e) => e.sender === 'jimi').map((e) => e.key)).toEqual(['flow2_email06']);
+  });
+
+  it('applies the spec\'s per-email conditions', () => {
+    expect(by['flow2_email02']!.skipIf!({ worst_keyword: null })).toBeTruthy();
+    expect(by['flow2_email02']!.skipIf!({ worst_keyword: 'kids toys' })).toBeNull();
+    expect(by['flow2_email03']!.skipIf!({ est_loss: 0 })).toBeTruthy();
+    expect(by['flow2_email03']!.skipIf!({ est_loss: 12 })).toBeNull();
+    expect(by['flow2_email05']!.skipIf!({ yearly_savings: -40 })).toBeTruthy();
+    expect(by['flow2_email05']!.skipIf!({ yearly_savings: 900 })).toBeNull();
+    // Unknown is not "not positive": the email is held for its missing field instead.
+    expect(by['flow2_email05']!.skipIf!({ yearly_savings: null })).toBeNull();
+  });
+
+  it('holds the five emails with card-at-checkout trial copy while no-card mode is on', () => {
+    const withCopy = flow2.emails.filter((e) => e.holdIf).map((e) => e.key);
+    expect(withCopy).toEqual(['flow2_email01', 'flow2_email03', 'flow2_email04', 'flow2_email05', 'flow2_email07']);
+    expect(by['flow2_email01']!.holdIf!({ collect_card: false })).toBeTruthy();
+    expect(by['flow2_email01']!.holdIf!({ collect_card: true })).toBeNull();
+  });
+});
+
 describe('LIFECYCLE_FLOWS switch', () => {
   it('is off when unset', () => {
     vi.stubEnv('LIFECYCLE_FLOWS', '');

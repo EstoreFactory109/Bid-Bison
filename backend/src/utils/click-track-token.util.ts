@@ -2,7 +2,10 @@ import { createHmac, timingSafeEqual } from 'crypto';
 
 const SECRET = process.env['UNSUBSCRIBE_SECRET'] ?? process.env['JWT_SECRET'] ?? 'unsub-fallback-secret';
 
-export type ClickLinkType = 'connect' | 'sample_data' | 'call_booking';
+// activate / dashboard: lifecycle flow 2+ CTAs (billing page, dashboard).
+export type ClickLinkType = 'connect' | 'sample_data' | 'call_booking' | 'activate' | 'dashboard';
+
+const LINK_TYPES: ReadonlySet<string> = new Set<ClickLinkType>(['connect', 'sample_data', 'call_booking', 'activate', 'dashboard']);
 
 export interface ClickTokenPayload {
   userId: string;
@@ -42,7 +45,7 @@ export function verifyClickToken(token: string): ClickTokenPayload | null {
 
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Partial<ClickTokenPayload>;
     if (!decoded.userId || isNaN(Number(decoded.userId))) return null;
-    if (decoded.linkType !== 'connect' && decoded.linkType !== 'sample_data' && decoded.linkType !== 'call_booking') return null;
+    if (typeof decoded.linkType !== 'string' || !LINK_TYPES.has(decoded.linkType)) return null;
     if (!decoded.sourceEmail) return null;
 
     return { userId: decoded.userId, linkType: decoded.linkType, sourceEmail: decoded.sourceEmail };

@@ -31,6 +31,9 @@ const repo = {
 const findById        = vi.fn();
 const connectionState = vi.fn();
 const sendLifecycle   = vi.fn();
+const isActivated     = vi.fn();
+const planPrice       = vi.fn();
+const collectCard     = vi.fn();
 
 vi.mock('../../repositories/lifecycle.repository.js', () => ({
   lifecycleRepository: new Proxy({}, { get: (_t, k: string) => (...a: unknown[]) => repo[k as keyof typeof repo](...a) }),
@@ -48,6 +51,14 @@ vi.mock('../../services/mail.service.js', () => ({
     `https://api.bidbison.com/api/v1/email-track/click?token=${String(id)}-${type}-${src}`,
 }));
 
+vi.mock('../../services/lifecycle-account.service.js', () => ({
+  isActivated: (...a: unknown[]) => isActivated(...a),
+  planMonthlyPrice: (...a: unknown[]) => planPrice(...a),
+}));
+vi.mock('../../repositories/app-settings.repository.js', () => ({
+  appSettingsRepository: { getStripeCollectCard: (...a: unknown[]) => collectCard(...a) },
+}));
+
 const { lifecycleSweepService } = await import('../../services/lifecycle-sweep.service.js');
 
 const HOUR = 3600;
@@ -56,7 +67,7 @@ const DAY = 24 * HOUR;
 const SIGNUP = Date.parse('2026-10-05T17:00:00Z') / 1000;
 
 const state: FlowStateRow = {
-  user_id: 7, flow: 1, entry_event: 'signed_up', entered_at: SIGNUP, ended_at: null, end_reason: null,
+  user_id: 7, flow: 1, entry_event: 'signed_up', entered_at: SIGNUP, ended_at: null, end_reason: null, data: null,
 };
 
 function user(over: Record<string, unknown> = {}) {
@@ -91,6 +102,9 @@ beforeEach(() => {
   repo.markSent.mockResolvedValue(undefined);
   repo.markFailed.mockResolvedValue(undefined);
   sendLifecycle.mockResolvedValue('<msg-1@ses>');
+  isActivated.mockResolvedValue(false);
+  planPrice.mockResolvedValue(49);
+  collectCard.mockResolvedValue(true);
 });
 
 describe('switch', () => {
@@ -285,5 +299,122 @@ describe('run', () => {
     await lifecycleSweepService.run(SIGNUP);
     expect(repo.listActiveStates).toHaveBeenCalledWith([1]);
     expect(sendLifecycle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('flow 2', () => {
+  // Audit at 16:00 PDT on Mon 2026-10-05; connected two days earlier.
+  const AUDIT = Date.parse('2026-10-05T23:00:00Z') / 1000;
+  const audit = {
+    marketplace_id: 'ATVPDKIKX0DER', currency: 'USD', wasted_spend: 2340.4, zero_sale_keywords: 47,
+    worst_keyword: 'kids toys', worst_keyword_spend: 310.5, worst_keyword_clicks: 120,
+    high_acos_campaigns: 9, target_acos: 30, missed_terms: 12, monthly_ad_spend: 10_000, computed_at: AUDIT,
+  };
+  const flow2State = (data: Record<string, unknown> = { audit }): FlowStateRow => ({
+    user_id: 7, flow: 2, entry_event: 'audit_ready', entered_at: AUDIT, ended_at: null, end_reason: null, data,
+  });
+  const sentAt = (...keys: string[]) => keys.map((k) => logRow(k));
+
+  beforeEach(() => {
+    vi.stubEnv('LIFECYCLE_FLOWS', '1,2');
+    findById.mockResolvedValue(user({ connected_at: AUDIT - 2 * DAY }));
+  });
+
+  it('sends 01 straight away, with the audit numbers in the marketplace currency', async () => {
+    await lifecycleSweepService.processUser(flow2State(), AUDIT);
+
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    expect(mail['emailKey']).toBe('flow2_email01');
+    expect(mail['subject']).toBe('Your ad audit is ready: $2,340 found');
+    for (const text of ['$2,340', '47 keywords spending', '9 campaigns running above', '12 converting']) expect(mail['html']).toContain(text);
+    expect(mail['html']).toContain('token=7-activate-flow2_email01');
+    expect(mail['html']).toContain('token=7-dashboard-flow2_email01');
+  });
+
+  it('ends the flow once the user has a card and automation on', async () => {
+    isActivated.mockResolvedValue(true);
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 2 * DAY);
+    expect(repo.endFlow).toHaveBeenCalledWith(7, 2, 'card_added', AUDIT + 2 * DAY);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing while Stripe or the tenant DB cannot say', async () => {
+    isActivated.mockResolvedValue(null);
+    await lifecycleSweepService.processUser(flow2State(), AUDIT);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(repo.endFlow).not.toHaveBeenCalled();
+  });
+
+  it('holds 01 when an audit number is zero, rather than saying "0 found"', async () => {
+    await lifecycleSweepService.processUser(flow2State({ audit: { ...audit, missed_terms: 0 } }), AUDIT);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([['flow2_email01', 'held', 'missing: missed_terms']]);
+  });
+
+  it('holds the trial-copy emails in no-card mode', async () => {
+    collectCard.mockResolvedValue(false);
+    await lifecycleSweepService.processUser(flow2State(), AUDIT);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow2_email01', 'held']);
+  });
+
+  it('02 names the worst keyword in its subject', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01'));
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 2 * DAY);
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    expect(mail['subject']).toBe('kids toys spent $311 and sold nothing');
+  });
+
+  it('skips 02 when the audit found no zero-sale keyword', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01'));
+    await lifecycleSweepService.processUser(
+      flow2State({ audit: { ...audit, worst_keyword: null, worst_keyword_spend: null, worst_keyword_clicks: null } }),
+      AUDIT + 2 * DAY,
+    );
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([['flow2_email02', 'skipped', 'no zero-sale keyword in the audit']]);
+  });
+
+  it('03 estimates the leak from the days since connecting', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02'));
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 4 * DAY);
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    // connected 6 days before this send: 2340.4 / 30 x 6 = 468.08
+    expect(mail['subject']).toBe('About $468 leaked since you connected');
+  });
+
+  it('05 compares a percent-of-spend tool with the flat fee', async () => {
+    vi.stubEnv('LIFECYCLE_PCT_RATE', '3');
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    // 10,000 x 3% x 12 = 3,600 vs 49 x 12 = 588 -> keeps 3,012
+    for (const text of ['3.0%', '$3,600', '$588', '$3,012', '$10,000']) expect(html).toContain(text);
+  });
+
+  it('holds 05 until the competitor rate is configured', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()[0]?.[0]).toBe('flow2_email05');
+    expect(outcomes()[0]?.[1]).toBe('held');
+    expect(String(outcomes()[0]?.[2])).toContain('pct_rate');
+  });
+
+  it('skips 05 when the flat fee would not actually be cheaper', async () => {
+    vi.stubEnv('LIFECYCLE_PCT_RATE', '3');
+    planPrice.mockResolvedValue(400);
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([['flow2_email05', 'skipped', 'BidBison would not save this account money']]);
+  });
+
+  it("06 is Jimi's note and needs no audit data", async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04', 'flow2_email05'));
+    await lifecycleSweepService.processUser(flow2State({}), AUDIT + 11 * DAY);
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    expect(mail['emailKey']).toBe('flow2_email06');
+    expect(mail['fromName']).toBe('Jimi from BidBison');
   });
 });

@@ -8,6 +8,8 @@ export interface FlowStateRow {
   entered_at: number;
   ended_at: number | null;
   end_reason: string | null;
+  /** lifecycle_flow_state.data, parsed. */
+  data: Record<string, unknown> | null;
 }
 
 export type EmailLogStatus = 'sending' | 'sent' | 'held' | 'skipped' | 'failed';
@@ -33,6 +35,18 @@ export interface EmailLogEntry {
   dueAt: number;
 }
 
+function parseData(raw: unknown): Record<string, unknown> | null {
+  if (raw == null || raw === '') return null;
+  try {
+    const v = JSON.parse(String(raw)) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const STATE_COLUMNS = 'user_id, flow, entry_event, entered_at, ended_at, end_reason, data';
+
 function toStateRow(r: RowDataPacket): FlowStateRow {
   return {
     user_id:     Number(r['user_id']),
@@ -41,6 +55,7 @@ function toStateRow(r: RowDataPacket): FlowStateRow {
     entered_at:  Number(r['entered_at']),
     ended_at:    r['ended_at'] == null ? null : Number(r['ended_at']),
     end_reason:  r['end_reason'] == null ? null : String(r['end_reason']),
+    data:        parseData(r['data']),
   };
 }
 
@@ -67,6 +82,41 @@ export const lifecycleRepository = {
     return result.affectedRows === 1;
   },
 
+  /**
+   * Starts `flow` for a user, ending whatever flow they were in — but only when
+   * that is allowed: the user has no flow row, their last flow has ended, or the
+   * running flow is one of `replaces`. Spec global rule 1: entering a new flow
+   * ends the previous one, so flow 2 replaces a running flow 1, never a flow 3.
+   * Returns whether the user is now in `flow`.
+   */
+  async enterFlow(
+    userId: number,
+    flow: number,
+    entryEvent: string,
+    at: number,
+    opts: { replaces: number[]; data?: Record<string, unknown> },
+  ): Promise<boolean> {
+    const data = opts.data ? JSON.stringify(opts.data) : null;
+    const [inserted] = await pool.query<ResultSetHeader>(
+      `INSERT IGNORE INTO lifecycle_flow_state
+         (user_id, flow, entry_event, entered_at, ended_at, end_reason, data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
+      [userId, flow, entryEvent, at, data, at, at],
+    );
+    if (inserted.affectedRows === 1) return true;
+
+    const [updated] = await pool.query<ResultSetHeader>(
+      `UPDATE lifecycle_flow_state
+          SET flow = ?, entry_event = ?, entered_at = ?, ended_at = NULL, end_reason = NULL,
+              data = ?, updated_at = ?
+        WHERE user_id = ?
+          AND (ended_at IS NOT NULL OR flow IN (?))
+          AND NOT (flow = ? AND ended_at IS NULL)`,
+      [flow, entryEvent, at, data, at, userId, opts.replaces.length ? opts.replaces : [0], flow],
+    );
+    return updated.affectedRows === 1;
+  },
+
   /** Ends the user's run of `flow` if it is still running. Returns whether it was. */
   async endFlow(userId: number, flow: number, reason: string, at: number): Promise<boolean> {
     const [result] = await pool.query<ResultSetHeader>(
@@ -80,8 +130,7 @@ export const lifecycleRepository = {
   async listActiveStates(flows: number[]): Promise<FlowStateRow[]> {
     if (!flows.length) return [];
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT user_id, flow, entry_event, entered_at, ended_at, end_reason
-         FROM lifecycle_flow_state WHERE ended_at IS NULL AND flow IN (?)`,
+      `SELECT ${STATE_COLUMNS} FROM lifecycle_flow_state WHERE ended_at IS NULL AND flow IN (?)`,
       [flows],
     );
     return rows.map(toStateRow);
@@ -89,8 +138,7 @@ export const lifecycleRepository = {
 
   async getActiveState(userId: number): Promise<FlowStateRow | null> {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT user_id, flow, entry_event, entered_at, ended_at, end_reason
-         FROM lifecycle_flow_state WHERE user_id = ? AND ended_at IS NULL LIMIT 1`,
+      `SELECT ${STATE_COLUMNS} FROM lifecycle_flow_state WHERE user_id = ? AND ended_at IS NULL LIMIT 1`,
       [userId],
     );
     return rows[0] ? toStateRow(rows[0]) : null;

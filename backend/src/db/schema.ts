@@ -244,6 +244,9 @@ export const lifecycleFlowState = mysqlTable('lifecycle_flow_state', {
   // asks), finishes every email, or leaves for another flow.
   ended_at:    bigint('ended_at', { mode: 'number' }),
   end_reason:  varchar('end_reason', { length: 60 }),
+  // JSON the flow carries for its whole run — flow 2 stores the audit taken at
+  // audit_ready here, so all seven of its emails quote the same numbers.
+  data:        text('data'),
   created_at:  bigint('created_at', { mode: 'number' }).notNull(),
   updated_at:  bigint('updated_at', { mode: 'number' }).notNull(),
 }, (t) => [
