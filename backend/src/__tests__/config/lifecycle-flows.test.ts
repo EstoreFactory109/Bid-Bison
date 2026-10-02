@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { LIFECYCLE_FLOWS, beforeYouGoVariant, enabledLifecycleFlows, honestFirstWeek, isLifecycleFlowEnabled } from '../../config/lifecycle-flows.js';
+import { LIFECYCLE_FLOWS, beforeYouGoVariant, enabledLifecycleFlows, honestFirstWeek, isLifecycleFlowEnabled, noCardTrialCopy } from '../../config/lifecycle-flows.js';
 import { loadTemplate, placeholdersIn } from '../../services/email-template.service.js';
 
 const iso = (u: number) => new Date(u * 1000).toISOString();
@@ -47,9 +47,11 @@ describe('flow 1 schedule', () => {
     expect(flow1.emails.every((e) => e.category === 'marketing')).toBe(true);
   });
 
-  it('keeps email 04 waiting on approval until the template has real figures', () => {
-    expect(flow1.emails.find((e) => e.key === 'flow1_email04')!.approvalRequired).toBeTruthy();
-    expect(flow1.emails.filter((e) => e.approvalRequired)).toHaveLength(1);
+  it('needs no approval: email 04 quotes real audits, never figures written into the template', () => {
+    expect(flow1.emails.filter((e) => e.approvalRequired)).toHaveLength(0);
+    const used = placeholdersIn(loadTemplate('flow-1/04-what-bidbison-finds.html').html.replace(/<!--[\s\S]*?-->/g, ''));
+    expect(used).toEqual(expect.arrayContaining(['example_wasted_spend', 'example_zero_sale_keywords', 'example_high_acos_campaigns', 'example_missed_terms']));
+    expect(loadTemplate('flow-1/04-what-bidbison-finds.html').html).not.toContain('$2,340');
   });
 });
 
@@ -86,11 +88,19 @@ describe('flow 2 schedule and conditions', () => {
     expect(by['flow2_email05']!.skipIf!({ yearly_savings: null })).toBeNull();
   });
 
-  it('holds the five emails with card-at-checkout trial copy while no-card mode is on', () => {
-    const withCopy = flow2.emails.filter((e) => e.holdIf).map((e) => e.key);
+  it('swaps in no-card trial copy for the five emails that carry card-at-checkout wording', () => {
+    const withCopy = flow2.emails.filter((e) => e.transform).map((e) => e.key);
     expect(withCopy).toEqual(['flow2_email01', 'flow2_email03', 'flow2_email04', 'flow2_email05', 'flow2_email07']);
-    expect(by['flow2_email01']!.holdIf!({ collect_card: false })).toBeTruthy();
-    expect(by['flow2_email01']!.holdIf!({ collect_card: true })).toBeNull();
+    expect(by['flow2_email01']!.transform!({ collect_card: false })).toBe(noCardTrialCopy);
+    expect(by['flow2_email01']!.transform!({ collect_card: true })).toBeNull();
+  });
+
+  it('the no-card copy replaces every 14-day promise with the real trial end', () => {
+    for (const key of ['flow2_email01', 'flow2_email03', 'flow2_email04', 'flow2_email05', 'flow2_email07']) {
+      const html = noCardTrialCopy(loadTemplate(by[key]!.file).html);
+      expect(html, key).not.toMatch(/14 day|14 days|Start my free trial/);
+      expect(placeholdersIn(html), key).toContain('trial_end');
+    }
   });
 });
 
@@ -111,8 +121,8 @@ describe('flow 3 schedule and conditions', () => {
     expect(flow3.emails.filter((e) => !e.countsTowardCap).map((e) => e.key)).toEqual(['flow3_email01']);
   });
 
-  it('waits on copy approval for 02 and 04, and on missing data or programs for 05-09', () => {
-    expect(flow3.emails.filter((e) => e.approvalRequired).map((e) => e.key)).toEqual(['flow3_email02', 'flow3_email04']);
+  it('has no copy waiting on approval, and waits on missing data or programs for 05-09', () => {
+    expect(flow3.emails.filter((e) => e.approvalRequired)).toHaveLength(0);
     for (const key of ['flow3_email05', 'flow3_email06', 'flow3_email07', 'flow3_email09']) {
       expect(by[key]!.holdIf!({}), key).toBeTruthy();
     }

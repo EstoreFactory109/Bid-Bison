@@ -98,6 +98,21 @@ export const lifecycleRepository = {
     return result.affectedRows === 1;
   },
 
+  /** The audits recorded on the most recent audit_ready events, newest first. */
+  async recentAudits(limit: number): Promise<Array<{ user_id: number; audit: Record<string, unknown> }>> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT user_id, payload FROM lifecycle_events
+        WHERE event = 'audit_ready' ORDER BY occurred_at DESC LIMIT ?`,
+      [limit],
+    );
+    const out: Array<{ user_id: number; audit: Record<string, unknown> }> = [];
+    for (const r of rows) {
+      const audit = parseData(r['payload'])?.['audit'];
+      if (audit && typeof audit === 'object') out.push({ user_id: Number(r['user_id']), audit: audit as Record<string, unknown> });
+    }
+    return out;
+  },
+
   /** Whether the user has ever emitted `event`. */
   async hasEvent(userId: number, event: string): Promise<boolean> {
     const [rows] = await pool.query<RowDataPacket[]>(

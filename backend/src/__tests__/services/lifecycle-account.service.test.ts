@@ -96,7 +96,7 @@ describe('isActivated — card on file AND automation on', () => {
 });
 
 describe('targetAcos', () => {
-  it('prefers Autopilot, then the newest active AI strategy, then the configured default', async () => {
+  it('prefers Autopilot, then the newest active AI strategy, then the default (30%, or as configured)', async () => {
     query.mockImplementation(async (sql: string) => [sql.includes('autopilot_settings') ? [{ target_acos: 28 }] : []]);
     expect(await account.targetAcos('esf_db_x', 'M')).toBe(28);
 
@@ -105,9 +105,9 @@ describe('targetAcos', () => {
     expect(await account.targetAcos('esf_db_x', 'M')).toBe(35);
 
     query.mockResolvedValue([[]]);
-    expect(await account.targetAcos('esf_db_x', 'M')).toBeNull();
-    vi.stubEnv('LIFECYCLE_DEFAULT_TARGET_ACOS', '30');
     expect(await account.targetAcos('esf_db_x', 'M')).toBe(30);
+    vi.stubEnv('LIFECYCLE_DEFAULT_TARGET_ACOS', '25');
+    expect(await account.targetAcos('esf_db_x', 'M')).toBe(25);
   });
 });
 

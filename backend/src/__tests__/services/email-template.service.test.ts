@@ -32,6 +32,10 @@ const FLOW1_FIELDS = {
   video_url: 'https://video.example.com/setup',
   company_address: '1 Example Street, Springfield',
   unsubscribe_url: 'https://api.bidbison.com/api/v1/unsubscribe?token=u1',
+  example_wasted_spend: '$2,340',
+  example_zero_sale_keywords: '47',
+  example_high_acos_campaigns: '9',
+  example_missed_terms: '12',
 };
 
 describe('the template files', () => {

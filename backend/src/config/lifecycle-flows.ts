@@ -130,10 +130,8 @@ const FLOW_1: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      // The template still carries example audit figures; the spec forbids
-      // sending invented numbers. Approve (LIFECYCLE_APPROVED_EMAILS) once real
-      // anonymised ones are in the file.
-      approvalRequired: 'real anonymised audit figures must replace the example ones in the template',
+      // Quotes a real recent first audit of another account (example_* fields);
+      // held until at least one exists. Never invented figures.
     },
     {
       key: 'flow1_email05',
@@ -160,12 +158,22 @@ const FLOW_1: LifecycleFlowDef = {
 const notPositive = (n: unknown) => typeof n === 'number' && n <= 0;
 
 // Emails 01, 03, 04, 05 and 07 say "add your card — your 14 day free trial starts
-// then". True when checkout collects the card (the 14-day trial starts there);
-// false in no-card mode, where the user is already 90 days into a trial they
-// started at signup. Spec: "if billing works differently, the same sentence needs
-// changing in emails 01, 03, 04, 05 and 07" — until it is, hold rather than send it.
-const trialCopyNeedsCardMode = (f: LifecycleFacts) =>
-  f['collect_card'] === false ? 'trial copy assumes card-at-checkout billing; no-card mode is on' : null;
+// then". True when checkout collects the card (TRIAL_PERIOD_DAYS, 14, starts
+// there). In no-card mode the user is already on the trial they got at signup
+// (NO_CARD_TRIAL_DAYS, on Starter), so those sentences — the spec's "if billing
+// works differently, the same sentence needs changing" — are swapped for ones
+// that name the trial's real end date.
+export function noCardTrialCopy(html: string): string {
+  return html
+    .replace(
+      "Your 14 day free trial starts then, and you won't be charged until it ends. Cancel any time before that and you pay nothing.",
+      "You're already on your free trial until {{trial_end}}, and you won't be charged before it ends. Cancel any time before that and you pay nothing.",
+    )
+    .replace('Nothing is charged for 14 days.', 'Nothing is charged before your trial ends on {{trial_end}}.')
+    .replace('Start my free trial', 'Add my card');
+}
+
+const trialCopy = (f: LifecycleFacts) => (f['collect_card'] === false ? noCardTrialCopy : null);
 
 const FLOW_2: LifecycleFlowDef = {
   flow: 2,
@@ -180,7 +188,7 @@ const FLOW_2: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: false,
-      holdIf: trialCopyNeedsCardMode,
+      transform: trialCopy,
     },
     {
       key: 'flow2_email02',
@@ -198,7 +206,7 @@ const FLOW_2: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: trialCopyNeedsCardMode,
+      transform: trialCopy,
       skipIf: (f) => (notPositive(f['est_loss']) ? 'estimated loss is not above zero' : null),
     },
     {
@@ -210,7 +218,7 @@ const FLOW_2: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: trialCopyNeedsCardMode,
+      transform: trialCopy,
     },
     {
       key: 'flow2_email05',
@@ -219,7 +227,7 @@ const FLOW_2: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: trialCopyNeedsCardMode,
+      transform: trialCopy,
       skipIf: (f) => (notPositive(f['yearly_savings']) ? 'BidBison would not save this account money' : null),
     },
     {
@@ -237,7 +245,7 @@ const FLOW_2: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: trialCopyNeedsCardMode,
+      transform: trialCopy,
     },
   ],
 };
@@ -283,7 +291,6 @@ const FLOW_3: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      approvalRequired: 'the preset names (Growth / Balanced / Profit) must match the app\'s presets',
     },
     {
       // "+7 days, on week1_data_ready", and the user's first weekly report.
@@ -304,7 +311,6 @@ const FLOW_3: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      approvalRequired: 'the three settings must match the app (per-campaign target ACoS does not exist)',
     },
     {
       // Cross sell — never to existing SellerQI users (spec rule 10).

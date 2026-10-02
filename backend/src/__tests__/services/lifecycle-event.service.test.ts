@@ -119,7 +119,8 @@ describe('lifecycleEventService.auditReady', () => {
     expect(enterFlow).toHaveBeenCalledWith(7, 2, 'audit_ready', expect.any(Number), {
       replaces: [1], data: { audit: { wasted_spend: 100 } },
     });
-    expect(recordEvent).toHaveBeenCalledWith(7, 'audit_ready', { marketplace_id: 'ATVPDKIKX0DER' }, expect.any(Number));
+    // The audit rides on the event, where flow 1 email 04 finds real figures to quote.
+    expect(recordEvent).toHaveBeenCalledWith(7, 'audit_ready', { marketplace_id: 'ATVPDKIKX0DER', audit: { wasted_spend: 100 } }, expect.any(Number));
     expect(queueAdd).toHaveBeenCalledTimes(1);
   });
 

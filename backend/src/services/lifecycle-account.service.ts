@@ -22,6 +22,9 @@ import { logger } from '../utils/logger.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
+/** 30% — the default target ACoS the agency strategy broadcast already uses. */
+export const DEFAULT_TARGET_ACOS = 30;
+
 /**
  * Self-serve sellers only. Admins and agencies have no flow of their own, and
  * agency-managed clients (parent != 0) are connected and paid for by their
@@ -102,9 +105,8 @@ export async function isActivated(user: Pick<User, 'stripe_id' | 'db_name'>): Pr
 
 /**
  * The seller's target ACoS (percent) for a marketplace: Autopilot's setting,
- * else their most recently changed active AI strategy's, else the configured
- * default (LIFECYCLE_DEFAULT_TARGET_ACOS). null when none exists — the emails
- * that need it are then held, never sent against a guessed target.
+ * else their most recently changed active AI strategy's, else the default —
+ * LIFECYCLE_DEFAULT_TARGET_ACOS when set, otherwise DEFAULT_TARGET_ACOS.
  */
 export async function targetAcos(dbName: string, marketplaceId: string): Promise<number | null> {
   const pool = getTenantPool(dbName);
@@ -131,7 +133,7 @@ export async function targetAcos(dbName: string, marketplaceId: string): Promise
   } catch { /* fall through to the default */ }
 
   const configured = Number(process.env['LIFECYCLE_DEFAULT_TARGET_ACOS']);
-  return configured > 0 ? configured : null;
+  return configured > 0 ? configured : DEFAULT_TARGET_ACOS;
 }
 
 /**

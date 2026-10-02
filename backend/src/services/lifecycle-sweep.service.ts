@@ -131,7 +131,9 @@ function precheck(user: User, email: LifecycleEmailDef): { kind: 'skipped' | 'he
 function senderFor(email: LifecycleEmailDef): { fromName: string; replyTo?: string } {
   if (email.sender === 'jimi') {
     // Signed by the founder: replies must reach a monitored inbox.
-    return { fromName: 'Jimi from BidBison', replyTo: process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || undefined };
+    // Default: the support inbox (SUPPORT_EMAIL), which is monitored.
+    const replyTo = process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || process.env['SUPPORT_EMAIL']?.trim() || undefined;
+    return { fromName: 'Jimi from BidBison', replyTo };
   }
   return { fromName: 'Bid Bison' };
 }

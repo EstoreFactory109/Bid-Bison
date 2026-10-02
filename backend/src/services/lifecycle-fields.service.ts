@@ -19,10 +19,12 @@ import { currencyFor, planMonthlyPrice, primaryMarketplace } from './lifecycle-a
 import { actionCounts, hasReportDataThrough, isoDate, performance, savedSpend } from './lifecycle-metrics.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
+import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { wastedSpend } from './lifecycle-audit.service.js';
 import { LOG_RETENTION_DAYS } from './log-retention.service.js';
 import { generateActionToken } from '../utils/lifecycle-action-token.util.js';
-import { formatDayMonth, formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
+import { formatCount, formatDayMonth, formatMoney, formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
+import { MARKETPLACE_LIST, getMarketplaceById } from '../utils/marketplace.data.js';
 import { SECONDS } from '../utils/lifecycle-time.util.js';
 
 export interface FieldContext {
@@ -97,6 +99,12 @@ async function flow2(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
     est_loss: estLoss,
     collect_card: await appSettingsRepository.getStripeCollectCard(),
   };
+  // No-card mode copy names the end of the trial the user is already on.
+  if (facts['collect_card'] === false && user.db_name) {
+    const sub = await subscriptionRepository.getSubscription(user.db_name, String(user.id)).catch(() => null);
+    const trialEnd = Number(sub?.trial_end);
+    fields['trial_end'] = trialEnd > ctx.now ? formatDayMonth(trialEnd, ctx.timeZone) : null;
+  }
 
   if (email.key === 'flow2_email05') {
     // pct_rate: what percentage-of-spend tools charge, from published competitor
@@ -166,6 +174,48 @@ async function firstWeek(user: User, ctx: FieldContext): Promise<ResolvedFields>
 }
 
 const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
+
+/** How far back flow 1 email 04 looks for a real audit to quote. */
+const EXAMPLE_AUDIT_MAX_AGE_DAYS = 90;
+
+/** The currency the user will most likely sell in: their marketplace, else their signup country's. */
+function likelyCurrency(user: Pick<User, 'default_marketplace' | 'country_code'>): string {
+  const byMarketplace = user.default_marketplace ? getMarketplaceById(user.default_marketplace)?.currency_code : null;
+  if (byMarketplace) return byMarketplace;
+  const country = (user.country_code ?? '').trim().toUpperCase();
+  const iso = country === 'GB' ? 'UK' : country; // the marketplace list spells the UK 'UK'
+  return MARKETPLACE_LIST.find((m) => m.country_code === iso)?.currency_code ?? 'USD';
+}
+
+/**
+ * Flow 1 email 04, "what BidBison would have found": the user has not connected,
+ * so the figures are another seller's real first audit — the newest from the last
+ * EXAMPLE_AUDIT_MAX_AGE_DAYS with all four numbers above zero, in the user's
+ * likely currency if one exists (else USD, else any). The money figure is rounded
+ * to the nearest 10 ("details changed for privacy", as the copy says); nothing
+ * that identifies the account is used. No usable audit → the fields stay empty
+ * and the email is held.
+ */
+async function exampleAudit(user: User, now: number): Promise<MergeFields> {
+  const audits = await lifecycleRepository.recentAudits(100);
+  const fresh = (a: Record<string, unknown>) => Number(a['computed_at']) >= now - EXAMPLE_AUDIT_MAX_AGE_DAYS * SECONDS.DAY;
+  const usable = audits.filter(({ user_id, audit }) =>
+    user_id !== user.id && fresh(audit) && typeof audit['currency'] === 'string' &&
+    ['wasted_spend', 'zero_sale_keywords', 'high_acos_campaigns', 'missed_terms'].every((k) => Number(audit[k]) >= 1));
+  const wanted = likelyCurrency(user);
+  const pick = usable.find((u) => u.audit['currency'] === wanted)?.audit
+    ?? usable.find((u) => u.audit['currency'] === 'USD')?.audit
+    ?? usable[0]?.audit;
+  if (!pick) return {};
+
+  const wasted = Math.max(10, Math.round(Number(pick['wasted_spend']) / 10) * 10);
+  return {
+    example_wasted_spend:        formatMoney(wasted, String(pick['currency'])),
+    example_zero_sale_keywords:  formatCount(Number(pick['zero_sale_keywords'])),
+    example_high_acos_campaigns: formatCount(Number(pick['high_acos_campaigns'])),
+    example_missed_terms:        formatCount(Number(pick['missed_terms'])),
+  };
+}
 
 /** app_settings JSON a business user maintains: what shipped for each cancel reason (email 05). */
 export const FIX_SUMMARIES_KEY = 'lifecycle_fix_summaries';
@@ -276,7 +326,8 @@ async function flow4(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
 export async function lifecycleFields(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
   const common = commonFields(user, email);
   let own: ResolvedFields = { fields: {}, facts: {} };
-  if (ctx.state.flow === 2) own = await flow2(user, email, ctx);
+  if (email.key === 'flow1_email04') own = { fields: await exampleAudit(user, ctx.now), facts: {} };
+  else if (ctx.state.flow === 2) own = await flow2(user, email, ctx);
   else if (email.key === 'flow3_email03') own = await firstWeek(user, ctx);
   else if (ctx.state.flow === 4) own = await flow4(user, email, ctx);
   return { fields: { ...common, ...own.fields }, facts: own.facts };

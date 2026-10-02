@@ -28,6 +28,7 @@ const repo = {
   markSent:         vi.fn(),
   markFailed:       vi.fn(),
   eventTime:        vi.fn(),
+  recentAudits:     vi.fn(),
 };
 const findById        = vi.fn();
 const connectionState = vi.fn();
@@ -42,6 +43,7 @@ const dataThrough     = vi.fn();
 const saved           = vi.fn();
 const wasted          = vi.fn();
 const settingValue    = vi.fn();
+const getSubscription = vi.fn();
 
 vi.mock('../../repositories/lifecycle.repository.js', () => ({
   lifecycleRepository: new Proxy({}, { get: (_t, k: string) => (...a: unknown[]) => repo[k as keyof typeof repo](...a) }),
@@ -67,6 +69,9 @@ vi.mock('../../services/lifecycle-account.service.js', () => ({
 }));
 vi.mock('../../services/lifecycle-activation.service.js', () => ({
   lifecycleActivationService: { activationChanged: (...a: unknown[]) => activation(...a) },
+}));
+vi.mock('../../repositories/subscription.repository.js', () => ({
+  subscriptionRepository: { getSubscription: (...a: unknown[]) => getSubscription(...a) },
 }));
 vi.mock('../../services/lifecycle-audit.service.js', () => ({
   wastedSpend: (...a: unknown[]) => wasted(...a),
@@ -133,8 +138,10 @@ beforeEach(() => {
   collectCard.mockResolvedValue(true);
   activation.mockResolvedValue(undefined);
   repo.eventTime.mockResolvedValue(null);
+  repo.recentAudits.mockResolvedValue([]);
   settingValue.mockResolvedValue(null);
   wasted.mockResolvedValue(0);
+  getSubscription.mockResolvedValue(null);
 });
 
 describe('switch', () => {
@@ -247,20 +254,45 @@ describe('flow 1', () => {
     expect(repo.countCappedSent).not.toHaveBeenCalled();
   });
 
-  it('holds email 04 until its copy is approved, and leaves the schedule alone', async () => {
-    repo.listRunLog.mockResolvedValue(['01', '02', '03'].map((n) => logRow(`flow1_email${n}`)));
-    await lifecycleSweepService.processUser(state, SIGNUP + 3 * DAY);
+  describe('email 04 — a real audit from another seller', () => {
+    const DAY4 = SIGNUP + 3 * DAY;
+    const audit = (over: Record<string, unknown> = {}) => ({
+      currency: 'USD', wasted_spend: 2337.6, zero_sale_keywords: 47, high_acos_campaigns: 9, missed_terms: 12,
+      computed_at: DAY4 - 5 * DAY, ...over,
+    });
+    const before04 = () => repo.listRunLog.mockResolvedValue(['01', '02', '03'].map((n) => logRow(`flow1_email${n}`)));
 
-    expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow1_email04', 'held']);
-    expect(String(outcomes()[0]?.[2])).toMatch(/^needs approval: /);
-  });
+    it('quotes the newest real audit, money rounded to the nearest 10', async () => {
+      before04();
+      repo.recentAudits.mockResolvedValue([{ user_id: 31, audit: audit() }]);
+      await lifecycleSweepService.processUser(state, DAY4);
+      const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+      for (const text of ['$2,340', '47 keywords spending', '9 campaigns running', '12 converting']) expect(html).toContain(text);
+    });
 
-  it('sends email 04 once its key is listed as approved', async () => {
-    vi.stubEnv('LIFECYCLE_APPROVED_EMAILS', 'flow3_email02, flow1_email04');
-    repo.listRunLog.mockResolvedValue(['01', '02', '03'].map((n) => logRow(`flow1_email${n}`)));
-    await lifecycleSweepService.processUser(state, SIGNUP + 3 * DAY);
-    expect(sentKeys()).toEqual(['flow1_email04']);
+    it('prefers an audit in the currency the user will sell in', async () => {
+      before04();
+      findById.mockResolvedValue(user({ default_marketplace: null, country_code: 'GB' }));
+      repo.recentAudits.mockResolvedValue([
+        { user_id: 31, audit: audit() },
+        { user_id: 32, audit: audit({ currency: 'GBP', wasted_spend: 1204 }) },
+      ]);
+      await lifecycleSweepService.processUser(state, DAY4);
+      expect((sendLifecycle.mock.calls[0]![0] as { html: string }).html).toContain('£1,200');
+    });
+
+    it('never quotes the user themself, a stale audit, or one with a zero in it', async () => {
+      before04();
+      repo.recentAudits.mockResolvedValue([
+        { user_id: 7, audit: audit() },                                   // the recipient
+        { user_id: 31, audit: audit({ computed_at: DAY4 - 120 * DAY }) },  // too old
+        { user_id: 32, audit: audit({ missed_terms: 0 }) },                // a zero
+      ]);
+      await lifecycleSweepService.processUser(state, DAY4);
+      expect(sendLifecycle).not.toHaveBeenCalled();
+      expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow1_email04', 'held']);
+      expect(String(outcomes()[0]?.[2])).toContain('example_wasted_spend');
+    });
   });
 
   it('after falling behind, skips stale emails and sends only the current one', async () => {
@@ -390,11 +422,20 @@ describe('flow 2', () => {
     expect(outcomes()).toEqual([['flow2_email01', 'held', 'missing: missed_terms']]);
   });
 
-  it('holds the trial-copy emails in no-card mode', async () => {
+  it('in no-card mode, names the end of the trial the user is already on', async () => {
+    collectCard.mockResolvedValue(false);
+    getSubscription.mockResolvedValue({ trial_end: Date.parse('2026-12-30T12:00:00Z') / 1000 });
+    await lifecycleSweepService.processUser(flow2State(), AUDIT);
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    expect(html).toContain("You're already on your free trial until 30 Dec");
+    expect(html).not.toContain('14 day free trial');
+  });
+
+  it('in no-card mode, holds rather than guess when the trial end is unknown', async () => {
     collectCard.mockResolvedValue(false);
     await lifecycleSweepService.processUser(flow2State(), AUDIT);
     expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow2_email01', 'held']);
+    expect(outcomes()).toEqual([['flow2_email01', 'held', 'missing: trial_end']]);
   });
 
   it('02 names the worst keyword in its subject', async () => {
@@ -509,10 +550,25 @@ describe('flow 3', () => {
     expect(repo.endFlow).not.toHaveBeenCalled();
   });
 
-  it('holds 02 until its preset names are approved', async () => {
+  it("02 names the app's real presets", async () => {
     repo.listRunLog.mockResolvedValue(sentAt('01'));
     await lifecycleSweepService.processUser(flow3State, CARD + 2 * DAY);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email02', 'held']);
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    for (const name of ['New Launch', 'Scale Winners', 'Maintain ACoS', 'Reduce ACoS', 'Liquidate / Clear Stock']) {
+      expect(html).toContain(name);
+    }
+    expect(html).not.toMatch(/>Growth<|>Balanced<|>Profit</);
+  });
+
+  it('signs Jimi\'s emails with the support inbox as reply-to by default', async () => {
+    vi.stubEnv('LIFECYCLE_JIMI_REPLY_TO', '');
+    vi.stubEnv('SUPPORT_EMAIL', 'support@bidbison.com');
+    // F3-09 is held for its own reasons, so this checks through flow 1's Jimi email (03).
+    findById.mockResolvedValue(user());
+    repo.listRunLog.mockResolvedValue([logRow('flow1_email01'), logRow('flow1_email02')]);
+    connectionState.mockResolvedValue({ spApi: false, advertisingApi: false, both: false });
+    await lifecycleSweepService.processUser(state, SIGNUP + DAY);
+    expect((sendLifecycle.mock.calls[0]![0] as { replyTo?: string }).replyTo).toBe('support@bidbison.com');
   });
 
   it('03 quotes the first week against the week before', async () => {

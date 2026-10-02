@@ -78,7 +78,9 @@ export const lifecycleEventService = {
       if (!audit) return no;
 
       const at = nowUnix();
-      await lifecycleRepository.recordEvent(user.id, 'audit_ready', { marketplace_id: marketplaceId }, at);
+      // The audit rides on the event too: the flow row's data is replaced when the
+      // user moves on to flow 3, and flow 1 email 04 quotes recent real audits.
+      await lifecycleRepository.recordEvent(user.id, 'audit_ready', { marketplace_id: marketplaceId, audit }, at);
       const entered = await lifecycleRepository.enterFlow(user.id, 2, 'audit_ready', at, {
         replaces: [1],
         data: { audit },
