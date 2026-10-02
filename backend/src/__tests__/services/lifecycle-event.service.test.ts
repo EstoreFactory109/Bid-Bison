@@ -169,10 +169,3 @@ describe('lifecycleEventService.auditReady', () => {
   });
 });
 
-describe('card_added', () => {
-  it('ends flow 2', async () => {
-    await lifecycleEventService.emit(7, 'card_added');
-    expect(endFlow).toHaveBeenCalledWith(7, 2, 'card_added', expect.any(Number));
-  });
-});
-

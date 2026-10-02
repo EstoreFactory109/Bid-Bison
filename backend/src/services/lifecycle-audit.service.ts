@@ -39,7 +39,13 @@ export interface AuditSnapshot {
   computed_at: number;
 }
 
-const WINDOW = 'report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)';
+/** Inclusive report-date range, YYYY-MM-DD. */
+export interface DateWindow {
+  start: string;
+  end: string;
+}
+
+const IN_WINDOW = 'report_date BETWEEN ? AND ?';
 
 interface WasteRow {
   label: string | null;
@@ -57,39 +63,39 @@ function toWasteRows(rows: RowDataPacket[]): WasteRow[] {
   }));
 }
 
-/** Zero-order keywords and targets with spend, across SP, SB and SD. */
-async function zeroSaleEntities(dbName: string, marketplaceId: string): Promise<WasteRow[]> {
+/** Zero-order keywords and targets with spend, across SP, SB and SD, within `w`. */
+async function zeroSaleEntities(dbName: string, marketplaceId: string, w: DateWindow): Promise<WasteRow[]> {
   const pool = getTenantPool(dbName);
   const [sp] = await pool.query<RowDataPacket[]>(
     `SELECT MAX(COALESCE(NULLIF(targeting, ''), NULLIF(keyword, ''))) AS label,
             MAX(UPPER(match_type) IN ('EXACT', 'PHRASE', 'BROAD')) AS is_keyword,
             SUM(cost) AS spend, SUM(clicks) AS clicks
        FROM sp_targeting_report
-      WHERE marketplace_id = ? AND ${WINDOW} AND keyword_id IS NOT NULL AND keyword_id <> ''
+      WHERE marketplace_id = ? AND ${IN_WINDOW} AND keyword_id IS NOT NULL AND keyword_id <> ''
       GROUP BY keyword_id
      HAVING SUM(cost) > 0 AND COALESCE(SUM(purchases14d), 0) = 0`,
-    [marketplaceId],
+    [marketplaceId, w.start, w.end],
   );
   const [sb] = await pool.query<RowDataPacket[]>(
     `SELECT MAX(COALESCE(NULLIF(keyword_text, ''), NULLIF(targeting_text, ''), NULLIF(targeting_expression, ''))) AS label,
             MAX(keyword_id IS NOT NULL AND keyword_id <> '') AS is_keyword,
             SUM(cost) AS spend, SUM(clicks) AS clicks
        FROM sb_targeting_report
-      WHERE marketplace_id = ? AND ${WINDOW}
+      WHERE marketplace_id = ? AND ${IN_WINDOW}
         AND COALESCE(NULLIF(keyword_id, ''), NULLIF(targeting_id, '')) IS NOT NULL
       GROUP BY COALESCE(NULLIF(keyword_id, ''), NULLIF(targeting_id, ''))
      HAVING SUM(cost) > 0 AND COALESCE(SUM(purchases), 0) = 0`,
-    [marketplaceId],
+    [marketplaceId, w.start, w.end],
   );
   const [sd] = await pool.query<RowDataPacket[]>(
     `SELECT MAX(COALESCE(NULLIF(targeting_text, ''), NULLIF(targeting_expression, ''))) AS label,
             0 AS is_keyword,
             SUM(cost) AS spend, SUM(clicks) AS clicks
        FROM sd_targeting_report
-      WHERE marketplace_id = ? AND ${WINDOW} AND targeting_id IS NOT NULL AND targeting_id <> ''
+      WHERE marketplace_id = ? AND ${IN_WINDOW} AND targeting_id IS NOT NULL AND targeting_id <> ''
       GROUP BY targeting_id
      HAVING SUM(cost) > 0 AND COALESCE(SUM(purchases), 0) = 0`,
-    [marketplaceId],
+    [marketplaceId, w.start, w.end],
   );
   return [...toWasteRows(sp), ...toWasteRows(sb), ...toWasteRows(sd)];
 }
@@ -99,15 +105,15 @@ async function zeroSaleEntities(dbName: string, marketplaceId: string): Promise<
  * in any match type. ASINs (product-targeting "search terms") are excluded —
  * they cannot be added as keywords.
  */
-async function missedTerms(dbName: string, marketplaceId: string): Promise<number> {
+async function missedTerms(dbName: string, marketplaceId: string, w: DateWindow): Promise<number> {
   const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
     `SELECT COUNT(*) AS n FROM (
         SELECT LOWER(TRIM(search_term)) AS term FROM sp_search_term_report
-         WHERE marketplace_id = ? AND ${WINDOW}
+         WHERE marketplace_id = ? AND ${IN_WINDOW}
          GROUP BY LOWER(TRIM(search_term)) HAVING SUM(purchases14d) > 0
         UNION
         SELECT LOWER(TRIM(search_term)) AS term FROM sb_search_term_report
-         WHERE marketplace_id = ? AND ${WINDOW}
+         WHERE marketplace_id = ? AND ${IN_WINDOW}
          GROUP BY LOWER(TRIM(search_term)) HAVING SUM(purchases) > 0
      ) t
      WHERE t.term IS NOT NULL AND t.term <> '' AND t.term NOT REGEXP '^b0[a-z0-9]{8}$'
@@ -117,7 +123,7 @@ async function missedTerms(dbName: string, marketplaceId: string): Promise<numbe
             AND UPPER(a.match_type) IN ('EXACT', 'PHRASE', 'BROAD')
             AND LOWER(TRIM(COALESCE(NULLIF(a.keyword, ''), a.targeting))) = t.term
        )`,
-    [marketplaceId, marketplaceId, marketplaceId],
+    [marketplaceId, w.start, w.end, marketplaceId, w.start, w.end, marketplaceId],
   );
   return Number(rows[0]?.['n'] ?? 0);
 }
@@ -126,13 +132,26 @@ function isoDay(offsetDays: number): string {
   return new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** The audit's own window: the last 30 days, today included. */
+export const last30Days = (): DateWindow => ({ start: isoDay(-30), end: isoDay(0) });
+
+/**
+ * Spend on zero-order keywords and targets within `w` — the audit's "wasted
+ * spend" measure, for any window (flow 3 compares weeks against a baseline).
+ */
+export async function wastedSpend(dbName: string, marketplaceId: string, w: DateWindow): Promise<number> {
+  const entities = await zeroSaleEntities(dbName, marketplaceId, w);
+  return entities.reduce((sum, e) => sum + e.spend, 0);
+}
+
 /** Campaign-level totals: overall spend and how many campaigns run above target. */
 async function campaignTotals(
   dbName: string,
   marketplaceId: string,
   target: number | null,
+  w: DateWindow,
 ): Promise<{ spend: number; aboveTarget: number | null }> {
-  const snap = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, isoDay(-30), isoDay(0));
+  const snap = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w.start, w.end);
   const campaigns = [...snap.sp, ...snap.sb, ...snap.sd];
   let spend = 0;
   let above = 0;
@@ -152,10 +171,11 @@ export async function computeAudit(
   opts: { currency: string | null; targetAcos: number | null },
 ): Promise<AuditSnapshot | null> {
   try {
+    const w = last30Days();
     const [entities, missed, totals] = await Promise.all([
-      zeroSaleEntities(dbName, marketplaceId),
-      missedTerms(dbName, marketplaceId),
-      campaignTotals(dbName, marketplaceId, opts.targetAcos),
+      zeroSaleEntities(dbName, marketplaceId, w),
+      missedTerms(dbName, marketplaceId, w),
+      campaignTotals(dbName, marketplaceId, opts.targetAcos, w),
     ]);
 
     const keywords = entities.filter((e) => e.is_keyword);

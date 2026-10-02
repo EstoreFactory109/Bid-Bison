@@ -67,6 +67,15 @@ export const lifecycleRepository = {
     );
   },
 
+  /** Whether the user has ever emitted `event`. */
+  async hasEvent(userId: number, event: string): Promise<boolean> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT 1 FROM lifecycle_events WHERE user_id = ? AND event = ? LIMIT 1',
+      [userId, event],
+    );
+    return rows.length > 0;
+  },
+
   /**
    * Starts `flow` for a user who has no flow row yet. Returns false when a row
    * already exists — signup is retried on a double-submitted OTP, and the first

@@ -25,6 +25,7 @@
 import {
   LIFECYCLE_FLOWS,
   enabledLifecycleFlows,
+  isEmailApproved,
   type LifecycleEmailDef,
   type LifecycleFlowDef,
 } from '../config/lifecycle-flows.js';
@@ -36,6 +37,7 @@ import { lifecycleUtm } from '../utils/lifecycle-links.util.js';
 import { loadTemplate, renderTemplate } from './email-template.service.js';
 import { lifecycleFields } from './lifecycle-fields.service.js';
 import { isActivated } from './lifecycle-account.service.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { sendLifecycleEmail, unsubscribeUrl } from './mail.service.js';
 import type { User } from '../models/user.model.js';
 import { logger } from '../utils/logger.js';
@@ -78,18 +80,43 @@ async function exitReason(flow: number, user: User): Promise<string | null | 'un
       if (activated === null) return 'unknown';
       return activated ? 'card_added' : null;
     }
+    case 3: {
+      // cancel_requested / subscription_ended. Cancelling at period end leaves
+      // the account 'canceling'; an immediate cancel or the end of the paid
+      // period leaves it 'inactive' (or 'canceled').
+      if (user.stripe_status === 'canceling') return 'cancel_requested';
+      if (user.stripe_status === 'canceled' || user.stripe_status === 'inactive') return 'subscription_ended';
+      return null;
+    }
     default:
       return null;
   }
 }
 
+/**
+ * Flow 3 holds still while something is wrong with the account (spec: "pause
+ * while payment_failed or api_disconnected is unresolved") — nothing is sent
+ * and nothing is logged, so the flow carries on once it is fixed.
+ */
+async function pauseReason(flow: number, user: User): Promise<string | null | 'unknown'> {
+  if (flow !== 3) return null;
+  if (user.stripe_status === 'past_due' || user.stripe_status === 'paused') return 'payment_failed';
+  const connection = await getTenantConnectionState(user.db_name);
+  if (connection === null) return 'unknown';
+  return connection.both ? null : 'api_disconnected';
+}
+
 export type Prepared =
   | { kind: 'send'; subject: string; html: string }
-  | { kind: 'skipped' | 'held'; reason: string };
+  | { kind: 'skipped' | 'held'; reason: string }
+  /** Due, but its data is not in yet: nothing is logged; the next tick asks again. */
+  | { kind: 'wait'; reason: string };
 
-/** The checks that need no data: blocked, unsubscribed, no address. */
-function precheck(user: User, email: LifecycleEmailDef): Exclude<Prepared, { kind: 'send' }> | null {
-  if (email.blockedReason) return { kind: 'skipped', reason: email.blockedReason };
+/** The checks that need no data: unapproved copy, unsubscribed, no address. */
+function precheck(user: User, email: LifecycleEmailDef): { kind: 'skipped' | 'held'; reason: string } | null {
+  if (email.approvalRequired && !isEmailApproved(email.key)) {
+    return { kind: 'held', reason: `needs approval: ${email.approvalRequired}` };
+  }
   if (email.category === 'marketing' && user.email_subscribed === 0) {
     return { kind: 'skipped', reason: 'unsubscribed from marketing email' };
   }
@@ -166,8 +193,13 @@ export const lifecycleSweepService = {
     if (exit) {
       await lifecycleRepository.endFlow(user.id, state.flow, exit, now);
       logger.info(`lifecycle: user ${user.id} left flow ${state.flow} (${exit})`);
+      // Flow 2 met its goal: that is card_added, which starts flow 3.
+      if (exit === 'card_added') await lifecycleActivationService.activationChanged(user.id);
       return;
     }
+
+    const paused = await pauseReason(state.flow, user);
+    if (paused) return;
 
     const entryFor = (email: LifecycleEmailDef, dueAt: number): EmailLogEntry => ({
       userId: user.id,
@@ -218,6 +250,7 @@ export const lifecycleSweepService = {
     }
 
     const prepared = await this.prepare(user, state, email, timeZone, now);
+    if (prepared.kind === 'wait') return;
     if (prepared.kind !== 'send') {
       await lifecycleRepository.recordOutcome(entry, prepared.kind, prepared.reason, now);
       if (prepared.kind === 'held') logger.warn(`lifecycle: held ${email.key} for user ${user.id} — ${prepared.reason}`);
@@ -258,12 +291,21 @@ export const lifecycleSweepService = {
     if (early) return early;
 
     const { fields, facts } = await lifecycleFields(user, email, { state, now, timeZone });
+
+    const notReady = email.notReadyIf?.(facts);
+    if (notReady) {
+      const dueAt = email.dueAt({ enteredAt: state.entered_at, timeZone });
+      const gaveUp = now - dueAt > (email.maxWaitDays ?? 0) * SECONDS.DAY;
+      return gaveUp ? { kind: 'skipped', reason: `gave up waiting: ${notReady}` } : { kind: 'wait', reason: notReady };
+    }
     const skip = email.skipIf?.(facts);
     if (skip) return { kind: 'skipped', reason: skip };
     const hold = email.holdIf?.(facts);
     if (hold) return { kind: 'held', reason: hold };
 
-    const rendered = renderTemplate(loadTemplate(email.file), fields, {
+    const template = loadTemplate(email.file);
+    const variant = email.transform?.(facts);
+    const rendered = renderTemplate(variant ? { ...template, html: variant(template.html) } : template, fields, {
       utm: lifecycleUtm(email.key),
       skipUtmFor: [API_URL],
       // Hosted logo for the email header (absolute https URL, ideally ~2x for

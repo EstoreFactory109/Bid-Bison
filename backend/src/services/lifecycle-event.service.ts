@@ -10,7 +10,7 @@
 import { LIFECYCLE_FLOWS, enabledLifecycleFlows, isLifecycleFlowEnabled, type LifecycleEvent } from '../config/lifecycle-flows.js';
 import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
-import { lifecycleEmailQueue } from '../lib/queue.js';
+import { tickUser } from './lifecycle-activation.service.js';
 import { computeAudit } from './lifecycle-audit.service.js';
 import { currencyFor, isActivated, isLifecycleAccount, primaryMarketplace, targetAcos } from './lifecycle-account.service.js';
 import { lifecycleSweepService } from './lifecycle-sweep.service.js';
@@ -18,11 +18,6 @@ import { resolveUserTimeZone } from '../utils/lifecycle-time.util.js';
 import { logger } from '../utils/logger.js';
 
 const nowUnix = () => Math.floor(Date.now() / 1000);
-
-/** Runs the sweep for one user now, so an entry email goes out in seconds. */
-async function tickUser(userId: number): Promise<void> {
-  await lifecycleEmailQueue.add('user', { userId }, { jobId: `lifecycle-user-${userId}-${Date.now()}` });
-}
 
 export const lifecycleEventService = {
   async emit(userId: number | string, event: LifecycleEvent, payload?: Record<string, unknown>): Promise<void> {
@@ -46,11 +41,6 @@ export const lifecycleEventService = {
           // Flow 1's exit. The sweep re-checks the connection before every send
           // anyway; ending the flow here just stops it a tick sooner.
           await lifecycleRepository.endFlow(id, 1, event, at);
-          break;
-        case 'card_added':
-          // Flow 2's exit (and, once built, flow 3's entry). Re-checked before
-          // every flow 2 send too.
-          await lifecycleRepository.endFlow(id, 2, event, at);
           break;
       }
     } catch (err) {

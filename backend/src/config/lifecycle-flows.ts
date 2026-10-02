@@ -45,10 +45,21 @@ export interface LifecycleEmailDef {
   sender: LifecycleSender;
   countsTowardCap: boolean;
   /**
-   * When set the email is never sent — it is logged as skipped with this
-   * reason and the rest of the flow carries on (spec rule 8).
+   * Copy that must be checked against the product before it may go out (the
+   * spec's "placeholders — match them before launch"). Held with this reason
+   * until the email's key is listed in LIFECYCLE_APPROVED_EMAILS.
    */
-  blockedReason?: string;
+  approvalRequired?: string;
+  /**
+   * The email is due but its data is not in yet (flow 3 email 03 waits for week
+   * 1's reports). Returns why, to wait — nothing is logged and the next tick
+   * asks again — or null when ready. After `maxWaitDays` past the due time the
+   * email is skipped instead.
+   */
+  notReadyIf?: (facts: LifecycleFacts) => string | null;
+  maxWaitDays?: number;
+  /** A variant of the template to send instead, chosen from the facts. */
+  transform?: (facts: LifecycleFacts) => ((html: string) => string) | null;
   /**
    * The spec's per-email condition. Returns why the email should be skipped,
    * or null to send. A skipped email is final and does not move the schedule.
@@ -114,10 +125,10 @@ const FLOW_1: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      // The template still carries the example audit figures. The spec forbids
-      // sending invented numbers; remove this line once real anonymised ones
-      // are in the file.
-      blockedReason: 'awaiting real anonymised audit figures in the template',
+      // The template still carries example audit figures; the spec forbids
+      // sending invented numbers. Approve (LIFECYCLE_APPROVED_EMAILS) once real
+      // anonymised ones are in the file.
+      approvalRequired: 'real anonymised audit figures must replace the example ones in the template',
     },
     {
       key: 'flow1_email05',
@@ -226,10 +237,130 @@ const FLOW_2: LifecycleFlowDef = {
   ],
 };
 
+// ─── Flow 3: card added (onboarding) ──────────────────────────────────────────
+// Entry card_added (card on file + automation on), once per account. Exit when
+// the user cancels or the subscription ends. Paused while a payment has failed
+// or the Amazon connection is down.
+
+/**
+ * Flow 3 email 03's "honest version for a flat or bad week" (from the comment in
+ * the template): the headline stat table gives way to one plain sentence.
+ */
+export function honestFirstWeek(html: string): string {
+  const at = html.indexOf('{{saved_week1}}');
+  const start = at === -1 ? -1 : html.lastIndexOf('<table', at);
+  const end = at === -1 ? -1 : html.indexOf('</table>', at);
+  if (start === -1 || end === -1) return html;
+  const sentence =
+    '<p style="margin:0 0 16px;font-family:Helvetica, Arial, sans-serif;font-size:16px;line-height:1.6;color:#1E2A32;">' +
+    'Week one was mostly clean up. BidBison made {{bid_changes_week1}} adjustments, and results usually show in ' +
+    'weeks two to four as budget moves to what converts.</p>';
+  return html.slice(0, start) + sentence + html.slice(end + '</table>'.length);
+}
+
+const FLOW_3: LifecycleFlowDef = {
+  flow: 3,
+  name: 'Onboard',
+  entryEvent: 'card_added',
+  emails: [
+    {
+      key: 'flow3_email01',
+      file: 'flow-3/01-now-managing.html',
+      dueAt: (ctx) => ctx.enteredAt,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: false,
+    },
+    {
+      key: 'flow3_email02',
+      file: 'flow-3/02-pick-your-preset.html',
+      dueAt: atNine(2),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      approvalRequired: 'the preset names (Growth / Balanced / Profit) must match the app\'s presets',
+    },
+    {
+      // "+7 days, on week1_data_ready", and the user's first weekly report.
+      key: 'flow3_email03',
+      file: 'flow-3/03-first-week.html',
+      dueAt: atNine(7),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      notReadyIf: (f) => (f['week1_data_ready'] === true ? null : 'week 1 reports are not in yet'),
+      maxWaitDays: 6,
+      transform: (f) => (f['week1_honest'] === true ? honestFirstWeek : null),
+    },
+    {
+      key: 'flow3_email04',
+      file: 'flow-3/04-three-settings.html',
+      dueAt: atNine(14),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      approvalRequired: 'the three settings must match the app (per-campaign target ACoS does not exist)',
+    },
+    {
+      // Cross sell — never to existing SellerQI users (spec rule 10).
+      key: 'flow3_email05',
+      file: 'flow-3/05-sellerqi.html',
+      dueAt: atNine(21),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: () => 'no SellerQI customer list yet to keep existing SellerQI users out',
+    },
+    {
+      // Cross sell — never to existing Refunzo users, and FBA sellers only.
+      key: 'flow3_email06',
+      file: 'flow-3/06-refunzo.html',
+      dueAt: atNine(30),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: () => 'no Refunzo customer list yet to keep existing Refunzo users out',
+    },
+    {
+      key: 'flow3_email07',
+      file: 'flow-3/07-annual.html',
+      dueAt: atNine(45),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: () => 'there is no annual plan to offer yet',
+    },
+    {
+      key: 'flow3_email08',
+      file: 'flow-3/08-referral.html',
+      dueAt: atNine(60),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: () => 'the referral program is not live',
+    },
+    {
+      key: 'flow3_email09',
+      file: 'flow-3/09-review.html',
+      dueAt: atNine(75),
+      category: 'marketing',
+      sender: 'jimi',
+      countsTowardCap: true,
+      holdIf: () => 'support requests are not recorded, so "no open support ticket" cannot be checked',
+    },
+  ],
+};
+
 export const LIFECYCLE_FLOWS: Readonly<Record<number, LifecycleFlowDef>> = {
   1: FLOW_1,
   2: FLOW_2,
+  3: FLOW_3,
 };
+
+/** Email keys whose placeholder copy has been checked (LIFECYCLE_APPROVED_EMAILS). */
+export function isEmailApproved(key: string): boolean {
+  return (process.env['LIFECYCLE_APPROVED_EMAILS'] ?? '').split(',').map((k) => k.trim()).includes(key);
+}
 
 /** Flows switched on by LIFECYCLE_FLOWS. Read per call so a test can stub the env. */
 export function enabledLifecycleFlows(): Set<number> {

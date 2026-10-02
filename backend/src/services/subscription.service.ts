@@ -34,6 +34,7 @@ import {
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { logger } from '../utils/logger.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
 import type {
@@ -495,6 +496,8 @@ async function attachPaymentMethodFromSetup(
 
   logger.info(`setup-checkout: payment method attached userId=${ctx.userId}`);
   await notifyCardConnected(ctx, paymentMethodId, 'existing_subscription', wasResumed);
+  // Lifecycle emails: a card may have completed "card on file + automation on".
+  void lifecycleActivationService.activationChanged(ctx.userId);
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -1007,6 +1010,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
     .catch(() => null);
   if (defaultPm) {
     await notifyCardConnected(ctx, defaultPm, 'new_subscription', false);
+    // Lifecycle emails: a card may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(ctx.userId);
   }
 }
 
@@ -1740,6 +1745,8 @@ async function updatePaymentMethod(userId: string, paymentMethodId: string): Pro
     throw Object.assign(new Error('No billing account found'), { statusCode: 404 });
   }
   await stripeClient.attachPaymentMethod(stripeInfo.stripe_id, paymentMethodId);
+  // Lifecycle emails: a card may have completed "card on file + automation on".
+  void lifecycleActivationService.activationChanged(userId);
 }
 
 // ── Add plan ──────────────────────────────────────────────────────────────────

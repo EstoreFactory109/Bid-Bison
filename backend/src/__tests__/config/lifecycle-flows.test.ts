@@ -7,7 +7,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { LIFECYCLE_FLOWS, enabledLifecycleFlows, isLifecycleFlowEnabled } from '../../config/lifecycle-flows.js';
+import { LIFECYCLE_FLOWS, enabledLifecycleFlows, honestFirstWeek, isLifecycleFlowEnabled } from '../../config/lifecycle-flows.js';
+import { loadTemplate, placeholdersIn } from '../../services/email-template.service.js';
 
 const iso = (u: number) => new Date(u * 1000).toISOString();
 const flow1 = LIFECYCLE_FLOWS[1]!;
@@ -46,9 +47,9 @@ describe('flow 1 schedule', () => {
     expect(flow1.emails.every((e) => e.category === 'marketing')).toBe(true);
   });
 
-  it('keeps email 04 blocked until the template has real figures', () => {
-    expect(flow1.emails.find((e) => e.key === 'flow1_email04')!.blockedReason).toBeTruthy();
-    expect(flow1.emails.filter((e) => e.blockedReason)).toHaveLength(1);
+  it('keeps email 04 waiting on approval until the template has real figures', () => {
+    expect(flow1.emails.find((e) => e.key === 'flow1_email04')!.approvalRequired).toBeTruthy();
+    expect(flow1.emails.filter((e) => e.approvalRequired)).toHaveLength(1);
   });
 });
 
@@ -90,6 +91,51 @@ describe('flow 2 schedule and conditions', () => {
     expect(withCopy).toEqual(['flow2_email01', 'flow2_email03', 'flow2_email04', 'flow2_email05', 'flow2_email07']);
     expect(by['flow2_email01']!.holdIf!({ collect_card: false })).toBeTruthy();
     expect(by['flow2_email01']!.holdIf!({ collect_card: true })).toBeNull();
+  });
+});
+
+describe('flow 3 schedule and conditions', () => {
+  const flow3 = LIFECYCLE_FLOWS[3]!;
+  const by = Object.fromEntries(flow3.emails.map((e) => [e.key, e]));
+
+  it('sends 01 at card_added, then 09:00 local on days 2, 7, 14, 21, 30, 45, 60, 75', () => {
+    const enteredAt = Date.parse('2026-10-05T18:00:00Z') / 1000; // 11:00 PDT
+    const days = flow3.emails.slice(1).map((e) =>
+      (e.dueAt({ enteredAt, timeZone: 'UTC' }) - Date.parse('2026-10-05T09:00:00Z') / 1000) / 86_400);
+    expect(by['flow3_email01']!.dueAt({ enteredAt, timeZone: 'UTC' })).toBe(enteredAt);
+    expect(days).toEqual([2, 7, 14, 21, 30, 45, 60, 75]);
+  });
+
+  it('signs only 09 as Jimi, and only 01 skips the daily limit', () => {
+    expect(flow3.emails.filter((e) => e.sender === 'jimi').map((e) => e.key)).toEqual(['flow3_email09']);
+    expect(flow3.emails.filter((e) => !e.countsTowardCap).map((e) => e.key)).toEqual(['flow3_email01']);
+  });
+
+  it('waits on copy approval for 02 and 04, and on missing data or programs for 05-09', () => {
+    expect(flow3.emails.filter((e) => e.approvalRequired).map((e) => e.key)).toEqual(['flow3_email02', 'flow3_email04']);
+    for (const key of ['flow3_email05', 'flow3_email06', 'flow3_email07', 'flow3_email09']) {
+      expect(by[key]!.holdIf!({}), key).toBeTruthy();
+    }
+    expect(by['flow3_email08']!.skipIf!({})).toBe('the referral program is not live');
+  });
+
+  it('03 waits for week 1 data, and switches to the honest copy for a flat week', () => {
+    const e = by['flow3_email03']!;
+    expect(e.notReadyIf!({ week1_data_ready: false })).toBeTruthy();
+    expect(e.notReadyIf!({ week1_data_ready: true })).toBeNull();
+    expect(e.transform!({ week1_honest: false })).toBeNull();
+    expect(e.transform!({ week1_honest: true })).toBe(honestFirstWeek);
+  });
+
+  it('the honest copy drops the headline stats, keeping only the bid-change count', () => {
+    const html = loadTemplate('flow-3/03-first-week.html').html;
+    const honest = honestFirstWeek(html);
+    const used = placeholdersIn(honest.replace(/<!--[\s\S]*?-->/g, ''));
+    expect(used).toContain('bid_changes_week1');
+    for (const gone of ['saved_week1', 'paused_week1', 'new_keywords_week1', 'acos_start', 'acos_now']) {
+      expect(used, gone).not.toContain(gone);
+    }
+    expect(honest).toContain('Week one was mostly clean up.');
   });
 });
 

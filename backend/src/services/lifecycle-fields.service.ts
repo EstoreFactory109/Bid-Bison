@@ -15,9 +15,10 @@ import type { FlowStateRow } from '../repositories/lifecycle.repository.js';
 import type { MergeFields } from './email-template.service.js';
 import type { AuditSnapshot } from './lifecycle-audit.service.js';
 import { trackUrl, unsubscribeUrl } from './mail.service.js';
-import { planMonthlyPrice } from './lifecycle-account.service.js';
+import { currencyFor, planMonthlyPrice, primaryMarketplace } from './lifecycle-account.service.js';
+import { actionCounts, hasReportDataThrough, isoDate, performance, savedSpend } from './lifecycle-metrics.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
+import { formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
 import { SECONDS } from '../utils/lifecycle-time.util.js';
 
 export interface FieldContext {
@@ -113,11 +114,57 @@ async function flow2(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
   return { fields, facts };
 }
 
+/**
+ * Flow 3 email 03, the first week: days 0-6 from card_added against the 7 days
+ * before it. Sends the template's honest version — no headline stat — when the
+ * week was flat or bad (nothing saved, ACoS up) or its stats cannot all be shown.
+ */
+async function firstWeek(user: User, ctx: FieldContext): Promise<ResolvedFields> {
+  const fields: MergeFields = {};
+  const facts: LifecycleFacts = { week1_data_ready: false };
+
+  const marketplaceId = await primaryMarketplace(user);
+  if (!user.db_name || !marketplaceId) return { fields, facts };
+  const startedAt = ctx.state.entered_at;
+  const week = { start: isoDate(startedAt), end: isoDate(startedAt, 6) };
+  const before = { start: isoDate(startedAt, -7), end: isoDate(startedAt, -1) };
+
+  facts['week1_data_ready'] = await hasReportDataThrough(user.db_name, marketplaceId, week.end);
+  if (!facts['week1_data_ready']) return { fields, facts };
+
+  const [acts, prior, now, saved] = await Promise.all([
+    actionCounts(user.db_name, marketplaceId, week),
+    performance(user.db_name, marketplaceId, before),
+    performance(user.db_name, marketplaceId, week),
+    savedSpend(user.db_name, marketplaceId, startedAt, week),
+  ]);
+  const bidChanges = acts.raised + acts.lowered;
+  const pausedOrLowered = acts.paused + acts.lowered;
+
+  // Only judged once "saved" can be measured; until then the email is held for
+  // saved_week1 rather than defaulting everyone to the flat-week copy.
+  facts['week1_honest'] = saved !== null && (
+    saved <= 0 ||
+    prior.acos === null || now.acos === null || now.acos > prior.acos ||
+    pausedOrLowered === 0 || acts.harvested === 0
+  );
+
+  const currency = currencyFor(marketplaceId);
+  Object.assign(fields, {
+    saved_week1:        positiveMoney(saved, currency),
+    bid_changes_week1:  positiveCount(bidChanges),
+    paused_week1:       positiveCount(pausedOrLowered),
+    new_keywords_week1: positiveCount(acts.harvested),
+    acos_start:         prior.acos === null ? null : formatPercent(prior.acos),
+    acos_now:           now.acos === null ? null : formatPercent(now.acos),
+  });
+  return { fields, facts };
+}
+
 export async function lifecycleFields(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
   const common = commonFields(user, email);
-  if (ctx.state.flow === 2) {
-    const own = await flow2(user, email, ctx);
-    return { fields: { ...common, ...own.fields }, facts: own.facts };
-  }
-  return { fields: common, facts: {} };
+  let own: ResolvedFields = { fields: {}, facts: {} };
+  if (ctx.state.flow === 2) own = await flow2(user, email, ctx);
+  else if (email.key === 'flow3_email03') own = await firstWeek(user, ctx);
+  return { fields: { ...common, ...own.fields }, facts: own.facts };
 }

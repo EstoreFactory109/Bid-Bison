@@ -34,6 +34,11 @@ const sendLifecycle   = vi.fn();
 const isActivated     = vi.fn();
 const planPrice       = vi.fn();
 const collectCard     = vi.fn();
+const activation      = vi.fn();
+const actions         = vi.fn();
+const perf            = vi.fn();
+const dataThrough     = vi.fn();
+const saved           = vi.fn();
 
 vi.mock('../../repositories/lifecycle.repository.js', () => ({
   lifecycleRepository: new Proxy({}, { get: (_t, k: string) => (...a: unknown[]) => repo[k as keyof typeof repo](...a) }),
@@ -54,6 +59,18 @@ vi.mock('../../services/mail.service.js', () => ({
 vi.mock('../../services/lifecycle-account.service.js', () => ({
   isActivated: (...a: unknown[]) => isActivated(...a),
   planMonthlyPrice: (...a: unknown[]) => planPrice(...a),
+  primaryMarketplace: async () => 'ATVPDKIKX0DER',
+  currencyFor: () => 'USD',
+}));
+vi.mock('../../services/lifecycle-activation.service.js', () => ({
+  lifecycleActivationService: { activationChanged: (...a: unknown[]) => activation(...a) },
+}));
+vi.mock('../../services/lifecycle-metrics.service.js', () => ({
+  isoDate: (unix: number, days = 0) => new Date((unix + days * 86_400) * 1000).toISOString().slice(0, 10),
+  actionCounts: (...a: unknown[]) => actions(...a),
+  performance: (...a: unknown[]) => perf(...a),
+  hasReportDataThrough: (...a: unknown[]) => dataThrough(...a),
+  savedSpend: (...a: unknown[]) => saved(...a),
 }));
 vi.mock('../../repositories/app-settings.repository.js', () => ({
   appSettingsRepository: { getStripeCollectCard: (...a: unknown[]) => collectCard(...a) },
@@ -105,6 +122,7 @@ beforeEach(() => {
   isActivated.mockResolvedValue(false);
   planPrice.mockResolvedValue(49);
   collectCard.mockResolvedValue(true);
+  activation.mockResolvedValue(undefined);
 });
 
 describe('switch', () => {
@@ -217,12 +235,20 @@ describe('flow 1', () => {
     expect(repo.countCappedSent).not.toHaveBeenCalled();
   });
 
-  it('skips email 04 (blocked until it has real figures) and leaves the schedule alone', async () => {
+  it('holds email 04 until its copy is approved, and leaves the schedule alone', async () => {
     repo.listRunLog.mockResolvedValue(['01', '02', '03'].map((n) => logRow(`flow1_email${n}`)));
     await lifecycleSweepService.processUser(state, SIGNUP + 3 * DAY);
 
     expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow1_email04', 'skipped']);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow1_email04', 'held']);
+    expect(String(outcomes()[0]?.[2])).toMatch(/^needs approval: /);
+  });
+
+  it('sends email 04 once its key is listed as approved', async () => {
+    vi.stubEnv('LIFECYCLE_APPROVED_EMAILS', 'flow3_email02, flow1_email04');
+    repo.listRunLog.mockResolvedValue(['01', '02', '03'].map((n) => logRow(`flow1_email${n}`)));
+    await lifecycleSweepService.processUser(state, SIGNUP + 3 * DAY);
+    expect(sentKeys()).toEqual(['flow1_email04']);
   });
 
   it('after falling behind, skips stale emails and sends only the current one', async () => {
@@ -331,10 +357,11 @@ describe('flow 2', () => {
     expect(mail['html']).toContain('token=7-dashboard-flow2_email01');
   });
 
-  it('ends the flow once the user has a card and automation on', async () => {
+  it('ends the flow once the user has a card and automation on, and hands over to flow 3', async () => {
     isActivated.mockResolvedValue(true);
     await lifecycleSweepService.processUser(flow2State(), AUDIT + 2 * DAY);
     expect(repo.endFlow).toHaveBeenCalledWith(7, 2, 'card_added', AUDIT + 2 * DAY);
+    expect(activation).toHaveBeenCalledWith(7);
     expect(sendLifecycle).not.toHaveBeenCalled();
   });
 
@@ -418,3 +445,126 @@ describe('flow 2', () => {
     expect(mail['fromName']).toBe('Jimi from BidBison');
   });
 });
+
+describe('flow 3', () => {
+  // card_added at 11:00 PDT on Mon 2026-10-05.
+  const CARD = Date.parse('2026-10-05T18:00:00Z') / 1000;
+  const flow3State: FlowStateRow = {
+    user_id: 7, flow: 3, entry_event: 'card_added', entered_at: CARD, ended_at: null, end_reason: null, data: null,
+  };
+  const sentAt = (...nums: string[]) => nums.map((n) => logRow(`flow3_email${n}`));
+
+  beforeEach(() => {
+    vi.stubEnv('LIFECYCLE_FLOWS', '1,2,3');
+    findById.mockResolvedValue(user({ stripe_status: 'trialing' }));
+    connectionState.mockResolvedValue({ spApi: true, advertisingApi: true, both: true });
+    dataThrough.mockResolvedValue(true);
+    actions.mockResolvedValue({ raised: 14, lowered: 32, paused: 6, harvested: 5 });
+    perf.mockImplementation(async (_db: string, _m: string, w: { start: string }) =>
+      w.start === '2026-09-28' ? { spend: 900, sales: 2000, acos: 45 } : { spend: 800, sales: 2400, acos: 33.3 });
+    saved.mockResolvedValue(212);
+  });
+
+  it('sends 01 the moment automation and a card are both on', async () => {
+    await lifecycleSweepService.processUser(flow3State, CARD);
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    expect(mail['emailKey']).toBe('flow3_email01');
+    expect(mail['subject']).toBe('BidBison is now managing your bids');
+  });
+
+  it('ends when the user cancels or the subscription ends', async () => {
+    findById.mockResolvedValue(user({ stripe_status: 'canceling' }));
+    await lifecycleSweepService.processUser(flow3State, CARD);
+    expect(repo.endFlow).toHaveBeenCalledWith(7, 3, 'cancel_requested', CARD);
+
+    vi.clearAllMocks();
+    repo.endFlow.mockResolvedValue(true);
+    findById.mockResolvedValue(user({ stripe_status: 'inactive' }));
+    await lifecycleSweepService.processUser(flow3State, CARD);
+    expect(repo.endFlow).toHaveBeenCalledWith(7, 3, 'subscription_ended', CARD);
+  });
+
+  it('pauses — sends and logs nothing — while a payment has failed or Amazon is disconnected', async () => {
+    findById.mockResolvedValue(user({ stripe_status: 'past_due' }));
+    await lifecycleSweepService.processUser(flow3State, CARD);
+
+    findById.mockResolvedValue(user({ stripe_status: 'active' }));
+    connectionState.mockResolvedValue({ spApi: true, advertisingApi: false, both: false });
+    await lifecycleSweepService.processUser(flow3State, CARD);
+
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(repo.recordOutcome).not.toHaveBeenCalled();
+    expect(repo.endFlow).not.toHaveBeenCalled();
+  });
+
+  it('holds 02 until its preset names are approved', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 2 * DAY);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email02', 'held']);
+  });
+
+  it('03 quotes the first week against the week before', async () => {
+    vi.stubEnv('LIFECYCLE_APPROVED_EMAILS', 'flow3_email02');
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 7 * DAY);
+
+    const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
+    expect(mail['emailKey']).toBe('flow3_email03');
+    // 14 raised + 32 lowered = 46 changes; 6 paused + 32 lowered = 38; ACoS 45.0% → 33.3%
+    for (const text of ['$212', '46 bid adjustments', '38 bleeding keywords', '5 converting', '45.0%', '33.3%']) {
+      expect(mail['html']).toContain(text);
+    }
+    expect(actions.mock.calls[0]?.[2]).toEqual({ start: '2026-10-05', end: '2026-10-11' });
+  });
+
+  it('03 uses the honest copy when nothing was saved', async () => {
+    saved.mockResolvedValue(0);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 7 * DAY);
+
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    expect(html).toContain('Week one was mostly clean up. BidBison made 46 adjustments');
+    expect(html).not.toContain('spend cut from keywords');
+  });
+
+  it('03 uses the honest copy when ACoS rose', async () => {
+    perf.mockImplementation(async (_db: string, _m: string, w: { start: string }) =>
+      w.start === '2026-09-28' ? { spend: 900, sales: 3000, acos: 30 } : { spend: 900, sales: 2000, acos: 45 });
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 7 * DAY);
+    expect((sendLifecycle.mock.calls[0]![0] as { html: string }).html).toContain('Week one was mostly clean up.');
+  });
+
+  it('03 is held while "saved" has no agreed formula', async () => {
+    saved.mockResolvedValue(null);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 7 * DAY);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([['flow3_email03', 'held', 'missing: saved_week1']]);
+  });
+
+  it('03 waits, logging nothing, until week 1 reports are in — then gives up after six days', async () => {
+    dataThrough.mockResolvedValue(false);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 9 * DAY);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(repo.recordOutcome).not.toHaveBeenCalled();
+
+    await lifecycleSweepService.processUser(flow3State, CARD + 13 * DAY + 2 * HOUR);
+    expect(outcomes()).toEqual([['flow3_email03', 'skipped', 'gave up waiting: week 1 reports are not in yet']]);
+  });
+
+  it('skips 08 while there is no referral program, and holds 09 for its missing checks', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 60 * DAY);
+    expect(outcomes()).toEqual([['flow3_email08', 'skipped', 'the referral program is not live']]);
+
+    vi.clearAllMocks();
+    repo.recordOutcome.mockResolvedValue(undefined);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07', '08'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 75 * DAY);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email09', 'held']);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+  });
+});
+
