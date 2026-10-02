@@ -15,6 +15,16 @@ export function unsubscribeUrl(userId: string | number): string {
   return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
 }
 
+/** Opt out of the weekly report only (spec: account updates have their own opt-out). */
+export function weeklyUnsubscribeUrl(userId: string | number): string {
+  return `${unsubscribeUrl(userId)}&list=weekly`;
+}
+
+/** The page where a user chooses which BidBison emails they get. */
+export function emailPreferencesUrl(userId: string | number): string {
+  return `${apiUrl}/api/v1/email-preferences?token=${generateUnsubscribeToken(userId)}`;
+}
+
 /**
  * Wraps a lifecycle-email CTA link in a click-tracking redirect. The actual
  * destination is never encoded in the URL — the redirect endpoint maps linkType

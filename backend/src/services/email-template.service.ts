@@ -62,6 +62,44 @@ export function loadTemplate(file: string): EmailTemplate {
   return template;
 }
 
+/**
+ * Replaces an optional block — everything from its `<!-- NAME ... -->` comment
+ * through `<!-- END NAME -->` — with `content` ('' removes it). The weekly report
+ * marks its WATCH BLOCK and ROTATING SLOT this way. A template without the
+ * block is returned unchanged.
+ */
+export function replaceBlock(html: string, name: string, content: string): string {
+  const open = html.search(new RegExp(`<!--\\s*${name}\\b`));
+  if (open === -1) return html;
+  const endMarker = new RegExp(`<!--\\s*END ${name}\\s*-->`);
+  const rest = html.slice(open);
+  const close = rest.search(endMarker);
+  if (close === -1) return html;
+  const closeLen = rest.slice(close).match(endMarker)![0].length;
+  return html.slice(0, open) + content + html.slice(open + close + closeLen);
+}
+
+/** Removes the innermost `<table>` around `needle` (a stat block built round one field). */
+export function removeTableContaining(html: string, needle: string): string {
+  const at = html.indexOf(needle);
+  const start = at === -1 ? -1 : html.lastIndexOf('<table', at);
+  const end = at === -1 ? -1 : html.indexOf('</table>', at);
+  if (start === -1 || end === -1) return html;
+  return html.slice(0, start) + html.slice(end + '</table>'.length);
+}
+
+const fragments = new Map<string, string>();
+
+/** A partial template with no subject of its own — the weekly report's rotating slots. */
+export function loadFragment(file: string): string {
+  let html = fragments.get(file);
+  if (html === undefined) {
+    html = readFileSync(join(TEMPLATES_DIR, file), 'utf8');
+    fragments.set(file, html);
+  }
+  return html;
+}
+
 /** Every {{field}} name used in `text`. */
 export function placeholdersIn(text: string): string[] {
   return [...new Set([...text.matchAll(PLACEHOLDER)].map((m) => m[1]!))];

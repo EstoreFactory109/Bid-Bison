@@ -29,6 +29,8 @@ import {
   sendIntegrationCompleteEmail,
 } from '../services/mail.service.js';
 import { opsDigestService } from '../services/ops-digest.service.js';
+import { isLifecycleFlowEnabled, WEEKLY_REPORT_FLOW } from '../config/lifecycle-flows.js';
+import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
 import { fetchIntegrationSummary } from '../services/integration-complete-email.service.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { stripeClient } from '../lib/stripe.client.js';
@@ -394,6 +396,13 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
 
       if (user.email_subscribed === 0) {
         logger.info(`email-worker: skipping weekly-performance for userId=${userId} (unsubscribed)`);
+        return;
+      }
+
+      // Lifecycle flow 5 replaces this report for the accounts it covers (those
+      // that reached card_added); everyone else keeps getting this one.
+      if (isLifecycleFlowEnabled(WEEKLY_REPORT_FLOW) && (await lifecycleRepository.hasEvent(user.id, 'card_added'))) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (lifecycle weekly report)`);
         return;
       }
 

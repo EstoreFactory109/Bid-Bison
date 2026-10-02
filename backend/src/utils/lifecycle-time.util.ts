@@ -119,6 +119,37 @@ export function localDayBounds(unix: number, tz: string): { start: number; end: 
 
 export const SECONDS = { HOUR, DAY } as const;
 
+/** YYYY-MM-DD of the local calendar day `days` after the one containing `unix`. */
+export function localDate(unix: number, tz: string, days = 0): string {
+  const p = localParts(unix, tz);
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day + days));
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The Monday of the local week containing `unix` (weeks run Monday to Sunday),
+ * as a YYYY-MM-DD date, and the instant that Monday shows `hour`:00 locally.
+ */
+export function localMonday(unix: number, tz: string, hour: number): { date: string; at: number } {
+  const p = localParts(unix, tz);
+  const weekday = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay(); // 0 = Sunday
+  const back = (weekday + 6) % 7;
+  return {
+    date: localDate(unix, tz, -back),
+    at: zonedTimeToUnix(p.year, p.month, p.day - back, hour, 0, tz),
+  };
+}
+
+/** Days from one YYYY-MM-DD date to another (positive when `to` is later). */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+/** `date` shifted by `days`, YYYY-MM-DD. */
+export function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
 // ISO country → zone, for users who have not connected a marketplace yet. Built
 // from the marketplace list (each marketplace's main zone), plus the ISO code the
 // list spells differently and a few seller countries with no marketplace of their own.

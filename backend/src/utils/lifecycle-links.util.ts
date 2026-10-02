@@ -7,14 +7,20 @@
  * the final destination instead, so the tags land where analytics can see them.
  */
 
-/** `flow1_email02`, `flow4_email03a`, `flow5_weekly` — the lifecycle email keys. */
-const LIFECYCLE_SOURCE = /^flow\d+_(email\d{2}[a-z]?|weekly)$/;
+/**
+ * `flow1_email02`, `flow4_email03a`, `flow5_weekly` — the lifecycle email keys —
+ * and `flow5_weekly_slot3`, a weekly report carrying rotating slot 3.
+ */
+const LIFECYCLE_SOURCE = /^flow\d+_(email\d{2}[a-z]?|weekly(_slot[1-5])?)$/;
 
 export function isLifecycleSource(sourceEmail: string): boolean {
   return LIFECYCLE_SOURCE.test(sourceEmail);
 }
 
+/** Spec: flow{N}_email{NN}; the weekly report is flow5_weekly plus utm_content=slot{N}. */
 export function lifecycleUtm(emailKey: string): Record<string, string> {
+  const weekly = emailKey.match(/^(flow5_weekly)_(slot[1-5])$/);
+  if (weekly) return { utm_source: 'email', utm_medium: 'lifecycle', utm_campaign: weekly[1]!, utm_content: weekly[2]! };
   return { utm_source: 'email', utm_medium: 'lifecycle', utm_campaign: emailKey };
 }
 

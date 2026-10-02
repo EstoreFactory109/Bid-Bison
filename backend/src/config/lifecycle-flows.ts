@@ -362,13 +362,40 @@ export function isEmailApproved(key: string): boolean {
   return (process.env['LIFECYCLE_APPROVED_EMAILS'] ?? '').split(',').map((k) => k.trim()).includes(key);
 }
 
+// ─── Flow 5: the weekly report ────────────────────────────────────────────────
+// Not a flow a user is "in" — it runs alongside flow 3 for every account that
+// reached card_added — so it has no entry in LIFECYCLE_FLOWS; see
+// lifecycle-weekly.service.ts. Monday 08:00 local, covering Monday to Sunday.
+export const WEEKLY_REPORT_FLOW = 5;
+
+export const WEEKLY_REPORT = {
+  /** utm_campaign and the X-BidBison-Email header; each week logs as `${key}_${monday}`. */
+  key: 'flow5_weekly',
+  goodWeek: 'flow-5/01-weekly-report-good-week.html',
+  toughWeek: 'flow-5/02-weekly-report-tough-week.html',
+  slots: {
+    1: 'flow-5/rotating-slots/slot-1-feature-tip.html',
+    2: 'flow-5/rotating-slots/slot-2-sellerqi.html',
+    3: 'flow-5/rotating-slots/slot-3-refunzo.html',
+    4: 'flow-5/rotating-slots/slot-4-referral.html',
+    5: 'flow-5/rotating-slots/slot-5-case-study.html',
+  } as Record<1 | 2 | 3 | 4 | 5, string>,
+  sendHour: 8,
+  /** A report not out within this long after Monday 08:00 is skipped, not sent late. */
+  sendWindowHours: 24,
+  /** "The first Monday that's at least 5 days after email 03." */
+  startGapDays: 5,
+  /** Spec starting point — tune after a month of real data. */
+  toughWeekPercent: 10,
+} as const;
+
 /** Flows switched on by LIFECYCLE_FLOWS. Read per call so a test can stub the env. */
 export function enabledLifecycleFlows(): Set<number> {
   const raw = process.env['LIFECYCLE_FLOWS'] ?? '';
   const flows = new Set<number>();
   for (const part of raw.split(',')) {
     const n = Number(part.trim());
-    if (Number.isInteger(n) && LIFECYCLE_FLOWS[n]) flows.add(n);
+    if (Number.isInteger(n) && (LIFECYCLE_FLOWS[n] || n === WEEKLY_REPORT_FLOW)) flows.add(n);
   }
   return flows;
 }

@@ -68,19 +68,39 @@ export async function actionCounts(dbName: string, marketplaceId: string, w: Dat
 export interface Performance {
   spend: number;
   sales: number;
+  clicks: number;
   /** Percent; null with no sales (ACoS is undefined, not infinite, for the copy). */
   acos: number | null;
 }
 
-export async function performance(dbName: string, marketplaceId: string, w: DateWindow): Promise<Performance> {
+export interface CampaignPerformance {
+  name: string;
+  spend: number;
+  sales: number;
+  clicks: number;
+}
+
+export async function campaignRows(dbName: string, marketplaceId: string, w: DateWindow): Promise<CampaignPerformance[]> {
   const snap = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w.start, w.end);
+  return [...snap.sp, ...snap.sb, ...snap.sd].map((c) => ({
+    name: String(c['campaign_name'] ?? c['campaign_id'] ?? ''),
+    spend: Number(c['spend']) || 0,
+    sales: Number(c['sales']) || 0,
+    clicks: Number(c['clicks']) || 0,
+  }));
+}
+
+export async function performance(dbName: string, marketplaceId: string, w: DateWindow): Promise<Performance> {
+  const rows = await campaignRows(dbName, marketplaceId, w);
   let spend = 0;
   let sales = 0;
-  for (const c of [...snap.sp, ...snap.sb, ...snap.sd]) {
-    spend += Number(c['spend']) || 0;
-    sales += Number(c['sales']) || 0;
+  let clicks = 0;
+  for (const c of rows) {
+    spend += c.spend;
+    sales += c.sales;
+    clicks += c.clicks;
   }
-  return { spend, sales, acos: sales > 0 ? (spend / sales) * 100 : null };
+  return { spend, sales, clicks, acos: sales > 0 ? (spend / sales) * 100 : null };
 }
 
 /** Whether the reports have landed through `date` — "week 1 data exists". */

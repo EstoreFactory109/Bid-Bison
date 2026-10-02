@@ -2,6 +2,7 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { lifecycleSweepService } from '../services/lifecycle-sweep.service.js';
+import { lifecycleWeeklyService } from '../services/lifecycle-weekly.service.js';
 import { logger } from '../utils/logger.js';
 
 // Concurrency 1: the per-day limit is a read-then-send, so one user's sweep and
@@ -14,6 +15,10 @@ const lifecycleEmailWorker = new Worker<{ userId?: number }>(
       return;
     }
     await lifecycleSweepService.run();
+    // Flow 5 rides the same tick; a failure in one must not cost the other.
+    await lifecycleWeeklyService.run().catch((err: unknown) =>
+      logger.warn(`lifecycle-email: weekly pass failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
   },
   { connection: redisConnection, concurrency: 1, autorun: false },
 );

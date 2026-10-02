@@ -9,6 +9,10 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  addDays,
+  daysBetween,
+  localDate,
+  localMonday,
   FALLBACK_TIME_ZONE,
   hoursAfterOutsideQuiet,
   isValidTimeZone,
@@ -108,3 +112,26 @@ describe('resolveUserTimeZone', () => {
     expect(isValidTimeZone(null)).toBe(false);
   });
 });
+
+describe('weekly report dates', () => {
+  it('finds the local Monday and its 08:00, from any day of the week', () => {
+    // Sun 2026-10-11 23:30 in LA is already Monday in UTC — the week is still the LA week.
+    expect(localMonday(unix('2026-10-12T06:30:00Z'), LA, 8)).toEqual({ date: '2026-10-05', at: unix('2026-10-05T15:00:00Z') });
+    // Monday itself, before and after 08:00.
+    expect(localMonday(unix('2026-10-12T14:00:00Z'), LA, 8)).toEqual({ date: '2026-10-12', at: unix('2026-10-12T15:00:00Z') });
+    expect(localMonday(unix('2026-10-12T16:00:00Z'), LA, 8).date).toBe('2026-10-12');
+  });
+
+  it('keeps 08:00 local across the DST change', () => {
+    expect(iso(localMonday(unix('2026-11-04T12:00:00Z'), LA, 8).at)).toBe('2026-11-02T16:00:00.000Z'); // PST
+  });
+
+  it('does local-date arithmetic', () => {
+    expect(localDate(unix('2026-10-12T06:30:00Z'), LA)).toBe('2026-10-11');
+    expect(localDate(unix('2026-10-12T06:30:00Z'), LA, 1)).toBe('2026-10-12');
+    expect(addDays('2026-10-12', -7)).toBe('2026-10-05');
+    expect(addDays('2026-10-01', -1)).toBe('2026-09-30');
+    expect(daysBetween('2026-10-05', '2026-10-12')).toBe(7);
+  });
+});
+

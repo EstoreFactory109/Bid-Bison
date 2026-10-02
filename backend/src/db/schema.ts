@@ -75,6 +75,10 @@ export const users = mysqlTable('users', {
   stripe_renewal_date: bigint('stripe_renewal_date', { mode: 'number' }),
   // 1 = subscribed (default), 0 = user clicked unsubscribe link in email
   email_subscribed: int('email_subscribed').notNull().default(1),
+  // The weekly performance report's own opt-out (1 = gets it). Separate from
+  // email_subscribed on purpose: the lifecycle spec files the weekly report as an
+  // account update, so a marketing unsubscribe must not stop it.
+  weekly_report_subscribed: int('weekly_report_subscribed').notNull().default(1),
   // Unix seconds of the first time both SP-API and Advertising-API credentials were
   // connected. Set once (claim-then-set) by notifyAccountConnected(); anchors the
   // Stage 5/6 lifecycle-email timers independently of signup time.

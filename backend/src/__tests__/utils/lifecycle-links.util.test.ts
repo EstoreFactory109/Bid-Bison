@@ -36,3 +36,15 @@ describe('lifecycle UTM tags', () => {
     for (const k of ['email1', 'email4', 'integration-complete', 'flow1']) expect(isLifecycleSource(k)).toBe(false);
   });
 });
+
+describe('weekly report UTM', () => {
+  it('is flow5_weekly, plus utm_content for the rotating slot', () => {
+    expect(lifecycleUtm('flow5_weekly')).toEqual({ utm_source: 'email', utm_medium: 'lifecycle', utm_campaign: 'flow5_weekly' });
+    expect(lifecycleUtm('flow5_weekly_slot3')).toEqual({
+      utm_source: 'email', utm_medium: 'lifecycle', utm_campaign: 'flow5_weekly', utm_content: 'slot3',
+    });
+    expect(isLifecycleSource('flow5_weekly_slot3')).toBe(true);
+    expect(isLifecycleSource('flow5_weekly_slot9')).toBe(false);
+  });
+});
+

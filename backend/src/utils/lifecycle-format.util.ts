@@ -52,3 +52,27 @@ export const positiveMoney = (amount: unknown, currency: string | null): string 
 export const positiveCount = (n: unknown): string | null => (roundsToPositive(n) ? formatCount(n) : null);
 
 export const positivePercent = (n: unknown): string | null => (isPositive(n) ? formatPercent(n) : null);
+
+/**
+ * Week-on-week change for the weekly report: arrow plus whole percent, the
+ * spec's "▲ 6%" / "▼ 3%". An em dash when there is nothing to compare against.
+ */
+export function formatChange(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return '—';
+  if (Math.abs(pct) < 0.5) return '0%';
+  return `${pct > 0 ? '▲' : '▼'} ${Math.round(Math.abs(pct))}%`;
+}
+
+/** "rose 6%" / "fell 3%" / "held steady" — the same change, for a sentence. */
+export function describeChange(pct: number | null): string | null {
+  if (pct === null || !Number.isFinite(pct)) return null;
+  if (Math.abs(pct) < 0.5) return 'held steady';
+  return `${pct > 0 ? 'rose' : 'fell'} ${Math.round(Math.abs(pct))}%`;
+}
+
+/** Relative change from `before` to `after`, in percent; null when `before` is not positive. */
+export function percentChange(before: number | null, after: number | null): number | null {
+  if (before === null || after === null || !(before > 0)) return null;
+  return ((after - before) / before) * 100;
+}
+

@@ -55,8 +55,8 @@ describe('actionCounts', () => {
 
 describe('performance', () => {
   it('totals spend and sales across ad types, ACoS as a percent', async () => {
-    snapshot.mockResolvedValue({ sp: [{ spend: 300, sales: 1000 }], sb: [{ spend: 100, sales: 0 }], sd: [] });
-    expect(await metrics.performance('esf_db_x', 'M1', WEEK)).toEqual({ spend: 400, sales: 1000, acos: 40 });
+    snapshot.mockResolvedValue({ sp: [{ spend: 300, sales: 1000, clicks: 150 }], sb: [{ spend: 100, sales: 0, clicks: 50 }], sd: [] });
+    expect(await metrics.performance('esf_db_x', 'M1', WEEK)).toEqual({ spend: 400, sales: 1000, clicks: 200, acos: 40 });
   });
 
   it('has no ACoS without sales', async () => {

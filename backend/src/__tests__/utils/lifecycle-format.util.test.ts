@@ -7,6 +7,9 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  describeChange,
+  formatChange,
+  percentChange,
   formatCount,
   formatDayMonth,
   formatMoney,
@@ -47,3 +50,26 @@ describe('lifecycle formatting', () => {
     expect(positiveCount(47)).toBe('47');
   });
 });
+
+describe('week-on-week changes', () => {
+  it('shows an arrow and a whole percent, or a dash with nothing to compare', () => {
+    expect(formatChange(6.2)).toBe('▲ 6%');
+    expect(formatChange(-3.4)).toBe('▼ 3%');
+    expect(formatChange(0.2)).toBe('0%');
+    expect(formatChange(null)).toBe('—');
+  });
+
+  it('describes a change in words', () => {
+    expect(describeChange(12.4)).toBe('rose 12%');
+    expect(describeChange(-8)).toBe('fell 8%');
+    expect(describeChange(0)).toBe('held steady');
+    expect(describeChange(null)).toBeNull();
+  });
+
+  it('computes relative change, refusing a zero baseline', () => {
+    expect(percentChange(200, 250)).toBe(25);
+    expect(percentChange(0, 250)).toBeNull();
+    expect(percentChange(null, 5)).toBeNull();
+  });
+});
+

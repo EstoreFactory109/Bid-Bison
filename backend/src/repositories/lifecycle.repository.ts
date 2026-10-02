@@ -233,6 +233,55 @@ export const lifecycleRepository = {
     );
   },
 
+  /** Every account that reached card_added, with when — the weekly report's audience. */
+  async listActivatedUsers(): Promise<Array<{ user_id: number; activated_at: number }>> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT user_id, MIN(occurred_at) AS activated_at FROM lifecycle_events
+        WHERE event = 'card_added' GROUP BY user_id`,
+    );
+    return rows.map((r) => ({ user_id: Number(r['user_id']), activated_at: Number(r['activated_at']) }));
+  },
+
+  async getLogRow(userId: number, emailKey: string, flowEnteredAt: number): Promise<EmailLogRow | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, email_key, status, reason, attempts, last_attempt_at, sent_at
+         FROM lifecycle_email_log WHERE user_id = ? AND email_key = ? AND flow_entered_at = ? LIMIT 1`,
+      [userId, emailKey, flowEnteredAt],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id:              Number(r['id']),
+      email_key:       String(r['email_key']),
+      status:          String(r['status']) as EmailLogStatus,
+      reason:          r['reason'] == null ? null : String(r['reason']),
+      attempts:        Number(r['attempts'] ?? 0),
+      last_attempt_at: r['last_attempt_at'] == null ? null : Number(r['last_attempt_at']),
+      sent_at:         r['sent_at'] == null ? null : Number(r['sent_at']),
+    };
+  },
+
+  /** When `emailKey` was last sent to the user, in any flow run. */
+  async lastSentAt(userId: number, emailKey: string): Promise<number | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT MAX(sent_at) AS at FROM lifecycle_email_log
+        WHERE user_id = ? AND email_key = ? AND status = 'sent'`,
+      [userId, emailKey],
+    );
+    const at = rows[0]?.['at'];
+    return at == null ? null : Number(at);
+  },
+
+  /** How many emails whose key starts with `prefix` the user has been sent. */
+  async countSentWithPrefix(userId: number, prefix: string): Promise<number> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS n FROM lifecycle_email_log
+        WHERE user_id = ? AND email_key LIKE ? AND status = 'sent'`,
+      [userId, `${prefix}%`],
+    );
+    return Number(rows[0]?.['n'] ?? 0);
+  },
+
   /** Lifecycle emails sent to a user in [from, to) that count toward the daily limit. */
   async countCappedSent(userId: number, from: number, to: number): Promise<number> {
     const [rows] = await pool.query<RowDataPacket[]>(
