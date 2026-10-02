@@ -88,6 +88,10 @@ async function exitReason(flow: number, user: User): Promise<string | null | 'un
       if (user.stripe_status === 'canceled' || user.stripe_status === 'inactive') return 'subscription_ended';
       return null;
     }
+    case 4:
+      // reactivated: the scheduled cancel was undone, or a new subscription started.
+      // (A user-chosen "pause", the spec's other exit, does not exist in the product.)
+      return user.stripe_status === 'active' || user.stripe_status === 'trialing' ? 'reactivated' : null;
     default:
       return null;
   }
@@ -182,7 +186,7 @@ export const lifecycleSweepService = {
     }
 
     const due = pending
-      .map((email) => ({ email, dueAt: email.dueAt({ enteredAt: state.entered_at, timeZone }) }))
+      .map((email) => ({ email, dueAt: email.dueAt({ enteredAt: state.entered_at, timeZone, data: state.data }) }))
       .filter((d) => d.dueAt <= now);
     if (!due.length) return;
 
@@ -294,7 +298,7 @@ export const lifecycleSweepService = {
 
     const notReady = email.notReadyIf?.(facts);
     if (notReady) {
-      const dueAt = email.dueAt({ enteredAt: state.entered_at, timeZone });
+      const dueAt = email.dueAt({ enteredAt: state.entered_at, timeZone, data: state.data });
       const gaveUp = now - dueAt > (email.maxWaitDays ?? 0) * SECONDS.DAY;
       return gaveUp ? { kind: 'skipped', reason: `gave up waiting: ${notReady}` } : { kind: 'wait', reason: notReady };
     }

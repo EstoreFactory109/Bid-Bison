@@ -35,6 +35,7 @@ import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
+import { lifecycleCancelService } from './lifecycle-cancel.service.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
 import type {
@@ -701,6 +702,12 @@ async function cancelSubscription(
     logger.error(`cancel: recording cancellation failed for userId=${userId}: ${String(err)}`);
   });
 
+  // Lifecycle flow 4 (the cancel emails). The cancellation above already counts
+  // on its own; this only starts the emails, timed off when access ends — the
+  // same rule recordCancellation uses for access_ends_at.
+  const periodEnd = canceled.items?.data?.[0]?.current_period_end ?? sub.current_period_end;
+  void lifecycleCancelService.cancelRequested(userId, atPeriodEnd && periodEnd ? Number(periodEnd) : nowUnix());
+
   return { user_data: await getPublicUserData(userId) };
 }
 
@@ -818,6 +825,8 @@ async function reactivateSubscription(userId: string, dbName: string): Promise<v
   );
   // Scheduled cancellation removed — user is fully active again
   await subscriptionRepository.updateUserStripeStatus(userId, 'active');
+  // Lifecycle flow 4 ends on reactivation (the sweep re-checks before every send too).
+  void lifecycleCancelService.reactivated(userId);
 }
 
 // ── Webhook handling ──────────────────────────────────────────────────────────

@@ -67,6 +67,37 @@ export const lifecycleRepository = {
     );
   },
 
+  /** When the user first emitted `event`, or null if never. */
+  async eventTime(userId: number, event: string): Promise<number | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT MIN(occurred_at) AS at FROM lifecycle_events WHERE user_id = ? AND event = ?',
+      [userId, event],
+    );
+    const at = rows[0]?.['at'];
+    return at == null ? null : Number(at);
+  },
+
+  /**
+   * Merges `patch` into one flow run's data (flow 4 records the confirm click
+   * and the reason this way). Only that run, and only while it is running — a
+   * link from a finished cancellation changes nothing. Returns whether it applied.
+   */
+  async mergeFlowData(userId: number, flow: number, enteredAt: number, patch: Record<string, unknown>, at: number): Promise<boolean> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM lifecycle_flow_state
+        WHERE user_id = ? AND flow = ? AND entered_at = ? AND ended_at IS NULL LIMIT 1`,
+      [userId, flow, enteredAt],
+    );
+    if (!rows[0]) return false;
+    const merged = { ...(parseData(rows[0]['data']) ?? {}), ...patch };
+    const [result] = await pool.query<ResultSetHeader>(
+      `UPDATE lifecycle_flow_state SET data = ?, updated_at = ?
+        WHERE user_id = ? AND flow = ? AND entered_at = ? AND ended_at IS NULL`,
+      [JSON.stringify(merged), at, userId, flow, enteredAt],
+    );
+    return result.affectedRows === 1;
+  },
+
   /** Whether the user has ever emitted `event`. */
   async hasEvent(userId: number, event: string): Promise<boolean> {
     const [rows] = await pool.query<RowDataPacket[]>(

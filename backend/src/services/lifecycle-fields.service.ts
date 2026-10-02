@@ -10,7 +10,7 @@
  */
 
 import type { User } from '../models/user.model.js';
-import type { LifecycleEmailDef, LifecycleFacts } from '../config/lifecycle-flows.js';
+import { CANCEL_REASONS, type CancelReason, type LifecycleEmailDef, type LifecycleFacts } from '../config/lifecycle-flows.js';
 import type { FlowStateRow } from '../repositories/lifecycle.repository.js';
 import type { MergeFields } from './email-template.service.js';
 import type { AuditSnapshot } from './lifecycle-audit.service.js';
@@ -18,7 +18,11 @@ import { trackUrl, unsubscribeUrl } from './mail.service.js';
 import { currencyFor, planMonthlyPrice, primaryMarketplace } from './lifecycle-account.service.js';
 import { actionCounts, hasReportDataThrough, isoDate, performance, savedSpend } from './lifecycle-metrics.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
+import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
+import { wastedSpend } from './lifecycle-audit.service.js';
+import { LOG_RETENTION_DAYS } from './log-retention.service.js';
+import { generateActionToken } from '../utils/lifecycle-action-token.util.js';
+import { formatDayMonth, formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
 import { SECONDS } from '../utils/lifecycle-time.util.js';
 
 export interface FieldContext {
@@ -161,10 +165,119 @@ async function firstWeek(user: User, ctx: FieldContext): Promise<ResolvedFields>
   return { fields, facts };
 }
 
+const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
+
+/** app_settings JSON a business user maintains: what shipped for each cancel reason (email 05). */
+export const FIX_SUMMARIES_KEY = 'lifecycle_fix_summaries';
+
+async function fixSummaryFor(reason: CancelReason): Promise<string | null> {
+  const raw = await appSettingsRepository.getValue(FIX_SUMMARIES_KEY);
+  if (!raw) return null;
+  try {
+    const v = (JSON.parse(raw) as Record<string, unknown>)[reason];
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+const numberOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/**
+ * Flow 4, the cancel flow. Every email gets the cancel date and the signed
+ * one-click links; 01, 04 and 05 add their own numbers.
+ */
+async function flow4(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
+  const data = ctx.state.data ?? {};
+  const cancelDate = numberOr(data['cancel_date']);
+  const reasonKey = typeof data['reason'] === 'string' && data['reason'] in CANCEL_REASONS ? (data['reason'] as CancelReason) : null;
+  const link = (path: string, action: string) =>
+    `${API_URL}/api/v1/lifecycle/cancel/${path}?token=${generateActionToken({ userId: user.id, run: ctx.state.entered_at, action })}`;
+
+  const fields: MergeFields = {
+    cancel_date:        cancelDate ? formatDayMonth(cancelDate, ctx.timeZone) : null,
+    confirm_cancel_url: link('confirm', 'confirm'),
+    reason_url_price:   link('reason', 'reason:price'),
+    reason_url_results: link('reason', 'reason:results'),
+    reason_url_complex: link('reason', 'reason:complex'),
+    reason_url_noneed:  link('reason', 'reason:no_need'),
+    reason_url_other:   link('reason', 'reason:other'),
+    // There is no pause in the product; email 01 drops that option entirely.
+    pause_url:          null,
+  };
+  const facts: LifecycleFacts = { cancel_reason_key: reasonKey };
+
+  const marketplaceId = user.db_name ? await primaryMarketplace(user) : null;
+  const currency = marketplaceId ? currencyFor(marketplaceId) : null;
+
+  if (email.key === 'flow4_email01' && user.db_name && marketplaceId) {
+    // "What BidBison did for you", since it started managing the account. The
+    // rule log keeps LOG_RETENTION_DAYS, so lifetime counts are only known for
+    // accounts younger than that; otherwise the stat block comes out.
+    const startedAt = await lifecycleRepository.eventTime(user.id, 'card_added');
+    if (startedAt) {
+      const sinceStart = { start: isoDate(startedAt), end: isoDate(ctx.now) };
+      const complete = ctx.now - startedAt <= LOG_RETENTION_DAYS * SECONDS.DAY;
+      const [saved, acts] = await Promise.all([
+        savedSpend(user.db_name, marketplaceId, startedAt, sinceStart),
+        complete ? actionCounts(user.db_name, marketplaceId, sinceStart) : Promise.resolve(null),
+      ]);
+      const bidChanges = acts ? acts.raised + acts.lowered : null;
+      // hours_saved = bid changes × the agreed minutes per change (business-set).
+      const minutes = Number(process.env['LIFECYCLE_MINUTES_PER_BID_CHANGE']);
+      const hours = bidChanges !== null && minutes > 0 ? (bidChanges * minutes) / 60 : null;
+      Object.assign(fields, {
+        saved_to_date:     positiveMoney(saved, currency),
+        bid_changes_total: positiveCount(bidChanges),
+        paused_total:      positiveCount(acts ? acts.paused + acts.lowered : null),
+        hours_saved:       positiveCount(hours),
+      });
+    }
+    facts['show_stats'] = ['saved_to_date', 'bid_changes_total', 'paused_total', 'hours_saved'].every((k) => fields[k]);
+  }
+
+  if (email.key === 'flow4_email04' && user.db_name && marketplaceId && cancelDate) {
+    // Last 7 days before cancel_date vs the first 7 after.
+    const before = { start: isoDate(cancelDate, -7), end: isoDate(cancelDate, -1) };
+    const after = { start: isoDate(cancelDate), end: isoDate(cancelDate, 6) };
+    facts['after_data_ready'] = await hasReportDataThrough(user.db_name, marketplaceId, after.end);
+    if (facts['after_data_ready']) {
+      const [pBefore, pAfter, wBefore, wAfter] = await Promise.all([
+        performance(user.db_name, marketplaceId, before),
+        performance(user.db_name, marketplaceId, after),
+        wastedSpend(user.db_name, marketplaceId, before),
+        wastedSpend(user.db_name, marketplaceId, after),
+      ]);
+      Object.assign(fields, {
+        acos_before:  pBefore.acos === null ? null : formatPercent(pBefore.acos),
+        acos_after:   pAfter.acos === null ? null : formatPercent(pAfter.acos),
+        waste_before: positiveMoney(wBefore, currency),
+        waste_after:  positiveMoney(wAfter, currency),
+        sales_before: positiveMoney(pBefore.sales, currency),
+        sales_after:  positiveMoney(pAfter.sales, currency),
+      });
+      // "A real change to show": the week without BidBison was worse.
+      facts['got_worse'] =
+        (pBefore.acos !== null && pAfter.acos !== null && pAfter.acos > pBefore.acos) ||
+        wAfter > wBefore ||
+        pAfter.sales < pBefore.sales;
+    }
+  }
+
+  if (email.key === 'flow4_email05' && reasonKey) {
+    fields['cancel_reason'] = CANCEL_REASONS[reasonKey];
+    fields['fix_summary'] = await fixSummaryFor(reasonKey);
+    facts['fix_summary'] = fields['fix_summary'] as string | null;
+  }
+
+  return { fields, facts };
+}
+
 export async function lifecycleFields(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
   const common = commonFields(user, email);
   let own: ResolvedFields = { fields: {}, facts: {} };
   if (ctx.state.flow === 2) own = await flow2(user, email, ctx);
   else if (email.key === 'flow3_email03') own = await firstWeek(user, ctx);
+  else if (ctx.state.flow === 4) own = await flow4(user, email, ctx);
   return { fields: { ...common, ...own.fields }, facts: own.facts };
 }

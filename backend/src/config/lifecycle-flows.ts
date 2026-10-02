@@ -16,10 +16,13 @@
  */
 
 import { hoursAfterOutsideQuiet, localTimeDaysAfter } from '../utils/lifecycle-time.util.js';
+import { removeTableContaining } from '../services/email-template.service.js';
 
 export type LifecycleCategory = 'marketing' | 'account' | 'transactional';
 export type LifecycleSender = 'team' | 'jimi';
-export type LifecycleEvent = 'signed_up' | 'apis_connected' | 'audit_ready' | 'card_added';
+export type LifecycleEvent =
+  | 'signed_up' | 'apis_connected' | 'audit_ready' | 'card_added'
+  | 'cancel_requested' | 'cancel_finalised' | 'cancel_reason_submitted' | 'reactivated';
 
 /**
  * Raw values an email's send condition is judged on (numbers before they are
@@ -33,6 +36,8 @@ export interface ScheduleContext {
   enteredAt: number;
   /** The user's IANA time zone. */
   timeZone: string;
+  /** The run's lifecycle_flow_state.data — flow 4 times emails off cancel_date and the reason click. */
+  data?: Record<string, unknown> | null;
 }
 
 export interface LifecycleEmailDef {
@@ -351,10 +356,163 @@ const FLOW_3: LifecycleFlowDef = {
   ],
 };
 
+// ─── Flow 4: cancellation ─────────────────────────────────────────────────────
+// Entry cancel_requested (the in-app cancel — which already counts on its own;
+// no email ever has to be answered for it to take effect). Exit reactivated,
+// checked before every send. Emails 01-03 run from the cancel request, 04-06
+// from cancel_date, the day the paid period ends.
+
+/** The reasons email 02 offers, as its links label them. */
+export const CANCEL_REASONS = {
+  price:   "It's too expensive for me right now",
+  results: "I didn't see the results I wanted",
+  complex: 'It was too complicated to set up or use',
+  no_need: "I don't need it anymore",
+  other:   'Something else',
+} as const;
+export type CancelReason = keyof typeof CANCEL_REASONS;
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** cancel_date + `days`, 09:00 local. Falls back to the cancel request if cancel_date is missing. */
+const afterCancelDate = (days: number) => (ctx: ScheduleContext) =>
+  localTimeDaysAfter(num(ctx.data?.['cancel_date']) ?? ctx.enteredAt, days, SEND_HOUR, ctx.timeZone);
+
+/**
+ * Emails 03a-03d go 09:00 the day after the reason click. With no click they
+ * fall due alongside 04 and are skipped there, so the flow can still finish.
+ */
+const dayAfterReason = (ctx: ScheduleContext) => {
+  const reasonAt = num(ctx.data?.['reason_at']);
+  return reasonAt !== null ? localTimeDaysAfter(reasonAt, 1, SEND_HOUR, ctx.timeZone) : afterCancelDate(7)(ctx);
+};
+
+const onlyForReason = (reason: CancelReason) => (f: LifecycleFacts) =>
+  f['cancel_reason_key'] === reason ? null : `cancel reason is not "${reason}"`;
+
+const notForNoNeed = (f: LifecycleFacts) =>
+  f['cancel_reason_key'] === 'no_need' ? 'skipped for a "no longer needed" cancellation' : null;
+
+/**
+ * Email 01's variant: the pause option always comes out (the product has no
+ * pause — spec: "if pause doesn't exist yet, remove that option block"), and the
+ * results block too when there is nothing true to put in it (spec: "remove the
+ * stat block if saved_to_date is zero"), together with the sentence introducing it.
+ */
+export function beforeYouGoVariant(showStats: boolean): (html: string) => string {
+  return (html) => {
+    let out = removeTableContaining(html, '{{pause_url}}');
+    if (!showStats) {
+      out = removeTableContaining(out, '{{saved_to_date}}').replace(
+        "Before it goes through on {{cancel_date}}, here's what BidBison has done in your account since you started.",
+        'It goes through on {{cancel_date}}.',
+      );
+    }
+    return out;
+  };
+}
+
+const FLOW_4: LifecycleFlowDef = {
+  flow: 4,
+  name: 'Cancel',
+  entryEvent: 'cancel_requested',
+  emails: [
+    {
+      key: 'flow4_email01',
+      file: 'flow-4/01-before-you-go.html',
+      dueAt: (ctx) => ctx.enteredAt,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: false,
+      transform: (f) => beforeYouGoVariant(f['show_stats'] === true),
+    },
+    {
+      // On cancel_finalised: the confirm click in 01, or 24 hours after the request.
+      key: 'flow4_email02',
+      file: 'flow-4/02-cancellation-confirmed.html',
+      dueAt: (ctx) => num(ctx.data?.['finalised_at']) ?? ctx.enteredAt + 24 * 3600,
+      category: 'transactional',
+      sender: 'team',
+      countsTowardCap: false,
+    },
+    {
+      key: 'flow4_email03a',
+      file: 'flow-4/03a-reason-price.html',
+      dueAt: dayAfterReason,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: onlyForReason('price'),
+      holdIf: () => 'no approved retention offer, and no checkout to apply one',
+    },
+    {
+      key: 'flow4_email03b',
+      file: 'flow-4/03b-reason-results.html',
+      dueAt: dayAfterReason,
+      category: 'marketing',
+      sender: 'jimi',
+      countsTowardCap: true,
+      skipIf: onlyForReason('results'),
+    },
+    {
+      key: 'flow4_email03c',
+      file: 'flow-4/03c-reason-complex.html',
+      dueAt: dayAfterReason,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: onlyForReason('complex'),
+    },
+    {
+      key: 'flow4_email03d',
+      file: 'flow-4/03d-reason-no-need.html',
+      dueAt: dayAfterReason,
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: onlyForReason('no_need'),
+    },
+    {
+      key: 'flow4_email04',
+      file: 'flow-4/04-since-you-left.html',
+      dueAt: afterCancelDate(7),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      // Spec: only with permission to keep reading the account's ads data after
+      // cancellation — a business/legal call, so it waits on approval.
+      approvalRequired: 'confirm we may still read ads data after a cancellation',
+      notReadyIf: (f) => (f['after_data_ready'] === true ? null : 'the week after cancel_date is not in yet'),
+      maxWaitDays: 7,
+      skipIf: (f) =>
+        notForNoNeed(f) ?? (f['got_worse'] === true ? null : 'numbers did not get worse after BidBison stopped'),
+    },
+    {
+      key: 'flow4_email05',
+      file: 'flow-4/05-we-listened.html',
+      dueAt: afterCancelDate(30),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      skipIf: (f) => notForNoNeed(f) ?? (f['fix_summary'] ? null : 'no shipped change matches their reason'),
+    },
+    {
+      key: 'flow4_email06',
+      file: 'flow-4/06-month-on-us.html',
+      dueAt: afterCancelDate(60),
+      category: 'marketing',
+      sender: 'team',
+      countsTowardCap: true,
+      holdIf: () => 'no approved free-month offer, and no checkout to apply one',
+    },
+  ],
+};
+
 export const LIFECYCLE_FLOWS: Readonly<Record<number, LifecycleFlowDef>> = {
   1: FLOW_1,
   2: FLOW_2,
   3: FLOW_3,
+  4: FLOW_4,
 };
 
 /** Email keys whose placeholder copy has been checked (LIFECYCLE_APPROVED_EMAILS). */

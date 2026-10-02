@@ -27,6 +27,7 @@ const repo = {
   claimRetry:       vi.fn(),
   markSent:         vi.fn(),
   markFailed:       vi.fn(),
+  eventTime:        vi.fn(),
 };
 const findById        = vi.fn();
 const connectionState = vi.fn();
@@ -39,6 +40,8 @@ const actions         = vi.fn();
 const perf            = vi.fn();
 const dataThrough     = vi.fn();
 const saved           = vi.fn();
+const wasted          = vi.fn();
+const settingValue    = vi.fn();
 
 vi.mock('../../repositories/lifecycle.repository.js', () => ({
   lifecycleRepository: new Proxy({}, { get: (_t, k: string) => (...a: unknown[]) => repo[k as keyof typeof repo](...a) }),
@@ -65,6 +68,9 @@ vi.mock('../../services/lifecycle-account.service.js', () => ({
 vi.mock('../../services/lifecycle-activation.service.js', () => ({
   lifecycleActivationService: { activationChanged: (...a: unknown[]) => activation(...a) },
 }));
+vi.mock('../../services/lifecycle-audit.service.js', () => ({
+  wastedSpend: (...a: unknown[]) => wasted(...a),
+}));
 vi.mock('../../services/lifecycle-metrics.service.js', () => ({
   isoDate: (unix: number, days = 0) => new Date((unix + days * 86_400) * 1000).toISOString().slice(0, 10),
   actionCounts: (...a: unknown[]) => actions(...a),
@@ -73,7 +79,10 @@ vi.mock('../../services/lifecycle-metrics.service.js', () => ({
   savedSpend: (...a: unknown[]) => saved(...a),
 }));
 vi.mock('../../repositories/app-settings.repository.js', () => ({
-  appSettingsRepository: { getStripeCollectCard: (...a: unknown[]) => collectCard(...a) },
+  appSettingsRepository: {
+    getStripeCollectCard: (...a: unknown[]) => collectCard(...a),
+    getValue: (...a: unknown[]) => settingValue(...a),
+  },
 }));
 
 const { lifecycleSweepService } = await import('../../services/lifecycle-sweep.service.js');
@@ -123,6 +132,9 @@ beforeEach(() => {
   planPrice.mockResolvedValue(49);
   collectCard.mockResolvedValue(true);
   activation.mockResolvedValue(undefined);
+  repo.eventTime.mockResolvedValue(null);
+  settingValue.mockResolvedValue(null);
+  wasted.mockResolvedValue(0);
 });
 
 describe('switch', () => {
@@ -565,6 +577,130 @@ describe('flow 3', () => {
     await lifecycleSweepService.processUser(flow3State, CARD + 75 * DAY);
     expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email09', 'held']);
     expect(sendLifecycle).not.toHaveBeenCalled();
+  });
+});
+
+describe('flow 4', () => {
+  const REQ = Date.parse('2026-10-05T18:00:00Z') / 1000;      // cancel request, Mon 11:00 PDT
+  const CANCEL = Date.parse('2026-10-20T07:00:00Z') / 1000;   // paid period ends
+  const run = (data: Record<string, unknown> = {}): FlowStateRow => ({
+    user_id: 7, flow: 4, entry_event: 'cancel_requested', entered_at: REQ, ended_at: null, end_reason: null,
+    data: { cancel_date: CANCEL, ...data },
+  });
+  const sentAt = (...keys: string[]) => keys.map((k) => logRow(`flow4_email${k}`));
+  const mail = () => sendLifecycle.mock.calls[0]![0] as Record<string, string | undefined>;
+
+  beforeEach(() => {
+    vi.stubEnv('LIFECYCLE_FLOWS', '1,2,3,4');
+    findById.mockResolvedValue(user({ stripe_status: 'canceling' }));
+  });
+
+  it('01 goes at once: no pause option, no empty stats, and a one-click confirm link', async () => {
+    await lifecycleSweepService.processUser(run(), REQ);
+    const m = mail();
+    expect(m['emailKey']).toBe('flow4_email01');
+    expect(m['subject']).toBe("Before you go, here's what BidBison did for you");
+    expect(m['html']).toContain('It goes through on 20 Oct.');
+    expect(m['html']).not.toContain('Pause for a month');
+    expect(m['html']).not.toContain('bid adjustments made');
+    expect(m['html']).toMatch(/href="https:\/\/api\.bidbison\.com\/api\/v1\/lifecycle\/cancel\/confirm\?token=[^"]+"/);
+    expect(m['html']).not.toMatch(/\{\{|<!--/);
+  });
+
+  it('01 shows what BidBison did when every number is known', async () => {
+    vi.stubEnv('LIFECYCLE_MINUTES_PER_BID_CHANGE', '2');
+    repo.eventTime.mockResolvedValue(REQ - 30 * DAY);
+    saved.mockResolvedValue(640);
+    actions.mockResolvedValue({ raised: 40, lowered: 80, paused: 10, harvested: 4 });
+    await lifecycleSweepService.processUser(run(), REQ);
+    const html = mail()['html']!;
+    // 120 changes × 2 min = 4 hours; paused or lowered = 90
+    for (const text of ['$640', '120 bid adjustments', '90 bleeding keywords', 'About 4 hours']) expect(html).toContain(text);
+  });
+
+  it('ends the flow when the user reactivates', async () => {
+    findById.mockResolvedValue(user({ stripe_status: 'active' }));
+    await lifecycleSweepService.processUser(run(), REQ);
+    expect(repo.endFlow).toHaveBeenCalledWith(7, 4, 'reactivated', REQ);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('02 is transactional: it reaches an unsubscribed user, with no List-Unsubscribe header', async () => {
+    findById.mockResolvedValue(user({ stripe_status: 'canceling', email_subscribed: 0 }));
+    repo.listRunLog.mockResolvedValue(sentAt('01'));
+    await lifecycleSweepService.processUser(run(), REQ + DAY);
+    const m = mail();
+    expect(m['emailKey']).toBe('flow4_email02');
+    expect(m['subject']).toBe('Your cancellation is confirmed');
+    expect(m['listUnsubUrl']).toBeUndefined();
+    expect(m['html']).toContain('/api/v1/lifecycle/cancel/reason?token=');
+  });
+
+  it('02 goes as soon as the confirm link is clicked', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01'));
+    await lifecycleSweepService.processUser(run({ finalised_at: REQ + 600 }), REQ + 601);
+    expect(mail()['emailKey']).toBe('flow4_email02');
+  });
+
+  it('sends the 03 for the reason given — Jimi signs the "results" one', async () => {
+    const reasonAt = REQ + 3 * HOUR;
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(run({ reason: 'results', reason_at: reasonAt }), REQ + DAY);
+    // 03a is checked first and skipped (not its reason); the next tick reaches 03b.
+    expect(outcomes()).toEqual([['flow4_email03a', 'skipped', 'cancel reason is not "price"']]);
+
+    vi.clearAllMocks();
+    repo.listRunLog.mockResolvedValue([...sentAt('01', '02'), logRow('flow4_email03a', { status: 'skipped' })]);
+    await lifecycleSweepService.processUser(run({ reason: 'results', reason_at: reasonAt }), REQ + DAY);
+    expect(mail()['emailKey']).toBe('flow4_email03b');
+    expect(mail()['fromName']).toBe('Jimi from BidBison');
+  });
+
+  it('04 waits on approval to read ads data after a cancellation', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
+    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email04', 'held']);
+  });
+
+  it('04, once approved, shows the week without BidBison when it was worse — and skips when it was not', async () => {
+    vi.stubEnv('LIFECYCLE_APPROVED_EMAILS', 'flow4_email04');
+    dataThrough.mockResolvedValue(true);
+    perf.mockImplementation(async (_db: string, _m: string, w: { start: string }) =>
+      w.start === '2026-10-13' ? { spend: 700, sales: 2100, clicks: 1, acos: 33.3 } : { spend: 800, sales: 1600, clicks: 1, acos: 50 });
+    wasted.mockImplementation(async (_db: string, _m: string, w: { start: string }) => (w.start === '2026-10-13' ? 90 : 210));
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
+
+    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
+    const html = mail()['html']!;
+    for (const text of ['33.3%', '50.0%', '$90', '$210', '$2,100', '$1,600']) expect(html).toContain(text);
+
+    vi.clearAllMocks();
+    perf.mockResolvedValue({ spend: 700, sales: 2100, clicks: 1, acos: 33.3 });
+    wasted.mockResolvedValue(90);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
+    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
+    expect(sendLifecycle).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([['flow4_email04', 'skipped', 'numbers did not get worse after BidBison stopped']]);
+  });
+
+  it('05 tells them what changed for their reason, and is skipped when nothing did', async () => {
+    settingValue.mockResolvedValue(JSON.stringify({ complex: 'Setup is now a three-step wizard.' }));
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04'));
+    await lifecycleSweepService.processUser(run({ reason: 'complex' }), CANCEL + 30 * DAY + 12 * HOUR);
+    const html = mail()['html']!;
+    expect(html).toContain('It was too complicated to set up or use');
+    expect(html).toContain('Setup is now a three-step wizard.');
+
+    vi.clearAllMocks();
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04'));
+    await lifecycleSweepService.processUser(run({ reason: 'results' }), CANCEL + 30 * DAY + 12 * HOUR);
+    expect(outcomes()).toEqual([['flow4_email05', 'skipped', 'no shipped change matches their reason']]);
+  });
+
+  it('06 is held until a free-month offer can be applied', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04', '05'));
+    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 60 * DAY + 12 * HOUR);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email06', 'held']);
   });
 });
 

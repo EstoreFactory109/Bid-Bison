@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { LIFECYCLE_FLOWS, enabledLifecycleFlows, honestFirstWeek, isLifecycleFlowEnabled } from '../../config/lifecycle-flows.js';
+import { LIFECYCLE_FLOWS, beforeYouGoVariant, enabledLifecycleFlows, honestFirstWeek, isLifecycleFlowEnabled } from '../../config/lifecycle-flows.js';
 import { loadTemplate, placeholdersIn } from '../../services/email-template.service.js';
 
 const iso = (u: number) => new Date(u * 1000).toISOString();
@@ -136,6 +136,73 @@ describe('flow 3 schedule and conditions', () => {
       expect(used, gone).not.toContain(gone);
     }
     expect(honest).toContain('Week one was mostly clean up.');
+  });
+});
+
+describe('flow 4 schedule and conditions', () => {
+  const flow4 = LIFECYCLE_FLOWS[4]!;
+  const by = Object.fromEntries(flow4.emails.map((e) => [e.key, e]));
+  const REQ = Date.parse('2026-10-05T18:00:00Z') / 1000;           // cancel request, 11:00 PDT
+  const CANCEL = Date.parse('2026-10-20T07:00:00Z') / 1000;        // paid period ends (00:00 PDT)
+  const tz = 'America/Los_Angeles';
+  const at = (key: string, data: Record<string, unknown>) => iso(by[key]!.dueAt({ enteredAt: REQ, timeZone: tz, data }));
+
+  it('01 at once; 02 at the confirm click, else 24h later', () => {
+    expect(at('flow4_email01', { cancel_date: CANCEL })).toBe('2026-10-05T18:00:00.000Z');
+    expect(at('flow4_email02', { cancel_date: CANCEL })).toBe('2026-10-06T18:00:00.000Z');
+    expect(at('flow4_email02', { cancel_date: CANCEL, finalised_at: REQ + 600 })).toBe('2026-10-05T18:10:00.000Z');
+    expect(by['flow4_email02']!.category).toBe('transactional');
+  });
+
+  it('03s go 09:00 the day after the reason click; without one they fall due with 04', () => {
+    const reasonAt = Date.parse('2026-10-06T22:00:00Z') / 1000; // 15:00 PDT
+    expect(at('flow4_email03b', { cancel_date: CANCEL, reason_at: reasonAt })).toBe('2026-10-07T16:00:00.000Z');
+    expect(at('flow4_email03b', { cancel_date: CANCEL })).toBe(at('flow4_email04', { cancel_date: CANCEL }));
+  });
+
+  it('04, 05 and 06 count from cancel_date: +7, +30, +60 days at 09:00', () => {
+    expect(at('flow4_email04', { cancel_date: CANCEL })).toBe('2026-10-27T16:00:00.000Z');
+    expect(at('flow4_email05', { cancel_date: CANCEL })).toBe('2026-11-19T17:00:00.000Z'); // PST by then
+    expect(at('flow4_email06', { cancel_date: CANCEL })).toBe('2026-12-19T17:00:00.000Z');
+  });
+
+  it('sends each 03 only for its own reason — none for "other" or no answer', () => {
+    for (const [key, reason] of [['flow4_email03a', 'price'], ['flow4_email03b', 'results'], ['flow4_email03c', 'complex'], ['flow4_email03d', 'no_need']]) {
+      expect(by[key]!.skipIf!({ cancel_reason_key: reason }), key).toBeNull();
+      expect(by[key]!.skipIf!({ cancel_reason_key: 'other' }), key).toBeTruthy();
+      expect(by[key]!.skipIf!({ cancel_reason_key: null }), key).toBeTruthy();
+    }
+    expect(by['flow4_email03b']!.sender).toBe('jimi');
+  });
+
+  it('04 and 05 skip a "no longer needed" cancellation; 04 needs approval and a worse week', () => {
+    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'no_need', got_worse: true })).toBeTruthy();
+    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'no_need', fix_summary: 'x' })).toBeTruthy();
+    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'price', got_worse: false })).toBeTruthy();
+    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'price', got_worse: true })).toBeNull();
+    expect(by['flow4_email04']!.approvalRequired).toBeTruthy();
+    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'results', fix_summary: null })).toBeTruthy();
+  });
+
+  it('holds the two offer emails until an offer can be applied', () => {
+    expect(by['flow4_email03a']!.holdIf!({})).toBeTruthy();
+    expect(by['flow4_email06']!.holdIf!({})).toBeTruthy();
+  });
+
+  it('01 always drops the pause option, and drops the stats with their intro when there are none', () => {
+    const html = loadTemplate('flow-4/01-before-you-go.html').html;
+    const withStats = beforeYouGoVariant(true)(html);
+    expect(withStats).not.toContain('{{pause_url}}');
+    expect(withStats).toContain('{{saved_to_date}}');
+
+    const bare = beforeYouGoVariant(false)(html);
+    const used = placeholdersIn(bare.replace(/<!--[\s\S]*?-->/g, ''));
+    for (const gone of ['pause_url', 'saved_to_date', 'bid_changes_total', 'paused_total', 'hours_saved']) {
+      expect(used, gone).not.toContain(gone);
+    }
+    expect(bare).toContain('It goes through on {{cancel_date}}.');
+    expect(bare).toContain('{{confirm_cancel_url}}');
+    expect((bare.match(/<table/g) ?? []).length).toBe((bare.match(/<\/table>/g) ?? []).length);
   });
 });
 
