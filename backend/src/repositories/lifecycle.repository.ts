@@ -113,6 +113,15 @@ export const lifecycleRepository = {
     return out;
   },
 
+  /** The payload of the user's most recent `event`, or null. */
+  async lastEventPayload(userId: number, event: string): Promise<Record<string, unknown> | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT payload FROM lifecycle_events WHERE user_id = ? AND event = ? ORDER BY occurred_at DESC, id DESC LIMIT 1',
+      [userId, event],
+    );
+    return rows[0] ? parseData(rows[0]['payload']) : null;
+  },
+
   /** Whether the user has ever emitted `event`. */
   async hasEvent(userId: number, event: string): Promise<boolean> {
     const [rows] = await pool.query<RowDataPacket[]>(

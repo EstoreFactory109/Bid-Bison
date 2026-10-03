@@ -20,6 +20,8 @@ const repo = {
   getLogRow: vi.fn(),
   lastSentAt: vi.fn(),
   countSentWithPrefix: vi.fn(),
+  lastEventPayload: vi.fn(),
+  recordEvent: vi.fn(),
   recordOutcome: vi.fn(),
   claimSend: vi.fn(),
   claimRetry: vi.fn(),
@@ -72,7 +74,7 @@ vi.mock('../../services/mail.service.js', () => ({
   trackUrl: (id: unknown, type: string, src: string) => `https://api.bidbison.com/api/v1/email-track/click?token=${String(id)}-${type}-${src}`,
 }));
 
-const { lifecycleWeeklyService, slotFor, watchItem, weekExplanation } = await import('../../services/lifecycle-weekly.service.js');
+const { chooseTip, lifecycleWeeklyService, slotFor, watchItem, weekExplanation } = await import('../../services/lifecycle-weekly.service.js');
 
 const u = (iso: string) => Date.parse(iso) / 1000;
 const HOUR = 3600;
@@ -104,7 +106,6 @@ beforeEach(() => {
   vi.stubEnv('LIFECYCLE_FLOWS', '5');
   vi.stubEnv('COMPANY_ADDRESS', '1 Example Street, Springfield');
   findById.mockResolvedValue(user());
-  getValue.mockResolvedValue(JSON.stringify([{ title: 'Set a target per campaign', body: 'Targets steer every bid.' }]));
   connection.mockResolvedValue({ spApi: true, advertisingApi: true, both: true });
   target.mockResolvedValue(30);
   actions.mockResolvedValue({ raised: 12, lowered: 30, paused: 5, harvested: 3 });
@@ -115,6 +116,8 @@ beforeEach(() => {
   repo.getLogRow.mockResolvedValue(null);
   repo.lastSentAt.mockResolvedValue(u('2026-09-28T16:00:00Z')); // flow 3 email 03
   repo.countSentWithPrefix.mockResolvedValue(0);
+  repo.lastEventPayload.mockResolvedValue(null);
+  repo.recordEvent.mockResolvedValue(undefined);
   repo.claimSend.mockResolvedValue(901);
   repo.claimRetry.mockResolvedValue(true);
   repo.recordOutcome.mockResolvedValue(undefined);
@@ -140,20 +143,25 @@ describe('the good-week report', () => {
     expect(actions.mock.calls[0]?.[2]).toEqual(WEEK);
   });
 
-  it('carries the tip of the week in rotating slot 1, tagged utm_content=slot1', async () => {
+  it('carries a tip generated from the week in rotating slot 1, tagged utm_content=slot1', async () => {
     await lifecycleWeeklyService.run(MONDAY_9AM);
     const mail = sent()!;
-    expect(mail['html']).toContain('Set a target per campaign');
+    // 5 keywords paused last week → the negatives tip.
+    expect(mail['html']).toContain('Turn paused keywords into negatives');
+    expect(mail['html']).toContain('BidBison paused 5 keywords');
     expect(mail['emailKey']).toBe('flow5_weekly_slot1');
     expect(mail['html']).toContain('token=7-dashboard-flow5_weekly_slot1');
   });
 
-  it('drops the slot rather than skipping the week when the tip bank is empty', async () => {
-    getValue.mockResolvedValue(null);
+  it('remembers the tip it sent, and does not repeat it next week', async () => {
     await lifecycleWeeklyService.run(MONDAY_9AM);
-    const mail = sent()!;
-    expect(mail['html']).not.toContain('Tip of the week');
-    expect(mail['emailKey']).toBe('flow5_weekly');
+    expect(repo.recordEvent).toHaveBeenCalledWith(7, 'weekly_report_sent', { week: '2026-10-12', tip: 'negatives' }, MONDAY_9AM);
+
+    send.mockClear();
+    repo.lastEventPayload.mockResolvedValue({ week: '2026-10-05', tip: 'negatives' });
+    await lifecycleWeeklyService.run(MONDAY_9AM);
+    expect(sent()!['html']).not.toContain('Turn paused keywords into negatives');
+    expect(sent()!['html']).toContain('Look over your new keywords'); // 3 terms harvested
   });
 
   it('leaves out the watch block with nothing to watch, and shows it with a real item', async () => {
@@ -278,6 +286,22 @@ describe('timing', () => {
 });
 
 describe('content rules', () => {
+  it('picks the tip that fits the week, then evergreen ones, never last week\'s', () => {
+    const base = { harvested: 0, paused: 0, cpcChange: null, watchCampaign: null, lastTipKey: null, reportNumber: 1 };
+    expect(chooseTip({ ...base, watchCampaign: 'Broad - gifts' }).title).toBe('Give Broad - gifts its own target');
+    expect(chooseTip({ ...base, cpcChange: 12.4 }).body).toContain('Clicks cost 12% more');
+    expect(chooseTip({ ...base, harvested: 4 }).key).toBe('harvested_terms');
+
+    // Nothing in the week: evergreen tips rotate by report number, skipping last week's.
+    const keys = [1, 2, 3, 4, 5].map((n) => chooseTip({ ...base, reportNumber: n }).key);
+    expect(new Set(keys.slice(0, 4)).size).toBe(4);
+    expect(chooseTip({ ...base, reportNumber: 1, lastTipKey: keys[0]! }).key).not.toBe(keys[0]);
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) {
+      const prev = chooseTip({ ...base, reportNumber: n - 1 || 1 }).key;
+      expect(chooseTip({ ...base, reportNumber: n, lastTipKey: prev }).key).not.toBe(prev);
+    }
+  });
+
   it('rotates slots by report number, falling back to slot 1 — or none without a tip', () => {
     expect([1, 2, 3, 4, 5, 6].map((n) => slotFor(n, true))).toEqual([1, 1, 1, 1, 1, 1]);
     expect(slotFor(3, false)).toBeNull();

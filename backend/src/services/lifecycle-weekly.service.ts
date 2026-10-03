@@ -24,7 +24,6 @@
 import { WEEKLY_REPORT, WEEKLY_REPORT_FLOW, isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
 import { lifecycleRepository, type EmailLogEntry } from '../repositories/lifecycle.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
-import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { currencyFor, isLifecycleAccount, primaryMarketplace, targetAcos } from './lifecycle-account.service.js';
 import { actionCounts, campaignRows, performance, savedSpend, type CampaignPerformance } from './lifecycle-metrics.service.js';
@@ -54,24 +53,94 @@ import { logger } from '../utils/logger.js';
 
 const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
 const LIVE_STATUSES = new Set(['trialing', 'active', 'canceling']);
-export const TIP_BANK_KEY = 'lifecycle_tip_bank';
 
 const nowUnix = () => Math.floor(Date.now() / 1000);
 
-export interface Tip { title: string; body: string }
+export interface Tip { key: string; title: string; body: string }
 
-/** The tip bank (spec: slot 1 "needs a bank of real tips"), kept in app_settings as JSON. */
-async function tipBank(): Promise<Tip[]> {
-  const raw = await appSettingsRepository.getValue(TIP_BANK_KEY);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((t): t is Tip => !!t && typeof t.title === 'string' && typeof t.body === 'string' && !!t.title && !!t.body)
-      : [];
-  } catch {
-    return [];
+/** What chooseTip needs to know about the week. */
+export interface TipContext {
+  harvested: number;
+  paused: number;
+  cpcChange: number | null;
+  watchCampaign: string | null;
+  /** The tip the user got last week — never repeated the very next week. */
+  lastTipKey: string | null;
+  reportNumber: number;
+}
+
+/**
+ * Tips that always apply, each about a BidBison feature the seller can use
+ * today. Rotated by report number when no tip fits the week better.
+ */
+const EVERGREEN_TIPS: Tip[] = [
+  {
+    key: 'dayparting',
+    title: 'Spend when your buyers shop',
+    body: 'If your sales cluster at certain hours, Day-Parting can pause campaigns overnight and keep budget for the hours that convert.',
+  },
+  {
+    key: 'alerts',
+    title: 'Check your Recommendation Alerts',
+    body: 'Out-of-stock products, lost Buy Box and ineligible ads quietly waste ad spend. Recommendation Alerts lists them in one place.',
+  },
+  {
+    key: 'ad_type_presets',
+    title: 'Give each ad type its own preset',
+    body: 'Sponsored Brands and Sponsored Display have presets of their own, like SB · Grow the Brand and SD · Contextual Targeting. Use them instead of a Sponsored Products one.',
+  },
+  {
+    key: 'rule_book',
+    title: 'Write a rule of your own',
+    body: 'The Rule Book lets you set your own conditions — for example, lower bids on any keyword above your break-even ACoS — and BidBison runs it on schedule.',
+  },
+];
+
+/**
+ * The weekly report's tip of the week (spec: rotating slot 1 "needs a bank of
+ * real tips … so no user sees the same tip twice in a row"). Generated from the
+ * week itself: a tip that fits what just happened in the account comes first;
+ * otherwise one of the evergreen tips, by report number. Never last week's.
+ */
+export function chooseTip(c: TipContext): Tip {
+  const fitting: Tip[] = [];
+  if (c.watchCampaign) {
+    fitting.push({
+      key: 'campaign_target',
+      title: `Give ${c.watchCampaign} its own target`,
+      body: 'One target can be too tight for some campaigns and too loose for others. Set a target ACoS for this campaign in AI Strategies so BidBison bids it on its own terms.',
+    });
   }
+  if (c.cpcChange !== null && c.cpcChange > 5) {
+    fitting.push({
+      key: 'bid_ceiling',
+      title: 'Put a ceiling on bids',
+      body: `Clicks cost ${Math.round(c.cpcChange)}% more last week. A bid ceiling on your AI Strategy caps how high BidBison will go while prices are up.`,
+    });
+  }
+  if (c.paused > 0) {
+    fitting.push({
+      key: 'negatives',
+      title: 'Turn paused keywords into negatives',
+      body: `BidBison paused ${formatCount(c.paused)} keywords that spent without selling. If a search term keeps wasting spend, add it under Manage Negatives so it stops matching altogether.`,
+    });
+  }
+  if (c.harvested > 0) {
+    fitting.push({
+      key: 'harvested_terms',
+      title: 'Look over your new keywords',
+      body: `BidBison picked up ${formatCount(c.harvested)} converting search terms last week. Check their bids in Keyword Targeting so they have room to grow.`,
+    });
+  }
+
+  const fresh = fitting.find((t) => t.key !== c.lastTipKey);
+  if (fresh) return fresh;
+  const start = (Math.max(1, c.reportNumber) - 1) % EVERGREEN_TIPS.length;
+  for (let i = 0; i < EVERGREEN_TIPS.length; i++) {
+    const tip = EVERGREEN_TIPS[(start + i) % EVERGREEN_TIPS.length]!;
+    if (tip.key !== c.lastTipKey) return tip;
+  }
+  return EVERGREEN_TIPS[start]!;
 }
 
 /**
@@ -131,7 +200,7 @@ export function weekExplanation(w: {
 }
 
 type Report =
-  | { kind: 'send'; subject: string; html: string; sourceKey: string }
+  | { kind: 'send'; subject: string; html: string; sourceKey: string; tipKey: string | null }
   | { kind: 'held'; reason: string };
 
 export const lifecycleWeeklyService = {
@@ -216,6 +285,9 @@ export const lifecycleWeeklyService = {
         emailKey: report.sourceKey,
       });
       await lifecycleRepository.markSent(logId, messageId, now);
+      // Remembers the tip, so next week's is a different one.
+      await lifecycleRepository.recordEvent(user.id, 'weekly_report_sent', { week: monday.date, tip: report.tipKey }, now)
+        .catch(() => undefined);
       logger.info(`lifecycle: sent weekly report ${key} (#${reportNumber}) to user ${user.id}`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -232,14 +304,14 @@ export const lifecycleWeeklyService = {
 
     const week = { start: addDays(monday, -7), end: addDays(monday, -1) };
     const prior = { start: addDays(monday, -14), end: addDays(monday, -8) };
-    const [acts, now, before, saved, campaigns, target, tips] = await Promise.all([
+    const [acts, now, before, saved, campaigns, target, lastTip] = await Promise.all([
       actionCounts(user.db_name, marketplaceId, week),
       performance(user.db_name, marketplaceId, week),
       performance(user.db_name, marketplaceId, prior),
       savedSpend(user.db_name, marketplaceId, activatedAt, week),
       campaignRows(user.db_name, marketplaceId, week),
       targetAcos(user.db_name, marketplaceId),
-      tipBank(),
+      lifecycleRepository.lastEventPayload(user.id, 'weekly_report_sent'),
     ]);
 
     const acosChange = percentChange(before.acos, now.acos);
@@ -271,8 +343,15 @@ export const lifecycleWeeklyService = {
     const watch = watchItem(campaigns, target);
     if (!watch) html = replaceBlock(html, 'WATCH BLOCK', '');
 
-    const tip = tips.length ? tips[(reportNumber - 1) % tips.length]! : null;
-    const slot = slotFor(reportNumber, tip !== null);
+    const tip = chooseTip({
+      harvested: acts.harvested,
+      paused: acts.paused,
+      cpcChange,
+      watchCampaign: watch ? watch.title : null,
+      lastTipKey: typeof lastTip?.['tip'] === 'string' ? lastTip['tip'] : null,
+      reportNumber,
+    });
+    const slot = slotFor(reportNumber, true);
     html = replaceBlock(html, 'ROTATING SLOT', slot ? loadFragment(WEEKLY_REPORT.slots[slot]) : '');
     const sourceKey = slot ? `${WEEKLY_REPORT.key}_slot${slot}` : WEEKLY_REPORT.key;
 
@@ -299,8 +378,8 @@ export const lifecycleWeeklyService = {
       new_terms:       formatCount(acts.harvested),
       watch_title:     watch?.title ?? null,
       watch_detail:    watch?.detail ?? null,
-      tip_title:       tip?.title ?? null,
-      tip_body:        tip?.body ?? null,
+      tip_title:       tip.title,
+      tip_body:        tip.body,
       week_explanation: explanation,
     };
 
@@ -310,6 +389,6 @@ export const lifecycleWeeklyService = {
       logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined,
     });
     if (!rendered.ok) return { kind: 'held', reason: `missing: ${rendered.missing.join(', ')}` };
-    return { kind: 'send', subject: rendered.subject, html: rendered.html, sourceKey };
+    return { kind: 'send', subject: rendered.subject, html: rendered.html, sourceKey, tipKey: slot === 1 ? tip.key : null };
   },
 };

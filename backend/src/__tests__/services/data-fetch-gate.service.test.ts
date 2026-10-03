@@ -108,6 +108,21 @@ describe('isFetchAllowedRow — a seller with no card', () => {
   it('applies to organizations exactly as to sellers', () => {
     expect(isFetchAllowedRow(seller({ user_type: 4 }), NOW)).toBe(false);
   });
+
+  it.each(['canceled', 'inactive', 'INACTIVE'])(
+    'stops a cancelled subscription (%j) at once, even inside the first 30 days',
+    (status) => {
+      expect(isFetchAllowedRow(seller({ stripe_status: status, created_at: NOW - 3 * DAY }), NOW)).toBe(false);
+    },
+  );
+
+  it('keeps a scheduled cancellation running until the paid period ends', () => {
+    expect(isFetchAllowedRow(seller({ stripe_status: 'canceling', created_at: NOW - 3 * DAY }), NOW)).toBe(true);
+  });
+
+  it('still gives a brand-new account with no subscription yet its 30 days', () => {
+    expect(isFetchAllowedRow(seller({ stripe_status: null, created_at: NOW - 3 * DAY }), NOW)).toBe(true);
+  });
 });
 
 describe('isFetchAllowedRow — the 90-day no-card trial (collect-card toggle OFF)', () => {

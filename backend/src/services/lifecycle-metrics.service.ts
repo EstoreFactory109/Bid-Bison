@@ -119,12 +119,12 @@ export async function hasReportDataThrough(dbName: string, marketplaceId: string
  * Wasted spend cut in `w`, relative to the account before BidBison started
  * (`startedAt`, the card_added time).
  *
- * The spec leaves "wasted spend cut" undefined, so the measure is the
- * business's choice and stays off until LIFECYCLE_SAVED_FORMULA names one:
+ * The spec leaves "wasted spend cut" undefined; the business chose "baseline",
+ * the default (LIFECYCLE_SAVED_FORMULA=off switches it off):
  *   baseline — the zero-sale spend rate of the 30 days before BidBison started,
  *              projected over the window, minus the zero-sale spend that actually
  *              happened in it. Never below zero.
- * Returns null while no formula is chosen.
+ * Returns null when switched off — every email that quotes it is then held.
  */
 export async function savedSpend(
   dbName: string,
@@ -132,7 +132,8 @@ export async function savedSpend(
   startedAt: number,
   w: DateWindow,
 ): Promise<number | null> {
-  if ((process.env['LIFECYCLE_SAVED_FORMULA'] ?? '').trim().toLowerCase() !== 'baseline') return null;
+  const formula = (process.env['LIFECYCLE_SAVED_FORMULA'] ?? 'baseline').trim().toLowerCase() || 'baseline';
+  if (formula !== 'baseline') return null;
 
   const before = { start: isoDate(startedAt, -30), end: isoDate(startedAt, -1) };
   const [baseline, actual] = await Promise.all([

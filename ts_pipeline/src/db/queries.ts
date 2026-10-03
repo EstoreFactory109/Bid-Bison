@@ -12,6 +12,8 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS 
  * days of fetching from signup, then nothing until a card is added. Admins,
  * agencies and agency-managed clients are never gated. Events already queued for
  * a paused user simply wait; the backend back-fills the gap when they resume.
+ * A cancelled subscription ('canceled' / 'inactive') gets no 30-day grace: it
+ * stops at once.
  */
 export const FETCH_ALLOWED_SQL = `(
       users.user_type NOT IN (3, 4)
@@ -19,7 +21,8 @@ export const FETCH_ALLOWED_SQL = `(
       OR EXISTS (SELECT 1 FROM agency_seller_mapping m
                   WHERE m.seller_id = users.id AND m.agency_id <> 0)
       OR LOWER(COALESCE(users.stripe_status, '')) IN ('trialing', 'active', 'canceling')
-      OR COALESCE(users.created_at, 0) > UNIX_TIMESTAMP() - 30 * 86400
+      OR (COALESCE(users.created_at, 0) > UNIX_TIMESTAMP() - 30 * 86400
+          AND LOWER(COALESCE(users.stripe_status, '')) NOT IN ('canceled', 'inactive'))
     )`;
 
 export async function getUsersWithPendingReports(pool: mysql.Pool): Promise<UserRow[]> {

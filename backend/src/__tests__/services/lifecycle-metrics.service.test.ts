@@ -79,7 +79,11 @@ describe('hasReportDataThrough', () => {
 describe('savedSpend', () => {
   const started = Date.parse('2026-10-05T18:00:00Z') / 1000;
 
-  it('is unknown until a formula is chosen', async () => {
+  it('uses the baseline formula by default, and is unknown when switched off', async () => {
+    wasted.mockResolvedValue(0);
+    expect(await metrics.savedSpend('esf_db_x', 'M1', started, WEEK)).toBe(0);
+    wasted.mockClear();
+    vi.stubEnv('LIFECYCLE_SAVED_FORMULA', 'off');
     expect(await metrics.savedSpend('esf_db_x', 'M1', started, WEEK)).toBeNull();
     expect(wasted).not.toHaveBeenCalled();
   });

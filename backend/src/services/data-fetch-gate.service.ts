@@ -53,6 +53,14 @@ export const RESUME_BACKFILL_DAYS = 60;
  */
 const LIVE_STATUSES = new Set(['trialing', 'active', 'canceling']);
 
+/**
+ * A subscription that has ended (cancelled — at period end, or at once for a
+ * trial). Gets no new-account grace: once a seller has cancelled, BidBison stops
+ * working on the account straight away, as the cancellation email tells them.
+ * ('canceling' is still live: the paid period has not ended yet.)
+ */
+const ENDED_STATUSES = new Set(['canceled', 'inactive']);
+
 export interface FetchGateRow {
   user_type: number;
   parent: number | null;
@@ -65,7 +73,9 @@ export interface FetchGateRow {
 export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
   if (row.user_type !== USER_TYPE.ROLE_SELLER && row.user_type !== USER_TYPE.ROLE_ORGANIZATION) return true;
   if (Number(row.parent ?? 0) !== 0 || Boolean(Number(row.agency_managed ?? 0))) return true;
-  if (LIVE_STATUSES.has(String(row.stripe_status ?? '').toLowerCase())) return true;
+  const status = String(row.stripe_status ?? '').toLowerCase();
+  if (LIVE_STATUSES.has(status)) return true;
+  if (ENDED_STATUSES.has(status)) return false;
   const createdAt = Number(row.created_at ?? 0);
   return createdAt > 0 && nowSec - createdAt < NO_CARD_FETCH_DAYS * 86_400;
 }

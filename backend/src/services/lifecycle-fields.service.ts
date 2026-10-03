@@ -175,6 +175,16 @@ async function firstWeek(user: User, ctx: FieldContext): Promise<ResolvedFields>
 
 const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
 
+/**
+ * Minutes a person spends on one bid change done by hand — the figure behind
+ * F4-01's "hours of manual bid work saved". What BidBison's rule engine does per
+ * change (rule-evaluation.worker): pull the keyword's 30-day spend, clicks,
+ * orders and ACoS, compare against the target, work out the new bid, apply it.
+ * By hand in Campaign Manager that is find the keyword, read its numbers,
+ * decide, edit and save — about 1–3 minutes; 2 is the conservative middle.
+ */
+export const DEFAULT_MINUTES_PER_BID_CHANGE = 2;
+
 /** How far back flow 1 email 04 looks for a real audit to quote. */
 const EXAMPLE_AUDIT_MAX_AGE_DAYS = 90;
 
@@ -273,8 +283,9 @@ async function flow4(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
         complete ? actionCounts(user.db_name, marketplaceId, sinceStart) : Promise.resolve(null),
       ]);
       const bidChanges = acts ? acts.raised + acts.lowered : null;
-      // hours_saved = bid changes × the agreed minutes per change (business-set).
-      const minutes = Number(process.env['LIFECYCLE_MINUTES_PER_BID_CHANGE']);
+      // hours_saved = bid changes × minutes per change (LIFECYCLE_MINUTES_PER_BID_CHANGE,
+      // default DEFAULT_MINUTES_PER_BID_CHANGE).
+      const minutes = Number(process.env['LIFECYCLE_MINUTES_PER_BID_CHANGE']) || DEFAULT_MINUTES_PER_BID_CHANGE;
       const hours = bidChanges !== null && minutes > 0 ? (bidChanges * minutes) / 60 : null;
       Object.assign(fields, {
         saved_to_date:     positiveMoney(saved, currency),
