@@ -17,8 +17,10 @@ import { DisplayNotification, GetMarketplaceDropdown, getPreferredMarketplaceId 
  * learns to dismiss dialogs without reading them, which is exactly the habit that makes
  * the beta disclaimer worthless.
  *
- * Dismissing without answering is not an answer: nothing is recorded, and the prompt
- * returns next session. Only the two buttons write.
+ * Dismissing without answering is not an answer, but it is a signal. Closing the dialog
+ * snoozes it for 24 hours rather than recording a decision — reappearing on the next page
+ * someone opens is how a prompt teaches people to close it without reading, which would
+ * defeat the beta disclaimer it carries. Only the two buttons record an answer.
  */
 const AutomationPromptModal = () => {
   const [open, setOpen] = useState(false);
@@ -97,7 +99,12 @@ const AutomationPromptModal = () => {
       open={open}
       title="New: let Bid Bison run your ads"
       width={860}
-      onCancel={() => setOpen(false)}
+      onCancel={() => {
+        setOpen(false);
+        // Fire-and-forget: the dialog is already gone, and a failed snooze only means it
+        // asks again sooner, which is the safe direction to fail in.
+        httpClient.post("onboarding/automation/snooze", {}, true).catch(() => { /* asks again sooner */ });
+      }}
       maskClosable={false}
       footer={[
         <button key="manual" className="btn btn-light me-2" disabled={saving} onClick={() => save("manual")}>

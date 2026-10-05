@@ -45,6 +45,21 @@ export const userRepository = {
     }).where(eq(users.id, n));
   },
 
+  /**
+   * Records that the automation prompt was dismissed without an answer.
+   *
+   * Server-side rather than in localStorage because the alternative loses the snooze on
+   * logout, and reappearing the moment someone signs back in is the behaviour this exists
+   * to stop. It also keeps one account's answer consistent across their devices.
+   */
+  async snoozeAutomationPrompt(id: string | number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db.update(users)
+      .set({ automation_prompt_snoozed_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, n));
+  },
+
   async findById(id: string | number): Promise<User | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;

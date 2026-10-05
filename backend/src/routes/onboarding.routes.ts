@@ -67,6 +67,16 @@ router.get('/onboarding/automation', async (req, res) => {
   }
 });
 
+router.post('/onboarding/automation/snooze', async (req, res) => {
+  try {
+    await onboardingAutomationService.snooze(req.user!.id);
+    res.json({ status: true, message: 'Snoozed.' });
+  } catch (err) {
+    logger.error(`onboarding/automation snooze failed: ${err instanceof Error ? err.message : String(err)}`);
+    res.status(500).json({ status: false, message: 'Failed to snooze' });
+  }
+});
+
 router.post('/onboarding/automation', async (req, res) => {
   try {
     const body = req.body as AutomationChoiceInput;

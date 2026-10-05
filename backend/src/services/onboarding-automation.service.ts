@@ -38,6 +38,9 @@ import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
  */
 export const AUTOMATION_CONSENT_VERSION = '2026-10-beta-1';
 
+/** How long a dismissed prompt stays away. Long enough not to nag, short enough to return. */
+export const PROMPT_SNOOZE_SECONDS = 24 * 60 * 60;
+
 export interface AutomationChoiceInput {
   choice: 'auto' | 'manual';
   marketplace_id?: string;
@@ -104,7 +107,18 @@ export const onboardingAutomationService = {
     // subscriptionStatusMiddleware and by the ops digest, for the same reason.
     if (Number(user.parent ?? 0) !== 0) return false;
 
-    return user.automation_prompted_at == null;
+    if (user.automation_prompted_at != null) return false;
+
+    // Closed without answering: come back tomorrow, not on the next page they open.
+    const snoozed = user.automation_prompt_snoozed_at;
+    if (snoozed != null && nowSec() - Number(snoozed) < PROMPT_SNOOZE_SECONDS) return false;
+
+    return true;
+  },
+
+  /** The seller closed the dialog without choosing. Not an answer — just not now. */
+  async snooze(userId: string): Promise<void> {
+    await userRepository.snoozeAutomationPrompt(userId);
   },
 
   async apply(userId: string, input: AutomationChoiceInput): Promise<AutomationChoiceResult> {

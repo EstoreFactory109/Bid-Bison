@@ -68,6 +68,11 @@ export const users = mysqlTable('users', {
   // was on screen, and that text will change.
   automation_consent_at: bigint('automation_consent_at', { mode: 'number' }),
   automation_consent_version: varchar('automation_consent_version', { length: 32 }),
+  // Set when the prompt is dismissed WITHOUT an answer. Distinct from
+  // automation_prompted_at, which means "answered, never ask again" — a seller
+  // who closed the dialog has not decided anything, so the question still owes
+  // them an asking, just not on the next page they open.
+  automation_prompt_snoozed_at: bigint('automation_prompt_snoozed_at', { mode: 'number' }),
   default_marketplace: varchar('default_marketplace', { length: 25 }),
   campaign_filter: text('campaign_filter'),
   amazon_advertising_client_id: varchar('amazon_advertising_client_id', { length: 255 }),

@@ -25,7 +25,7 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { onboardingAutomationService, AUTOMATION_CONSENT_VERSION } from '../../services/onboarding-automation.service.js';
+import { onboardingAutomationService, AUTOMATION_CONSENT_VERSION, PROMPT_SNOOZE_SECONDS } from '../../services/onboarding-automation.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { userRepository } from '../../repositories/user.repository.js';
 import { autopilotService } from '../../services/autopilot.service.js';
@@ -232,6 +232,35 @@ describe('needsPrompt', () => {
   // two things configuring the same campaigns is the outcome being avoided.
   it('never asks a client an agency manages', async () => {
     vi.mocked(userRepository.findById).mockResolvedValue({ user_type: 3, parent: 17, automation_prompted_at: null } as never);
+    expect(await onboardingAutomationService.needsPrompt(USER)).toBe(false);
+  });
+
+  // Closing without answering is not a decision — but asking again on the very next page
+  // someone opens is how a dialog teaches people to dismiss it unread.
+  it('stays away for 24 hours after the prompt is dismissed', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    vi.mocked(userRepository.findById).mockResolvedValue({
+      user_type: 3, parent: 0, automation_prompted_at: null,
+      automation_prompt_snoozed_at: now - 60,
+    } as never);
+    expect(await onboardingAutomationService.needsPrompt(USER)).toBe(false);
+  });
+
+  it('asks again once the snooze has expired', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    vi.mocked(userRepository.findById).mockResolvedValue({
+      user_type: 3, parent: 0, automation_prompted_at: null,
+      automation_prompt_snoozed_at: now - PROMPT_SNOOZE_SECONDS - 1,
+    } as never);
+    expect(await onboardingAutomationService.needsPrompt(USER)).toBe(true);
+  });
+
+  it('an ANSWER outranks a snooze — it never comes back', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    vi.mocked(userRepository.findById).mockResolvedValue({
+      user_type: 3, parent: 0, automation_prompted_at: now - 10_000_000,
+      automation_prompt_snoozed_at: now - 10_000_000,
+    } as never);
     expect(await onboardingAutomationService.needsPrompt(USER)).toBe(false);
   });
 
