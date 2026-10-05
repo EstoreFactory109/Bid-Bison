@@ -24,6 +24,11 @@
 
 import { beforeEach, vi } from 'vitest';
 
+// Lifecycle email flows run by default in the app (LIFECYCLE_FLOWS unset). Tests
+// start with them off so code that merely calls a lifecycle hook stays inert;
+// the lifecycle tests switch on what they cover with vi.stubEnv.
+process.env['LIFECYCLE_FLOWS'] ??= 'off';
+
 // ── mysql2: the main DB pool and every tenant pool ────────────────────────────
 // `config/db.ts` passes the result straight to drizzle(), which only stores it,
 // so a structural stub is enough. Tests that assert on pool behaviour (e.g.

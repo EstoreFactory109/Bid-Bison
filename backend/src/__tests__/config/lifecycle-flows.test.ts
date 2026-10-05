@@ -221,10 +221,17 @@ describe('flow 4 schedule and conditions', () => {
 });
 
 describe('LIFECYCLE_FLOWS switch', () => {
-  it('is off when unset', () => {
-    vi.stubEnv('LIFECYCLE_FLOWS', '');
-    expect(enabledLifecycleFlows().size).toBe(0);
-    expect(isLifecycleFlowEnabled(1)).toBe(false);
+  it('runs every flow, weekly report included, when unset', () => {
+    vi.stubEnv('LIFECYCLE_FLOWS', undefined);
+    expect([...enabledLifecycleFlows()].sort()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('is off when set to "off" or empty', () => {
+    for (const value of ['off', '']) {
+      vi.stubEnv('LIFECYCLE_FLOWS', value);
+      expect(enabledLifecycleFlows().size).toBe(0);
+      expect(isLifecycleFlowEnabled(1)).toBe(false);
+    }
   });
 
   it('enables only flows that exist, ignoring junk', () => {

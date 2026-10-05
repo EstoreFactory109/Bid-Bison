@@ -569,9 +569,17 @@ export const WEEKLY_REPORT = {
   toughWeekPercent: 10,
 } as const;
 
-/** Flows switched on by LIFECYCLE_FLOWS. Read per call so a test can stub the env. */
+/** Every flow: what runs when LIFECYCLE_FLOWS is not set. */
+const ALL_FLOWS = [...Object.keys(LIFECYCLE_FLOWS).map(Number), WEEKLY_REPORT_FLOW];
+
+/**
+ * Flows switched on. LIFECYCLE_FLOWS unset → all of them, like the app's other
+ * emails. A list ("1,2") runs only those; "off" (or empty) runs none — the kill
+ * switch. Read per call so a test can stub the env.
+ */
 export function enabledLifecycleFlows(): Set<number> {
-  const raw = process.env['LIFECYCLE_FLOWS'] ?? '';
+  const raw = process.env['LIFECYCLE_FLOWS'];
+  if (raw === undefined) return new Set(ALL_FLOWS);
   const flows = new Set<number>();
   for (const part of raw.split(',')) {
     const n = Number(part.trim());

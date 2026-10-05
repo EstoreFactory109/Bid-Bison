@@ -539,7 +539,7 @@ async function scheduleFirstAnalysisEmailCheck(): Promise<void> {
 
 /**
  * Register the lifecycle email sweep (config/lifecycle-flows.ts), every 15 minutes.
- * Only while at least one flow is switched on via LIFECYCLE_FLOWS. The purge runs
+ * Only while at least one flow is on (all are, unless LIFECYCLE_FLOWS says otherwise). The purge runs
  * either way, so switching every flow off and restarting also stops the sweep.
  */
 async function scheduleLifecycleEmailSweep(): Promise<void> {
