@@ -136,6 +136,39 @@ export async function targetAcos(dbName: string, marketplaceId: string): Promise
   return configured > 0 ? configured : DEFAULT_TARGET_ACOS;
 }
 
+/** `usd` converted into `currency` at the day's rate; null when there is no rate. */
+export async function fromUsd(usd: number, currency: string): Promise<number | null> {
+  const target = currency.toUpperCase();
+  if (target === 'USD') return usd;
+  const rates = await getExchangeRates({ USD: 1 });
+  const rate = rates[target];
+  return rate ? usd * rate : null;
+}
+
+/**
+ * Whether the seller uses FBA — for the Refunzo cross sell (an FBA product).
+ * Same signal the inventory guard uses: a listing whose fulfillment channel is
+ * Amazon's ("AMAZON_NA", "AMAZON_EU", …), or an order fulfilled by Amazon.
+ * null when the tenant DB cannot be read.
+ */
+export async function usesFba(dbName: string | null | undefined): Promise<boolean | null> {
+  if (!dbName) return false;
+  const pool = getTenantPool(dbName);
+  try {
+    const [listings] = await pool.query<RowDataPacket[]>(
+      `SELECT 1 FROM product_report_data WHERE UPPER(fulfillment_channel) LIKE 'AMAZON%' LIMIT 1`,
+    );
+    if (listings.length) return true;
+    const [orders] = await pool.query<RowDataPacket[]>(
+      `SELECT 1 FROM order_report_data WHERE UPPER(fulfillment_channel) IN ('AMAZON', 'AFN') LIMIT 1`,
+    );
+    return orders.length > 0;
+  } catch (err) {
+    logger.warn(`lifecycle: FBA check failed for ${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
 /**
  * What BidBison costs this user per month, in `currency`: their own
  * subscription's price, else the tier a new trial starts on. Converted from the

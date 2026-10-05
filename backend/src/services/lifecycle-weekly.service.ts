@@ -25,10 +25,10 @@ import { WEEKLY_REPORT, WEEKLY_REPORT_FLOW, isLifecycleFlowEnabled } from '../co
 import { lifecycleRepository, type EmailLogEntry } from '../repositories/lifecycle.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
-import { currencyFor, isLifecycleAccount, primaryMarketplace, targetAcos } from './lifecycle-account.service.js';
+import { currencyFor, isLifecycleAccount, primaryMarketplace, targetAcos, usesFba } from './lifecycle-account.service.js';
 import { actionCounts, campaignRows, performance, savedSpend, type CampaignPerformance } from './lifecycle-metrics.service.js';
 import { loadFragment, loadTemplate, removeTableContaining, renderTemplate, replaceBlock, type MergeFields } from './email-template.service.js';
-import { firstNameOf } from './lifecycle-fields.service.js';
+import { companyAddress, firstNameOf } from './lifecycle-fields.service.js';
 import { isRetryable, MAX_SEND_ATTEMPTS } from './lifecycle-sweep.service.js';
 import {
   emailPreferencesUrl,
@@ -145,13 +145,13 @@ export function chooseTip(c: TipContext): Tip {
 
 /**
  * Which rotating slot report `n` carries: report number mod 5 (1 → slot 1 …
- * 0 → slot 5), each falling back to slot 1 when its own content cannot go out.
- * None of slots 2-5 can yet: there is no SellerQI or Refunzo customer list to
- * keep their users out, no referral program, and no real case study.
+ * 0 → slot 5), each falling back to slot 1 when its own content cannot go out:
+ * SellerQI goes to everyone, Refunzo to FBA sellers only; there is no referral
+ * program and no real case study yet.
  */
-export function slotFor(reportNumber: number, hasTip: boolean): 1 | 2 | 3 | 4 | 5 | null {
+export function slotFor(reportNumber: number, hasTip: boolean, fba = false): 1 | 2 | 3 | 4 | 5 | null {
   const wanted = (reportNumber % 5 || 5) as 1 | 2 | 3 | 4 | 5;
-  const available: Record<2 | 3 | 4 | 5, boolean> = { 2: false, 3: false, 4: false, 5: false };
+  const available: Record<2 | 3 | 4 | 5, boolean> = { 2: true, 3: fba, 4: false, 5: false };
   const slot = wanted !== 1 && available[wanted] ? wanted : 1;
   return slot === 1 && !hasTip ? null : slot;
 }
@@ -351,14 +351,14 @@ export const lifecycleWeeklyService = {
       lastTipKey: typeof lastTip?.['tip'] === 'string' ? lastTip['tip'] : null,
       reportNumber,
     });
-    const slot = slotFor(reportNumber, true);
+    const slot = slotFor(reportNumber, true, (await usesFba(user.db_name)) === true);
     html = replaceBlock(html, 'ROTATING SLOT', slot ? loadFragment(WEEKLY_REPORT.slots[slot]) : '');
     const sourceKey = slot ? `${WEEKLY_REPORT.key}_slot${slot}` : WEEKLY_REPORT.key;
 
     const weekDate = (d: string) => formatDayMonth(Date.parse(`${d}T12:00:00Z`) / 1000, 'UTC');
     const fields: MergeFields = {
       first_name:      firstNameOf(user),
-      company_address: process.env['COMPANY_ADDRESS']?.trim() || null,
+      company_address: companyAddress(),
       unsubscribe_url: weeklyUnsubscribeUrl(user.id),
       email_prefs_url: emailPreferencesUrl(user.id),
       dashboard_url:   trackUrl(user.id, 'dashboard', sourceKey),

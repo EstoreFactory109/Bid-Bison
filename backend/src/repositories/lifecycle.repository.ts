@@ -122,6 +122,16 @@ export const lifecycleRepository = {
     return rows[0] ? parseData(rows[0]['payload']) : null;
   },
 
+  /** When the user last emitted `event`, or null if never. */
+  async lastEventTime(userId: number, event: string): Promise<number | null> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT MAX(occurred_at) AS at FROM lifecycle_events WHERE user_id = ? AND event = ?',
+      [userId, event],
+    );
+    const at = rows[0]?.['at'];
+    return at == null ? null : Number(at);
+  },
+
   /** Whether the user has ever emitted `event`. */
   async hasEvent(userId: number, event: string): Promise<boolean> {
     const [rows] = await pool.query<RowDataPacket[]>(

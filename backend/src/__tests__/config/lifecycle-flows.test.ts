@@ -123,9 +123,12 @@ describe('flow 3 schedule and conditions', () => {
 
   it('has no copy waiting on approval, and waits on missing data or programs for 05-09', () => {
     expect(flow3.emails.filter((e) => e.approvalRequired)).toHaveLength(0);
-    for (const key of ['flow3_email05', 'flow3_email06', 'flow3_email07', 'flow3_email09']) {
-      expect(by[key]!.holdIf!({}), key).toBeTruthy();
-    }
+    expect(by['flow3_email05']!.holdIf).toBeUndefined(); // cross sold to everyone
+    expect(by['flow3_email06']!.skipIf!({ uses_fba: false })).toBeTruthy();
+    expect(by['flow3_email06']!.skipIf!({ uses_fba: true })).toBeNull();
+    expect(by['flow3_email07']!.holdIf!({})).toBeTruthy(); // annual not buyable yet
+    expect(by['flow3_email09']!.skipIf!({ saved_to_date: 500, recent_support_request: true })).toBeTruthy();
+    expect(by['flow3_email09']!.skipIf!({ saved_to_date: 500, recent_support_request: false })).toBeNull();
     expect(by['flow3_email08']!.skipIf!({})).toBe('the referral program is not live');
   });
 
@@ -167,11 +170,11 @@ describe('flow 4 schedule and conditions', () => {
   it('03s go 09:00 the day after the reason click; without one they fall due with 04', () => {
     const reasonAt = Date.parse('2026-10-06T22:00:00Z') / 1000; // 15:00 PDT
     expect(at('flow4_email03b', { cancel_date: CANCEL, reason_at: reasonAt })).toBe('2026-10-07T16:00:00.000Z');
-    expect(at('flow4_email03b', { cancel_date: CANCEL })).toBe(at('flow4_email04', { cancel_date: CANCEL }));
+    expect(at('flow4_email03b', { cancel_date: CANCEL })).toBe('2026-10-27T16:00:00.000Z'); // cancel_date + 7
   });
 
-  it('04, 05 and 06 count from cancel_date: +7, +30, +60 days at 09:00', () => {
-    expect(at('flow4_email04', { cancel_date: CANCEL })).toBe('2026-10-27T16:00:00.000Z');
+  it('05 and 06 count from cancel_date: +30, +60 days at 09:00 (04 is not sent)', () => {
+    expect(by['flow4_email04']).toBeUndefined();
     expect(at('flow4_email05', { cancel_date: CANCEL })).toBe('2026-11-19T17:00:00.000Z'); // PST by then
     expect(at('flow4_email06', { cancel_date: CANCEL })).toBe('2026-12-19T17:00:00.000Z');
   });
@@ -185,13 +188,10 @@ describe('flow 4 schedule and conditions', () => {
     expect(by['flow4_email03b']!.sender).toBe('jimi');
   });
 
-  it('04 and 05 skip a "no longer needed" cancellation; 04 needs approval and a worse week', () => {
-    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'no_need', got_worse: true })).toBeTruthy();
-    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'no_need', fix_summary: 'x' })).toBeTruthy();
-    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'price', got_worse: false })).toBeTruthy();
-    expect(by['flow4_email04']!.skipIf!({ cancel_reason_key: 'price', got_worse: true })).toBeNull();
-    expect(by['flow4_email04']!.approvalRequired).toBeTruthy();
-    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'results', fix_summary: null })).toBeTruthy();
+  it('05 skips a "no longer needed" cancellation, and any reason without a tailored answer', () => {
+    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'no_need', reason_reply: 'x' })).toBeTruthy();
+    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'other', reason_reply: null })).toBeTruthy();
+    expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'results', reason_reply: 'x' })).toBeNull();
   });
 
   it('holds the two offer emails until an offer can be applied', () => {

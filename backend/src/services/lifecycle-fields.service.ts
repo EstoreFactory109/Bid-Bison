@@ -15,15 +15,14 @@ import type { FlowStateRow } from '../repositories/lifecycle.repository.js';
 import type { MergeFields } from './email-template.service.js';
 import type { AuditSnapshot } from './lifecycle-audit.service.js';
 import { trackUrl, unsubscribeUrl } from './mail.service.js';
-import { currencyFor, planMonthlyPrice, primaryMarketplace } from './lifecycle-account.service.js';
+import { currencyFor, fromUsd, planMonthlyPrice, primaryMarketplace, usesFba } from './lifecycle-account.service.js';
 import { actionCounts, hasReportDataThrough, isoDate, performance, savedSpend } from './lifecycle-metrics.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
-import { wastedSpend } from './lifecycle-audit.service.js';
 import { LOG_RETENTION_DAYS } from './log-retention.service.js';
 import { generateActionToken } from '../utils/lifecycle-action-token.util.js';
-import { formatCount, formatDayMonth, formatMoney, formatPercent, positiveCount, positiveMoney, positivePercent } from '../utils/lifecycle-format.util.js';
+import { formatCount, formatDayMonth, formatMoney, formatMoneyCompact, formatPercent, formatRate, positiveCount, positiveMoney } from '../utils/lifecycle-format.util.js';
 import { MARKETPLACE_LIST, getMarketplaceById } from '../utils/marketplace.data.js';
 import { SECONDS } from '../utils/lifecycle-time.util.js';
 
@@ -51,18 +50,37 @@ function env(name: string): string | null {
   return v ? v : null;
 }
 
+/** Legal postal address for every marketing footer (COMPANY_ADDRESS overrides). */
+export const DEFAULT_COMPANY_ADDRESS = '15233 Ventura Blvd Suite 500, Sherman Oaks, CA 91403';
+/** The 2-minute connection walkthrough (LIFECYCLE_VIDEO_URL overrides). */
+export const DEFAULT_VIDEO_URL = 'https://youtu.be/qDJiOmesrFU';
+/** Where flow 3 email 09 asks for a review (LIFECYCLE_REVIEW_URL overrides). */
+export const DEFAULT_REVIEW_URL = 'https://www.g2.com/sellers/bidbison';
+
+export const companyAddress = (): string => env('COMPANY_ADDRESS') ?? DEFAULT_COMPANY_ADDRESS;
+
+/**
+ * F2-05's comparison: percentage-of-spend tools charge PCT_RATE of ad spend
+ * above PCT_THRESHOLD_USD a month (LIFECYCLE_PCT_RATE / LIFECYCLE_PCT_THRESHOLD_USD).
+ */
+export const DEFAULT_PCT_RATE = 3;
+export const DEFAULT_PCT_THRESHOLD_USD = 10_000;
+
+/** Annual plan: 12 months of the monthly price with 2 months free. */
+export const ANNUAL_MONTHS_CHARGED = 10;
+
 function commonFields(user: User, email: LifecycleEmailDef): MergeFields {
   return {
     first_name:      firstNameOf(user),
     unsubscribe_url: unsubscribeUrl(user.id),
     // Legal postal address, required in every marketing email footer.
-    company_address: env('COMPANY_ADDRESS'),
+    company_address: companyAddress(),
     // All CTAs go through the click-tracking redirect, which records the click
     // and lands on the page with this email's UTM tags.
     connect_url:     trackUrl(user.id, 'connect', email.key),
     activate_url:    trackUrl(user.id, 'activate', email.key),
     dashboard_url:   trackUrl(user.id, 'dashboard', email.key),
-    video_url:       env('LIFECYCLE_VIDEO_URL'),
+    video_url:       env('LIFECYCLE_VIDEO_URL') ?? DEFAULT_VIDEO_URL,
   };
 }
 
@@ -107,19 +125,25 @@ async function flow2(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
   }
 
   if (email.key === 'flow2_email05') {
-    // pct_rate: what percentage-of-spend tools charge, from published competitor
-    // pricing (LIFECYCLE_PCT_RATE, a percent — "3" is 3%). Business-supplied.
-    const pctRate = Number(env('LIFECYCLE_PCT_RATE'));
+    // The best known percentage tools charge a cut of ad spend once a seller
+    // passes a monthly threshold: pct_tool_yearly = rate × (spend − threshold) × 12.
+    // Sent only above the threshold (converted into the marketplace currency).
+    const pctRate = Number(env('LIFECYCLE_PCT_RATE')) || DEFAULT_PCT_RATE;
+    const thresholdUsd = Number(env('LIFECYCLE_PCT_THRESHOLD_USD')) || DEFAULT_PCT_THRESHOLD_USD;
+    const threshold = currency ? await fromUsd(thresholdUsd, currency) : null;
     const spend = audit?.monthly_ad_spend ?? 0;
+    const over = threshold !== null && spend > threshold;
     const monthlyPlan = currency ? await planMonthlyPrice(user, currency) : null;
-    const pctToolYearly = pctRate > 0 && spend > 0 ? spend * (pctRate / 100) * 12 : null;
+    const pctToolYearly = over ? (pctRate / 100) * (spend - threshold) * 12 : null;
     const bidbisonYearly = monthlyPlan !== null ? monthlyPlan * 12 : null;
     const yearlySavings = pctToolYearly !== null && bidbisonYearly !== null ? pctToolYearly - bidbisonYearly : null;
 
-    fields['pct_rate'] = positivePercent(pctRate);
+    fields['pct_rate'] = formatRate(pctRate);
+    fields['pct_threshold'] = threshold !== null && currency ? formatMoneyCompact(threshold, currency) : null;
     fields['pct_tool_yearly'] = positiveMoney(pctToolYearly, currency);
     fields['bidbison_yearly'] = positiveMoney(bidbisonYearly, currency);
     fields['yearly_savings'] = positiveMoney(yearlySavings, currency);
+    facts['over_threshold'] = threshold === null ? null : over;
     facts['yearly_savings'] = yearlySavings;
   }
 
@@ -227,25 +251,76 @@ async function exampleAudit(user: User, now: number): Promise<MergeFields> {
   };
 }
 
-/** app_settings JSON a business user maintains: what shipped for each cancel reason (email 05). */
-export const FIX_SUMMARIES_KEY = 'lifecycle_fix_summaries';
+/**
+ * Flow 4 email 05's answer to the reason a seller gave for leaving — fixed,
+ * true statements about the product, not claims of a change. Only the three
+ * reasons with something real to say get one; the email is skipped otherwise.
+ */
+export const REASON_REPLIES: Partial<Record<CancelReason, string>> = {
+  price:
+    'BidBison is one flat fee from $49 a month, with no cut of your ad spend or sales. Plans are priced only by how many marketplaces you connect, and an annual plan gets you 2 months free.',
+  results:
+    "Results usually come down to setup: a target ACoS that doesn't fit the product, or campaigns left without a strategy. Book 30 minutes and our team will go through your account and tell you honestly what to change.",
+  complex:
+    "You don't have to set it up alone. On a 30 minute call we'll configure your presets, targets and campaigns with you, or our managed service can run your Amazon ads for you.",
+};
 
-async function fixSummaryFor(reason: CancelReason): Promise<string | null> {
-  const raw = await appSettingsRepository.getValue(FIX_SUMMARIES_KEY);
-  if (!raw) return null;
-  try {
-    const v = (JSON.parse(raw) as Record<string, unknown>)[reason];
-    return typeof v === 'string' && v.trim() ? v.trim() : null;
-  } catch {
-    return null;
+/** Saved since BidBison started managing the account (card_added), for flows 3 and 4. */
+async function savedToDate(user: User, now: number): Promise<{ saved: number | null; currency: string | null }> {
+  const marketplaceId = user.db_name ? await primaryMarketplace(user) : null;
+  const startedAt = await lifecycleRepository.eventTime(user.id, 'card_added');
+  if (!user.db_name || !marketplaceId || !startedAt) return { saved: null, currency: null };
+  const saved = await savedSpend(user.db_name, marketplaceId, startedAt, { start: isoDate(startedAt), end: isoDate(now) });
+  return { saved, currency: currencyFor(marketplaceId) };
+}
+
+/** Annual plan figures (2 months free) and the user's billing interval. */
+async function annualFields(user: User, currency: string | null): Promise<{ fields: MergeFields; monthly: boolean | null }> {
+  const monthly = currency ? await planMonthlyPrice(user, currency) : null;
+  const sub = user.db_name ? await subscriptionRepository.getSubscription(user.db_name, String(user.id)).catch(() => null) : null;
+  const interval = String(sub?.billing_interval ?? '').toLowerCase();
+  return {
+    monthly: interval ? interval !== 'year' : null,
+    fields: {
+      monthly_yearly_total: positiveMoney(monthly !== null ? monthly * 12 : null, currency),
+      annual_price:         positiveMoney(monthly !== null ? monthly * ANNUAL_MONTHS_CHARGED : null, currency),
+      annual_saving:        positiveMoney(monthly !== null ? monthly * (12 - ANNUAL_MONTHS_CHARGED) : null, currency),
+      // No annual checkout exists yet; the emails that need it are held until it does.
+      annual_url:           null,
+    },
+  };
+}
+
+/** Flow 3's later emails: the cross sells, the annual offer and the review ask. */
+async function flow3(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
+  const fields: MergeFields = {};
+  const facts: LifecycleFacts = {};
+  if (email.key === 'flow3_email06') {
+    facts['uses_fba'] = await usesFba(user.db_name);
   }
+  if (email.key === 'flow3_email07' || email.key === 'flow3_email09') {
+    const { saved, currency } = await savedToDate(user, ctx.now);
+    fields['saved_to_date'] = positiveMoney(saved, currency);
+    facts['saved_to_date'] = saved;
+    if (email.key === 'flow3_email07') {
+      const annual = await annualFields(user, currency);
+      Object.assign(fields, annual.fields);
+      facts['on_monthly_plan'] = annual.monthly;
+    } else {
+      fields['review_url'] = env('LIFECYCLE_REVIEW_URL') ?? DEFAULT_REVIEW_URL;
+      // "No open support ticket": no support message in the last two weeks.
+      const lastAsked = await lifecycleRepository.lastEventTime(user.id, 'support_request');
+      facts['recent_support_request'] = lastAsked !== null && ctx.now - lastAsked < 14 * SECONDS.DAY;
+    }
+  }
+  return { fields, facts };
 }
 
 const numberOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**
  * Flow 4, the cancel flow. Every email gets the cancel date and the signed
- * one-click links; 01, 04 and 05 add their own numbers.
+ * one-click links; 01, 03a and 05 add their own.
  */
 async function flow4(user: User, email: LifecycleEmailDef, ctx: FieldContext): Promise<ResolvedFields> {
   const data = ctx.state.data ?? {};
@@ -297,38 +372,20 @@ async function flow4(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
     facts['show_stats'] = ['saved_to_date', 'bid_changes_total', 'paused_total', 'hours_saved'].every((k) => fields[k]);
   }
 
-  if (email.key === 'flow4_email04' && user.db_name && marketplaceId && cancelDate) {
-    // Last 7 days before cancel_date vs the first 7 after.
-    const before = { start: isoDate(cancelDate, -7), end: isoDate(cancelDate, -1) };
-    const after = { start: isoDate(cancelDate), end: isoDate(cancelDate, 6) };
-    facts['after_data_ready'] = await hasReportDataThrough(user.db_name, marketplaceId, after.end);
-    if (facts['after_data_ready']) {
-      const [pBefore, pAfter, wBefore, wAfter] = await Promise.all([
-        performance(user.db_name, marketplaceId, before),
-        performance(user.db_name, marketplaceId, after),
-        wastedSpend(user.db_name, marketplaceId, before),
-        wastedSpend(user.db_name, marketplaceId, after),
-      ]);
-      Object.assign(fields, {
-        acos_before:  pBefore.acos === null ? null : formatPercent(pBefore.acos),
-        acos_after:   pAfter.acos === null ? null : formatPercent(pAfter.acos),
-        waste_before: positiveMoney(wBefore, currency),
-        waste_after:  positiveMoney(wAfter, currency),
-        sales_before: positiveMoney(pBefore.sales, currency),
-        sales_after:  positiveMoney(pAfter.sales, currency),
-      });
-      // "A real change to show": the week without BidBison was worse.
-      facts['got_worse'] =
-        (pBefore.acos !== null && pAfter.acos !== null && pAfter.acos > pBefore.acos) ||
-        wAfter > wBefore ||
-        pAfter.sales < pBefore.sales;
-    }
+  if (email.key === 'flow4_email03a') {
+    // The retention offer for "too expensive": the annual plan, 2 months free,
+    // open until the paid period ends.
+    const { saved } = await savedToDate(user, ctx.now);
+    fields['saved_to_date'] = positiveMoney(saved, currency);
+    fields['retention_offer'] = '2 months free when you switch to an annual plan';
+    fields['offer_expiry'] = fields['cancel_date'];
+    fields['retention_offer_url'] = (await annualFields(user, currency)).fields['annual_url'] ?? null;
   }
 
   if (email.key === 'flow4_email05' && reasonKey) {
     fields['cancel_reason'] = CANCEL_REASONS[reasonKey];
-    fields['fix_summary'] = await fixSummaryFor(reasonKey);
-    facts['fix_summary'] = fields['fix_summary'] as string | null;
+    fields['reason_reply'] = REASON_REPLIES[reasonKey] ?? null;
+    facts['reason_reply'] = fields['reason_reply'] as string | null;
   }
 
   return { fields, facts };
@@ -340,6 +397,7 @@ export async function lifecycleFields(user: User, email: LifecycleEmailDef, ctx:
   if (email.key === 'flow1_email04') own = { fields: await exampleAudit(user, ctx.now), facts: {} };
   else if (ctx.state.flow === 2) own = await flow2(user, email, ctx);
   else if (email.key === 'flow3_email03') own = await firstWeek(user, ctx);
+  else if (ctx.state.flow === 3) own = await flow3(user, email, ctx);
   else if (ctx.state.flow === 4) own = await flow4(user, email, ctx);
   return { fields: { ...common, ...own.fields }, facts: own.facts };
 }

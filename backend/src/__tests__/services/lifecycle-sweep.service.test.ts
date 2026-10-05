@@ -29,6 +29,7 @@ const repo = {
   markFailed:       vi.fn(),
   eventTime:        vi.fn(),
   recentAudits:     vi.fn(),
+  lastEventTime:    vi.fn(),
 };
 const findById        = vi.fn();
 const connectionState = vi.fn();
@@ -44,6 +45,7 @@ const saved           = vi.fn();
 const wasted          = vi.fn();
 const settingValue    = vi.fn();
 const getSubscription = vi.fn();
+const fba             = vi.fn();
 
 vi.mock('../../repositories/lifecycle.repository.js', () => ({
   lifecycleRepository: new Proxy({}, { get: (_t, k: string) => (...a: unknown[]) => repo[k as keyof typeof repo](...a) }),
@@ -66,6 +68,8 @@ vi.mock('../../services/lifecycle-account.service.js', () => ({
   planMonthlyPrice: (...a: unknown[]) => planPrice(...a),
   primaryMarketplace: async () => 'ATVPDKIKX0DER',
   currencyFor: () => 'USD',
+  fromUsd: async (usd: number) => usd,
+  usesFba: (...a: unknown[]) => fba(...a),
 }));
 vi.mock('../../services/lifecycle-activation.service.js', () => ({
   lifecycleActivationService: { activationChanged: (...a: unknown[]) => activation(...a) },
@@ -139,6 +143,8 @@ beforeEach(() => {
   activation.mockResolvedValue(undefined);
   repo.eventTime.mockResolvedValue(null);
   repo.recentAudits.mockResolvedValue([]);
+  repo.lastEventTime.mockResolvedValue(null);
+  fba.mockResolvedValue(true);
   settingValue.mockResolvedValue(null);
   wasted.mockResolvedValue(0);
   getSubscription.mockResolvedValue(null);
@@ -222,12 +228,13 @@ describe('flow 1', () => {
     expect(mail['replyTo']).toBe('jimi@bidbison.com');
   });
 
-  it('holds the email and names the missing field instead of sending it half-filled', async () => {
+  it('uses the built-in postal address and walkthrough video when none is configured', async () => {
     vi.stubEnv('LIFECYCLE_VIDEO_URL', '');
+    vi.stubEnv('COMPANY_ADDRESS', '');
     await lifecycleSweepService.processUser(state, SIGNUP);
-
-    expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()).toEqual([['flow1_email01', 'held', 'missing: video_url']]);
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    expect(html).toContain('15233 Ventura Blvd Suite 500, Sherman Oaks, CA 91403');
+    expect(html).toContain('href="https://youtu.be/qDJiOmesrFU?utm_source=email');
   });
 
   it('skips marketing email for an unsubscribed user', async () => {
@@ -463,29 +470,27 @@ describe('flow 2', () => {
     expect(mail['subject']).toBe('About $468 leaked since you connected');
   });
 
-  it('05 compares a percent-of-spend tool with the flat fee', async () => {
-    vi.stubEnv('LIFECYCLE_PCT_RATE', '3');
+  it('05 compares a 3%-above-$10K tool with the flat fee', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
-    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    await lifecycleSweepService.processUser(flow2State({ audit: { ...audit, monthly_ad_spend: 25_000 } }), AUDIT + 8 * DAY);
     const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
-    // 10,000 x 3% x 12 = 3,600 vs 49 x 12 = 588 -> keeps 3,012
-    for (const text of ['3.0%', '$3,600', '$588', '$3,012', '$10,000']) expect(html).toContain(text);
+    // 3% x (25,000 - 10,000) x 12 = 5,400 vs 49 x 12 = 588 -> keeps 4,812
+    expect(html).toContain('A tool charging 3% of ad spend above $10K');
+    expect(html).toContain('once you pass $10K a month');
+    for (const text of ['$5,400', '$588', '$4,812', '$25,000']) expect(html).toContain(text);
   });
 
-  it('holds 05 until the competitor rate is configured', async () => {
+  it('skips 05 for a seller spending under $10K a month', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
-    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY); // 10,000: not over
     expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()[0]?.[0]).toBe('flow2_email05');
-    expect(outcomes()[0]?.[1]).toBe('held');
-    expect(String(outcomes()[0]?.[2])).toContain('pct_rate');
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow2_email05', 'skipped']);
   });
 
   it('skips 05 when the flat fee would not actually be cheaper', async () => {
-    vi.stubEnv('LIFECYCLE_PCT_RATE', '3');
-    planPrice.mockResolvedValue(400);
+    planPrice.mockResolvedValue(1_000); // 12,000 a year vs 5,400
     repo.listRunLog.mockResolvedValue(sentAt('flow2_email01', 'flow2_email02', 'flow2_email03', 'flow2_email04'));
-    await lifecycleSweepService.processUser(flow2State(), AUDIT + 8 * DAY);
+    await lifecycleSweepService.processUser(flow2State({ audit: { ...audit, monthly_ad_spend: 25_000 } }), AUDIT + 8 * DAY);
     expect(sendLifecycle).not.toHaveBeenCalled();
     expect(outcomes()).toEqual([['flow2_email05', 'skipped', 'BidBison would not save this account money']]);
   });
@@ -622,17 +627,50 @@ describe('flow 3', () => {
     expect(outcomes()).toEqual([['flow3_email03', 'skipped', 'gave up waiting: week 1 reports are not in yet']]);
   });
 
-  it('skips 08 while there is no referral program, and holds 09 for its missing checks', async () => {
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07'));
-    await lifecycleSweepService.processUser(flow3State, CARD + 60 * DAY);
-    expect(outcomes()).toEqual([['flow3_email08', 'skipped', 'the referral program is not live']]);
+  it('sends the SellerQI cross sell to everyone, and Refunzo only to FBA sellers', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 21 * DAY);
+    expect(sentKeys()).toEqual(['flow3_email05']);
 
     vi.clearAllMocks();
     repo.recordOutcome.mockResolvedValue(undefined);
+    fba.mockResolvedValue(false);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 30 * DAY);
+    expect(outcomes()).toEqual([['flow3_email06', 'skipped', 'seller does not use FBA']]);
+  });
+
+  it('07 prices the annual plan at 2 months free, but waits until annual plans can be bought', async () => {
+    repo.eventTime.mockResolvedValue(CARD);
+    saved.mockResolvedValue(900);
+    getSubscription.mockResolvedValue({ billing_interval: 'month', amount: '79' });
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 45 * DAY);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email07', 'held']);
+    expect(String(outcomes()[0]?.[2])).toContain('annual plans cannot be bought yet');
+  });
+
+  it('skips 08 while there is no referral program', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 60 * DAY);
+    expect(outcomes()).toEqual([['flow3_email08', 'skipped', 'the referral program is not live']]);
+  });
+
+  it('09 asks for a G2 review — unless the seller asked support for help lately', async () => {
+    repo.eventTime.mockResolvedValue(CARD);
+    saved.mockResolvedValue(1_250);
     repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07', '08'));
     await lifecycleSweepService.processUser(flow3State, CARD + 75 * DAY);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email09', 'held']);
-    expect(sendLifecycle).not.toHaveBeenCalled();
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    expect(html).toContain('$1,250');
+    expect(html).toContain('href="https://www.g2.com/sellers/bidbison?utm_source=email');
+
+    vi.clearAllMocks();
+    repo.recordOutcome.mockResolvedValue(undefined);
+    repo.lastEventTime.mockResolvedValue(CARD + 70 * DAY);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07', '08'));
+    await lifecycleSweepService.processUser(flow3State, CARD + 75 * DAY);
+    expect(outcomes()).toEqual([['flow3_email09', 'skipped', 'asked support for help in the last two weeks']]);
   });
 });
 
@@ -712,49 +750,29 @@ describe('flow 4', () => {
     expect(mail()['fromName']).toBe('Jimi from BidBison');
   });
 
-  it('04 waits on approval to read ads data after a cancellation', async () => {
+  it('05 answers the reason they gave, and is skipped for "something else"', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
-    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email04', 'held']);
-  });
-
-  it('04, once approved, shows the week without BidBison when it was worse — and skips when it was not', async () => {
-    vi.stubEnv('LIFECYCLE_APPROVED_EMAILS', 'flow4_email04');
-    dataThrough.mockResolvedValue(true);
-    perf.mockImplementation(async (_db: string, _m: string, w: { start: string }) =>
-      w.start === '2026-10-13' ? { spend: 700, sales: 2100, clicks: 1, acos: 33.3 } : { spend: 800, sales: 1600, clicks: 1, acos: 50 });
-    wasted.mockImplementation(async (_db: string, _m: string, w: { start: string }) => (w.start === '2026-10-13' ? 90 : 210));
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
-
-    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
-    const html = mail()['html']!;
-    for (const text of ['33.3%', '50.0%', '$90', '$210', '$2,100', '$1,600']) expect(html).toContain(text);
-
-    vi.clearAllMocks();
-    perf.mockResolvedValue({ spend: 700, sales: 2100, clicks: 1, acos: 33.3 });
-    wasted.mockResolvedValue(90);
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
-    await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 7 * DAY + 11 * HOUR);
-    expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()).toEqual([['flow4_email04', 'skipped', 'numbers did not get worse after BidBison stopped']]);
-  });
-
-  it('05 tells them what changed for their reason, and is skipped when nothing did', async () => {
-    settingValue.mockResolvedValue(JSON.stringify({ complex: 'Setup is now a three-step wizard.' }));
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04'));
     await lifecycleSweepService.processUser(run({ reason: 'complex' }), CANCEL + 30 * DAY + 12 * HOUR);
-    const html = mail()['html']!;
-    expect(html).toContain('It was too complicated to set up or use');
-    expect(html).toContain('Setup is now a three-step wizard.');
+    const m = mail();
+    expect(m['subject']).toBe('About what you told us when you left');
+    expect(m['html']).toContain('It was too complicated to set up or use');
+    expect(m['html']).toContain('You don&#39;t have to set it up alone.'); // apostrophe HTML-escaped
+    expect(m['html']).not.toContain('We fixed it');
 
     vi.clearAllMocks();
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04'));
-    await lifecycleSweepService.processUser(run({ reason: 'results' }), CANCEL + 30 * DAY + 12 * HOUR);
-    expect(outcomes()).toEqual([['flow4_email05', 'skipped', 'no shipped change matches their reason']]);
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d'));
+    await lifecycleSweepService.processUser(run({ reason: 'other' }), CANCEL + 30 * DAY + 12 * HOUR);
+    expect(outcomes()).toEqual([['flow4_email05', 'skipped', 'no tailored answer for their reason']]);
+  });
+
+  it('03a offers the annual plan (2 months free), held until annual plans can be bought', async () => {
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
+    await lifecycleSweepService.processUser(run({ reason: 'price', reason_at: REQ + HOUR }), REQ + 2 * DAY);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email03a', 'held']);
   });
 
   it('06 is held until a free-month offer can be applied', async () => {
-    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '04', '05'));
+    repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '05'));
     await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 60 * DAY + 12 * HOUR);
     expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email06', 'held']);
   });

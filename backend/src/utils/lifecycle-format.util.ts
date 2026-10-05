@@ -76,3 +76,19 @@ export function percentChange(before: number | null, after: number | null): numb
   return ((after - before) / before) * 100;
 }
 
+/** Money in short form for copy — "$10K", "£7.9K". */
+export function formatMoneyCompact(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency', currency, currencyDisplay: 'narrowSymbol', notation: 'compact', maximumFractionDigits: 1,
+    }).format(amount);
+  } catch {
+    return formatMoney(amount, currency);
+  }
+}
+
+/** A percent as written in copy: "3%", "2.5%". */
+export function formatRate(pct: number): string {
+  return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}%`;
+}
+

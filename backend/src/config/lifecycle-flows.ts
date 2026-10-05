@@ -22,7 +22,8 @@ export type LifecycleCategory = 'marketing' | 'account' | 'transactional';
 export type LifecycleSender = 'team' | 'jimi';
 export type LifecycleEvent =
   | 'signed_up' | 'apis_connected' | 'audit_ready' | 'card_added'
-  | 'cancel_requested' | 'cancel_finalised' | 'cancel_reason_submitted' | 'reactivated';
+  | 'cancel_requested' | 'cancel_finalised' | 'cancel_reason_submitted' | 'reactivated'
+  | 'support_request';
 
 /**
  * Raw values an email's send condition is judged on (numbers before they are
@@ -228,7 +229,10 @@ const FLOW_2: LifecycleFlowDef = {
       sender: 'team',
       countsTowardCap: true,
       transform: trialCopy,
-      skipIf: (f) => (notPositive(f['yearly_savings']) ? 'BidBison would not save this account money' : null),
+      skipIf: (f) =>
+        f['over_threshold'] === false
+          ? 'spends under the percentage tools\' threshold'
+          : notPositive(f['yearly_savings']) ? 'BidBison would not save this account money' : null,
     },
     {
       key: 'flow2_email06',
@@ -313,24 +317,24 @@ const FLOW_3: LifecycleFlowDef = {
       countsTowardCap: true,
     },
     {
-      // Cross sell — never to existing SellerQI users (spec rule 10).
+      // Cross sell — sent to every seller (there is no SellerQI customer list to check).
       key: 'flow3_email05',
       file: 'flow-3/05-sellerqi.html',
       dueAt: atNine(21),
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: () => 'no SellerQI customer list yet to keep existing SellerQI users out',
     },
     {
-      // Cross sell — never to existing Refunzo users, and FBA sellers only.
+      // Cross sell — FBA sellers only (Refunzo recovers FBA reimbursements).
       key: 'flow3_email06',
       file: 'flow-3/06-refunzo.html',
       dueAt: atNine(30),
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: () => 'no Refunzo customer list yet to keep existing Refunzo users out',
+      holdIf: (f) => (f['uses_fba'] === null ? 'could not check whether the seller uses FBA' : null),
+      skipIf: (f) => (f['uses_fba'] === false ? 'seller does not use FBA' : null),
     },
     {
       key: 'flow3_email07',
@@ -339,7 +343,11 @@ const FLOW_3: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: () => 'there is no annual plan to offer yet',
+      skipIf: (f) =>
+        f['on_monthly_plan'] === false ? 'already on an annual plan'
+          : notPositive(f['saved_to_date']) ? 'nothing saved yet to point to' : null,
+      // Annual price is set (monthly × 10, 2 months free); buying it is not.
+      holdIf: () => 'annual plans cannot be bought yet (no annual Stripe prices or checkout)',
     },
     {
       key: 'flow3_email08',
@@ -357,13 +365,16 @@ const FLOW_3: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'jimi',
       countsTowardCap: true,
-      holdIf: () => 'support requests are not recorded, so "no open support ticket" cannot be checked',
+      skipIf: (f) =>
+        notPositive(f['saved_to_date']) ? 'nothing saved yet to point to'
+          : f['recent_support_request'] === true ? 'asked support for help in the last two weeks' : null,
     },
   ],
 };
 
 // ─── Flow 4: cancellation ─────────────────────────────────────────────────────
-// Entry cancel_requested (the in-app cancel — which already counts on its own;
+// Email 04 ("since you left") is not sent: data stops being read once a seller
+// cancels, by decision. Entry cancel_requested (the in-app cancel — which already counts on its own;
 // no email ever has to be answered for it to take effect). Exit reactivated,
 // checked before every send. Emails 01-03 run from the cancel request, 04-06
 // from cancel_date, the day the paid period ends.
@@ -449,7 +460,8 @@ const FLOW_4: LifecycleFlowDef = {
       sender: 'team',
       countsTowardCap: true,
       skipIf: onlyForReason('price'),
-      holdIf: () => 'no approved retention offer, and no checkout to apply one',
+      // Offer: the annual plan, 2 months free. Held until it can be bought.
+      holdIf: () => 'annual plans cannot be bought yet (no annual Stripe prices or checkout)',
     },
     {
       key: 'flow4_email03b',
@@ -479,28 +491,13 @@ const FLOW_4: LifecycleFlowDef = {
       skipIf: onlyForReason('no_need'),
     },
     {
-      key: 'flow4_email04',
-      file: 'flow-4/04-since-you-left.html',
-      dueAt: afterCancelDate(7),
-      category: 'marketing',
-      sender: 'team',
-      countsTowardCap: true,
-      // Spec: only with permission to keep reading the account's ads data after
-      // cancellation — a business/legal call, so it waits on approval.
-      approvalRequired: 'confirm we may still read ads data after a cancellation',
-      notReadyIf: (f) => (f['after_data_ready'] === true ? null : 'the week after cancel_date is not in yet'),
-      maxWaitDays: 7,
-      skipIf: (f) =>
-        notForNoNeed(f) ?? (f['got_worse'] === true ? null : 'numbers did not get worse after BidBison stopped'),
-    },
-    {
       key: 'flow4_email05',
       file: 'flow-4/05-we-listened.html',
       dueAt: afterCancelDate(30),
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      skipIf: (f) => notForNoNeed(f) ?? (f['fix_summary'] ? null : 'no shipped change matches their reason'),
+      skipIf: (f) => notForNoNeed(f) ?? (f['reason_reply'] ? null : 'no tailored answer for their reason'),
     },
     {
       key: 'flow4_email06',
