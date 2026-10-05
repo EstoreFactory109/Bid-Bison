@@ -24,6 +24,7 @@ import ViewRule from "./lib/view-rule";
 import AiStrategies from "../ai-strategies/ai-strategies";
 import InventoryGuard from "../inventory-guard/inventory-guard";
 import BetaBadge from "../../../component/beta-badge";
+import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 
 const TABS = [
   { key: "ai-strategies", label: "AI Strategies" },
@@ -113,10 +114,7 @@ const RuleBook = () => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

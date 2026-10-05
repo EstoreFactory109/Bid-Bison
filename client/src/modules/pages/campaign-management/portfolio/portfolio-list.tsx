@@ -18,6 +18,7 @@ import Pagination from "../../../../component/esf-table/lib/pagination";
 import { GlobalContext } from "../../../../commonContext";
 import CreatePortfolio from "./lib/create-portfolio";
 import { metrics_filter } from "../../../../config";
+import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 const PortfolioList = (props) => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
@@ -86,10 +87,7 @@ const PortfolioList = (props) => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

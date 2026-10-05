@@ -24,6 +24,7 @@ import ProductListModal from "./lib/product-list-modal";
 import { GlobalContext } from "../../../../commonContext";
 import { Icon } from "@iconify/react/dist/iconify.js";
 import dayjs from "dayjs";
+import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 
 const RecommendationAndAlerts = () => {
   const contextValue = useContext(GlobalContext);
@@ -58,10 +59,7 @@ const RecommendationAndAlerts = () => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

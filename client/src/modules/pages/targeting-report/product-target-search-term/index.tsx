@@ -30,6 +30,7 @@ import {
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
+import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 
 const ProductTargetSearchterm = () => {
   const contextValue = useContext(GlobalContext);
@@ -109,10 +110,7 @@ const ProductTargetSearchterm = () => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {
