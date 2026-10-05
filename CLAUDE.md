@@ -98,6 +98,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - `country_code` — ISO country code derived from phone number
 - Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `integration_complete_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
 - `integration_complete_email_sent_at` — latch meaning "no integration email is owed": set when the "fully integrated" email is sent, and also set *without* sending for accounts that were already complete when the data-arrived email fired
+- `data_fetch_paused_at` — set when a no-card seller's background fetching is cut off (30 days after signup); cleared, with a gap backfill, when a card-backed subscription goes live
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:
 - `id`, `user_id`, `link_type` (connect/sample_data/call_booking), `source_email` (email1..email4), `clicked_at`, `created_at`
@@ -579,6 +580,8 @@ Migration path, in both the trialing and paused states:
 Both fail **open** on DB errors. Un-guarded (so a locked user can still fix their account): subscription, auth, user, user-setting, onboarding, marketplace, support.
 
 **The frontend gate:** `client/src/core/auth/subscriptionAccess.ts` — `isSubscriptionBlocked()` mirrors the middleware, `isUnlockedPath()` holds the allow-list. `PageIndex` renders `<SubscriptionLocked/>` for blocked sessions, and the axios interceptor listens for `403 SUBSCRIPTION_REQUIRED` to catch a trial expiring mid-session.
+
+**No-card data-fetch cut-off** (`services/data-fetch-gate.service.ts`). Separate from the UI lock above. A seller/organization with no live card-backed subscription (`trialing`/`active`/`canceling`) gets **30 days** of normal background work from `users.created_at`, then all of it stops: event seeding, the ts_pipeline report fetch and image sync, and every per-user worker (syncs, rules, dayparting, harvesting, recommendations, token refresh, weekly-performance email). Admins, agencies and agency-managed clients are never gated. When a card makes the subscription live, the Stripe webhook (plus the nightly `seedAll` as a safety net) runs `eventSeederService.reconcileFetchState`: it clears `users.data_fetch_paused_at`, re-opens `previous_days` at **60** (the Sponsored Brands history limit, so every report type can serve it) and seeds immediately. Each report keeps its usual skip rule inside that window: snapshot SP reports fetch only the missed days, while advertising and orders reports re-download the whole window once (overwriting, not duplicating). The same rule lives in SQL as `FETCH_ALLOWED_SQL` in `ts_pipeline/src/db/queries.ts`; keep the two in sync.
 
 **Tenant subscription table:** `user_subscriptions` (per-tenant DB, created by `ensureTenantTables()`). The `stripe_subscriptions` table in tenant DBs is a legacy migration artifact — not used at runtime.
 

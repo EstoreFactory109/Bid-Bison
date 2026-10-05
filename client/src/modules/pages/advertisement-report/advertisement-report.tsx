@@ -16,6 +16,7 @@ import {
   GetMarketplaceList,
   safeJsonParse,
 } from "../../../config";
+import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 
 const AdvertisementReport = () => {
   const contextValue = useContext(GlobalContext);
@@ -59,10 +60,7 @@ const AdvertisementReport = () => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

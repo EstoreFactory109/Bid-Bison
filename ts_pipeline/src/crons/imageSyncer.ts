@@ -1,13 +1,14 @@
 import mysql from 'mysql2/promise';
 import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
-import { getSpCredentials } from '../db/queries';
+import { getSpCredentials, FETCH_ALLOWED_SQL } from '../db/queries';
 import { syncProductImagesAfterReport } from '../savers/spApiSaver';
 import { logger } from '../utils/logger';
 
 async function getActiveUsers(pool: mysql.Pool): Promise<Array<{ id: number; db_name: string; hostname: string; username: string; password: string }>> {
   const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-    `SELECT id, db_name, '' AS hostname, '' AS username, '' AS password FROM users WHERE user_status = 0`,
+    `SELECT id, db_name, '' AS hostname, '' AS username, '' AS password FROM users
+      WHERE user_status = 0 AND ${FETCH_ALLOWED_SQL}`,
   );
   return rows as Array<{ id: number; db_name: string; hostname: string; username: string; password: string }>;
 }

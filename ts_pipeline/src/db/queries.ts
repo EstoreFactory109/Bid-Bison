@@ -3,12 +3,35 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS 
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
 
+/**
+ * Users whose background Amazon fetching may run — the SQL twin of
+ * isFetchAllowedRow in backend/src/services/data-fetch-gate.service.ts, which
+ * this package cannot import. Keep the two in sync.
+ *
+ * A seller (3) or organization (4) with no live card-backed subscription gets 30
+ * days of fetching from signup, then nothing until a card is added. Admins,
+ * agencies and agency-managed clients are never gated. Events already queued for
+ * a paused user simply wait; the backend back-fills the gap when they resume.
+ * A cancelled subscription ('canceled' / 'inactive') gets no 30-day grace: it
+ * stops at once.
+ */
+export const FETCH_ALLOWED_SQL = `(
+      users.user_type NOT IN (3, 4)
+      OR COALESCE(users.parent, 0) <> 0
+      OR EXISTS (SELECT 1 FROM agency_seller_mapping m
+                  WHERE m.seller_id = users.id AND m.agency_id <> 0)
+      OR LOWER(COALESCE(users.stripe_status, '')) IN ('trialing', 'active', 'canceling')
+      OR (COALESCE(users.created_at, 0) > UNIX_TIMESTAMP() - 30 * 86400
+          AND LOWER(COALESCE(users.stripe_status, '')) NOT IN ('canceled', 'inactive'))
+    )`;
+
 export async function getUsersWithPendingReports(pool: mysql.Pool): Promise<UserRow[]> {
   const [rows] = await pool.execute<mysql.RowDataPacket[]>(`
     SELECT id, db_name, pending_reports,
            '' AS hostname, '' AS username, '' AS password
     FROM users
     WHERE user_status = 0 AND pending_reports > 0
+      AND ${FETCH_ALLOWED_SQL}
     ORDER BY updated_at ASC
   `);
   return rows as UserRow[];

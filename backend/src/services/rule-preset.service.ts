@@ -25,6 +25,7 @@ import {
   type PresetCriterion,
 } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
@@ -267,7 +268,7 @@ export const rulePresetService = {
       input.strategy_name?.trim() ||
       `${preset.name} · ${input.campaign_name ?? input.campaign_id}`;
 
-    return createStrategyFromPreset(dbName, userId, preset, campaignList, {
+    const result = await createStrategyFromPreset(dbName, userId, preset, campaignList, {
       marketplace_id: input.marketplace_id,
       marketplace_name: input.marketplace_name,
       targetAcos, breakEven, bidFloor, bidCeiling,
@@ -275,6 +276,9 @@ export const rulePresetService = {
       activate: input.activate,
       run_now: input.run_now,
     });
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
+    return result;
   },
 
   /**
@@ -347,6 +351,8 @@ export const rulePresetService = {
     // Only AI-Strategy masters may be touched here — never an existing custom rule.
     if (!isAiStrategyMaster(master)) throw new Error('Strategy not found');
     await advertisingRepository.updateRuleStatus(dbName, masterRuleId, status);
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    if (status === 'ACTIVE') void lifecycleActivationService.activationChanged(userId);
     return { id: masterRuleId, rule_status: status, message: `Strategy ${status === 'ACTIVE' ? 'activated' : 'paused'}.` };
   },
 
@@ -404,6 +410,9 @@ export const rulePresetService = {
       });
       ids.push(result.id);
     }
+
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
 
     // Backward-compatible shape (ids[] + master_id) plus the campaign + strategy counts.
     return {

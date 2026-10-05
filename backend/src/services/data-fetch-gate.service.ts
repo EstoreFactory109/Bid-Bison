@@ -1,0 +1,109 @@
+/**
+ * data-fetch-gate.service.ts
+ *
+ * Decides whether a user's background Amazon work — report seeding, the
+ * ts_pipeline report fetch, and every per-user BullMQ job (syncs, rules,
+ * dayparting, harvesting, recommendations, token refresh, weekly email) — may
+ * run.
+ *
+ * The rule: a seller with no card gets NO_CARD_FETCH_DAYS of normal fetching
+ * from signup, then everything stops. It restarts the moment a card-backed
+ * subscription goes live, and the missed days are back-filled — capped at
+ * RESUME_BACKFILL_DAYS, the history every Amazon report type can still serve.
+ *
+ * This is independent of the UI lock (subscriptionStatusMiddleware): with the
+ * collect-card toggle ON, a no-card seller cannot open the dashboard at all, but
+ * their data keeps arriving for the first 30 days so the weekly email has
+ * something real to show them.
+ *
+ * Never gated:
+ *   - admins and agencies (for an agency, stripe_status is an admin switch),
+ *   - agency-managed clients — their agency pays, so they have no card of their
+ *     own to add (users.parent, or any agency_seller_mapping row).
+ *
+ * The 90-day no-card trial needs no special case: while it runs the status is
+ * 'trialing' (live), and when it ends Stripe pauses the subscription, the
+ * webhook writes 'paused', and that seller is cut off like any other.
+ *
+ * The same predicate is written in SQL in ts_pipeline/src/db/queries.ts
+ * (FETCH_ALLOWED_SQL), which cannot import from here. Keep the two in sync.
+ */
+
+import { userRepository } from '../repositories/user.repository.js';
+import { USER_TYPE } from '../constants/user-types.js';
+import { logger } from '../utils/logger.js';
+
+/** Days of normal background fetching a seller gets from signup without a card. */
+export const NO_CARD_FETCH_DAYS = 30;
+
+/**
+ * Widest gap back-filled when fetching resumes. Amazon's Sponsored Brands
+ * reports only go back 60 days (SP ~95, SD ~65), so 60 is the one window every
+ * report type can serve — a wider one would seed dates that can only fail.
+ */
+export const RESUME_BACKFILL_DAYS = 60;
+
+/**
+ * Statuses that mean a subscription is live. Same set as
+ * ACTIVE_SUBSCRIPTION_STATUSES in subscription.service.ts — copied, not imported:
+ * subscription.service → event-seeder.service → here would be an import cycle.
+ * With the collect-card toggle ON, Checkout only starts a trial once a card is
+ * captured, so 'trialing' implies a card; with it OFF, 'trialing' is the 90-day
+ * no-card trial, which keeps fetching until Stripe pauses it.
+ */
+const LIVE_STATUSES = new Set(['trialing', 'active', 'canceling']);
+
+/**
+ * A subscription that has ended (cancelled — at period end, or at once for a
+ * trial). Gets no new-account grace: once a seller has cancelled, BidBison stops
+ * working on the account straight away, as the cancellation email tells them.
+ * ('canceling' is still live: the paid period has not ended yet.)
+ */
+const ENDED_STATUSES = new Set(['canceled', 'inactive']);
+
+export interface FetchGateRow {
+  user_type: number;
+  parent: number | null;
+  stripe_status: string | null;
+  created_at: number | null;
+  agency_managed: number | boolean | null;
+}
+
+/** Pure rule — the unit-testable core of everything below. */
+export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (row.user_type !== USER_TYPE.ROLE_SELLER && row.user_type !== USER_TYPE.ROLE_ORGANIZATION) return true;
+  if (Number(row.parent ?? 0) !== 0 || Boolean(Number(row.agency_managed ?? 0))) return true;
+  const status = String(row.stripe_status ?? '').toLowerCase();
+  if (LIVE_STATUSES.has(status)) return true;
+  if (ENDED_STATUSES.has(status)) return false;
+  const createdAt = Number(row.created_at ?? 0);
+  return createdAt > 0 && nowSec - createdAt < NO_CARD_FETCH_DAYS * 86_400;
+}
+
+export const dataFetchGate = {
+  /**
+   * Whether background work may run for this user right now. Fails OPEN on a DB
+   * error or an unknown id: a transient blip must never stop a paying
+   * customer's data, and the job itself will fail on its own if the user is gone.
+   */
+  async isAllowed(userId: string | number): Promise<boolean> {
+    try {
+      const row = await userRepository.findFetchGateRow(userId);
+      return row ? isFetchAllowedRow(row) : true;
+    } catch (err) {
+      logger.warn(`dataFetchGate: lookup failed userId=${userId}, allowing: ${String(err)}`);
+      return true;
+    }
+  },
+
+  /**
+   * Worker guard: true when the job should be skipped. Debug level: hourly jobs
+   * would otherwise log every paused account every hour — the pause and resume
+   * transitions themselves are logged at info by reconcileFetchState.
+   */
+  async shouldSkip(userId: string | number, jobLabel: string): Promise<boolean> {
+    if (await this.isAllowed(userId)) return false;
+    logger.debug(`${jobLabel}: skipped userId=${userId} — no card, data fetching paused`);
+    return true;
+  },
+};

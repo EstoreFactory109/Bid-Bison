@@ -32,6 +32,7 @@ import { evaluateRule }                     from '../utils/rule-engine.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                           from '../utils/logger.js';
+import { dataFetchGate }                    from '../services/data-fetch-gate.service.js';
 import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -530,7 +531,10 @@ let lastError = '';
 
 const keywordHarvestingWorker = new Worker<RuleEvaluationJobData>(
   HARVEST_QUEUE,
-  async (job) => { await runKeywordHarvesting(job.data); },
+  async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'keyword-harvesting')) return;
+    await runKeywordHarvesting(job.data);
+  },
   { connection: redisConnection, concurrency: 2, autorun: false },
 );
 

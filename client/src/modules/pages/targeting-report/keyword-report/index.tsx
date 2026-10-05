@@ -32,6 +32,7 @@ import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
+import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
@@ -114,10 +115,7 @@ const Keyword = () => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

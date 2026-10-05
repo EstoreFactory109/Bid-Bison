@@ -5,6 +5,7 @@ import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { isRetryable } from '../utils/retry.util.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { TokenRefreshJobData } from '../types/advertising.types.js';
 
@@ -143,6 +144,9 @@ function isUnknownDatabase(message: string): boolean {
 const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
   async (job) => {
+    // Safe to pause: AmazonAdvertisingClient and ts_pipeline both refresh an
+    // expired access token themselves on first use, so resuming needs no warm-up.
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'token-refresh')) return;
     try {
       await refreshToken(job.data);
     } catch (err) {

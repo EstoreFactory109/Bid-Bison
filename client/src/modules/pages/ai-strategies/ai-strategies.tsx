@@ -14,6 +14,7 @@ import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewStrategyModal from "./lib/view-strategy-modal";
 import StrategyClientsModal from "./lib/strategy-clients-modal";
+import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 
 /**
  * AI Strategies page.
@@ -71,10 +72,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

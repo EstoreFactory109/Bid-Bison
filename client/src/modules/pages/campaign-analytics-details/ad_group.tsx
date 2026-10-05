@@ -30,6 +30,7 @@ import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
 import AdGroupBulkActionModal from "./lib/ad-group-bulk-action";
+import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 
 const AdGroupList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
@@ -98,10 +99,7 @@ const AdGroupList = (props) => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

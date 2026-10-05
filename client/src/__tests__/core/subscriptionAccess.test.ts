@@ -24,6 +24,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   SUBSCRIPTION_REQUIRED_EVENT,
+  canLoadPageData,
   isSubscriptionActive,
   isSubscriptionBlocked,
   isUnlockedPath,
@@ -354,5 +355,31 @@ describe("safeLandingPath", () => {
     localStorage.setItem("user_data", JSON.stringify({ stripe_status: "paused" }));
 
     expect(isUnlockedPath(safeLandingPath("/dashboard"))).toBe(true);
+  });
+});
+
+describe('canLoadPageData — the API gate on data pages', () => {
+  it.each(['canceled', 'paused', 'past_due', 'inactive', null, undefined])(
+    'lets an admin in Switch Account load data for stripe_status=%j',
+    (status) => {
+      localStorage.setItem('isAdmin', '1');
+      expect(canLoadPageData(status)).toBe(true);
+    },
+  );
+
+  it.each(['trialing', 'active', 'canceling'])('lets a live subscription load (%s)', (status) => {
+    expect(canLoadPageData(status)).toBe(true);
+  });
+
+  it.each(['canceled', 'paused', 'past_due', null])(
+    'still blocks the seller themselves when the status is %j',
+    (status) => {
+      expect(canLoadPageData(status)).toBe(false);
+    },
+  );
+
+  it('only the exact admin flag counts — "0" is a normal session', () => {
+    localStorage.setItem('isAdmin', '0');
+    expect(canLoadPageData('canceled')).toBe(false);
   });
 });

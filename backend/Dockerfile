@@ -35,6 +35,10 @@ RUN pnpm install --prod --frozen-lockfile
 # Copy only the compiled JS output from the build stage — source never ships
 COPY --from=builder /app/dist ./dist
 
+# Lifecycle email templates are read from disk at send time (tsc does not copy
+# non-TS files into dist), resolved relative to dist/ as ../email-templates.
+COPY --from=builder /app/email-templates ./email-templates
+
 EXPOSE 3000
 
 # Healthcheck so Docker / Compose knows when the API is accepting requests

@@ -41,6 +41,7 @@ import { CampaignWrapper } from "../style";
 import CampaignEdit from "./lib/campaign-edit";
 import CampaignFilters from "./lib/campaign-filters";
 import UpdateBulkCampaign from "./lib/update_bulk_campaign";
+import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 const { useToken } = theme;
 
 // Module-level sorters so useMemo deps stay stable
@@ -282,10 +283,7 @@ const CampaignList = (props) => {
     const userDataRaw = localStorage.getItem("user_data");
     const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     setAllowApi(isAllowed);
     if (!isAllowed) {

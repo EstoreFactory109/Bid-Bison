@@ -13,6 +13,7 @@ import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendAccountConnectedNotification } from './mail.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
+import { lifecycleEventService } from './lifecycle-event.service.js';
 
 function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
   const types = new Set(rows.map((r) => String(r['credential_type'])));
@@ -40,6 +41,9 @@ async function notifyAccountConnected(
   // Only act when BOTH credential types are present
   const rows = await userSettingRepository.listCredentials(dbName);
   if (!credentialsFullyConnected(rows)) return;
+
+  // Lifecycle flow 1's exit event. No-op unless a lifecycle flow is switched on.
+  void lifecycleEventService.emit(userId, 'apis_connected');
 
   const user = await userRepository.findById(userId);
   if (!user?.email) return;

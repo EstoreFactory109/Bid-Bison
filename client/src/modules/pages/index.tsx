@@ -20,6 +20,7 @@ import AgencyInactive from "./agency-inactive";
 import SubscriptionLocked from "./subscription-locked";
 import AddPhoneModal from "./add-phone-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
+import { rememberReturnTo } from "../../core/auth/returnTo";
 
 /**
  * True when the current session is locked out because its (managing) agency is
@@ -72,6 +73,9 @@ const PageIndex = () => {
 
   useEffect(() => {
     if (!hasAuthToken()) {
+      // Signed out on a deep link (e.g. an email's "add your card" button):
+      // remember it so login can bring them back here.
+      rememberReturnTo(`${location.pathname}${location.search}`);
       navigate("/sign-in");
       return;
     }

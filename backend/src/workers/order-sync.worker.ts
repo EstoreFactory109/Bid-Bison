@@ -4,6 +4,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { pool as masterPool } from '../config/db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 
 interface OrderSyncJobData {
@@ -108,6 +109,7 @@ let lastError = '';
 const orderSyncWorker = new Worker<OrderSyncJobData>(
   QUEUE_NAMES.ORDER_SYNC,
   async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'order-sync')) return;
     await syncOrders(job.data);
   },
   {

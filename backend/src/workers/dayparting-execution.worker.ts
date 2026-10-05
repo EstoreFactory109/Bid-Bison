@@ -48,6 +48,7 @@ import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
 import { getBidLimits }                    from '../utils/bid-limits.util.js';
 import { currencySymbolFor }               from '../utils/marketplace.data.js';
 import { logger }                          from '../utils/logger.js';
+import { dataFetchGate }                   from '../services/data-fetch-gate.service.js';
 
 // Fallback floor only, for a marketplace whose currency we do not record. The real floor
 // and precision come from getBidLimits(marketplaceId): 0.02 is a US cent, and a cent is
@@ -544,7 +545,10 @@ let lastError = '';
 
 const daypartingWorker = new Worker<DaypartingJobData>(
   QUEUE_NAMES.DAYPARTING_EXECUTION,
-  async (job) => { await runDaypartingExecution(job.data); },
+  async (job) => {
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'dayparting-execution')) return;
+    await runDaypartingExecution(job.data);
+  },
   { connection: redisConnection, concurrency: 2, autorun: false },
 );
 
