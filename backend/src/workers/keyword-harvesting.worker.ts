@@ -30,6 +30,7 @@ import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.clie
 import { QUEUE_NAMES }                      from '../lib/queue.js';
 import { evaluateRule }                     from '../utils/rule-engine.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                           from '../utils/logger.js';
 import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
 
@@ -222,6 +223,7 @@ async function executeHarvestRule(
   // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = coerceCriteria(sub['criteria']);
   const negCriteria  = coerceCriteria(sub['negative_criteria']);
   const { campaignList, matchTypes } = normalizeScope(sub);
@@ -349,7 +351,7 @@ async function executeHarvestRule(
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
         keywordText: term, matchType: matchTypeLabel, bid,
-        displayText: `Harvest "${term}" as ${matchTypeLabel} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+        displayText: `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
         status: logStatus,
       });
 
@@ -378,7 +380,7 @@ async function executeHarvestRule(
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
         keywordText: term, matchType: negTypeLabel, bid: 0,
-        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=$${metrics.spend} sales=$${metrics.sales})`,
+        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
         status: logStatus,
       });
     }

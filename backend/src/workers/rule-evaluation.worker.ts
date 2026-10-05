@@ -31,6 +31,7 @@ import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
@@ -414,6 +415,7 @@ async function executeBidRule(
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
@@ -534,8 +536,8 @@ async function executeBidRule(
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} $${sub['bid_value']}`;
-    const displayText = `Bid ${label}: $${currentBid} → $${newBid}`;
+      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
+    const displayText = `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
 
     pending.push({
       entityId: keywordId,
@@ -586,6 +588,7 @@ async function executeBudgetRule(
   // Same currency as the bids, so the same precision: a budget of ¥1,000.50 is no more a
   // quantity than a bid of ¥1.50 is.
   const budgetDecimals = getBidLimits(data.marketplaceId).decimals;
+  const cur            = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
@@ -655,7 +658,7 @@ async function executeBudgetRule(
     if (newBudget === currentBudget) continue;
 
     const budgetType    = String(camp['budget_type'] ?? 'DAILY');
-    const displayText   = `Budget $${currentBudget} → $${newBudget} (${budgetType})`;
+    const displayText   = `Budget ${cur}${currentBudget} → ${cur}${newBudget} (${budgetType})`;
 
     if (data.mode === 'live') {
       try {
@@ -715,6 +718,7 @@ async function executePortfolioBudgetRule(
   // Same currency as the bids, so the same precision: a budget of ¥1,000.50 is no more a
   // quantity than a bid of ¥1.50 is.
   const budgetDecimals = getBidLimits(data.marketplaceId).decimals;
+  const cur            = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean);
   if (!criteria.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no criteria, skipping`); return; }
@@ -802,7 +806,7 @@ async function executePortfolioBudgetRule(
     );
     if (newCap === currentCap) continue;
     const name = String(port?.['name'] ?? '');
-    const disp = `Portfolio budget cap $${currentCap} → $${newCap}`;
+    const disp = `Portfolio budget cap ${cur}${currentCap} → ${cur}${newCap}`;
     let status = 'dry_run', remark: string | undefined;
 
     if (data.mode === 'live') {
@@ -2345,6 +2349,7 @@ async function executeSbBidRule(
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
@@ -2469,8 +2474,8 @@ async function executeSbBidRule(
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} $${sub['bid_value']}`;
-    const displayText = `Bid ${label}: $${currentBid} → $${newBid}`;
+      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
+    const displayText = `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
 
     pending.push({
       entityId: keywordId,
@@ -2524,6 +2529,7 @@ async function executeSdBidRule(
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
@@ -2649,8 +2655,8 @@ async function executeSdBidRule(
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} $${sub['bid_value']}`;
-    const displayText = `Bid ${label}: $${baseBid} → $${newBid}`;
+      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
+    const displayText = `Bid ${label}: ${cur}${baseBid} → ${cur}${newBid}`;
 
     pending.push({
       entityId: targetId,

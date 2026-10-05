@@ -114,6 +114,22 @@ export const CURRENCY_SYMBOLS: Record<string, string> = {
   EGP: 'E£',
 };
 
+/**
+ * The currency symbol for a marketplace, for text a seller reads.
+ *
+ * Every rule log, harvest log and day-parting remark used to be built with a hardcoded "$",
+ * so a UK account read "Bid INCREASE 15%: $0.45 → $0.52" about pounds, and a Japanese one
+ * about yen. The figure was right and the symbol was someone else's money.
+ *
+ * Falls back to the ISO code with a space ("SEK 4.50") rather than to a dollar sign: an
+ * unfamiliar code is a question, a wrong symbol is a wrong answer.
+ */
+export function currencySymbolFor(marketplaceId: string | null | undefined): string {
+  const code = getMarketplaceById(String(marketplaceId ?? ''))?.currency_code;
+  if (!code) return '';
+  return CURRENCY_SYMBOLS[code] ?? `${code} `;
+}
+
 export function getCurrencyByMarketplaces(): Record<string, string> {
   const result: Record<string, string> = {};
   for (const m of MARKETPLACE_LIST) {

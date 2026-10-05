@@ -46,6 +46,7 @@ import { QUEUE_NAMES }                     from '../lib/queue.js';
 import { normalizeSchedule, getCurrentMultiplier } from '../utils/dayparting.util.js';
 import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
 import { getBidLimits }                    from '../utils/bid-limits.util.js';
+import { currencySymbolFor }               from '../utils/marketplace.data.js';
 import { logger }                          from '../utils/logger.js';
 
 // Fallback floor only, for a marketplace whose currency we do not record. The real floor
@@ -344,6 +345,7 @@ async function applyTargetBids(
   // than anywhere else in the codebase.
   const { minBid, decimals } = getBidLimits(marketplaceId);
   const floor  = minBid ?? MIN_BID;
+  const cur    = currencySymbolFor(marketplaceId);
   const factor = 10 ** decimals;
 
   const updates: Array<{ keywordId: string; bid: number }> = [];
@@ -381,8 +383,8 @@ async function applyTargetBids(
       keywordId: kw.keywordId,  keywordText: kw.keywordText, matchType: kw.matchType,
       oldBid: kw.currentBid, newBid: targetBid,
       remark: multiplier === 1.0
-        ? `window end — restored to original bid $${originalBid.toFixed(2)}`
-        : `window × ${multiplier} of original $${originalBid.toFixed(2)}`,
+        ? `window end — restored to original bid ${cur}${originalBid.toFixed(2)}`
+        : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`,
     });
     stateEntries.push({
       keywordId: kw.keywordId, campaignId: kw.campaignId,
