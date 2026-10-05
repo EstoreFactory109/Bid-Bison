@@ -80,7 +80,10 @@ export function percentChange(before: number | null, after: number | null): numb
 export function formatMoneyCompact(amount: number, currency: string): string {
   try {
     return new Intl.NumberFormat('en-US', {
-      style: 'currency', currency, currencyDisplay: 'narrowSymbol', notation: 'compact', maximumFractionDigits: 1,
+      // minimumFractionDigits is explicit: without it Node 22's ICU keeps the
+      // currency's minimum and prints "$10.0K" where Node 24 prints "$10K".
+      style: 'currency', currency, currencyDisplay: 'narrowSymbol', notation: 'compact',
+      minimumFractionDigits: 0, maximumFractionDigits: 1,
     }).format(amount);
   } catch {
     return formatMoney(amount, currency);
