@@ -34,6 +34,8 @@ import {
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { logger } from '../utils/logger.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
+import { lifecycleCancelService } from './lifecycle-cancel.service.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
 import type {
@@ -495,6 +497,8 @@ async function attachPaymentMethodFromSetup(
 
   logger.info(`setup-checkout: payment method attached userId=${ctx.userId}`);
   await notifyCardConnected(ctx, paymentMethodId, 'existing_subscription', wasResumed);
+  // Lifecycle emails: a card may have completed "card on file + automation on".
+  void lifecycleActivationService.activationChanged(ctx.userId);
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -698,6 +702,12 @@ async function cancelSubscription(
     logger.error(`cancel: recording cancellation failed for userId=${userId}: ${String(err)}`);
   });
 
+  // Lifecycle flow 4 (the cancel emails). The cancellation above already counts
+  // on its own; this only starts the emails, timed off when access ends — the
+  // same rule recordCancellation uses for access_ends_at.
+  const periodEnd = canceled.items?.data?.[0]?.current_period_end ?? sub.current_period_end;
+  void lifecycleCancelService.cancelRequested(userId, atPeriodEnd && periodEnd ? Number(periodEnd) : nowUnix());
+
   return { user_data: await getPublicUserData(userId) };
 }
 
@@ -815,6 +825,8 @@ async function reactivateSubscription(userId: string, dbName: string): Promise<v
   );
   // Scheduled cancellation removed — user is fully active again
   await subscriptionRepository.updateUserStripeStatus(userId, 'active');
+  // Lifecycle flow 4 ends on reactivation (the sweep re-checks before every send too).
+  void lifecycleCancelService.reactivated(userId);
 }
 
 // ── Webhook handling ──────────────────────────────────────────────────────────
@@ -1007,6 +1019,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
     .catch(() => null);
   if (defaultPm) {
     await notifyCardConnected(ctx, defaultPm, 'new_subscription', false);
+    // Lifecycle emails: a card may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(ctx.userId);
   }
 }
 
@@ -1740,6 +1754,8 @@ async function updatePaymentMethod(userId: string, paymentMethodId: string): Pro
     throw Object.assign(new Error('No billing account found'), { statusCode: 404 });
   }
   await stripeClient.attachPaymentMethod(stripeInfo.stripe_id, paymentMethodId);
+  // Lifecycle emails: a card may have completed "card on file + automation on".
+  void lifecycleActivationService.activationChanged(userId);
 }
 
 // ── Add plan ──────────────────────────────────────────────────────────────────

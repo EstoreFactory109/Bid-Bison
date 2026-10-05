@@ -34,6 +34,7 @@ import {
   parseJsonColumn, summarizeSbAds, toStringList,
 } from '../utils/sb-creative.util.js';
 import { logger } from '../utils/logger.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
   AdGroupListQuery, AmazonPortfolio,
@@ -1416,6 +1417,8 @@ export const advertisingService = {
       await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, masterId, body));
     }
 
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
     return { id: masterId, message: 'Rule created successfully.' };
   },
 
@@ -1459,6 +1462,8 @@ export const advertisingService = {
       }
     }
 
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
     return { message: 'Rule updated successfully.' };
   },
 
@@ -1498,6 +1503,8 @@ export const advertisingService = {
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
     return { message: `Rule status updated to ${status}.` };
   },
 

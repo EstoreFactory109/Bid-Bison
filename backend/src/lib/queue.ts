@@ -27,6 +27,7 @@ export const QUEUE_NAMES = {
   FIRST_ANALYSIS_EMAIL:  'first-analysis-email',
   LOG_RETENTION:         'log-retention',
   AUTOPILOT:             'autopilot',
+  LIFECYCLE_EMAIL:       'lifecycle-email',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -80,3 +81,8 @@ export const logRetentionQueue      = makeQueue<Record<string, never>>(QUEUE_NAM
 // provider on exponential backoff buys nothing the rule-based fallback does not already
 // give for free.
 export const autopilotQueue         = makeQueue<AutopilotJobData>(QUEUE_NAMES.AUTOPILOT, 2, 60_000, 'fixed');
+// Lifecycle email flows (config/lifecycle-flows.ts). A 15-minute sweep over every
+// user in a flow, plus one-off ticks for a single user right after an entry event
+// so "send immediately" means seconds, not up to a quarter of an hour. Each send
+// is claimed in lifecycle_email_log first, so a retried job can never send twice.
+export const lifecycleEmailQueue    = makeQueue<{ userId?: number }>(QUEUE_NAMES.LIFECYCLE_EMAIL, 2, 60_000, 'fixed');

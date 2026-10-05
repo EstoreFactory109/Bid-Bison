@@ -3,7 +3,10 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
-import { users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations } from '../db/schema.js';
+import {
+  users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
+  lifecycleFlowState, lifecycleEvents, lifecycleEmailLog,
+} from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
 import { systemEventProcesses } from '../migration/user_migrations/system_event_processes.js';
@@ -821,6 +824,9 @@ export const mainDbMigrationService = {
         emailClickEvents as unknown as DrizzleTable,
         agencyBroadcastStatus as unknown as DrizzleTable,
         subscriptionCancellations as unknown as DrizzleTable,
+        lifecycleFlowState as unknown as DrizzleTable,
+        lifecycleEvents as unknown as DrizzleTable,
+        lifecycleEmailLog as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

@@ -7,6 +7,7 @@ import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 import { isSetupIncomplete } from "../../../core/auth/setupStatus";
 import { safeLandingPath } from "../../../core/auth/subscriptionAccess";
+import { consumeReturnTo } from "../../../core/auth/returnTo";
 import {
   capturePlanFromUrl,
   peekPendingPlan,
@@ -79,6 +80,12 @@ function Login() {
         // to visit billing on their own.
         if (peekPendingPlan()) {
           navigate("/subscription-plan");
+          return;
+        }
+        // Signed in from a deep link (an email CTA): go where they were heading.
+        const returnTo = consumeReturnTo();
+        if (returnTo) {
+          navigate(returnTo);
           return;
         }
         setRedirect(true);

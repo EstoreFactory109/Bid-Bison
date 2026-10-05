@@ -9,6 +9,8 @@ import { dbProvisionerService } from './db-provisioner.service.js';
 import { agencyAccessService } from './agency-access.service.js';
 import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import { isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
+import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
@@ -202,12 +204,17 @@ export const authService = {
     // enqueued up front too but each self-gates on connection/engagement state at
     // fire time (see email-sequence.worker.ts) — so a user who connects in the
     // meantime simply causes those jobs to no-op rather than needing to be cancelled.
-    const lifecycleJobs: Array<{ type: EmailJobData['type']; delay: number; suffix: string }> = [
+    //
+    // With lifecycle flow 1 switched on (LIFECYCLE_FLOWS), its six emails replace
+    // these four: the user enters flow 1 instead and none of Email1-4 is queued,
+    // so nobody gets both sequences.
+    const lifecycleJobs: Array<{ type: EmailJobData['type']; delay: number; suffix: string }> = isLifecycleFlowEnabled(1) ? [] : [
       { type: 'email1-connect-nudge',   delay: 0,              suffix: '1' },
       { type: 'email2-trust-objection', delay: DAY_MS,         suffix: '2' },
       { type: 'email3-live-call-offer', delay: 60 * 60 * 60 * 1000, suffix: '3' }, // ~60h (48-72h window midpoint)
       { type: 'email4-final-nudge',     delay: 6 * DAY_MS,     suffix: '4' },      // ~144h (5-7d window midpoint)
     ];
+    void lifecycleEventService.emit(finalUser.id, 'signed_up');
     for (const j of lifecycleJobs) {
       emailSequenceQueue
         .add(

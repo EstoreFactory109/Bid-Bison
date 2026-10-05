@@ -28,7 +28,7 @@ import {
   verifyUnsubscribeToken,
 } from '../../utils/unsubscribe-token.util.js';
 
-const LINK_TYPES: ClickLinkType[] = ['connect', 'sample_data', 'call_booking'];
+const LINK_TYPES: ClickLinkType[] = ['connect', 'sample_data', 'call_booking', 'activate', 'dashboard'];
 
 const payloadOf = (token: string) =>
   JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8'));
@@ -169,7 +169,7 @@ describe('verifyClickToken — payload validation', () => {
     }
   });
 
-  it('accepts exactly the three known linkTypes and nothing else', () => {
+  it('accepts exactly the known linkTypes and nothing else', () => {
     for (const linkType of LINK_TYPES) {
       expect(verifyClickToken(signed({ userId: '1', linkType, sourceEmail: 'email1' }))).not.toBeNull();
     }

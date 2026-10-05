@@ -30,6 +30,7 @@ import { getPresetByKey } from '../config/rule-presets.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { logger } from '../utils/logger.js';
+import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -304,6 +305,8 @@ export const autopilotService = {
 
     const saved = await autopilotRepository.getSettings(dbName, marketplaceId);
     if (!saved) throw new Error('Failed to save Autopilot settings.');
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
     return saved;
   },
 
@@ -881,6 +884,8 @@ export const autopilotService = {
       applied_at: nowSec(),
     });
     logger.info(`autopilot: applied plan=${planId} masters=${activated}/${row.applied_master_ids.length} superseded=${superseded.length} userId=${userId}`);
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
     return { id: planId, activated, superseded: superseded.length };
   },
 
@@ -987,6 +992,8 @@ export const autopilotService = {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
     logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
+    // Lifecycle emails: automation may have completed "card on file + automation on".
+    void lifecycleActivationService.activationChanged(userId);
   },
 
   async listPlans(
