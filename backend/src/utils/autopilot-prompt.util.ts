@@ -29,7 +29,11 @@ import type {
  * whatever strategy it already has — it simply is not re-planned this cycle. Capping by
  * spend means the campaigns that can do the most damage are always the ones considered.
  */
-export const MAX_PROMPT_CAMPAIGNS = 60;
+// 100, not 60. Spend is heavily concentrated — on the largest pilot account the top 100
+// live campaigns carry 99.8% of 30-day spend against 97.7% for the top 60 — so this is the
+// point where sending more stops buying much. One call stays well inside the 12,000-token
+// output cap (100 assignments is roughly 4,300), so no batching is needed to reach it.
+export const MAX_PROMPT_CAMPAIGNS = 100;
 
 /**
  * Longest campaign name put in the prompt. 60 campaigns x ~30 extra characters is roughly
@@ -69,9 +73,28 @@ const round = (n: number, dp = 2): number => {
   return Math.round((Number.isFinite(n) ? n : 0) * f) / f;
 };
 
-/** Campaigns the planner will actually be shown, highest spend first. */
+/**
+ * Campaigns the planner will actually be shown, highest spend first.
+ *
+ * PAUSED and ARCHIVED campaigns are dropped BEFORE the cut, not after. Both layers below
+ * already refuse them — fallbackPresetFor returns null and the guard raises
+ * CAMPAIGN_NOT_ELIGIBLE — so one could never reach a strategy anyway. But the cut is made
+ * on 30-day spend, and a campaign paused partway through the window still carries the spend
+ * it made while it was live. It could therefore outrank a live campaign, take one of the
+ * MAX_PROMPT_CAMPAIGNS slots, cost tokens to describe, and be thrown away downstream —
+ * displacing a campaign that a strategy would actually have run on.
+ *
+ * On the account this was measured against, the 60th slot went to $11.33 of spend and the
+ * first campaign to miss the cut had $11.25. At that margin a single paused campaign is
+ * enough to push a live one out.
+ */
+export function eligibleForPlanning(c: AutopilotCampaignSnapshot): boolean {
+  return String(c.state).toUpperCase() === 'ENABLED';
+}
+
 export function selectPromptCampaigns(s: AutopilotSnapshot): AutopilotCampaignSnapshot[] {
   return [...s.campaigns]
+    .filter(eligibleForPlanning)
     .sort((a, b) => (b.metrics.spend ?? 0) - (a.metrics.spend ?? 0))
     .slice(0, MAX_PROMPT_CAMPAIGNS);
 }
@@ -289,13 +312,17 @@ export function buildAutopilotMessages(s: AutopilotSnapshot): {
   ].filter(Boolean).join('\n');
 
   const acct = s.account;
+  const eligible = s.campaigns.filter(eligibleForPlanning).length;
+  const shown = Math.min(eligible, MAX_PROMPT_CAMPAIGNS);
   const userContent = [
     `Marketplace ${s.marketplaceId} (${s.currency}). Window ${s.dateRange.start} to ${s.dateRange.end}.`,
     '',
     `Account totals: spend ${round(acct.spend ?? 0)}, sales ${round(acct.sales ?? 0)}, ` +
       `orders ${Math.round(acct.orders ?? 0)}, ACoS ${round(acct.acos ?? 0, 1)}%, target ${targetAcos}%.`,
     '',
-    `Campaigns (${Math.min(s.campaigns.length, MAX_PROMPT_CAMPAIGNS)} of ${s.campaigns.length}, highest spend first):`,
+    // Counts the ELIGIBLE campaigns, not the raw snapshot: saying "60 of 315" when 4 of
+    // those 315 were never candidates misstates what the model is choosing from.
+    `Campaigns (${shown} of ${eligible} live, highest spend first):`,
     summarizeSnapshotForPrompt(s),
     '',
     'Produce the plan.',
@@ -382,7 +409,10 @@ export function buildFallbackPlan(s: AutopilotSnapshot): AutopilotPlan {
   const targetAcos = s.settings.targetAcos;
   const assignments: PlanAssignment[] = [];
 
-  for (const c of selectPromptCampaigns(s)) {
+  // EVERY live campaign, not just the ones the model would have been shown. This runs when
+  // the AI is unavailable, and it costs nothing per campaign, so capping it at
+  // MAX_PROMPT_CAMPAIGNS only ever meant leaving the rest of the account unmanaged.
+  for (const c of s.campaigns.filter(eligibleForPlanning)) {
     const choice = fallbackPresetFor(c, targetAcos);
     if (!choice) continue;
     // Never emit a preset the catalog does not carry: the guard would drop it, and a

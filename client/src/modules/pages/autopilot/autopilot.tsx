@@ -1,6 +1,7 @@
 import { Button, Empty, Popconfirm, Select, Spin, Table, Tag, Tooltip } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
+import BetaBadge from "../../../component/beta-badge";
 import { GlobalContext } from "../../../commonContext";
 import {
   DisplayNotification,
@@ -52,6 +53,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [generating, setGenerating] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [reviewPlanId, setReviewPlanId] = useState<number | null>(null);
+  const [applyingId, setApplyingId] = useState<number | null>(null);
 
   // ── Data ───────────────────────────────────────────────────────────────────
 
@@ -129,6 +131,25 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setGenerating(false);
   };
 
+  /**
+   * Applies a staged plan straight from the history row.
+   *
+   * Same endpoint the review modal uses, so there is one way for a plan to become live and
+   * the two cannot drift. The plan list is reloaded rather than patched: activation also
+   * supersedes earlier plans, and those rows have to stop reading "awaiting your approval".
+   */
+  const applyPlan = async (planId: number) => {
+    setApplyingId(planId);
+    const res = await httpClient.post<any>(`autopilot/plans/${planId}/activate`, {}, true);
+    setApplyingId(null);
+    if (!res.status) {
+      DisplayNotification("error", "Error", (res as any)?.message ?? "Could not apply the plan.");
+      return;
+    }
+    DisplayNotification("success", "Success", (res.data as any)?.message ?? "Plan applied.");
+    if (selectedMarketplace) await loadPlans(selectedMarketplace);
+  };
+
   const pauseAutopilot = async () => {
     if (!selectedMarketplace) return;
     setPausing(true);
@@ -166,6 +187,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // False while Autopilot is still gated platform-wide. Without saying so, the seller
   // would switch it on, be told it is on, and watch nothing ever happen.
   const platformEnabled = settings?.platform_enabled !== false;
+  // Server-derived, from the same hash the scheduler uses to pick this account's slot.
+  // "week" is the honest fallback before settings load — better than naming a wrong day.
+  const planDay: string = settings?.plan_weekday_label ?? "week";
 
   const planColumns = [
     {
@@ -218,10 +242,27 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Action",
-      width: 140,
+      width: 210,
       render: (_: unknown, row: any) => {
         if (row.status === "staged") {
-          return <Button size="small" type="primary" onClick={() => setReviewPlanId(row.id)}>Review</Button>;
+          return (
+            <div className="d-flex align-items-center gap-2">
+              <Button size="small" onClick={() => setReviewPlanId(row.id)}>Review</Button>
+              {/* Apply sits in the row as well as inside the review modal. A plan waiting
+                  for approval is the one thing on this page that needs an action, and
+                  making the seller open a dialog to find it buried the only button that
+                  does anything. Review stays first, and the confirm names what Apply does,
+                  so applying without reading is still a deliberate act. */}
+              <Popconfirm
+                title="Apply this plan?"
+                description="The strategies in it start managing bids on your campaigns."
+                okText="Apply"
+                onConfirm={() => applyPlan(row.id)}
+              >
+                <Button size="small" type="primary" loading={applyingId === row.id}>Apply</Button>
+              </Popconfirm>
+            </div>
+          );
         }
         if (row.status === "applied") {
           return <Button size="small" onClick={() => setReviewPlanId(row.id)}>View</Button>;
@@ -237,7 +278,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="card">
           <div className="card-header align-items-center">
             <div className="card-title flex-column">
-              <h3 className="fw-bold mb-1">Autopilot</h3>
+              <h3 className="fw-bold mb-1">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
                 Set a target ACoS and your bid limits once. Autopilot picks a strategy for each campaign
                 and keeps it current.
@@ -315,9 +356,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
               </span>
               {/* The cadence is invisible otherwise: a seller sees a plan appear and has no
                   way to know when the next one is due, or that an unapproved one is replaced
-                  rather than kept. Both facts change whether they act on it today. */}
+                  rather than kept. Both facts change whether they act on it today.
+
+                  The day is NOT the same for every account. Accounts are spread across the
+                  week so the whole platform does not plan inside one hour, so the server
+                  sends this account's own day; naming a fixed "Monday" here would be wrong
+                  for six sellers in seven. */}
               <span className="text-muted fs-8 mt-1">
-                A new plan is prepared every <strong>Monday</strong>, or whenever you press
+                A new plan is prepared every <strong>{planDay}</strong>, or whenever you press
                 {" "}<strong>Plan now</strong>. A plan you have not applied is replaced by the
                 next one, so review it before then.
               </span>

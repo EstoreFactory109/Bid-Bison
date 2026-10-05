@@ -18,6 +18,7 @@
  */
 
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
+import { getTenantPool } from '../lib/tenant-db.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -29,9 +30,8 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { buildAutopilotMessages, buildFallbackPlan, fallbackPresetFor } from '../utils/autopilot-prompt.util.js';
 import { getPresetByKey } from '../config/rule-presets.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
-import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { logger } from '../utils/logger.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
   AutopilotSettings,
@@ -181,6 +181,137 @@ export function assertRunnable(s: AutopilotSettings): asserts s is RunnableSetti
   }
 }
 
+/**
+ * Flips the status of a master Autopilot created, whichever kind it is.
+ *
+ * rulePresetService.setStrategyStatus refuses anything that is not an AI-Strategy master —
+ * a deliberate guard so the strategy endpoints can never touch a seller's hand-made rule.
+ * But Autopilot now also owns a `search_term` master for keyword harvesting, which that
+ * guard would reject, so staging it INACTIVE and never being able to turn it on again is
+ * exactly what would have happened.
+ *
+ * Ownership is already established by the caller: every id passed here came out of
+ * autopilot_plans.applied_master_ids, which is a stronger claim than rule_mode anyway.
+ */
+async function setOwnMasterStatus(
+  userId: string,
+  dbName: string,
+  masterId: number,
+  status: 'ACTIVE' | 'INACTIVE',
+): Promise<void> {
+  // The lookup is an optimisation, not a gate. If it fails — or the repository has nothing
+  // to say about this id — fall through to the strategy path, which is what every one of
+  // these ids was before harvesting existed.
+  let ruleType = '';
+  try {
+    const found = await advertisingRepository.getMasterRuleById(dbName, masterId);
+    ruleType = String((found?.master as Record<string, unknown> | null | undefined)?.['rule_type'] ?? '');
+  } catch {
+    ruleType = '';
+  }
+
+  if (ruleType === 'search_term') {
+    await advertisingRepository.updateRuleStatus(dbName, masterId, status);
+    return;
+  }
+  await rulePresetService.setStrategyStatus(userId, masterId, status);
+}
+
+/** The name Autopilot's own harvesting rule carries, so it can find and update its own. */
+const HARVEST_RULE_NAME = 'Autopilot — keyword harvesting';
+
+/**
+ * Creates or updates Autopilot's single `search_term` rule for a marketplace.
+ *
+ * Matched by NAME rather than by a stored id: the id would have to live on a settings row
+ * that a tenant restore or a manual delete can disagree with, and a dangling id silently
+ * creates a second rule doing the same job. The name is what the seller sees in the
+ * Keyword Harvesting page, so a mismatch is visible rather than silent.
+ */
+async function upsertHarvestRule(
+  dbName: string,
+  marketplaceId: string,
+  cfg: {
+    activate: boolean;
+    campaignList: Record<string, string>;
+    criteria: Array<Record<string, unknown>>;
+    negativeCriteria: Array<Record<string, unknown>>;
+    negTargets: string[];
+    negMatch: string;
+  },
+): Promise<number | null> {
+  // No harvest criteria means the worker would return immediately. Writing the rule anyway
+  // would put a row in the seller's list that can never do anything.
+  if (!cfg.criteria.length) return null;
+
+  const pool = getTenantPool(dbName);
+  const ts = nowSec();
+  const status = cfg.activate ? 'ACTIVE' : 'INACTIVE';
+
+  const [found] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM master_rule_data
+      WHERE rule_type = 'search_term' AND marketplace_id = ? AND name = ? AND deleted_at IS NULL
+      LIMIT 1`,
+    [marketplaceId, HARVEST_RULE_NAME],
+  );
+  let masterId = Number((found as RowDataPacket[])[0]?.['id'] ?? 0);
+
+  if (masterId) {
+    await pool.query(
+      `UPDATE master_rule_data SET rule_status = ?, rule_mode = 'auto-run', updated_at = ? WHERE id = ?`,
+      [status, ts, masterId],
+    );
+  } else {
+    const [ins] = await pool.query<ResultSetHeader>(
+      // No advertising_type column on master_rule_data — the UI sends that field to the
+      // rule API, which drops it. Writing it in raw SQL fails with Unknown column.
+      `INSERT INTO master_rule_data
+         (name, rule_type, rule_mode, rule_status, schedule_type,
+          marketplace_id, campaign_list, created_at, updated_at)
+       VALUES (?, 'search_term', 'auto-run', ?, 'daily', ?, '{}', ?, ?)`,
+      [HARVEST_RULE_NAME, status, marketplaceId, ts, ts],
+    );
+    masterId = ins.insertId;
+  }
+
+  const subValues = [
+    JSON.stringify(cfg.campaignList),
+    JSON.stringify(cfg.criteria),
+    JSON.stringify(cfg.negativeCriteria),
+    JSON.stringify(cfg.negTargets),
+    JSON.stringify([cfg.negMatch]),
+    ts,
+  ];
+
+  const [subs] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM rule_management WHERE master_rule_id = ? AND rule_type = 'search_term' LIMIT 1`,
+    [masterId],
+  );
+  const subId = Number((subs as RowDataPacket[])[0]?.['id'] ?? 0);
+
+  if (subId) {
+    await pool.query(
+      `UPDATE rule_management
+          SET campaign_list = ?, criteria = ?, negative_criteria = ?,
+              move_to_negative_targeting_ids = ?, move_to_negative_targeting_type = ?,
+              updated_at = ?
+        WHERE id = ?`,
+      [...subValues, subId],
+    );
+  } else {
+    await pool.query(
+      `INSERT INTO rule_management
+         (master_rule_id, rule_name, rule_type, campaign_list, criteria, negative_criteria,
+          move_to_negative_targeting_ids, move_to_negative_targeting_type,
+          filtered_by, time_periods, created_at, updated_at)
+       VALUES (?, ?, 'search_term', ?, ?, ?, ?, ?, '[]', '[]', ?, ?)`,
+      [masterId, HARVEST_RULE_NAME, ...subValues.slice(0, 5), ts, ts],
+    );
+  }
+
+  return masterId;
+}
+
 /** The GuardContext implied by a snapshot plus the seller's settings. */
 export function guardContextFrom(
   snapshot: AutopilotSnapshot,
@@ -207,6 +338,9 @@ export function guardContextFrom(
     manuallyManagedCampaignIds: manuallyManaged,
     breakEvenAcos:       settings.break_even_acos,
     maxActionsPerRun:    settings.max_actions_per_run,
+    // Autopilot manages the whole account. The model only sees the top campaigns by spend,
+    // so the guard fills in the deterministic choice for every other live campaign.
+    fillCoverage:        true,
     bidFloor:            settings.bid_floor,
     bidCeiling:          settings.bid_ceiling,
     now,
@@ -248,6 +382,12 @@ export const autopilotService = {
    */
   async resolveDb(userId: string): Promise<{ dbName: string }> {
     return requireDb(userId);
+  },
+
+  /** Whether Autopilot has actually created its harvesting rule yet, and its status. */
+  async getHarvestRule(userId: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
+    const { dbName } = await requireDb(userId);
+    return autopilotRepository.getHarvestRule(dbName, marketplaceId);
   },
 
   async getSettings(userId: string, marketplaceId: string): Promise<AutopilotSettings | null> {
@@ -483,12 +623,6 @@ export const autopilotService = {
       throw new Error('Autopilot is not enabled on this platform.');
     }
 
-    // Defence in depth behind the worker's own check: this also covers the direct
-    // "Plan now" API path, which does not go through the queue at all.
-    if (!isUserAllowedNow(userId)) {
-      throw new Error('Autopilot is not enabled for this account.');
-    }
-
     // CROSS-TENANT GUARD. Everything below this line assumes userId and dbName describe the
     // same account, and two different sources feed them:
     //
@@ -689,6 +823,79 @@ export const autopilotService = {
    * campaign_list via `campaign_id IN (...)`, so eleven calls cover any plan, however many
    * campaigns it touches.
    */
+  /**
+   * Turns the plan's harvesting and negation block into the ONE thing that actually
+   * harvests: a `search_term` master rule, in the shape keyword-harvesting.worker.ts reads.
+   *
+   * Until this existed the block was generated, validated, stored — and read by nothing.
+   * Autopilot reported harvesting as "on" while no search term was ever promoted, and the
+   * thresholds a seller entered at onboarding went into a column no worker opened.
+   *
+   * ONE rule per marketplace, updated in place rather than recreated each week. A fresh
+   * rule every Monday would reset the schedule anchor, scatter the seller's history across
+   * a growing pile of near-identical rules in the Keyword Harvesting page, and give them
+   * nothing stable to edit.
+   *
+   * Staged INACTIVE and activated with the rest of the plan, so `suggest` mode does not
+   * quietly start adding keywords to live campaigns before anyone has approved anything.
+   */
+  async syncHarvestingRule(
+    dbName: string,
+    marketplaceId: string,
+    settings: AutopilotSettings,
+    plan: AutopilotPlan,
+    activate: boolean,
+  ): Promise<number | null> {
+    const harvestOn = settings.harvesting_enabled && (plan.harvesting?.enabled ?? false);
+    const negateOn  = settings.negation_enabled  && (plan.negation?.enabled  ?? false);
+    if (!harvestOn && !negateOn) return null;
+
+    // The campaigns to harvest FROM. The plan names them when the model picked a subset;
+    // otherwise every campaign it assigned a strategy to, which is the set Autopilot is
+    // managing. An empty list makes the worker return immediately, so there is nothing to
+    // write.
+    const campaignIds = (plan.harvesting?.campaignIds?.length
+      ? plan.harvesting.campaignIds
+      : plan.assignments.map((a) => a.campaignId));
+    const campaignList: Record<string, string> = {};
+    for (const id of new Set(campaignIds)) campaignList[String(id)] = '';
+    if (!Object.keys(campaignList).length) return null;
+
+    const target = settings.target_acos ?? 0;
+    // The seller's own figures win over the model's. They stated them once, deliberately;
+    // the model re-proposes them every week.
+    const minClicks   = settings.harvest_min_clicks ?? plan.harvesting?.minClicks ?? 10;
+    const acosMult    = settings.harvest_max_acos_multiple ?? plan.harvesting?.maxAcosMultiple ?? 1;
+    const negClicks   = settings.negation_min_clicks_no_sale ?? plan.negation?.minClicksNoSale ?? 15;
+    const negMatch    = settings.negation_match_type ?? plan.negation?.matchType ?? 'NEGATIVE_EXACT';
+
+    // Promote a term only once it has converted. Clicks and ACoS alone would promote a
+    // term that spent the money without ever producing an order.
+    const criteria = harvestOn ? [
+      { attribute: 'clicks', operator: '>=', value: minClicks },
+      { attribute: 'orders', operator: '>=', value: 1 },
+      ...(target > 0 ? [{ attribute: 'acos', operator: '<=', value: Math.round(target * acosMult * 100) / 100 }] : []),
+    ] : [];
+
+    // Negate the opposite case: enough clicks to be sure, and nothing to show for them.
+    const negativeCriteria = negateOn ? [
+      { attribute: 'clicks', operator: '>=', value: negClicks },
+      { attribute: 'orders', operator: '==', value: 0 },
+    ] : [];
+
+    // The worker needs BOTH a negative criteria and target campaigns before it will negate.
+    const negTargets = negativeCriteria.length ? Object.keys(campaignList) : [];
+
+    return upsertHarvestRule(dbName, marketplaceId, {
+      activate,
+      campaignList,
+      criteria,
+      negativeCriteria,
+      negTargets,
+      negMatch,
+    });
+  },
+
   async stagePlan(
     userId: string,
     dbName: string,
@@ -763,6 +970,16 @@ export const autopilotService = {
       return { status: 'failed', appliedIds: [] };
     }
 
+    // Harvesting rides along in applied_master_ids on purpose: that is what "Pause
+    // Autopilot" and switching the mode off read, so the harvester stops with everything
+    // else rather than carrying on alone after the seller thought they had turned it off.
+    const harvestId = await this.syncHarvestingRule(dbName, row.marketplace_id, settings, plan, false)
+      .catch((err: Error) => {
+        logger.warn(`autopilot: harvesting rule failed plan=${planId}: ${err.message}`);
+        return null;
+      });
+    if (harvestId) appliedIds.push(harvestId);
+
     await autopilotRepository.updatePlan(dbName, planId, {
       status: 'staged',
       applied_master_ids: appliedIds,
@@ -816,7 +1033,7 @@ export const autopilotService = {
       // normally empty. Kept as a safety net for any row that recorded ids before the
       // supersede step moved out of stagePlan.
       for (const masterId of plan.superseded_master_ids) {
-        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+        await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE')
           .catch((err: Error) =>
             logger.warn(`autopilot: cleanup restore failed master=${masterId} plan=${plan.id}: ${err.message}`),
           );
@@ -872,7 +1089,7 @@ export const autopilotService = {
       const list = (s['campaign_list'] ?? {}) as Record<string, unknown>;
       if (!Object.keys(list).some((id) => targeted.has(id))) continue;
       try {
-        await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE');
+        await setOwnMasterStatus(userId, dbName, masterId, 'INACTIVE');
         superseded.push(masterId);
       } catch (err) {
         logger.warn(`autopilot: failed to supersede master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -882,7 +1099,7 @@ export const autopilotService = {
     let activated = 0;
     for (const masterId of row.applied_master_ids) {
       try {
-        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE');
+        await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE');
         activated += 1;
       } catch (err) {
         logger.warn(`autopilot: activate failed master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -893,7 +1110,7 @@ export const autopilotService = {
     // than leaving the campaign with nothing running at all.
     if (activated === 0 && superseded.length > 0) {
       for (const masterId of superseded) {
-        await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+        await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE')
           .catch((err: Error) => logger.warn(`autopilot: rollback restore failed master=${masterId}: ${err.message}`));
       }
       await autopilotRepository.updatePlan(dbName, planId, {
@@ -928,7 +1145,7 @@ export const autopilotService = {
 
     let restored = 0;
     for (const masterId of row.superseded_master_ids) {
-      await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+      await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE')
         .then(() => { restored += 1; })
         .catch((err: Error) => logger.warn(`autopilot: restore failed master=${masterId}: ${err.message}`));
     }
@@ -952,14 +1169,14 @@ export const autopilotService = {
 
     let deactivated = 0;
     for (const masterId of row.applied_master_ids) {
-      await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE')
+      await setOwnMasterStatus(userId, dbName, masterId, 'INACTIVE')
         .then(() => { deactivated += 1; })
         .catch((err: Error) => logger.warn(`autopilot: revert failed master=${masterId}: ${err.message}`));
     }
 
     let restored = 0;
     for (const masterId of row.superseded_master_ids) {
-      await rulePresetService.setStrategyStatus(userId, masterId, 'ACTIVE')
+      await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE')
         .then(() => { restored += 1; })
         .catch((err: Error) => logger.warn(`autopilot: restore failed master=${masterId}: ${err.message}`));
     }
@@ -989,7 +1206,7 @@ export const autopilotService = {
       if (String(s['rule_status'] ?? '') !== 'ACTIVE') continue;
       const masterId = Number(s['id']);
       if (!owned.has(masterId)) continue;
-      await rulePresetService.setStrategyStatus(userId, masterId, 'INACTIVE')
+      await setOwnMasterStatus(userId, dbName, masterId, 'INACTIVE')
         .then(() => { deactivated += 1; })
         .catch((err: Error) => logger.warn(`autopilot: deactivate failed master=${masterId}: ${err.message}`));
     }

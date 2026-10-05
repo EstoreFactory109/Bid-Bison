@@ -53,6 +53,21 @@ export const users = mysqlTable('users', {
   // owed. Existing users are back-filled to a non-null value once at rollout, so
   // only new onboardings can qualify — see integration-complete-email.service.ts.
   integration_complete_email_sent_at: bigint('integration_complete_email_sent_at', { mode: 'number' }),
+  // ── automation onboarding ────────────────────────────────────────────────
+  //
+  // Set when the seller answers the "run this yourself, or let Autopilot run it?"
+  // step. NULL means they have never been asked, which is what the one-time prompt
+  // for existing accounts keys off — a seller who has already said "manual" must
+  // not be asked again every time they log in.
+  automation_choice: varchar('automation_choice', { length: 16 }),      // 'auto' | 'manual'
+  // When they answered. Separate from the choice so "asked and declined" stays
+  // distinguishable from "never asked" even if the choice column is later cleared.
+  automation_prompted_at: bigint('automation_prompted_at', { mode: 'number' }),
+  // When they ticked the beta disclaimer, and which wording they ticked. The
+  // version matters: consent to "AI can make mistakes" is consent to the text that
+  // was on screen, and that text will change.
+  automation_consent_at: bigint('automation_consent_at', { mode: 'number' }),
+  automation_consent_version: varchar('automation_consent_version', { length: 32 }),
   default_marketplace: varchar('default_marketplace', { length: 25 }),
   campaign_filter: text('campaign_filter'),
   amazon_advertising_client_id: varchar('amazon_advertising_client_id', { length: 255 }),

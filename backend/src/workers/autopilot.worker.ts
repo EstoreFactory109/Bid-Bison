@@ -21,7 +21,6 @@ import { QUEUE_NAMES } from '../lib/queue.js';
 import { autopilotService } from '../services/autopilot.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { isUserAllowedNow, AUTOPILOT_ALLOWLIST_ENV } from '../utils/autopilot-access.util.js';
 import { logger } from '../utils/logger.js';
 import type { AutopilotJobData, AutopilotSettings } from '../types/autopilot.types.js';
 
@@ -66,11 +65,6 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
   // Pilot allowlist. The schedule is registered for every user, so this is what keeps a
   // weekly tick from planning for an account nobody intended — including from a developer
   // machine, which points at the same database as production.
-  if (!isUserAllowedNow(userId)) {
-    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — not on ${AUTOPILOT_ALLOWLIST_ENV}`);
-    return;
-  }
-
   const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
   const verdict = shouldSkip(settings);
   if (verdict.skip) {

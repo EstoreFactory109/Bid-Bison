@@ -1,6 +1,15 @@
 /**
  * autopilot-access.util.ts — who Autopilot is allowed to act for.
  *
+ * ⚠️ NO LONGER A RUNTIME GATE. Autopilot is open to every account; the only thing that
+ * opens or closes it is the admin platform switch (app_settings.autopilot_enabled). These
+ * helpers are kept because the diagnostic scripts still report on the variable, and because
+ * re-introducing a narrow pilot later should not mean rewriting the parsing rules. Setting
+ * AUTOPILOT_ALLOWED_USER_IDS today changes nothing by itself — a call site has to be put
+ * back for it to mean anything again.
+ *
+ * ── original note, kept for whoever does that ──
+ *
  * A second, independent gate in front of the platform switch, and it exists for one
  * situation the platform switch cannot cover: piloting the feature on a named account
  * while the code runs against a shared production database.

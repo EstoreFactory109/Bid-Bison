@@ -127,6 +127,9 @@ const AssignmentSchema = z.object({
   presetKey:  z.string().min(1),
   reason:     z.string().default(''),
   confidence: z.enum(['low', 'medium', 'high']).default('medium'),
+  // Defaults to 'ai' because anything arriving from the model carries no source of its own.
+  // The coverage pass below stamps its own additions 'rule_based'.
+  source:     z.enum(['ai', 'rule_based']).default('ai'),
 });
 
 export const AutopilotPlanSchema = z.object({
@@ -437,6 +440,53 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
 
     seen.add(a.campaignId);
     kept.push({ ...a, reason: String(a.reason ?? '').slice(0, MAX_REASON_LENGTH) });
+  }
+
+  // ── coverage pass ──────────────────────────────────────────────────────────────────
+  //
+  // The model is only ever shown the top MAX_PROMPT_CAMPAIGNS campaigns by spend, so on a
+  // large account everything below that line used to get nothing at all — no strategy, no
+  // bid management, silently. Autopilot is meant to run the advertising, not the richest
+  // slice of it.
+  //
+  // So every eligible campaign the plan left out gets the DETERMINISTIC choice here. That
+  // costs no tokens and no API call: fallbackPresetKey was already computed for each
+  // campaign when the context was built.
+  //
+  // The skips below mirror the loop above exactly, and deliberately raise no rejections: a
+  // rejection records something that was PROPOSED and refused, and nothing here was ever
+  // proposed. A campaign with no safe deterministic answer is simply left alone.
+  if (ctx.fillCoverage) {
+    for (const c of ctx.campaigns) {
+      if (seen.has(c.campaignId)) continue;
+      if (excluded.has(c.campaignId)) continue;
+      if (manuallyManaged.has(c.campaignId)) continue;
+      if (c.state !== 'ENABLED') continue;
+
+      const key = c.fallbackPresetKey;
+      if (!key) continue;                       // not enough signal to act on
+
+      const preset = getPresetByKey(key);
+      if (!preset) continue;
+      if ((preset.adType ?? 'SPONSORED_PRODUCTS') !== c.adType) continue;
+      if (preset.needsBreakEven && !(Number.isFinite(ctx.breakEvenAcos ?? NaN) && (ctx.breakEvenAcos ?? 0) > 0)) continue;
+
+      // Same churn rule as above: a strategy must be given time to work before it is
+      // replaced, and that applies just as much to a change nobody asked for.
+      if (
+        c.currentPresetKey && c.currentPresetKey !== key &&
+        c.currentPresetAppliedAt != null && (ctx.now - c.currentPresetAppliedAt) < churnWindowSec
+      ) continue;
+
+      seen.add(c.campaignId);
+      kept.push({
+        campaignId: c.campaignId,
+        presetKey:  key,
+        reason:     'Covered by the deterministic planner — outside the set the model was shown.',
+        confidence: 'medium',
+        source:     'rule_based',
+      });
+    }
   }
 
   // Cap AFTER filtering, so rejected assignments do not consume the budget.

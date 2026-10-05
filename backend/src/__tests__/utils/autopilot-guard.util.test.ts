@@ -523,6 +523,114 @@ describe('validatePlan — clamping is recorded, never silent', () => {
   });
 });
 
+describe('coverage pass — every live campaign gets a strategy', () => {
+  // The model is only ever shown the top campaigns by spend. Everything below that line
+  // used to get nothing at all, silently, so a large account had most of its advertising
+  // unmanaged while the UI reported that a plan had been made.
+  const two = (over: Partial<GuardContext> = {}): GuardContext => ctx({
+    campaigns: [
+      cc({ campaignId: 'seen' }),
+      cc({ campaignId: 'unseen' }),
+    ],
+    fillCoverage: true,
+    ...over,
+  });
+
+  const onlySeen = plan({
+    assignments: [{ campaignId: 'seen', presetKey: 'maintain_acos', reason: 'on target', confidence: 'high' }],
+  });
+
+  it('is OFF unless asked for, so the guard still only judges what it was given', () => {
+    const r = validatePlan(onlySeen, two({ fillCoverage: false }));
+    expect(r.plan?.assignments.map((a) => a.campaignId)).toEqual(['seen']);
+  });
+
+  it('adds the deterministic choice for a campaign the plan left out', () => {
+    const r = validatePlan(onlySeen, two());
+    expect(r.plan?.assignments.map((a) => a.campaignId).sort()).toEqual(['seen', 'unseen']);
+    expect(r.plan?.assignments.find((a) => a.campaignId === 'unseen')?.presetKey).toBe('maintain_acos');
+  });
+
+  it('marks who chose what, so the model can still be measured on its own work', () => {
+    const r = validatePlan(onlySeen, two());
+    expect(r.plan?.assignments.find((a) => a.campaignId === 'seen')?.source).toBe('ai');
+    expect(r.plan?.assignments.find((a) => a.campaignId === 'unseen')?.source).toBe('rule_based');
+  });
+
+  it('never overrides what the plan already said about a campaign', () => {
+    const r = validatePlan(
+      plan({ assignments: [{ campaignId: 'unseen', presetKey: 'maintain_acos', reason: 'mine', confidence: 'high' }] }),
+      two(),
+    );
+    const a = r.plan?.assignments.find((x) => x.campaignId === 'unseen');
+    expect(a?.reason).toBe('mine');
+    expect(a?.source).toBe('ai');
+  });
+
+  it('raises no rejections for campaigns it simply did not fill', () => {
+    // Nothing here was PROPOSED, so nothing here was refused. Recording hundreds of
+    // rejections per run would bury the ones that describe a real disagreement.
+    const r = validatePlan(onlySeen, two({
+      campaigns: [cc({ campaignId: 'seen' }), cc({ campaignId: 'blank', fallbackPresetKey: null })],
+    }));
+    expect(r.plan?.assignments.map((a) => a.campaignId)).toEqual(['seen']);
+    expect(r.rejections).toEqual([]);
+  });
+
+  it('leaves paused, excluded and hand-managed campaigns alone', () => {
+    const r = validatePlan(onlySeen, two({
+      campaigns: [
+        cc({ campaignId: 'seen' }),
+        cc({ campaignId: 'paused', state: 'PAUSED' }),
+        cc({ campaignId: 'skipme' }),
+        cc({ campaignId: 'byhand' }),
+      ],
+      excludedCampaignIds: ['skipme'],
+      manuallyManagedCampaignIds: ['byhand'],
+    }));
+    expect(r.plan?.assignments.map((a) => a.campaignId)).toEqual(['seen']);
+  });
+
+  it('refuses a preset whose ad type does not match the campaign', () => {
+    const r = validatePlan(onlySeen, two({
+      campaigns: [
+        cc({ campaignId: 'seen' }),
+        // An SP preset proposed for a Sponsored Brands campaign: the fill must not create
+        // the very mismatch the main loop rejects.
+        cc({ campaignId: 'sb', adType: 'SPONSORED_BRANDS', fallbackPresetKey: 'maintain_acos' }),
+      ],
+    }));
+    expect(r.plan?.assignments.map((a) => a.campaignId)).toEqual(['seen']);
+  });
+
+  it('respects the churn guard when filling, exactly as it does when judging', () => {
+    const r = validatePlan(onlySeen, two({
+      campaigns: [
+        cc({ campaignId: 'seen' }),
+        cc({ campaignId: 'recent', currentPresetKey: 'scale_winners', currentPresetAppliedAt: NOW - 2 * DAY }),
+      ],
+    }));
+    expect(r.plan?.assignments.map((a) => a.campaignId)).toEqual(['seen']);
+  });
+
+  it('re-affirming the SAME preset is not churn, so it is still covered', () => {
+    const r = validatePlan(onlySeen, two({
+      campaigns: [
+        cc({ campaignId: 'seen' }),
+        cc({ campaignId: 'same', currentPresetKey: 'maintain_acos', currentPresetAppliedAt: NOW - 2 * DAY }),
+      ],
+    }));
+    expect(r.plan?.assignments.map((a) => a.campaignId).sort()).toEqual(['same', 'seen']);
+  });
+
+  it('still obeys the action cap, and says how many it dropped', () => {
+    const many = Array.from({ length: 300 }, (_, i) => cc({ campaignId: `c${i}` }));
+    const r = validatePlan(plan({ assignments: [] }), two({ campaigns: many, maxActionsPerRun: 50 }));
+    expect(r.plan?.assignments).toHaveLength(50);
+    expect(r.rejections.find((x) => x.code === 'ACTION_CAP')?.detail).toMatch(/300/);
+  });
+});
+
 describe('validateSettings', () => {
   const base = { target_acos: 30, bid_floor: 0.2, bid_ceiling: 2.5, break_even_acos: null };
 

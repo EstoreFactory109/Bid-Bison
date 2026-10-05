@@ -347,9 +347,7 @@ export const authService = {
     // link for all but a handful of accounts. Under admin "Switch Account" the token
     // carries the TARGET user id, so this resolves for the account being viewed — an admin
     // inspecting a pilot seller sees exactly what that seller sees.
-    const autopilotEnabled = isUserAllowedNow(user.id)
-      ? await appSettingsRepository.getAutopilotEnabled().catch(() => false)
-      : false;
+    const autopilotEnabled = await appSettingsRepository.getAutopilotEnabled().catch(() => false);
 
     return {
       auth_token: generateToken(user),

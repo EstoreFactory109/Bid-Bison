@@ -55,6 +55,10 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     excluded_campaigns:  safeJsonArray(row['excluded_campaigns']),
     harvesting_enabled:  Number(row['harvesting_enabled'] ?? 1) === 1,
     negation_enabled:    Number(row['negation_enabled'] ?? 1) === 1,
+    harvest_min_clicks:          row['harvest_min_clicks'] == null ? null : Number(row['harvest_min_clicks']),
+    harvest_max_acos_multiple:   row['harvest_max_acos_multiple'] == null ? null : Number(row['harvest_max_acos_multiple']),
+    negation_min_clicks_no_sale: row['negation_min_clicks_no_sale'] == null ? null : Number(row['negation_min_clicks_no_sale']),
+    negation_match_type:         row['negation_match_type'] == null ? null : String(row['negation_match_type']),
     dayparting_enabled:  Number(row['dayparting_enabled'] ?? 0) === 1,
     last_planned_at:     row['last_planned_at'] == null ? null : Number(row['last_planned_at']),
     paused_at:           row['paused_at'] == null ? null : Number(row['paused_at']),
@@ -117,6 +121,10 @@ export interface SettingsPatch {
   excluded_campaigns?:  string[];
   harvesting_enabled?:  boolean;
   negation_enabled?:    boolean;
+  harvest_min_clicks?:          number | null;
+  harvest_max_acos_multiple?:   number | null;
+  negation_min_clicks_no_sale?: number | null;
+  negation_match_type?:         string | null;
   dayparting_enabled?:  boolean;
 }
 
@@ -196,6 +204,10 @@ export const autopilotRepository = {
     if (patch.excluded_campaigns  !== undefined) cols['excluded_campaigns']  = JSON.stringify(patch.excluded_campaigns);
     if (patch.harvesting_enabled  !== undefined) cols['harvesting_enabled']  = patch.harvesting_enabled ? 1 : 0;
     if (patch.negation_enabled    !== undefined) cols['negation_enabled']    = patch.negation_enabled ? 1 : 0;
+    if (patch.harvest_min_clicks          !== undefined) cols['harvest_min_clicks']          = patch.harvest_min_clicks;
+    if (patch.harvest_max_acos_multiple   !== undefined) cols['harvest_max_acos_multiple']   = patch.harvest_max_acos_multiple;
+    if (patch.negation_min_clicks_no_sale !== undefined) cols['negation_min_clicks_no_sale'] = patch.negation_min_clicks_no_sale;
+    if (patch.negation_match_type         !== undefined) cols['negation_match_type']         = patch.negation_match_type;
     if (patch.dayparting_enabled  !== undefined) cols['dayparting_enabled']  = patch.dayparting_enabled ? 1 : 0;
 
     const names  = Object.keys(cols);
@@ -209,6 +221,27 @@ export const autopilotRepository = {
        ON DUPLICATE KEY UPDATE ${updates.join(', ')}`,
       insertVals,
     );
+  },
+
+  /**
+   * Autopilot's keyword-harvesting rule for a marketplace, if it has made one yet.
+   *
+   * Found by the name autopilot.service writes, which is the same thing the seller sees in
+   * their rule list. Returns null before the first plan is staged — harvesting needs
+   * campaigns to harvest FROM, and a brand-new account has none, so "configured but not
+   * running yet" is a real and common state the UI has to be able to say out loud.
+   */
+  async getHarvestRule(dbName: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, rule_status FROM master_rule_data
+        WHERE rule_type = 'search_term' AND marketplace_id = ?
+          AND name = 'Autopilot — keyword harvesting' AND deleted_at IS NULL
+        LIMIT 1`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const row = (rows as RowDataPacket[])[0];
+    return row ? { id: Number(row['id']), status: String(row['rule_status'] ?? '') } : null;
   },
 
   /** Autopilot's own latch. Never shared with the first-analysis email's. */

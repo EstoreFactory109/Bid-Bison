@@ -42,6 +42,29 @@ export function jitterMinute(seed: string, offset = 0): number {
   return ((Math.abs(h) + offset) % 60);
 }
 
+/**
+ * Day of the week (0 = Sunday … 6 = Saturday) for a weekly job, spread deterministically.
+ *
+ * Autopilot used to put EVERY account on Monday 07:xx, so the whole platform's planning ran
+ * inside one hour: 103 accounts against a worker with concurrency 1 already overran that
+ * window, and anything that makes a single plan slower multiplies across all of them at
+ * once. Spreading over seven days divides that peak by seven for the cost of one hash.
+ *
+ * The salt matters. Reusing jitterMinute's hash directly would tie the day to the minute,
+ * so every account landing on Tuesday would also cluster in the same few minutes. Salting
+ * makes the two choices independent.
+ *
+ * Deterministic on purpose: the same account must land on the same day across restarts and
+ * redeploys, or its schedule would move every time the scheduler ran and the churn guard
+ * would see a different cadence each week.
+ */
+export function jitterDay(seed: string): number {
+  let h = 0;
+  const salted = `day:${seed}`;
+  for (let i = 0; i < salted.length; i++) h = (Math.imul(131, h) + salted.charCodeAt(i)) | 0;
+  return Math.abs(h) % 7;
+}
+
 // Phase 6 (scheduler staggering): "Group A" — targeting-sync (per-user, every 4h) and
 // bid-sync (per-user × marketplace, daily 5 AM) share this per-user minute so their gap
 // between ticks (targeting-sync's most recent tick → bid-sync's daily tick) never
@@ -440,6 +463,18 @@ async function scheduleNegativeSync(
  * Monday 07:xx, jittered: after the 06:00 harvest and before the 09:00 campaign sync, so a
  * plan is built against data that has already settled for the week.
  */
+/**
+ * The weekly Autopilot slot for one account, as a cron pattern.
+ *
+ * ONE definition, used by both start() and registerForUser(). Those two used to carry the
+ * pattern inline, and a change applied to only one of them would give an account signing up
+ * between deploys a different slot from the one the next restart assigns — a schedule that
+ * silently moves.
+ */
+export function autopilotCronPattern(seed: string): string {
+  return `${jitterMinute(seed)} 7 * * ${jitterDay(seed)}`;
+}
+
 async function scheduleAutopilot(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -456,7 +491,7 @@ async function scheduleAutopilot(
       };
       await autopilotQueue.add('weekly-plan', jobData, {
         jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'weekly'),
-        repeat: { pattern: `${jitterMinute(`${user.id}:${marketplace_id}`)} 7 * * 1` },
+        repeat: { pattern: autopilotCronPattern(`${user.id}:${marketplace_id}`) },
       }).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
     }
   }
@@ -845,7 +880,7 @@ export const schedulerService = {
       // one here would plan for an account that has not configured the feature.
       await autopilotQueue.add('weekly-plan',
         { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const },
-        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'), repeat: { pattern: `${jitterMinute(seed)} 7 * * 1` } },
+        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'), repeat: { pattern: autopilotCronPattern(seed) } },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
 
       logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);

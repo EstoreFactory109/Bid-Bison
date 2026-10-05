@@ -787,6 +787,19 @@ export const autopilotSchemaBackfillService = {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
       await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
+
+      // Raise the old 200 action cap on rows written before Autopilot was required to cover
+      // every live campaign. A column default only applies to NEW rows, so without this the
+      // accounts already piloting the feature would keep truncating their plans at 200 —
+      // which on a 300-campaign account silently leaves a third of it unmanaged.
+      //
+      // Matching on the exact old default is safe: `max_actions_per_run` is reachable only
+      // through the API, no UI sets it, and every row therefore still holds what the column
+      // gave it. A seller who deliberately picks 200 later is writing it after this ran.
+      await connection.query(
+        `UPDATE autopilot_settings SET max_actions_per_run = 10000, updated_at = UNIX_TIMESTAMP()
+          WHERE max_actions_per_run IN (200, 2000)`,
+      );
     } finally {
       await releaseOnMainDb(connection, mainDb, 'autopilotSchemaBackfill');
     }

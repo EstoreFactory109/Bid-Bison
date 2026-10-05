@@ -36,7 +36,7 @@ const SettingsSchema = z.object({
   bid_floor:           z.number().positive().nullable().optional(),
   bid_ceiling:         z.number().positive().nullable().optional(),
   aggressiveness:      z.enum(['conservative', 'balanced', 'aggressive']).optional(),
-  max_actions_per_run: z.number().int().min(1).max(1000).optional(),
+  max_actions_per_run: z.number().int().min(1).max(10000).optional(),
   excluded_campaigns:  z.array(z.string()).optional(),
   harvesting_enabled:  z.boolean().optional(),
   negation_enabled:    z.boolean().optional(),

@@ -277,9 +277,7 @@ export const userManagementService = {
     //
     // Resolved for the TARGET user, which is what an admin looking at that account should
     // see — the same answer the seller gets, not the admin's own.
-    const autopilotEnabled = isUserAllowedNow(user.id)
-      ? await appSettingsRepository.getAutopilotEnabled().catch(() => false)
-      : false;
+    const autopilotEnabled = await appSettingsRepository.getAutopilotEnabled().catch(() => false);
 
     const userData = {
       ...sanitize(user),

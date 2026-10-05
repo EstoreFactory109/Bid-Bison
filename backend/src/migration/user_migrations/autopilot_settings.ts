@@ -53,13 +53,26 @@ export const autopilotSettings = mysqlTable(
     // 'conservative' | 'balanced' | 'aggressive' — steers the planner, never a hard bound.
     aggressiveness:      varchar('aggressiveness', { length: 16 }).default('balanced'),
     // Hard cap on how many campaigns one plan may touch.
-    max_actions_per_run: int('max_actions_per_run').default(200),
+    // A safety valve against a runaway plan, NOT a coverage limit. It was 200, which on a
+    // large account silently truncated the plan below the number of live campaigns — and
+    // Autopilot is meant to cover all of them.
+    max_actions_per_run: int('max_actions_per_run').default(10000),
     // Stored, not enforced. See the note above before wiring a UI control to this.
     max_bid_change_pct:  float('max_bid_change_pct').default(25),
     // JSON array of campaign_id the planner must never assign a strategy to.
     excluded_campaigns:  text('excluded_campaigns'),
     harvesting_enabled:  tinyint('harvesting_enabled').default(1),
     negation_enabled:    tinyint('negation_enabled').default(1),
+    // The seller's own harvesting and negation thresholds, captured at onboarding.
+    //
+    // These used to exist only inside a generated plan, where the model proposed them and
+    // the guard clamped them into range — so a seller who stated what they wanted had
+    // nowhere to put it, and the figure changed every week. When set here they are the
+    // seller's instruction and the plan is built to match them.
+    harvest_min_clicks:         int('harvest_min_clicks'),
+    harvest_max_acos_multiple:  float('harvest_max_acos_multiple'),
+    negation_min_clicks_no_sale: int('negation_min_clicks_no_sale'),
+    negation_match_type:        varchar('negation_match_type', { length: 32 }),
     // Off until an hourly-metrics history exists to derive a schedule from — see
     // workers/hourly-sampler.worker.ts. Amazon's day-granular reports cannot supply it.
     dayparting_enabled:  tinyint('dayparting_enabled').default(0),
