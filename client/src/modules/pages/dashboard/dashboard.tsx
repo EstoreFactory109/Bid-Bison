@@ -19,6 +19,7 @@ import ActiveKeywordModal from "./lib/active-keyword-modal";
 import AdvDahboardCard from "./lib/adv-dahboard-card";
 import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
+import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 const getSelectedProfileId = (contextValue: any): string | undefined => {
   try {
     const acc = JSON.parse(contextValue?.data?.selected_account ?? "null");
@@ -127,10 +128,7 @@ const Dashboard = () => {
     localStorage.setItem("token_type", "");
     const userData = safeJsonParse(localStorage.getItem("user_data"));
     const stripeStatus = userData?.stripe_status;
-    const isAllowed =
-      stripeStatus === "trialing" ||
-      stripeStatus === "active" ||
-      stripeStatus === "canceling";
+    const isAllowed = canLoadPageData(stripeStatus);
 
     if (!isAllowed) {
       // Stop all loaders to render static UI without fetching

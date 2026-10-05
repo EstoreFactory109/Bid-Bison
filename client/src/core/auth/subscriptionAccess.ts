@@ -70,6 +70,20 @@ export function safeLandingPath(homePath: string): string {
   return isSubscriptionBlocked() ? "/onboarding-user" : homePath;
 }
 
+/**
+ * Whether a data page may call its APIs, given the session's stripe_status.
+ *
+ * An admin in "Switch Account" always may: support has to be able to inspect a
+ * canceled, paused or expired account's data, and the server already lets
+ * impersonation tokens past subscriptionStatusMiddleware. `isAdmin` is set only
+ * by the admin switch (agency login-as-client never sets it). Everyone else
+ * keeps the live-subscription rule the pages used to hand-roll.
+ */
+export function canLoadPageData(stripeStatus: unknown): boolean {
+  if (localStorage.getItem("isAdmin") === "1") return true;
+  return isSubscriptionActive(stripeStatus);
+}
+
 export function isUnlockedPath(pathname: string): boolean {
   return UNLOCKED_PATHS.has(pathname);
 }
