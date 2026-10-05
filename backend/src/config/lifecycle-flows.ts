@@ -174,7 +174,27 @@ export function noCardTrialCopy(html: string): string {
     .replace('Start my free trial', 'Add my card');
 }
 
-const trialCopy = (f: LifecycleFacts) => (f['collect_card'] === false ? noCardTrialCopy : null);
+/** The same, for when the trial's end date is not known: the date is left out, not guessed. */
+export function noCardTrialCopyUndated(html: string): string {
+  return noCardTrialCopy(html)
+    .replace("You're already on your free trial until {{trial_end}}, and", "You're already on your free trial, and")
+    .replace('Nothing is charged before your trial ends on {{trial_end}}.', 'Nothing is charged before your trial ends.');
+}
+
+const trialCopy = (f: LifecycleFacts) =>
+  f['collect_card'] === false ? (f['trial_end_known'] === true ? noCardTrialCopy : noCardTrialCopyUndated) : null;
+
+/**
+ * Emails whose whole point is something that does not exist yet are hidden —
+ * skipped, so the rest of the flow carries on exactly as if they were not in
+ * it — rather than held. Each one comes back by deleting its line here.
+ */
+export const HIDDEN_UNTIL: Record<string, string> = {
+  flow3_email07:  'hidden until annual plans can be bought',
+  flow4_email03a: 'hidden until annual plans can be bought (the price-reason offer)',
+  flow4_email06:  'hidden until a free-month win-back offer is approved',
+};
+const hidden = (key: string) => () => HIDDEN_UNTIL[key] ?? null;
 
 const FLOW_2: LifecycleFlowDef = {
   flow: 2,
@@ -343,11 +363,11 @@ const FLOW_3: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
+      // Annual price is set (monthly × 10, 2 months free); buying it is not yet.
       skipIf: (f) =>
-        f['on_monthly_plan'] === false ? 'already on an annual plan'
-          : notPositive(f['saved_to_date']) ? 'nothing saved yet to point to' : null,
-      // Annual price is set (monthly × 10, 2 months free); buying it is not.
-      holdIf: () => 'annual plans cannot be bought yet (no annual Stripe prices or checkout)',
+        hidden('flow3_email07')() ??
+        (f['on_monthly_plan'] === false ? 'already on an annual plan'
+          : notPositive(f['saved_to_date']) ? 'nothing saved yet to point to' : null),
     },
     {
       key: 'flow3_email08',
@@ -459,9 +479,8 @@ const FLOW_4: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      skipIf: onlyForReason('price'),
-      // Offer: the annual plan, 2 months free. Held until it can be bought.
-      holdIf: () => 'annual plans cannot be bought yet (no annual Stripe prices or checkout)',
+      // Offer: the annual plan, 2 months free — hidden until it can be bought.
+      skipIf: (f) => onlyForReason('price')(f) ?? hidden('flow4_email03a')(),
     },
     {
       key: 'flow4_email03b',
@@ -506,7 +525,7 @@ const FLOW_4: LifecycleFlowDef = {
       category: 'marketing',
       sender: 'team',
       countsTowardCap: true,
-      holdIf: () => 'no approved free-month offer, and no checkout to apply one',
+      skipIf: hidden('flow4_email06'),
     },
   ],
 };

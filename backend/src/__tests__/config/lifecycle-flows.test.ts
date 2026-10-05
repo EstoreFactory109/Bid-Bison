@@ -91,7 +91,8 @@ describe('flow 2 schedule and conditions', () => {
   it('swaps in no-card trial copy for the five emails that carry card-at-checkout wording', () => {
     const withCopy = flow2.emails.filter((e) => e.transform).map((e) => e.key);
     expect(withCopy).toEqual(['flow2_email01', 'flow2_email03', 'flow2_email04', 'flow2_email05', 'flow2_email07']);
-    expect(by['flow2_email01']!.transform!({ collect_card: false })).toBe(noCardTrialCopy);
+    expect(by['flow2_email01']!.transform!({ collect_card: false, trial_end_known: true })).toBe(noCardTrialCopy);
+    expect(by['flow2_email01']!.transform!({ collect_card: false, trial_end_known: false })).not.toBe(noCardTrialCopy);
     expect(by['flow2_email01']!.transform!({ collect_card: true })).toBeNull();
   });
 
@@ -126,7 +127,7 @@ describe('flow 3 schedule and conditions', () => {
     expect(by['flow3_email05']!.holdIf).toBeUndefined(); // cross sold to everyone
     expect(by['flow3_email06']!.skipIf!({ uses_fba: false })).toBeTruthy();
     expect(by['flow3_email06']!.skipIf!({ uses_fba: true })).toBeNull();
-    expect(by['flow3_email07']!.holdIf!({})).toBeTruthy(); // annual not buyable yet
+    expect(by['flow3_email07']!.skipIf!({ on_monthly_plan: true, saved_to_date: 500 })).toBe('hidden until annual plans can be bought');
     expect(by['flow3_email09']!.skipIf!({ saved_to_date: 500, recent_support_request: true })).toBeTruthy();
     expect(by['flow3_email09']!.skipIf!({ saved_to_date: 500, recent_support_request: false })).toBeNull();
     expect(by['flow3_email08']!.skipIf!({})).toBe('the referral program is not live');
@@ -180,7 +181,10 @@ describe('flow 4 schedule and conditions', () => {
   });
 
   it('sends each 03 only for its own reason — none for "other" or no answer', () => {
-    for (const [key, reason] of [['flow4_email03a', 'price'], ['flow4_email03b', 'results'], ['flow4_email03c', 'complex'], ['flow4_email03d', 'no_need']]) {
+    // 03a is the annual offer, hidden for now even for its own reason.
+    expect(by['flow4_email03a']!.skipIf!({ cancel_reason_key: 'price' })).toContain('hidden until');
+    expect(by['flow4_email03a']!.skipIf!({ cancel_reason_key: 'other' })).toBe('cancel reason is not "price"');
+    for (const [key, reason] of [['flow4_email03b', 'results'], ['flow4_email03c', 'complex'], ['flow4_email03d', 'no_need']]) {
       expect(by[key]!.skipIf!({ cancel_reason_key: reason }), key).toBeNull();
       expect(by[key]!.skipIf!({ cancel_reason_key: 'other' }), key).toBeTruthy();
       expect(by[key]!.skipIf!({ cancel_reason_key: null }), key).toBeTruthy();
@@ -194,9 +198,9 @@ describe('flow 4 schedule and conditions', () => {
     expect(by['flow4_email05']!.skipIf!({ cancel_reason_key: 'results', reason_reply: 'x' })).toBeNull();
   });
 
-  it('holds the two offer emails until an offer can be applied', () => {
-    expect(by['flow4_email03a']!.holdIf!({})).toBeTruthy();
-    expect(by['flow4_email06']!.holdIf!({})).toBeTruthy();
+  it('hides the two offer emails until their offers exist', () => {
+    expect(by['flow4_email03a']!.skipIf!({ cancel_reason_key: 'price' })).toContain('hidden until');
+    expect(by['flow4_email06']!.skipIf!({})).toContain('hidden until');
   });
 
   it('01 always drops the pause option, and drops the stats with their intro when there are none', () => {

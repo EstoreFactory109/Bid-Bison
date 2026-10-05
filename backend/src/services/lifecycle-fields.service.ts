@@ -122,6 +122,8 @@ async function flow2(user: User, email: LifecycleEmailDef, ctx: FieldContext): P
     const sub = await subscriptionRepository.getSubscription(user.db_name, String(user.id)).catch(() => null);
     const trialEnd = Number(sub?.trial_end);
     fields['trial_end'] = trialEnd > ctx.now ? formatDayMonth(trialEnd, ctx.timeZone) : null;
+    // Unknown → the undated wording is used instead of holding the email.
+    facts['trial_end_known'] = fields['trial_end'] !== null;
   }
 
   if (email.key === 'flow2_email05') {

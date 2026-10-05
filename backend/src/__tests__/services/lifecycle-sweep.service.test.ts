@@ -438,11 +438,12 @@ describe('flow 2', () => {
     expect(html).not.toContain('14 day free trial');
   });
 
-  it('in no-card mode, holds rather than guess when the trial end is unknown', async () => {
+  it('in no-card mode, leaves the date out — still sending — when the trial end is unknown', async () => {
     collectCard.mockResolvedValue(false);
     await lifecycleSweepService.processUser(flow2State(), AUDIT);
-    expect(sendLifecycle).not.toHaveBeenCalled();
-    expect(outcomes()).toEqual([['flow2_email01', 'held', 'missing: trial_end']]);
+    const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
+    expect(html).toContain("You're already on your free trial, and you won't be charged before it ends.");
+    expect(html).not.toMatch(/\{\{|14 day free trial/);
   });
 
   it('02 names the worst keyword in its subject', async () => {
@@ -640,14 +641,11 @@ describe('flow 3', () => {
     expect(outcomes()).toEqual([['flow3_email06', 'skipped', 'seller does not use FBA']]);
   });
 
-  it('07 prices the annual plan at 2 months free, but waits until annual plans can be bought', async () => {
-    repo.eventTime.mockResolvedValue(CARD);
-    saved.mockResolvedValue(900);
-    getSubscription.mockResolvedValue({ billing_interval: 'month', amount: '79' });
+  it('07 is hidden until annual plans can be bought, and the flow carries on past it', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06'));
     await lifecycleSweepService.processUser(flow3State, CARD + 45 * DAY);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow3_email07', 'held']);
-    expect(String(outcomes()[0]?.[2])).toContain('annual plans cannot be bought yet');
+    expect(outcomes()).toEqual([['flow3_email07', 'skipped', 'hidden until annual plans can be bought']]);
+    expect(sendLifecycle).not.toHaveBeenCalled();
   });
 
   it('skips 08 while there is no referral program', async () => {
@@ -765,16 +763,17 @@ describe('flow 4', () => {
     expect(outcomes()).toEqual([['flow4_email05', 'skipped', 'no tailored answer for their reason']]);
   });
 
-  it('03a offers the annual plan (2 months free), held until annual plans can be bought', async () => {
+  it('03a (the annual offer) is hidden until annual plans can be bought', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
     await lifecycleSweepService.processUser(run({ reason: 'price', reason_at: REQ + HOUR }), REQ + 2 * DAY);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email03a', 'held']);
+    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email03a', 'skipped']);
+    expect(String(outcomes()[0]?.[2])).toContain('hidden until annual plans can be bought');
   });
 
-  it('06 is held until a free-month offer can be applied', async () => {
+  it('06 is hidden until a free-month offer is approved', async () => {
     repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03a', '03b', '03c', '03d', '05'));
     await lifecycleSweepService.processUser(run({ reason: 'price' }), CANCEL + 60 * DAY + 12 * HOUR);
-    expect(outcomes()[0]?.slice(0, 2)).toEqual(['flow4_email06', 'held']);
+    expect(outcomes()).toEqual([['flow4_email06', 'skipped', 'hidden until a free-month win-back offer is approved']]);
   });
 });
 
