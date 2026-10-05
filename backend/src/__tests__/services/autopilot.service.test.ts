@@ -743,6 +743,27 @@ describe('shouldTripCircuitBreaker', () => {
   });
 });
 
+describe('the first-plan latch', () => {
+  // last_planned_at is what enqueueFirstPlan checks before queueing. A seller who switches
+  // automation on during onboarding plans against an account with no campaigns yet, so the
+  // plan is legitimately empty — and stamping the latch for it would disarm the readiness
+  // hook that exists to plan once the data lands, leaving them with nothing until their
+  // weekly slot up to seven days later.
+  it('is NOT stamped when the plan had nothing to do', async () => {
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({ sp: [], sb: [], sd: [] } as never);
+    vi.mocked(advertisingRepository.listAllCampaignsMeta).mockResolvedValue([] as never);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'first');
+    expect(r.status).toBe('pending');
+    expect(autopilotRepository.touchLastPlanned).not.toHaveBeenCalled();
+  });
+
+  it('is stamped once a plan actually contains assignments', async () => {
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(autopilotRepository.touchLastPlanned).toHaveBeenCalled();
+  });
+});
+
 describe('keyword harvesting — the rule that makes it actually happen', () => {
   // The plan's harvesting block used to be generated, validated, stored, and read by
   // nothing at all: Autopilot reported harvesting as on while no search term was ever

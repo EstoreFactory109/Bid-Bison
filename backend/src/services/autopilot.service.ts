@@ -760,7 +760,6 @@ export const autopilotService = {
     await this.cleanupStagedPlans(userId, dbName, marketplaceId, planId);
 
     await autopilotRepository.supersedeOpenPlans(dbName, marketplaceId, planId);
-    await autopilotRepository.touchLastPlanned(dbName, marketplaceId, now);
 
     logger.info(
       `autopilot: plan=${planId} source=${source} trigger=${trigger} ` +
@@ -769,10 +768,21 @@ export const autopilotService = {
     );
 
     if (!validated.ok || !validated.plan || validated.plan.assignments.length === 0) {
-      // Nothing actionable. The row stays `pending` as a record that we looked and
-      // decided nothing needed doing — which is a legitimate outcome, not a failure.
+      // Nothing actionable. The row stays `pending` as a record that we looked and decided
+      // nothing needed doing — which is a legitimate outcome, not a failure.
+      //
+      // last_planned_at is deliberately NOT stamped here. It is the latch enqueueFirstPlan
+      // reads, and the commonest way to reach this branch is an account that switched
+      // automation on during onboarding, before a single campaign had synced. Stamping it
+      // would record "already planned" for a run that planned nothing, and disarm the
+      // readiness hook that exists precisely to plan once the data arrives — leaving the
+      // seller with nothing happening until their weekly slot, up to seven days away.
       return { planId, source, status: 'pending', rejections: validated.rejections };
     }
+
+    // Stamped only once a plan has something in it. Re-arming cannot loop: every caller of
+    // enqueueFirstPlan has its own one-shot latch, and the jobId is deterministic.
+    await autopilotRepository.touchLastPlanned(dbName, marketplaceId, now);
 
     // The circuit breaker runs BEFORE anything is written, not between staging and
     // activation. Checked later it would fire after the account's live strategies had
