@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useContext } from "react";
 import PageRouter from "../../router";
 import AutomationPromptModal from "../../component/automation-setup/automation-prompt-modal";
+import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
 import Sidebar from "../layout/sidebar";
 import Header from "../layout/header";
 import Footer from "../layout/footer";
@@ -348,6 +349,9 @@ const PageIndex = () => {
                   decides for itself whether to open — and stays shut once an answer,
                   including a decline, has been recorded. */}
               <AutomationPromptModal />
+              {/* Shown when Amazon has revoked an authorisation. Before this the only sign
+                  was Amazon's raw error on whatever page the seller happened to open. */}
+              <ReconnectPromptModal />
             </div>
             <Footer />
           </div>

@@ -1,6 +1,6 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
 import { Modal, Tag, Tooltip, message } from "antd";
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import NoDataTable from "../../../../component/no-data-table";
@@ -193,6 +193,19 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
     ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
     navigate('/add-amazon-account');
   };
+
+  // Arrived here from the "needs reconnect" dialog, which links with ?reconnect=1 so the
+  // seller lands on the authorisation flow rather than on a table with a button in it.
+  // Only fires when a row actually needs it: a stale link in someone's history must not
+  // drag a working account into re-authorising for no reason.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('reconnect') !== '1') return;
+    params.delete('reconnect');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    if (rows.some((r) => r.needs_reconnect.length > 0)) handleAddAccount();
+  }, [rows]);
 
   return (
     <div className="row mt-0 gy-7 g-xl-7 settings-account-page">

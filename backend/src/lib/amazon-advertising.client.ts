@@ -232,6 +232,39 @@ function normalizeNegativeRow(
   };
 }
 
+/** Marks the one failure a seller can actually do something about. */
+export const AMAZON_REAUTH_CODE = 'AMAZON_REAUTH_REQUIRED';
+
+export interface AmazonReauthError extends Error { code?: string; status?: number }
+
+export function isAmazonReauthError(err: unknown): boolean {
+  return (err as AmazonReauthError)?.code === AMAZON_REAUTH_CODE;
+}
+
+/**
+ * Turns an LWA refresh failure into something worth showing a seller.
+ *
+ * `invalid_grant` means the authorisation is gone — revoked in Seller Central, or expired —
+ * and no retry will fix it. The raw body was reaching the screen verbatim, so a seller
+ * opening AI Strategies met 400 characters of Amazon JSON including an error_index blob,
+ * which tells them nothing about the one thing they can do: reconnect.
+ *
+ * Every other status keeps the original text. Those are our problem, not theirs, and
+ * flattening them all into one friendly sentence would hide real faults.
+ */
+function amazonRefreshError(status: number, body: string): Error {
+  if (/invalid_grant/i.test(body)) {
+    const err = new Error(
+      'Your Amazon Advertising connection needs to be re-authorised. ' +
+      'Reconnect it from Settings → Amazon accounts to use this feature.',
+    ) as AmazonReauthError;
+    err.code = AMAZON_REAUTH_CODE;
+    err.status = 409;
+    return err;
+  }
+  return new Error(`Advertising token refresh failed: HTTP ${status}: ${body}`);
+}
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -330,7 +363,7 @@ export class AmazonAdvertisingClient {
           res.on('end', () => {
             const status = res.statusCode ?? 0;
             if (status < 200 || status >= 300) {
-              reject(new Error(`Advertising token refresh failed: HTTP ${status}: ${text}`));
+              reject(amazonRefreshError(status, text));
               return;
             }
             try {

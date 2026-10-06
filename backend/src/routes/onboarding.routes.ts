@@ -39,22 +39,38 @@ router.get('/onboarding/status', async (req, res) => {
   try {
     const user = await userRepository.findById(req.user!.id);
     if (!user?.db_name) {
-      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null } });
+      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null, needsReconnect: [] } });
       return;
     }
     const pool = getTenantPool(user.db_name);
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT credential_type, marketplace_id, marketplace FROM user_credentials
-       WHERE status = 1 AND deleted_at IS NULL
-       ORDER BY id ASC`,
+      `SELECT credential_type, marketplace_id, marketplace, reconnect_required_at
+         FROM user_credentials
+        WHERE status = 1 AND deleted_at IS NULL
+        ORDER BY id ASC`,
     );
     const types = new Set(rows.map((r) => String(r['credential_type'])));
+
+    // Which connections Amazon has stopped accepting. Served from THIS route on purpose:
+    // it sits outside the data guard, so an account whose subscription or agency state has
+    // lapsed is still told its Amazon link is broken — and those are exactly the accounts
+    // most likely to have been away long enough for the grant to be revoked.
+    const needsReconnect = rows
+      .filter((r) => r['reconnect_required_at'] != null)
+      .map((r) => ({
+        credential_type: String(r['credential_type']),
+        marketplace:     String(r['marketplace'] ?? ''),
+        marketplace_id:  String(r['marketplace_id'] ?? ''),
+        since:           Number(r['reconnect_required_at']),
+      }));
+
     res.json({
       status: true,
       data: {
         spConnected:   types.has('SP-API'),
         adsConnected:  types.has('Advertising-API'),
         spMarketplace: resolveSpMarketplace(rows),
+        needsReconnect,
       },
     });
   } catch {
