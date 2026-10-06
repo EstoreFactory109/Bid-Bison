@@ -26,6 +26,24 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   const [setupOpen, setSetupOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
+  // Opened straight from the Autopilot page's "Set up" row, which links here with ?setup=1.
+  // Landing on the tab was not setting anything up — the seller still had to find a second
+  // button. The flag is stripped immediately, or a refresh would reopen a dialog they had
+  // just closed.
+  //
+  // Waits for `loading` so the dialog opens with the account's real settings: it decides
+  // whether to ask for the core Autopilot fields from them, and would ask for all of them
+  // from an account that already has them if it opened against an empty object.
+  useEffect(() => {
+    if (loading) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('setup') !== '1') return;
+    params.delete('setup');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setSetupOpen(true);
+  }, [loading]);
+
   useEffect(() => {
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;

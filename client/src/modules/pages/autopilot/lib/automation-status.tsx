@@ -145,7 +145,7 @@ const AutomationStatus = ({
           }
           status={harvestOn ? (h?.status ?? null) : null}
           result={harvestOn ? harvestResult : "off"}
-          onSetUp={() => navigate('/keyword-management/keyword-harvesting/automation')}
+          onSetUp={() => navigate('/keyword-management/keyword-harvesting/automation?setup=1')}
         />
         <Row
           title="Stock rules"
