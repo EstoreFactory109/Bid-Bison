@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../../core/api/httpClient";
+import HarvestingSetupModal from "./harvesting-setup-modal";
 
 /**
  * The automatic half of this page.
@@ -22,6 +23,8 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   const [settings, setSettings] = useState<any>(null);
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!marketplaceId) { setLoading(false); return; }
@@ -37,7 +40,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [marketplaceId]);
+  }, [marketplaceId, reloadKey]);
 
   if (loading) return <div className="text-center py-10"><Spin /></div>;
 
@@ -59,10 +62,17 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
             without you reading the tables on the other tabs. You stay in control of the
             thresholds, and you can switch it off again at any time.
           </p>
-          <button className="btn btn-primary" onClick={() => navigate("/automation/autopilot")}>
-            Set it up in Autopilot
+          <button className="btn btn-primary" onClick={() => setSetupOpen(true)}>
+            Set it up
           </button>
         </div>
+        <HarvestingSetupModal
+          open={setupOpen}
+          onClose={() => setSetupOpen(false)}
+          onSaved={() => setReloadKey((k) => k + 1)}
+          marketplaceId={marketplaceId}
+          settings={settings}
+        />
       </div>
     );
   }
@@ -158,7 +168,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
         </div>
 
         <div className="d-flex align-items-center gap-3 mt-7">
-          <button className="btn btn-sm btn-light-primary" onClick={() => navigate("/automation/autopilot")}>
+          <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>
             Change these settings
           </button>
           {rule && (
@@ -168,6 +178,14 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           )}
         </div>
       </div>
+
+      <HarvestingSetupModal
+        open={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        onSaved={() => setReloadKey((k) => k + 1)}
+        marketplaceId={marketplaceId}
+        settings={settings}
+      />
     </div>
   );
 };

@@ -39,6 +39,12 @@ const SettingsSchema = z.object({
   max_actions_per_run: z.number().int().min(1).max(10000).optional(),
   excluded_campaigns:  z.array(z.string()).optional(),
   harvesting_enabled:  z.boolean().optional(),
+  // The thresholds, not just the on/off. Until these were accepted here, onboarding was the
+  // only way to set them and the settings screen silently dropped any change to them.
+  harvest_min_clicks:          z.number().int().min(1).max(500).nullable().optional(),
+  harvest_max_acos_multiple:   z.number().min(0.1).max(5).nullable().optional(),
+  negation_min_clicks_no_sale: z.number().int().min(1).max(500).nullable().optional(),
+  negation_match_type:         z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).nullable().optional(),
   negation_enabled:    z.boolean().optional(),
 });
 

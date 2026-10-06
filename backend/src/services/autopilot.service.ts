@@ -444,6 +444,10 @@ export const autopilotService = {
       ...(input.max_actions_per_run !== undefined ? { max_actions_per_run: input.max_actions_per_run } : {}),
       ...(input.excluded_campaigns  !== undefined ? { excluded_campaigns: input.excluded_campaigns } : {}),
       ...(input.harvesting_enabled  !== undefined ? { harvesting_enabled: input.harvesting_enabled } : {}),
+      ...(input.harvest_min_clicks          !== undefined ? { harvest_min_clicks: input.harvest_min_clicks } : {}),
+      ...(input.harvest_max_acos_multiple   !== undefined ? { harvest_max_acos_multiple: input.harvest_max_acos_multiple } : {}),
+      ...(input.negation_min_clicks_no_sale !== undefined ? { negation_min_clicks_no_sale: input.negation_min_clicks_no_sale } : {}),
+      ...(input.negation_match_type         !== undefined ? { negation_match_type: input.negation_match_type } : {}),
       ...(input.negation_enabled    !== undefined ? { negation_enabled: input.negation_enabled } : {}),
     });
 
