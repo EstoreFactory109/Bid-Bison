@@ -237,7 +237,8 @@ export const userSettingRepository = {
     try {
       await pool.query(
         `UPDATE user_credentials
-         SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?, deleted_at = NULL, deleted_by = NULL, updated_at = ?
+         SET credential_details = ?, marketplace_id = ?, marketplace = ?, region = ?, status = ?, profile_id = ?,
+             deleted_at = NULL, deleted_by = NULL, reconnect_required_at = NULL, updated_at = ?
          WHERE id = ?`,
         [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
       );

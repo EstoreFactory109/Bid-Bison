@@ -6,7 +6,10 @@ import { QUEUE_NAMES } from '../lib/queue.js';
 import { isRetryable } from '../utils/retry.util.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import { userRepository } from '../repositories/user.repository.js';
+import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
+import { sendAccessRevokedNotification } from '../services/mail.service.js';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { TokenRefreshJobData } from '../types/advertising.types.js';
 
 const LWA_HOST = 'api.amazon.com';
@@ -104,17 +107,81 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
       client_secret: String(cred['client_secret'] ?? ''),
     });
 
-    const token = await lwaPost(body);
+    let token;
+    try {
+      token = await lwaPost(body);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // A revoked grant is not a transient failure and never recovers on its own: the
+      // seller has to re-authorise. Record it against THIS credential and tell them,
+      // because until this existed the account simply stopped working in silence — no
+      // flag, no email, and a debug log nobody sees at the default level.
+      if (isRevokedGrant(message)) {
+        await markReconnectRequired(pool, Number(row['id']), data, String(cred['profile_id'] ?? ''));
+      }
+      throw err;
+    }
     const newExpiry = now + (token.expires_in ?? 3600);
 
     const updated = JSON.stringify({ ...cred, access_token: token.access_token, access_token_expiry: newExpiry });
+    // Clearing the flag here, not only on re-authorisation: a grant that starts working
+    // again — Amazon glitch, a seller who re-granted elsewhere — should stop nagging.
     await pool.query(
-      `UPDATE user_credentials SET credential_details = ?, updated_at = NOW()
+      `UPDATE user_credentials SET credential_details = ?, reconnect_required_at = NULL, updated_at = NOW()
        WHERE id = ?`,
       [updated, row['id'] as number],
     );
 
     logger.debug(`token-refresh: refreshed ${data.credentialType} profile=${profileId} userId=${data.userId} marketplace=${data.marketplaceId}`);
+  }
+}
+
+/** Amazon's wording for "this refresh token is dead; the user must authorise again". */
+export function isRevokedGrant(message: string): boolean {
+  return message.includes('invalid_grant');
+}
+
+/**
+ * Flags one credential as needing re-authorisation and tells the seller once.
+ *
+ * Latched on the column itself: the hourly refresh would otherwise send the same email
+ * every hour for as long as the grant stays revoked, which is how a useful alert becomes
+ * one people filter out.
+ */
+async function markReconnectRequired(
+  pool: Pool,
+  credentialId: number,
+  data: TokenRefreshJobData,
+  profileId: string,
+): Promise<void> {
+  try {
+    const [res] = await pool.query<ResultSetHeader>(
+      `UPDATE user_credentials SET reconnect_required_at = UNIX_TIMESTAMP(), updated_at = NOW()
+        WHERE id = ? AND reconnect_required_at IS NULL`,
+      [credentialId],
+    );
+    if (!res.affectedRows) return;   // already flagged — say nothing
+
+    logger.warn(
+      `token-refresh: ACCESS REVOKED userId=${data.userId} ${data.credentialType} ` +
+      `marketplace=${data.marketplaceId} profile=${profileId} — seller must reconnect`,
+    );
+
+    const user = await userRepository.findById(data.userId).catch(() => undefined);
+    if (user?.email) {
+      await emailSequenceQueue.add(
+        'reconnect-required',
+        { type: 'first-analysis-failed', userId: String(data.userId), email: user.email, name: user.name ?? '' },
+        { jobId: `reconnect_${data.userId}_${credentialId}` },
+      ).catch((err: Error) => logger.warn(`token-refresh: reconnect email enqueue failed: ${err.message}`));
+    }
+
+    await sendAccessRevokedNotification(
+      user?.name ?? '', user?.email ?? String(data.userId), data.credentialType, data.marketplaceId,
+    ).catch((err: Error) => logger.warn(`token-refresh: team notice failed: ${err.message}`));
+  } catch (err) {
+    // Never let the bookkeeping mask the original failure the caller is about to rethrow.
+    logger.warn(`token-refresh: could not flag credential ${credentialId}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

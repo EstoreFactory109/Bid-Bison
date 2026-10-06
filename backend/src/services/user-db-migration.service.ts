@@ -498,6 +498,11 @@ export const credentialConstraintService = {
       try {
         await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
         await enforceCredentialUniqueness(connection);
+        // Carries any newly-added user_credentials column to tenants that already exist —
+        // migrateDatabase only runs at signup, so without this `reconnect_required_at`
+        // would exist on new accounts and be missing everywhere a revoked grant is most
+        // likely: an account that has been connected long enough for one to go stale.
+        await applyTable(connection, userCredentials as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
         logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);

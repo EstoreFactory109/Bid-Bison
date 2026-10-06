@@ -1,5 +1,5 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
-import { Modal, message } from "antd";
+import { Modal, Tag, Tooltip, message } from "antd";
 import React, { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -14,6 +14,8 @@ interface CredRecord {
   region?: string;
   profile_id?: string;
   credential_details: string;
+  /** Set when Amazon refused the refresh token — the seller has to re-authorise. */
+  reconnect_required_at?: number | null;
 }
 
 interface AccountRow {
@@ -25,6 +27,8 @@ interface AccountRow {
   brand_name: string;
   sp_id?: number;
   ads_id?: number;
+  /** Which halves of this account have lost access, if any. */
+  needs_reconnect: ('SP-API' | 'Advertising-API')[];
 }
 
 function safeParseJson(s: string): Record<string, any> {
@@ -49,6 +53,10 @@ function buildAccountRows(spList: CredRecord[], adList: CredRecord[]): AccountRo
       brand_name: adsDetails?.seller_name || '-',
       sp_id: sp?.id,
       ads_id: ads.id,
+      needs_reconnect: [
+        ...(ads.reconnect_required_at ? ['Advertising-API' as const] : []),
+        ...(sp?.reconnect_required_at ? ['SP-API' as const] : []),
+      ],
     });
     handledMarketplaces.add(ads.marketplace_id);
   }
@@ -66,6 +74,7 @@ function buildAccountRows(spList: CredRecord[], adList: CredRecord[]): AccountRo
         brand_name: '-',
         sp_id: sp.id,
         ads_id: undefined,
+        needs_reconnect: sp.reconnect_required_at ? ['SP-API'] : [],
       });
     }
   }
@@ -134,16 +143,48 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
       render: (record: AccountRow) => record.marketplace || '-',
     },
     {
+      // Until this column existed the table looked identical whether an account was
+      // working or had had its access revoked — the only symptom was a raw Amazon error
+      // on some other page, which tells the seller nothing about what to do.
+      title: 'Status',
+      width: 190,
+      render: (record: AccountRow) =>
+        record.needs_reconnect.length ? (
+          <Tooltip
+            title={
+              `Amazon is refusing our access to ${record.needs_reconnect.join(' and ')}. ` +
+              `This usually means the connection was removed from your Amazon account. ` +
+              `Nothing will sync or update until you reconnect.`
+            }
+          >
+            <Tag color="error" className="m-0">Reconnect needed</Tag>
+          </Tooltip>
+        ) : (
+          <Tag color="success" className="m-0">Connected</Tag>
+        ),
+    },
+    {
       title: 'Actions',
-      width: 80,
+      width: 150,
       render: (record: AccountRow) => (
-        <button
-          className="btn btn-sm btn-icon btn-light-danger"
-          title="Remove account"
-          onClick={() => deleteCredential(record)}
-        >
-          <i className="ki-outline ki-trash fs-4" />
-        </button>
+        <div className="d-flex align-items-center gap-2">
+          {record.needs_reconnect.length > 0 && (
+            <button
+              className="btn btn-sm btn-light-primary"
+              title="Authorise Bid Bison on Amazon again"
+              onClick={handleAddAccount}
+            >
+              Reconnect
+            </button>
+          )}
+          <button
+            className="btn btn-sm btn-icon btn-light-danger"
+            title="Remove account"
+            onClick={() => deleteCredential(record)}
+          >
+            <i className="ki-outline ki-trash fs-4" />
+          </button>
+        </div>
       ),
     },
   ];
