@@ -223,6 +223,11 @@ export default [
     component: <KeywordTargeting />,
     exact: true,
   },
+  {
+    path: "/keyword-management/keyword-harvesting/automation",
+    component: <KeywordTargeting />,
+    exact: true,
+  },
   // Legacy address, kept so existing links still open the page.
   {
     path: "/keyword-management/keyword-targeting",

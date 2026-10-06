@@ -1,5 +1,6 @@
 ﻿// import Icons from "../../../../components/icons";
 import { GetLinks } from "../../../../core";
+import BetaBadge from "../../../../component/beta-badge";
 
 /**
  * Whether this session may see Autopilot. Written by the backend onto user_data during the
@@ -68,7 +69,9 @@ const ruleManagementMenu = () => [
             <span className="bullet bullet-dot" />
           </span>
         ),
-        label: GetLinks("/automation/autopilot", "Autopilot"),
+        // Same marker the Stock Rules and Manage Negatives tabs carry. Autopilot changes
+        // live bids on its own, so it is the entry that most needs saying so.
+        label: GetLinks("/automation/autopilot", <>Autopilot<BetaBadge /></>),
       }] : []),
       {
         key: "/automation/day-parting",

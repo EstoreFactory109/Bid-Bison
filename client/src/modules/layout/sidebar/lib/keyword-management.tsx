@@ -1,4 +1,5 @@
 ﻿import { GetLinks } from "../../../../core";
+import BetaBadge from "../../../../component/beta-badge";
 
 export default [
   {
@@ -21,7 +22,7 @@ export default [
         ),
         label: GetLinks(
           "/keyword-management/keyword-harvesting",
-          "Keyword Harvesting"
+          <>Keyword Harvesting<BetaBadge /></>
         ),
       },
       // {

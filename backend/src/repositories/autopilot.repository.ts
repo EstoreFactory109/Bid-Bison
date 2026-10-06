@@ -47,14 +47,18 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     mode:                (String(row['mode'] ?? 'off') as AutopilotMode),
     target_acos:         row['target_acos'] == null ? null : Number(row['target_acos']),
     break_even_acos:     row['break_even_acos'] == null ? null : Number(row['break_even_acos']),
-    bid_floor:           Number(row['bid_floor'] ?? 0.2),
-    bid_ceiling:         Number(row['bid_ceiling'] ?? 2.5),
+    bid_floor:           row['bid_floor'] == null ? null : Number(row['bid_floor']),
+    bid_ceiling:         row['bid_ceiling'] == null ? null : Number(row['bid_ceiling']),
     aggressiveness:      (String(row['aggressiveness'] ?? 'balanced') as Aggressiveness),
     max_actions_per_run: Number(row['max_actions_per_run'] ?? 200),
     max_bid_change_pct:  Number(row['max_bid_change_pct'] ?? 25),
     excluded_campaigns:  safeJsonArray(row['excluded_campaigns']),
     harvesting_enabled:  Number(row['harvesting_enabled'] ?? 1) === 1,
     negation_enabled:    Number(row['negation_enabled'] ?? 1) === 1,
+    harvest_min_clicks:          row['harvest_min_clicks'] == null ? null : Number(row['harvest_min_clicks']),
+    harvest_max_acos_multiple:   row['harvest_max_acos_multiple'] == null ? null : Number(row['harvest_max_acos_multiple']),
+    negation_min_clicks_no_sale: row['negation_min_clicks_no_sale'] == null ? null : Number(row['negation_min_clicks_no_sale']),
+    negation_match_type:         row['negation_match_type'] == null ? null : String(row['negation_match_type']),
     dayparting_enabled:  Number(row['dayparting_enabled'] ?? 0) === 1,
     last_planned_at:     row['last_planned_at'] == null ? null : Number(row['last_planned_at']),
     paused_at:           row['paused_at'] == null ? null : Number(row['paused_at']),
@@ -110,13 +114,17 @@ export interface SettingsPatch {
   mode?:                AutopilotMode;
   target_acos?:         number | null;
   break_even_acos?:     number | null;
-  bid_floor?:           number;
-  bid_ceiling?:         number;
+  bid_floor?:           number | null;
+  bid_ceiling?:         number | null;
   aggressiveness?:      Aggressiveness;
   max_actions_per_run?: number;
   excluded_campaigns?:  string[];
   harvesting_enabled?:  boolean;
   negation_enabled?:    boolean;
+  harvest_min_clicks?:          number | null;
+  harvest_max_acos_multiple?:   number | null;
+  negation_min_clicks_no_sale?: number | null;
+  negation_match_type?:         string | null;
   dayparting_enabled?:  boolean;
 }
 
@@ -196,6 +204,10 @@ export const autopilotRepository = {
     if (patch.excluded_campaigns  !== undefined) cols['excluded_campaigns']  = JSON.stringify(patch.excluded_campaigns);
     if (patch.harvesting_enabled  !== undefined) cols['harvesting_enabled']  = patch.harvesting_enabled ? 1 : 0;
     if (patch.negation_enabled    !== undefined) cols['negation_enabled']    = patch.negation_enabled ? 1 : 0;
+    if (patch.harvest_min_clicks          !== undefined) cols['harvest_min_clicks']          = patch.harvest_min_clicks;
+    if (patch.harvest_max_acos_multiple   !== undefined) cols['harvest_max_acos_multiple']   = patch.harvest_max_acos_multiple;
+    if (patch.negation_min_clicks_no_sale !== undefined) cols['negation_min_clicks_no_sale'] = patch.negation_min_clicks_no_sale;
+    if (patch.negation_match_type         !== undefined) cols['negation_match_type']         = patch.negation_match_type;
     if (patch.dayparting_enabled  !== undefined) cols['dayparting_enabled']  = patch.dayparting_enabled ? 1 : 0;
 
     const names  = Object.keys(cols);
@@ -209,6 +221,87 @@ export const autopilotRepository = {
        ON DUPLICATE KEY UPDATE ${updates.join(', ')}`,
       insertVals,
     );
+  },
+
+  /**
+   * Autopilot's keyword-harvesting rule for a marketplace, if it has made one yet.
+   *
+   * Found by the name autopilot.service writes, which is the same thing the seller sees in
+   * their rule list. Returns null before the first plan is staged — harvesting needs
+   * campaigns to harvest FROM, and a brand-new account has none, so "configured but not
+   * running yet" is a real and common state the UI has to be able to say out loud.
+   */
+  async getHarvestRule(dbName: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, rule_status FROM master_rule_data
+        WHERE rule_type = 'search_term' AND marketplace_id = ?
+          AND name = 'Autopilot — keyword harvesting' AND deleted_at IS NULL
+        LIMIT 1`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const row = (rows as RowDataPacket[])[0];
+    return row ? { id: Number(row['id']), status: String(row['rule_status'] ?? '') } : null;
+  },
+
+  /**
+   * What Autopilot is actually running for a marketplace, for the seller to read.
+   *
+   * The Autopilot page could show the bid settings and the plan history, and nothing at all
+   * about keyword harvesting or stock rules — so a seller who switched all three on during
+   * setup could see evidence of one of them. This is the other two, in the same terms: is
+   * the rule there, is it live, and has it done anything.
+   *
+   * Counts come from adv_applied_rule_logs, which is where both the harvester and the rule
+   * engine record what they applied, so "47 keywords added" is the real number rather than
+   * a restatement of the setting.
+   */
+  async getAutomationSummary(dbName: string, marketplaceId: string): Promise<{
+    harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
+    stock:   { id: number; status: string } | null;
+    strategies: { active: number };
+  }> {
+    const pool = getTenantPool(dbName);
+
+    const named = async (ruleType: string, name: string) => {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT id, rule_status FROM master_rule_data
+          WHERE rule_type = ? AND marketplace_id = ? AND name = ? AND deleted_at IS NULL LIMIT 1`,
+        [ruleType, marketplaceId, name],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+      const r = (rows as RowDataPacket[])[0];
+      return r ? { id: Number(r['id']), status: String(r['rule_status'] ?? '') } : null;
+    };
+
+    const harvestMaster = await named('search_term', 'Autopilot — keyword harvesting');
+    const stock         = await named('inventory',  'Stock guard — pause ads when a product runs low');
+
+    let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
+    if (harvestMaster) {
+      const [logs] = await pool.query<RowDataPacket[]>(
+        `SELECT status, COUNT(*) n, MAX(created_at) last FROM adv_applied_rule_logs
+          WHERE master_rule_id = ? GROUP BY status`,
+        [harvestMaster.id],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+      let applied = 0, previewed = 0, lastRun: number | null = null;
+      for (const r of logs as RowDataPacket[]) {
+        const n = Number(r['n'] ?? 0);
+        if (String(r['status']) === 'success') applied = n;
+        if (String(r['status']) === 'dry_run') previewed = n;
+        const t = Number(r['last'] ?? 0);
+        if (t && (!lastRun || t > lastRun)) lastRun = t;
+      }
+      harvest = { ...harvestMaster, applied, previewed, lastRun };
+    }
+
+    const [act] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) n FROM master_rule_data
+        WHERE rule_mode = 'AI_STRATEGY' AND rule_status = 'ACTIVE'
+          AND marketplace_id = ? AND deleted_at IS NULL`,
+      [marketplaceId],
+    ).catch(() => [[{ n: 0 }] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    return { harvest, stock, strategies: { active: Number((act as RowDataPacket[])[0]?.['n'] ?? 0) } };
   },
 
   /** Autopilot's own latch. Never shared with the first-analysis email's. */

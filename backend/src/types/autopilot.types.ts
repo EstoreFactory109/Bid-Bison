@@ -27,14 +27,23 @@ export interface AutopilotSettings {
   mode:                 AutopilotMode;
   target_acos:          number | null;      // PERCENT
   break_even_acos:      number | null;      // PERCENT
-  bid_floor:            number;             // CURRENCY
-  bid_ceiling:          number;             // CURRENCY
+  // Null until the seller has entered them. There is no house default: a bid floor and
+  // ceiling are the two numbers that bound every bid Autopilot causes, and guessing them
+  // on the seller's behalf is guessing what they are willing to pay per click.
+  bid_floor:            number | null;      // CURRENCY
+  bid_ceiling:          number | null;      // CURRENCY
   aggressiveness:       Aggressiveness;
   max_actions_per_run:  number;
   max_bid_change_pct:   number;             // stored, not enforced
   excluded_campaigns:   string[];
   harvesting_enabled:   boolean;
   negation_enabled:     boolean;
+  // Null means "not stated" — the planner then falls back to its own defaults. A number
+  // here is the seller's own instruction and is not re-decided each week.
+  harvest_min_clicks:          number | null;
+  harvest_max_acos_multiple:   number | null;
+  negation_min_clicks_no_sale: number | null;
+  negation_match_type:         string | null;
   dayparting_enabled:   boolean;
   last_planned_at:      number | null;
   paused_at:            number | null;
@@ -89,6 +98,13 @@ export interface PlanAssignment {
   presetKey:  string;
   reason:     string;
   confidence: 'low' | 'medium' | 'high';
+  /**
+   * Who chose this preset. The model only ever sees the top MAX_PROMPT_CAMPAIGNS campaigns
+   * by spend; every other live campaign is covered by the deterministic planner. Without
+   * this field the two are indistinguishable in the stored plan, and any measurement of how
+   * well the MODEL is doing would be diluted by the thresholds' own work.
+   */
+  source?:    'ai' | 'rule_based';
 }
 
 export interface PlanHarvesting {
@@ -180,6 +196,13 @@ export interface GuardContext {
   /** Injected, never read from the clock, so churn-guard boundaries are testable exactly. */
   now:                 number;
   churnWindowDays?:    number;
+  /**
+   * When true, the guard adds a deterministic assignment for every eligible campaign the
+   * plan left out, so a run covers EVERY live campaign rather than only the ones the model
+   * was shown. Off by default: validatePlan's job is to judge what it was given, and the
+   * unit tests depend on it not inventing work of its own.
+   */
+  fillCoverage?:       boolean;
 }
 
 export interface GuardResult {

@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import {
   campaignReportRuleMinute,
   jitterMinute,
+  jitterDay,
   targetingBidSyncMinute,
 } from '../../services/scheduler.service.js';
 import { makeMarketplaceJobId } from '../../utils/job-id.util.js';
@@ -293,9 +294,36 @@ describe('autopilot schedule registration', () => {
     }
   });
 
+  // start() and registerForUser() must agree, or an account signing up between deploys
+  // gets a different weekly slot from the one the next restart assigns. They now share
+  // ONE helper rather than repeating the pattern, so this checks both call it.
   it('uses the same weekly cron pattern in both call sites', () => {
-    const patterns = source.match(/\$\{jitterMinute\([^)]*\)\} 7 \* \* 1/g) ?? [];
-    expect(patterns.length).toBe(2);
+    const calls = source.match(/autopilotCronPattern\(/g) ?? [];
+    // Two call sites plus the definition itself.
+    expect(calls.length).toBe(3);
+    expect(source).not.toMatch(/\} 7 \* \* 1`/);
+  });
+
+  // Every account on Monday meant the whole platform planned inside one hour.
+  it('spreads accounts across all seven days, deterministically', () => {
+    const days = new Set<number>();
+    for (let u = 100; u < 200; u++) days.add(jitterDay(`${u}:ATVPDKIKX0DER`));
+    expect(days.size).toBe(7);
+    // Same seed, same day — a schedule that moved on every restart would reschedule
+    // every account every week.
+    expect(jitterDay('42:ATVPDKIKX0DER')).toBe(jitterDay('42:ATVPDKIKX0DER'));
+  });
+
+  it('keeps the day independent of the minute', () => {
+    // Sharing jitterMinute's hash would cluster every account on a given day into the
+    // same few minutes.
+    const sameMinute = [] as string[];
+    for (let u = 0; u < 400; u++) {
+      const seed = `${u}:M`;
+      if (jitterMinute(seed) === 7) sameMinute.push(seed);
+    }
+    const days = new Set(sameMinute.map(jitterDay));
+    expect(days.size).toBeGreaterThan(1);
   });
 
   it('produces a stable jobId for a given user and marketplace', () => {

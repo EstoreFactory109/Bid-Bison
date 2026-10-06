@@ -44,17 +44,39 @@ const SetupCard = ({
   const [mode, setMode] = useState<string>("off");
   const [targetAcos, setTargetAcos] = useState<number | null>(null);
   const [breakEven, setBreakEven] = useState<number | null>(null);
-  const [bidFloor, setBidFloor] = useState<number | null>(0.2);
-  const [bidCeiling, setBidCeiling] = useState<number | null>(2.5);
+  // Both start EMPTY, and stay empty until the seller types a figure or the server sends
+  // one back. They used to be seeded with 0.2 / 2.5, which reads as "these are the values"
+  // rather than "fill these in" — and a seller who accepted them without noticing had the
+  // bounds on every bid Autopilot sets chosen for them, in a currency (theirs, whatever the
+  // marketplace uses) where those two numbers may not mean anything sensible at all.
+  const [bidFloor, setBidFloor] = useState<number | null>(null);
+  const [bidCeiling, setBidCeiling] = useState<number | null>(null);
   const [aggressiveness, setAggressiveness] = useState<string>("balanced");
   const [saving, setSaving] = useState(false);
+
+  // The lowest bid we will set, denominated in the MARKETPLACE'S currency — ¥2 in Japan,
+  // ₹1 in India, $0.02 in the US — so the server sends the figure for the marketplace in
+  // view rather than the form assuming dollars. Null means we do not know that
+  // marketplace's currency; the form then just asks for a positive number instead of
+  // naming a wrong one.
+  //
+  // The copy below says "must be at least", never "Amazon's minimum is": the table in
+  // bid-limits.util.ts is our own floor, set at or above Amazon's, and several of its rows
+  // are rounded up rather than confirmed. Quoting them as Amazon's published figures would
+  // state something we have not verified.
+  const minBid: number | null = settings?.min_bid ?? null;
+  const decimals: number = settings?.bid_decimals ?? 2;
+  const currencyCode: string = settings?.bid_currency ?? "";
+  const step = decimals === 0 ? 1 : 0.05;
+  // A currency with no minor unit (yen) cannot take a fractional bid at all.
+  const inputFloor = minBid ?? (decimals === 0 ? 1 : 0.01);
 
   useEffect(() => {
     setMode(settings?.mode ?? "off");
     setTargetAcos(settings?.target_acos ?? null);
     setBreakEven(settings?.break_even_acos ?? null);
-    setBidFloor(settings?.bid_floor ?? 0.2);
-    setBidCeiling(settings?.bid_ceiling ?? 2.5);
+    setBidFloor(settings?.bid_floor ?? null);
+    setBidCeiling(settings?.bid_ceiling ?? null);
     setAggressiveness(settings?.aggressiveness ?? "balanced");
   }, [settings, marketplaceId]);
 
@@ -73,6 +95,18 @@ const SetupCard = ({
       }
       if (!bidFloor || !bidCeiling || bidCeiling <= bidFloor) {
         DisplayNotification("error", "Error", "Bid ceiling must be greater than bid floor.");
+        return;
+      }
+      if (minBid != null && bidFloor < minBid) {
+        DisplayNotification(
+          "error",
+          "Error",
+          `Bid floor must be at least ${currencySign}${minBid} on this marketplace.`,
+        );
+        return;
+      }
+      if (decimals === 0 && (!Number.isInteger(bidFloor) || !Number.isInteger(bidCeiling))) {
+        DisplayNotification("error", "Error", "This marketplace's currency has no decimals — use whole numbers.");
         return;
       }
     }
@@ -116,6 +150,23 @@ const SetupCard = ({
         <div className="text-muted fs-8 mt-2">{MODE_HELP[mode]}</div>
       </div>
 
+      {/*
+        Shown only for a currency with no minor unit — today that is JPY. Said once here
+        rather than twice under the two inputs, because it is one fact about the whole
+        marketplace: every bid Autopilot causes on it is a whole number, including the ones
+        the rules work out later from the floor and ceiling entered below.
+      */}
+      {decimals === 0 && (
+        <div className="alert alert-warning d-flex align-items-center py-3 px-4 mb-6">
+          <i className="ki-outline ki-information-5 fs-2 me-3" />
+          <div className="fs-7">
+            <span className="fw-bold">{currencyCode || "This marketplace's currency"} has no decimals.</span>{" "}
+            Enter whole numbers only — {currencySign}2, not {currencySign}2.50. Every bid Autopilot
+            sets here is rounded to a whole {currencyCode || "unit"}.
+          </div>
+        </div>
+      )}
+
       <div className="row">
         <div className="col-md-3 mb-4">
           <label className="fs-7 fw-bold mb-1 d-block required">Target ACoS (%)</label>
@@ -157,12 +208,17 @@ const SetupCard = ({
           <InputNumber
             className="w-100"
             size="large"
-            min={0.02}
-            step={0.05}
+            min={inputFloor}
+            step={step}
+            precision={decimals}
+            placeholder={decimals === 0 ? "e.g. 20" : "e.g. 0.20"}
             value={bidFloor}
             onChange={(v) => setBidFloor(v as number)}
           />
-          <div className="text-muted fs-8 mt-1">No bid goes below this.</div>
+          <div className="text-muted fs-8 mt-1">
+            No bid goes below this.
+            {minBid != null && ` Must be at least ${currencySign}${minBid} on this marketplace.`}
+          </div>
         </div>
 
         <div className="col-md-3 mb-4">
@@ -170,8 +226,10 @@ const SetupCard = ({
           <InputNumber
             className="w-100"
             size="large"
-            min={0.05}
-            step={0.05}
+            min={inputFloor}
+            step={step}
+            precision={decimals}
+            placeholder={decimals === 0 ? "e.g. 250" : "e.g. 2.50"}
             value={bidCeiling}
             onChange={(v) => setBidCeiling(v as number)}
           />

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useContext } from "react";
 import PageRouter from "../../router";
+import AutomationPromptModal from "../../component/automation-setup/automation-prompt-modal";
 import Sidebar from "../layout/sidebar";
 import Header from "../layout/header";
 import Footer from "../layout/footer";
@@ -343,6 +344,10 @@ const PageIndex = () => {
               )}
 
               <PageRouter key={selectedAccountKey} />
+              {/* Asks accounts that signed up before the onboarding step existed. It
+                  decides for itself whether to open — and stays shut once an answer,
+                  including a decline, has been recorded. */}
+              <AutomationPromptModal />
             </div>
             <Footer />
           </div>

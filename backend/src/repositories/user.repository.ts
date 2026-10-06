@@ -20,6 +20,46 @@ export const userRepository = {
     return rows[0];
   },
 
+  /**
+   * Records the answer to the automation question asked during onboarding (and, for
+   * accounts that signed up before it existed, in a one-time prompt).
+   *
+   * `automation_prompted_at` is written on BOTH answers. "Never asked" and "asked and
+   * said no" have to stay apart, or a seller who declined would be asked again on every
+   * login — which is the behaviour that makes people stop reading the dialog.
+   */
+  async setAutomationChoice(
+    id: string | number,
+    choice: 'auto' | 'manual',
+    consent?: { version: string },
+  ): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    const now = Math.floor(Date.now() / 1000);
+    await db.update(users).set({
+      automation_choice: choice,
+      automation_prompted_at: now,
+      // Consent is recorded only where it was actually given. Stamping it on a decline
+      // would put a record of agreement against someone who disagreed.
+      ...(consent ? { automation_consent_at: now, automation_consent_version: consent.version } : {}),
+    }).where(eq(users.id, n));
+  },
+
+  /**
+   * Records that the automation prompt was dismissed without an answer.
+   *
+   * Server-side rather than in localStorage because the alternative loses the snooze on
+   * logout, and reappearing the moment someone signs back in is the behaviour this exists
+   * to stop. It also keeps one account's answer consistent across their devices.
+   */
+  async snoozeAutomationPrompt(id: string | number): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db.update(users)
+      .set({ automation_prompt_snoozed_at: Math.floor(Date.now() / 1000) })
+      .where(eq(users.id, n));
+  },
+
   async findById(id: string | number): Promise<User | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;

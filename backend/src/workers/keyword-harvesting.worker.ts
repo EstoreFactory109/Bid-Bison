@@ -29,6 +29,8 @@ import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                      from '../lib/queue.js';
 import { evaluateRule }                     from '../utils/rule-engine.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                           from '../utils/logger.js';
 import { dataFetchGate }                    from '../services/data-fetch-gate.service.js';
 import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
@@ -218,6 +220,11 @@ async function executeHarvestRule(
   end: string,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
+  // Harvested keywords are created with a bid, so they need the marketplace's floor and
+  // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
+  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  const bidFloor     = minBid ?? 0.02;
+  const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = coerceCriteria(sub['criteria']);
   const negCriteria  = coerceCriteria(sub['negative_criteria']);
   const { campaignList, matchTypes } = normalizeScope(sub);
@@ -319,9 +326,12 @@ async function executeHarvestRule(
     if (!existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
       matched++;
 
-      // Bid = average CPC from search term data, floored at $0.02
-      const suggestedBid = Math.max(Number(st['cpc'] ?? 0.02), 0.02);
-      const bid          = Math.round(suggestedBid * 100) / 100;
+      // Bid = average CPC from the search term data, floored and rounded in the
+      // marketplace's own currency — a 0.02 floor is meaningless in yen, and rounding one
+      // to 2 decimals produces a quantity that currency does not have.
+      const factor       = 10 ** bidDecimals;
+      const suggestedBid = Math.max(Number(st['cpc'] ?? bidFloor), bidFloor);
+      const bid          = Math.max(Math.round(suggestedBid * factor) / factor, bidFloor);
 
       // One keyword per selected match type — a legacy single-select rule creates exactly
       // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
@@ -342,7 +352,7 @@ async function executeHarvestRule(
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
         keywordText: term, matchType: matchTypeLabel, bid,
-        displayText: `Harvest "${term}" as ${matchTypeLabel} @ $${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+        displayText: `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
         status: logStatus,
       });
 
@@ -371,7 +381,7 @@ async function executeHarvestRule(
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId, campaignName, adGroupId, adGroupName,
         keywordText: term, matchType: negTypeLabel, bid: 0,
-        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=$${metrics.spend} sales=$${metrics.sales})`,
+        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
         status: logStatus,
       });
     }

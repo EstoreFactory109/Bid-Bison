@@ -23,6 +23,15 @@ export const userCredentials = mysqlTable(
     region: varchar('region', { length: 100 }),
     status: int('status').default(0),
     is_cogs_consider: int('is_cogs_consider').default(0),
+    /**
+     * Set when Amazon refuses the refresh token — the seller revoked the app's access, or
+     * Amazon invalidated the grant. Null means the credential is believed good.
+     *
+     * A separate column rather than flipping `status` to 0: almost every query filters on
+     * status = 1, so zeroing it would make the account vanish from the Settings page
+     * entirely, exactly when the seller needs to see it there and press Reconnect.
+     */
+    reconnect_required_at: bigint('reconnect_required_at', { mode: 'number' }),
     profile_id: varchar('profile_id', { length: 255 }),
     last_used_datetime: bigint('last_used_datetime', { mode: 'number' }),
     created_at: bigint('created_at', { mode: 'number' }),

@@ -498,6 +498,11 @@ export const credentialConstraintService = {
       try {
         await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
         await enforceCredentialUniqueness(connection);
+        // Carries any newly-added user_credentials column to tenants that already exist —
+        // migrateDatabase only runs at signup, so without this `reconnect_required_at`
+        // would exist on new accounts and be missing everywhere a revoked grant is most
+        // likely: an account that has been connected long enough for one to go stale.
+        await applyTable(connection, userCredentials as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
         logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
@@ -790,6 +795,19 @@ export const autopilotSchemaBackfillService = {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
       await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
+
+      // Raise the old 200 action cap on rows written before Autopilot was required to cover
+      // every live campaign. A column default only applies to NEW rows, so without this the
+      // accounts already piloting the feature would keep truncating their plans at 200 —
+      // which on a 300-campaign account silently leaves a third of it unmanaged.
+      //
+      // Matching on the exact old default is safe: `max_actions_per_run` is reachable only
+      // through the API, no UI sets it, and every row therefore still holds what the column
+      // gave it. A seller who deliberately picks 200 later is writing it after this ran.
+      await connection.query(
+        `UPDATE autopilot_settings SET max_actions_per_run = 10000, updated_at = UNIX_TIMESTAMP()
+          WHERE max_actions_per_run IN (200, 2000)`,
+      );
     } finally {
       await releaseOnMainDb(connection, mainDb, 'autopilotSchemaBackfill');
     }

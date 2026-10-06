@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
 import ManageNegatives from "./lib/manage-negatives";
+import HarvestingAutomation from "./lib/harvesting-automation";
 import BetaBadge from "../../../../component/beta-badge";
 import { GlobalContext } from "../../../../commonContext";
 import {
@@ -12,6 +13,7 @@ import {
   GetMarketplaceList,
 } from "../../../../config";
 import { Select } from "antd";
+import { httpClient } from "../../../../core/api/httpClient";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 
 const ACCENT = "#E5484D";
@@ -23,6 +25,10 @@ const TABS = [
   { key: "keyword-targeting", label: "Search term as keyword" },
   { key: "negative-keyword-targeting", label: "Negative keyword targeting" },
   { key: "manage-negatives", label: "Manage negatives", beta: true },
+  // Last, because the three before it are the manual work and this is the alternative to
+  // doing it: a seller who has never heard of Autopilot still reads the page left to right
+  // and finds what they came for first.
+  { key: "automation", label: "Automation", beta: true },
 ];
 
 /**
@@ -63,6 +69,12 @@ const KeywordTargeting = (props) => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
+  // What Autopilot is doing on this page's behalf, if anything. Without it a seller who
+  // switched automatic harvesting on during setup lands here, sees the same manual tables
+  // as before, and has no way to tell whether it is running — or whether it is configured
+  // but still waiting for the first weekly plan, which is the normal state for a new
+  // account and looks identical.
+  const [autoHarvest, setAutoHarvest] = useState<any>(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
@@ -111,8 +123,36 @@ const KeywordTargeting = (props) => {
       setLoading(false);
     }
   };
+  useEffect(() => {
+    if (!selected_marketplace) return;
+    let cancelled = false;
+    httpClient
+      .get<any>("autopilot/settings", { marketplace_id: selected_marketplace }, true)
+      .then((res) => { if (!cancelled) setAutoHarvest((res?.data as any)?.data ?? null); })
+      .catch(() => { /* the page works without it */ });
+    return () => { cancelled = true; };
+  }, [selected_marketplace]);
+
+  const harvestNotice = (() => {
+    if (!autoHarvest || autoHarvest.mode === "off" || !autoHarvest.harvesting_enabled) return null;
+    const rule = autoHarvest.harvest_rule;
+    const clicks = autoHarvest.harvest_min_clicks ?? 10;
+    if (rule?.status === "ACTIVE") {
+      return `Autopilot is harvesting automatically — search terms with ${clicks}+ clicks and a sale are promoted, and terms burning clicks without one are negated. The rule is called "Autopilot — keyword harvesting" in your rule list.`;
+    }
+    // Configured, but nothing has been created yet: harvesting needs campaigns to harvest
+    // from, so the rule appears with the first weekly plan.
+    return `Automatic harvesting is switched on and starts with your first Autopilot plan — it needs campaign data before it can promote anything. You can still harvest by hand below in the meantime.`;
+  })();
+
   return (
     <div className="container-fluid" id="kt_content_container">
+      {harvestNotice && mode !== "automation" && (
+        <div className="alert alert-light-primary d-flex align-items-start py-3 px-4 mb-6">
+          <i className="ki-outline ki-rocket fs-2 me-3 mt-1" />
+          <div className="fs-7">{harvestNotice}</div>
+        </div>
+      )}
       <div className="row mb-8 px-0 mx-0">
         <div
           className="col-12 col-md-8 px-0 mx-0"
@@ -177,6 +217,11 @@ const KeywordTargeting = (props) => {
             marketplace_list={marketplace_list}
             {...props}
           />
+        )}
+      </div>
+      <div className="row">
+        {mode === "automation" && (
+          <HarvestingAutomation marketplaceId={selected_marketplace} />
         )}
       </div>
     </div>

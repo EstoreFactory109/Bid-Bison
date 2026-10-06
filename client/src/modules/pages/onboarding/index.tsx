@@ -6,6 +6,7 @@ import MarketplaceStep from './steps/MarketplaceStep';
 import SellerStep from './steps/SellerStep';
 import AdsStep from './steps/AdsStep';
 import ProfilesStep from './steps/ProfilesStep';
+import AutomationStep from './steps/AutomationStep';
 import BillingStep from './steps/BillingStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
@@ -37,6 +38,10 @@ const STEP_META = [
     desc: 'Choose the advertising profile for your marketplace. Only one profile per marketplace is allowed.',
   },
   {
+    title: 'How should we run your ads?',
+    desc: 'Manage bids, keywords and stock rules yourself, or let Bid Bison do it for you. You can change this at any time.',
+  },
+  {
     title: 'Choose Your Plan',
     // No trial length here — it depends on the admin card-collection mode, and
     // BillingStep quotes the effective one from the API.
@@ -48,7 +53,11 @@ const STEP_META = [
   },
 ];
 
-const LAST_STEP = STEP_META.length; // 6
+const LAST_STEP = STEP_META.length; // 7
+
+/** Named because the Stripe return path has to land here, and it is no longer the 5th. */
+const AUTOMATION_STEP = 5;
+const BILLING_STEP = 6;
 
 const clearOnboardingKeys = () => {
   [
@@ -86,12 +95,16 @@ export default function OnboardingUser() {
       // subscription state rather than restarting the flow.
       //
       // The param is stripped immediately: leaving it in the URL would drag the
-      // user back to step 5 on every subsequent reload, including from the
-      // "You're All Set!" step they had already advanced to.
+      // user back to the billing step on every subsequent reload, including from
+      // the "You're All Set!" step they had already advanced to.
+      //
+      // BILLING_STEP, not a literal: the automation step was inserted before it,
+      // and a hardcoded number here would have sent everyone returning from
+      // Stripe back into the automation form with a subscription already paid for.
       if (new URLSearchParams(window.location.search).get('billing') === 'done') {
         window.history.replaceState({}, '', window.location.pathname);
-        localStorage.setItem('onboarding_current_step', '5');
-        setStep(5);
+        localStorage.setItem('onboarding_current_step', String(BILLING_STEP));
+        setStep(BILLING_STEP);
         setStatusChecked(true);
         return;
       }
@@ -308,19 +321,26 @@ export default function OnboardingUser() {
               onComplete={() => saveStep(5)}
             />
           )}
-          {step === 5 && <BillingStep onContinue={() => saveStep(6)} />}
-          {step === 6 && (
+          {step === 5 && (
+            <AutomationStep
+              marketplaceId={marketplace?.id ?? ''}
+              onContinue={() => saveStep(6)}
+            />
+          )}
+          {step === 6 && <BillingStep onContinue={() => saveStep(7)} />}
+          {step === 7 && (
             <CompleteStep marketplaceName={marketplace?.name ?? ''} marketplaceId={marketplace?.id ?? ''} />
           )}
         </div>
 
-        {/* ── Footer — hidden on steps 4 and 5, which manage their own buttons ──
-            (ProfilesStep needs a save action; BillingStep's Continue is only
+        {/* ── Footer — hidden on the steps that manage their own buttons ──
+            ProfilesStep needs a save action; AutomationStep has to POST the
+            seller's answer before advancing; and BillingStep's Continue is only
             offered when a trial is already running, so a generic one would let
-            the user skip into a lockout.) */}
+            the user skip into a lockout. */}
         {/* Onboarding is forward-only: no Back button so users can't revisit
             completed steps and re-trigger account connections. */}
-        {step !== 4 && step !== 5 && (
+        {step !== 4 && step !== AUTOMATION_STEP && step !== BILLING_STEP && (
           <div className="onb-footer">
             <div />
             <div className="onb-footer-right">

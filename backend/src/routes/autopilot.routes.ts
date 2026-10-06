@@ -29,12 +29,22 @@ const SettingsSchema = z.object({
   mode:                z.enum(['off', 'suggest', 'auto']).optional(),
   target_acos:         z.number().positive().max(1000).nullable().optional(),
   break_even_acos:     z.number().positive().max(1000).nullable().optional(),
-  bid_floor:           z.number().positive().optional(),
-  bid_ceiling:         z.number().positive().optional(),
+  // Nullable, like target_acos above: the setup form leaves both blank until the seller
+  // fills them in and sends exactly that. Without `.nullable()` a first save — the one
+  // where the fields are still empty — is rejected at the schema with a type error, before
+  // validateSettings ever gets to explain what is missing.
+  bid_floor:           z.number().positive().nullable().optional(),
+  bid_ceiling:         z.number().positive().nullable().optional(),
   aggressiveness:      z.enum(['conservative', 'balanced', 'aggressive']).optional(),
-  max_actions_per_run: z.number().int().min(1).max(1000).optional(),
+  max_actions_per_run: z.number().int().min(1).max(10000).optional(),
   excluded_campaigns:  z.array(z.string()).optional(),
   harvesting_enabled:  z.boolean().optional(),
+  // The thresholds, not just the on/off. Until these were accepted here, onboarding was the
+  // only way to set them and the settings screen silently dropped any change to them.
+  harvest_min_clicks:          z.number().int().min(1).max(500).nullable().optional(),
+  harvest_max_acos_multiple:   z.number().min(0.1).max(5).nullable().optional(),
+  negation_min_clicks_no_sale: z.number().int().min(1).max(500).nullable().optional(),
+  negation_match_type:         z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).nullable().optional(),
   negation_enabled:    z.boolean().optional(),
 });
 
@@ -49,6 +59,13 @@ router.get('/autopilot/settings', authMiddleware, (req, res) =>
 );
 router.put('/autopilot/settings', authMiddleware, validate({ body: SettingsSchema }), (req, res) =>
   autopilotController.saveSettings(req, res),
+);
+
+// Before '/autopilot/plans/:id' so "automation" is never read as a plan id.
+router.get(
+  '/autopilot/automation',
+  authMiddleware,
+  (req, res) => autopilotController.getAutomationSummary(req, res),
 );
 
 router.get('/autopilot/plans', authMiddleware, (req, res) =>

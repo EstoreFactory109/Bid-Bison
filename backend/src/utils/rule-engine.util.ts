@@ -8,10 +8,22 @@ export function evaluateRule(
   return evaluateAllConditions(metrics, rule.criteria ?? []);
 }
 
+/**
+ * `decimals` is the marketplace currency's precision — 2 almost everywhere, 0 for JPY,
+ * which has no minor unit. It defaults to 2 so every caller that has not been taught its
+ * marketplace keeps its old behaviour exactly.
+ *
+ * Until this parameter existed every bid was rounded with a hardcoded `* 100 / 100`, so a
+ * Japanese account's rules produced bids like ¥120.75 — a quantity that does not exist in
+ * the currency being bid in. Callers that know their marketplace should pass
+ * `getBidLimits(marketplaceId).decimals`.
+ */
 export function computeNewBid(
   currentBid: number,
   rule: Pick<SubRule, 'bid_change_type' | 'bid_value' | 'bid_value_type' | 'min_bid' | 'max_bid' | 'max_afford_bid'>,
+  decimals = 2,
 ): number {
+  const factor = 10 ** decimals;
   const { bid_change_type, bid_value = 0, bid_value_type, min_bid, max_bid, max_afford_bid } = rule;
   let newBid = currentBid;
 
@@ -30,25 +42,31 @@ export function computeNewBid(
   // let the min_bid clamp raise it — that would turn a decrease rule into an
   // implicit increase.  Skip the clamp and return unchanged.
   if (bid_change_type === 'DECREASE' && min_bid !== undefined && currentBid <= min_bid) {
-    return Math.max(0, Math.round(currentBid * 100) / 100);
+    return Math.max(0, Math.round(currentBid * factor) / factor);
   }
   if (min_bid !== undefined && newBid < min_bid) newBid = min_bid;
   if (max_bid !== undefined && newBid > max_bid) newBid = max_bid;
   if (max_afford_bid !== undefined && newBid > max_afford_bid) newBid = max_afford_bid;
 
-  return Math.max(0, Math.round(newBid * 100) / 100);
+  return Math.max(0, Math.round(newBid * factor) / factor);
 }
 
+/**
+ * `decimals` is the marketplace currency's precision — see computeNewBid. A budget is money
+ * in the same currency as the bids, so ¥1,000.50 is no more a budget than ¥1.50 is a bid.
+ */
 export function computeNewBudget(
   currentBudget: number,
   increaseByPercentage: number,
   increasedBudgetAmount?: number,
+  decimals = 2,
 ): number {
+  const factor = 10 ** decimals;
   if (increasedBudgetAmount !== undefined && increasedBudgetAmount > 0) {
-    return Math.max(0, Math.round((currentBudget + increasedBudgetAmount) * 100) / 100);
+    return Math.max(0, Math.round((currentBudget + increasedBudgetAmount) * factor) / factor);
   }
   const delta = currentBudget * (increaseByPercentage / 100);
-  return Math.max(0, Math.round((currentBudget + delta) * 100) / 100);
+  return Math.max(0, Math.round((currentBudget + delta) * factor) / factor);
 }
 
 // Portfolio budget-cap math for portfolio rules. Unlike computeNewBudget (increase-only), this
@@ -60,7 +78,9 @@ export function computeNewPortfolioBudget(
   valueType: 'PERCENTAGE' | 'FIXED',
   value: number,
   opts?: { min_cap?: number; max_cap?: number },
+  decimals = 2,
 ): number {
+  const factor = 10 ** decimals;
   let next = currentCap;
   if (valueType === 'PERCENTAGE') {
     const delta = currentCap * (value / 100);
@@ -74,5 +94,5 @@ export function computeNewPortfolioBudget(
   }
   if (opts?.min_cap !== undefined && next < opts.min_cap) next = opts.min_cap;
   if (opts?.max_cap !== undefined && next > opts.max_cap) next = opts.max_cap;
-  return Math.max(0, Math.round(next * 100) / 100);
+  return Math.max(0, Math.round(next * factor) / factor);
 }

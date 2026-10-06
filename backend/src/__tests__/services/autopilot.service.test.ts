@@ -71,12 +71,15 @@ vi.mock('../../lib/ai-provider.js', () => ({
   aiProvider: { isEnabled: vi.fn(), complete: vi.fn(), completeJson: vi.fn() },
 }));
 
+vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 vi.mock('../../lib/queue.js', () => ({
   QUEUE_NAMES: { AUTOPILOT: 'autopilot' },
   autopilotQueue: { add: vi.fn() },
 }));
 
+import { getTenantPool } from '../../lib/tenant-db.js';
 import { autopilotService, shouldTripCircuitBreaker, dateWindow } from '../../services/autopilot.service.js';
+import type { RunnableSettings } from '../../services/autopilot.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { advertisingRepository } from '../../repositories/advertising.repository.js';
 import { userRepository } from '../../repositories/user.repository.js';
@@ -91,7 +94,7 @@ const USER = '42';
 const DB   = 'esf_db_abc_test';
 const MKT  = 'ATVPDKIKX0DER';
 
-function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
+function settings(over: Partial<AutopilotSettings> = {}): RunnableSettings {
   return {
     id: 1,
     marketplace_id: MKT,
@@ -106,12 +109,16 @@ function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
     excluded_campaigns: [],
     harvesting_enabled: true,
     negation_enabled: true,
+    harvest_min_clicks: null,
+    harvest_max_acos_multiple: null,
+    negation_min_clicks_no_sale: null,
+    negation_match_type: null,
     dayparting_enabled: false,
     last_planned_at: null,
     paused_at: null,
     paused_reason: null,
     ...over,
-  };
+  } as RunnableSettings;
 }
 
 /** Three SP campaigns that the rule-based planner will all land on `maintain_acos`. */
@@ -338,19 +345,12 @@ describe('generatePlan — the fallback ladder always writes exactly one plan ro
     expect(r.planId).toBe(7);
   });
 
-  it('refuses to plan for a user who is not on the pilot allowlist', async () => {
-    // The schedule is registered for every user, so without this a weekly tick would plan
-    // for whoever happened to have settings — including from a laptop pointed at prod.
+  // The pilot allowlist is gone from every runtime path: Autopilot is open to all accounts
+  // and the admin platform switch is the only gate. A stale AUTOPILOT_ALLOWED_USER_IDS left
+  // in an environment must therefore change nothing — this is what stops it quietly
+  // becoming a gate again.
+  it('plans regardless of any leftover allowlist value in the environment', async () => {
     vi.stubEnv('AUTOPILOT_ALLOWED_USER_IDS', '999');
-
-    await expect(autopilotService.generatePlan(USER, DB, MKT, 'weekly')).rejects.toThrow(/not enabled for this account/i);
-    expect(advertisingRepository.getCampaignMetricsSnapshot).not.toHaveBeenCalled();
-    expect(autopilotRepository.insertPlan).not.toHaveBeenCalled();
-    expect(rulePresetService.bulkApplyPreset).not.toHaveBeenCalled();
-  });
-
-  it('plans normally for a user who IS on the allowlist', async () => {
-    vi.stubEnv('AUTOPILOT_ALLOWED_USER_IDS', `${USER},999`);
     const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
     expect(r.planId).toBe(7);
   });
@@ -743,6 +743,134 @@ describe('shouldTripCircuitBreaker', () => {
   });
 });
 
+describe('the first-plan latch', () => {
+  // last_planned_at is what enqueueFirstPlan checks before queueing. A seller who switches
+  // automation on during onboarding plans against an account with no campaigns yet, so the
+  // plan is legitimately empty — and stamping the latch for it would disarm the readiness
+  // hook that exists to plan once the data lands, leaving them with nothing until their
+  // weekly slot up to seven days later.
+  it('is NOT stamped when the plan had nothing to do', async () => {
+    vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({ sp: [], sb: [], sd: [] } as never);
+    vi.mocked(advertisingRepository.listAllCampaignsMeta).mockResolvedValue([] as never);
+
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'first');
+    expect(r.status).toBe('pending');
+    expect(autopilotRepository.touchLastPlanned).not.toHaveBeenCalled();
+  });
+
+  it('is stamped once a plan actually contains assignments', async () => {
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(autopilotRepository.touchLastPlanned).toHaveBeenCalled();
+  });
+});
+
+describe('keyword harvesting — the rule that makes it actually happen', () => {
+  // The plan's harvesting block used to be generated, validated, stored, and read by
+  // nothing at all: Autopilot reported harvesting as on while no search term was ever
+  // promoted. These pin the rule that closed that gap.
+  const plan = (over: Record<string, unknown> = {}) => ({
+    summary: '',
+    assignments: [
+      { campaignId: 'c1', presetKey: 'maintain_acos', reason: '', confidence: 'medium' as const },
+      { campaignId: 'c2', presetKey: 'maintain_acos', reason: '', confidence: 'medium' as const },
+    ],
+    harvesting: { enabled: true, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+    negation: { enabled: true, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' as const },
+    notes: [],
+    ...over,
+  });
+
+  let sql: string[];
+  let params: unknown[][];
+
+  beforeEach(() => {
+    sql = [];
+    params = [];
+    vi.mocked(getTenantPool).mockReturnValue({
+      query: vi.fn(async (q: string, p: unknown[]) => {
+        sql.push(q.replace(/\s+/g, ' ').trim());
+        params.push(p ?? []);
+        if (/SELECT id FROM master_rule_data/i.test(q)) return [[], null];
+        if (/SELECT id FROM rule_management/i.test(q)) return [[], null];
+        return [{ insertId: 4242 }, null];
+      }),
+    } as never);
+  });
+
+  it('writes nothing when the seller has harvesting and negation switched off', async () => {
+    const r = await autopilotService.syncHarvestingRule(
+      DB, MKT, settings({ harvesting_enabled: false, negation_enabled: false }), plan() as never, false);
+    expect(r).toBeNull();
+    expect(sql).toEqual([]);
+  });
+
+  it('writes nothing when the plan itself turned harvesting off', async () => {
+    const off = plan({ harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+                       negation:   { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' } });
+    expect(await autopilotService.syncHarvestingRule(DB, MKT, settings(), off as never, false)).toBeNull();
+  });
+
+  it('creates a search_term master, staged INACTIVE so suggest mode stays inert', async () => {
+    const id = await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, false);
+    expect(id).toBe(4242);
+    const insert = sql.find((q) => /INSERT INTO master_rule_data/i.test(q)) ?? '';
+    expect(insert).toMatch(/'search_term'/);
+    expect(params.find((p) => p.includes('INACTIVE'))).toBeTruthy();
+  });
+
+  it("prefers the seller's own thresholds over the model's", async () => {
+    await autopilotService.syncHarvestingRule(
+      DB, MKT,
+      settings({ harvest_min_clicks: 25, harvest_max_acos_multiple: 0.5, negation_min_clicks_no_sale: 40 }),
+      plan() as never, false,
+    );
+    const written = params.flat().map(String).join(' ');
+    expect(written).toContain('"value":25');   // not the plan's 10
+    expect(written).toContain('"value":40');   // not the plan's 15
+  });
+
+  it('requires an order before promoting, not just clicks', async () => {
+    // Clicks and ACoS alone would promote a term that spent the money and never converted.
+    await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, false);
+    expect(params.flat().map(String).join(' ')).toContain('{"attribute":"orders","operator":">=","value":1}');
+  });
+
+  it('negates only on clicks with zero orders', async () => {
+    await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, false);
+    expect(params.flat().map(String).join(' ')).toContain('{"attribute":"orders","operator":"==","value":0}');
+  });
+
+  it('falls back to the assigned campaigns when the plan names none', async () => {
+    await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, false);
+    const written = params.flat().map(String).join(' ');
+    expect(written).toContain('c1');
+    expect(written).toContain('c2');
+  });
+
+  it('writes nothing when there is no campaign to harvest from', async () => {
+    const empty = plan({ assignments: [], harvesting: { enabled: true, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 } });
+    expect(await autopilotService.syncHarvestingRule(DB, MKT, settings(), empty as never, false)).toBeNull();
+  });
+
+  it('updates the existing rule rather than creating a second one each week', async () => {
+    vi.mocked(getTenantPool).mockReturnValue({
+      query: vi.fn(async (q: string, p: unknown[]) => {
+        sql.push(q.replace(/\s+/g, ' ').trim());
+        params.push(p ?? []);
+        if (/SELECT id FROM master_rule_data/i.test(q)) return [[{ id: 90 }], null];
+        if (/SELECT id FROM rule_management/i.test(q)) return [[{ id: 91 }], null];
+        return [{ insertId: 0 }, null];
+      }),
+    } as never);
+
+    const id = await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, true);
+    expect(id).toBe(90);
+    expect(sql.some((q) => /INSERT INTO/i.test(q))).toBe(false);
+    expect(sql.some((q) => /UPDATE master_rule_data/i.test(q))).toBe(true);
+    expect(sql.some((q) => /UPDATE rule_management/i.test(q))).toBe(true);
+  });
+});
+
 describe('saveSettings', () => {
   it('rejects an invalid configuration before anything is written', async () => {
     vi.mocked(autopilotRepository.getSettings).mockResolvedValue(null);
@@ -783,6 +911,37 @@ describe('saveSettings', () => {
     vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
     await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
     expect(order.filter((o) => o.startsWith('setStrategyStatus'))).toHaveLength(0);
+  });
+
+  // The setup form now leaves bid floor and ceiling blank, so the very first save an
+  // account ever makes carries nulls. That has to be stored as "not set yet" — not
+  // backfilled with a house figure, and not rejected before the seller has done anything.
+  it('stores a blank floor and ceiling as blank rather than inventing defaults', async () => {
+    // First read is the pre-save lookup (nothing configured); the second is saveSettings
+    // re-reading what it just wrote.
+    vi.mocked(autopilotRepository.getSettings)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(settings({ mode: 'off' }));
+    await autopilotService.saveSettings(USER, MKT, { mode: 'off', bid_floor: null, bid_ceiling: null });
+
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch).toMatchObject({ bid_floor: null, bid_ceiling: null });
+  });
+
+  it('keeps a floor the seller already set when a later save omits it', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'suggest' }));
+    await autopilotService.saveSettings(USER, MKT, { target_acos: 35 });
+
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch).toMatchObject({ bid_floor: 0.2, bid_ceiling: 2.5 });
+  });
+
+  it('refuses to switch ON while the floor is still blank', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(null);
+    await expect(
+      autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 }),
+    ).rejects.toThrow(/bid floor/i);
+    expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
   });
 
   it('lets a seller switch OFF without a valid target ACoS', async () => {

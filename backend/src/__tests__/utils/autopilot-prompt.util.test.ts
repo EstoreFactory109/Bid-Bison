@@ -83,7 +83,9 @@ function ctxFrom(s: AutopilotSnapshot): GuardContext {
     targetAcos: s.settings.targetAcos,
     excludedCampaignIds: [],
     breakEvenAcos: s.settings.breakEven,
-    maxActionsPerRun: 200,
+    // Mirrors the production default. It was 200, which truncated the fallback on a
+    // large account and so hid the very thing these scenarios exist to check.
+    maxActionsPerRun: 2000,
     bidFloor: s.settings.bidFloor,
     bidCeiling: s.settings.bidCeiling,
     now: NOW,
@@ -171,15 +173,67 @@ describe('buildAutopilotMessages — vocabulary containment', () => {
   });
 });
 
+describe('selectPromptCampaigns — only live campaigns compete for a slot', () => {
+  // A paused campaign can still carry 30 days of spend from while it was live, so it can
+  // outrank a live campaign on the sort. Both layers below would reject it, but by then it
+  // has already taken one of the MAX_PROMPT_CAMPAIGNS slots and cost tokens to describe.
+  it('drops PAUSED and ARCHIVED before the cut, not after', () => {
+    const snap = snapshot([
+      campaign({ campaignId: 'live',     state: 'ENABLED',  metrics: kpi({ spend: 10 }) }),
+      campaign({ campaignId: 'paused',   state: 'PAUSED',   metrics: kpi({ spend: 9999 }) }),
+      campaign({ campaignId: 'archived', state: 'ARCHIVED', metrics: kpi({ spend: 9998 }) }),
+    ]);
+    expect(selectPromptCampaigns(snap).map((c) => c.campaignId)).toEqual(['live']);
+  });
+
+  it('is case-insensitive about the state', () => {
+    const snap = snapshot([campaign({ campaignId: 'c1', state: 'enabled' })]);
+    expect(selectPromptCampaigns(snap)).toHaveLength(1);
+  });
+
+  // The regression this was written for: a paused campaign displacing a live one at the
+  // boundary. 60 live + 1 expensive paused must still send 60 LIVE campaigns.
+  it('does not let a paused campaign push a live one out of the last slot', () => {
+    const live = Array.from({ length: MAX_PROMPT_CAMPAIGNS }, (_, i) =>
+      campaign({ campaignId: `live-${i}`, metrics: kpi({ spend: 100 - i }) }));
+    const snap = snapshot([...live, campaign({ campaignId: 'paused', state: 'PAUSED', metrics: kpi({ spend: 9999 }) })]);
+
+    const picked = selectPromptCampaigns(snap);
+    expect(picked).toHaveLength(MAX_PROMPT_CAMPAIGNS);
+    expect(picked.every((c) => c.state === 'ENABLED')).toBe(true);
+    expect(picked.map((c) => c.campaignId)).toContain(`live-${MAX_PROMPT_CAMPAIGNS - 1}`);
+  });
+
+  it('still sorts by spend, highest first', () => {
+    const snap = snapshot([
+      campaign({ campaignId: 'small', metrics: kpi({ spend: 1 }) }),
+      campaign({ campaignId: 'big',   metrics: kpi({ spend: 500 }) }),
+    ]);
+    expect(selectPromptCampaigns(snap).map((c) => c.campaignId)).toEqual(['big', 'small']);
+  });
+
+  it('tells the model how many LIVE campaigns it is choosing from, not the raw count', () => {
+    const snap = snapshot([
+      campaign({ campaignId: 'live',   state: 'ENABLED' }),
+      campaign({ campaignId: 'paused', state: 'PAUSED' }),
+    ]);
+    const { messages } = buildAutopilotMessages(snap);
+    const text = messages.map((m) => String(m.content)).join(' ');
+    expect(text).toContain('Campaigns (1 of 1 live');
+  });
+});
+
 describe('snapshot summarisation', () => {
   it('caps the campaign list and keeps the highest spenders', () => {
     const many = Array.from({ length: 150 }, (_, i) =>
       campaign({ campaignId: `c${i}`, metrics: kpi({ spend: i }) }));
     const selected = selectPromptCampaigns(snapshot(many));
 
+    // Derived from the constant, so raising the cap does not require editing an
+    // assertion that was only ever restating it.
     expect(selected).toHaveLength(MAX_PROMPT_CAMPAIGNS);
     expect(selected[0]?.campaignId).toBe('c149');
-    expect(selected.at(-1)?.campaignId).toBe('c90');
+    expect(selected.at(-1)?.campaignId).toBe(`c${150 - MAX_PROMPT_CAMPAIGNS}`);
   });
 
   it('emits one row per selected campaign', () => {
@@ -397,11 +451,25 @@ describe('buildFallbackPlan ALWAYS survives the guard — the invariant that mak
     expect(produced.assignments.map((a) => a.campaignId)).toEqual(['live']);
   });
 
-  it('honours the action cap without producing a rejection when under it', () => {
-    const snap = snapshot(Array.from({ length: 100 }, (_, i) =>
-      campaign({ campaignId: `c${i}`, metrics: kpi({ spend: 100 - i }) })));
+  // The fallback is NOT limited to what the model would have been shown. It runs when the
+  // AI is unavailable, costs nothing per campaign, and Autopilot is meant to cover the
+  // whole account — so a 100-campaign account gets 100 assignments, not MAX_PROMPT_CAMPAIGNS.
+  it('covers every live campaign, well past the number the model would have seen', () => {
+    const n = MAX_PROMPT_CAMPAIGNS * 3;
+    const snap = snapshot(Array.from({ length: n }, (_, i) =>
+      campaign({ campaignId: `c${i}`, metrics: kpi({ spend: n - i }) })));
     const produced = buildFallbackPlan(snap);
-    // Capped at MAX_PROMPT_CAMPAIGNS well before the 200-action guard limit ever applies.
-    expect(produced.assignments.length).toBeLessThanOrEqual(MAX_PROMPT_CAMPAIGNS);
+    expect(produced.assignments.length).toBeGreaterThan(MAX_PROMPT_CAMPAIGNS);
+    expect(produced.assignments).toHaveLength(n);
+  });
+
+  it('still refuses paused campaigns while covering everything else', () => {
+    const snap = snapshot([
+      ...Array.from({ length: 80 }, (_, i) => campaign({ campaignId: `live-${i}` })),
+      campaign({ campaignId: 'paused', state: 'PAUSED' }),
+    ]);
+    const ids = buildFallbackPlan(snap).assignments.map((a) => a.campaignId);
+    expect(ids).toHaveLength(80);
+    expect(ids).not.toContain('paused');
   });
 });

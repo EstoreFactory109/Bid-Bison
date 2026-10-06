@@ -1671,6 +1671,42 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
 
 // ─── New-user notification (sent to NOTIFY_EMAILS list) ──────────────────────
 
+/**
+ * Tells the team that an account's Amazon access has been revoked.
+ *
+ * Worth its own alert rather than a line in the daily digest: a revoked grant stops every
+ * sync, rule and report for that seller immediately, and until someone re-authorises it
+ * the account is dead. The seller is emailed too, but they may not read it, and the first
+ * they otherwise hear of it is a raw Amazon error on a page.
+ */
+export async function sendAccessRevokedNotification(
+  name: string,
+  email: string,
+  credentialType: string,
+  marketplaceId: string,
+): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const subject = `Amazon access revoked — ${name || email}`;
+  const html = `
+    <p><strong>${name || '(no name)'}</strong> &lt;${email}&gt;</p>
+    <p>Amazon refused the refresh token for <strong>${credentialType}</strong> on marketplace
+       <strong>${marketplaceId}</strong> (<code>invalid_grant</code>).</p>
+    <p>Everything for this account has stopped — syncs, rules, reports — until they
+       re-authorise. They have been emailed asking them to reconnect.</p>`;
+  try {
+    const info = await transporter.sendMail({
+      from: `"Bid Bison" <${fromEmail}>`,
+      to: NOTIFY_EMAILS,
+      subject,
+      html,
+      text: htmlToText(html),
+    });
+    console.log(`[mail] access-revoked notice sent for ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] access-revoked notice failed for ${email}:`, err);
+  }
+}
+
 export async function sendNewUserNotification(name: string, email: string, phone?: string): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
   if (!SIGNUP_CONNECT_NOTIFY_ENABLED) {

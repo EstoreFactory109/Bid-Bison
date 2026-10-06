@@ -1,6 +1,7 @@
 import https from 'node:https';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger } from '../utils/logger.js';
 import type {
   AdCredential,
@@ -237,6 +238,15 @@ export class AmazonAdvertisingClient {
     private readonly marketplaceId: string,
     private readonly profileId?: string,
   ) {}
+
+  /**
+   * The lowest bid this marketplace accepts, used only where a caller supplies no bid at
+   * all. It used to be a hardcoded 0.02 — a US cent, sent as the bid for a new keyword on
+   * every marketplace including the ones where a cent is not a unit of the currency.
+   */
+  private get defaultBid(): number {
+    return getBidLimits(this.marketplaceId).minBid ?? 0.02;
+  }
 
   async getCredential(): Promise<AdCredential> {
     const pool = getTenantPool(this.dbName);
@@ -733,7 +743,7 @@ export class AmazonAdvertisingClient {
         adGroupId:   String(k.ad_group_id),
         keywordText: k.keyword_text,
         matchType:   k.match_type,
-        bid:         k.bid ?? 0.02,
+        bid:         k.bid ?? this.defaultBid,
         state:       k.state ?? 'ENABLED',
       }));
       return this.normalizeUpdateResponse(
@@ -872,7 +882,7 @@ export class AmazonAdvertisingClient {
       adGroupId:   String(k.ad_group_id),
       keywordText: k.keyword_text,
       matchType:   k.match_type,
-      bid:         k.bid ?? 0.02,
+      bid:         k.bid ?? this.defaultBid,
       state:       k.state ?? 'ENABLED',
     }));
     const raw = await this.post<unknown>(
@@ -1232,7 +1242,7 @@ export class AmazonAdvertisingClient {
       campaignId: t.campaign_id,
       adGroupId:  t.ad_group_id,
       state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? 0.02,
+      bid:        t.bid ?? this.defaultBid,
       expression: [{ type: t.expression_type, value: t.value }],
       expressionType: 'MANUAL',
     }));
@@ -1244,7 +1254,7 @@ export class AmazonAdvertisingClient {
       campaignId: t.campaign_id,
       adGroupId:  t.ad_group_id,
       state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? 0.02,
+      bid:        t.bid ?? this.defaultBid,
       expression: [{ type: 'asinCategorySameAs', value: t.category_id }],
       expressionType: 'MANUAL',
     }));

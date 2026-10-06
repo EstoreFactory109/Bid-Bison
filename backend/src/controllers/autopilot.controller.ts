@@ -10,7 +10,8 @@
 import type { Request, Response } from 'express';
 import { autopilotService } from '../services/autopilot.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 
@@ -36,13 +37,11 @@ function fail(res: Response, err: unknown, context: string, correlationId?: stri
 /**
  * Whether Autopilot can actually do anything for this account right now.
  *
- * Folds the two independent gates — the platform switch and the pilot allowlist — into the
- * single flag the UI already renders a notice for. From a seller's side the distinction is
- * meaningless: either way nothing will be planned, and being told "on" while nothing
- * happens is the failure worth preventing.
+ * One gate now, not two: the admin platform switch. The per-account allowlist that used to
+ * sit in front of it has been taken out of every runtime path — the feature is open to all
+ * accounts, and the switch is what opens or closes it.
  */
-async function resolvePlatformEnabled(userId: string): Promise<boolean> {
-  if (!isUserAllowedNow(userId)) return false;
+async function resolvePlatformEnabled(_userId: string): Promise<boolean> {
   return appSettingsRepository.getAutopilotEnabled();
 }
 
@@ -53,14 +52,44 @@ function requireMarketplace(req: Request): string {
   return id;
 }
 
+/**
+ * The marketplace's bid floor, flattened onto the settings payload.
+ *
+ * `min_bid` is null for the marketplaces whose currency we do not record — the form then
+ * asks only for a positive number rather than quoting a figure in the wrong money.
+ */
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+/**
+ * The weekday this account's weekly plan is built on.
+ *
+ * Accounts are spread across all seven days rather than all landing on Monday, so the UI
+ * cannot name a fixed day any more. It is derived from the SAME hash the scheduler uses, so
+ * this is the real answer rather than a guess — and it needs no Redis lookup, which a
+ * settings request should not be doing.
+ */
+function planDayFields(userId: string, marketplaceId: string): { plan_weekday: number; plan_weekday_label: string } {
+  const day = jitterDay(`${userId}:${marketplaceId}`);
+  return { plan_weekday: day, plan_weekday_label: WEEKDAYS[day] ?? 'Monday' };
+}
+
+function bidLimitFields(marketplaceId: string): { min_bid: number | null; bid_decimals: number; bid_currency: string | null } {
+  const limits = getBidLimits(marketplaceId);
+  return { min_bid: limits.minBid, bid_decimals: limits.decimals, bid_currency: limits.currency };
+}
+
 export const autopilotController = {
   // GET /api/v1/autopilot/settings?marketplace_id=
   async getSettings(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = requireMarketplace(req);
-      const [data, platformEnabled] = await Promise.all([
+      const [data, platformEnabled, harvestRule] = await Promise.all([
         autopilotService.getSettings(req.user!.id, marketplaceId),
         resolvePlatformEnabled(req.user!.id),
+        // Null until the first plan is staged. The Keyword Harvesting page uses this to
+        // tell a seller whether automatic harvesting is actually running yet, rather than
+        // leaving them to guess from an empty rule list.
+        autopilotService.getHarvestRule(req.user!.id, marketplaceId).catch(() => null),
       ]);
       // `platform_enabled` rides along so the UI can say so plainly. Without it a seller
       // during beta would switch Autopilot on, see it reported as on, and watch nothing
@@ -71,7 +100,13 @@ export const autopilotController = {
       res.status(200).json({
         success: true,
         message: data ? 'Data Found.' : 'Autopilot is not configured.',
-        data: data ? { ...data, platform_enabled: platformEnabled } : { platform_enabled: platformEnabled },
+        // `min_bid` / `bid_decimals` ride along for the same reason: the setup form has to
+        // refuse a floor below the marketplace's minimum BEFORE the seller saves, and only
+        // the server knows the table. Sent on the unconfigured branch too — that is exactly
+        // when the seller is typing the two figures for the first time.
+        data: data
+          ? { ...data, platform_enabled: platformEnabled, harvest_rule: harvestRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) }
+          : { platform_enabled: platformEnabled, harvest_rule: harvestRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'getSettings', req.correlationId);
@@ -94,7 +129,7 @@ export const autopilotController = {
       res.status(200).json({
         success: true,
         message: 'Autopilot settings saved.',
-        data: { ...data, platform_enabled: platformEnabled },
+        data: { ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'saveSettings', req.correlationId);
@@ -132,6 +167,17 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
       fail(res, err, 'getPlan', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/automation?marketplace_id=
+  async getAutomationSummary(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const data = await autopilotService.getAutomationSummary(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getAutomationSummary', req.correlationId);
     }
   },
 

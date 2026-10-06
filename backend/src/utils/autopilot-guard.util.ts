@@ -23,6 +23,9 @@
 
 import { z } from 'zod';
 import { RULE_PRESETS, getPresetByKey } from '../config/rule-presets.js';
+// Type-only: the bid-limit TABLE is passed in, never imported here, so this file keeps its
+// no-dependency property and its tests keep needing no mocks.
+import type { BidLimits } from './bid-limits.util.js';
 import type {
   AutopilotPlan,
   AutopilotSettings,
@@ -124,6 +127,9 @@ const AssignmentSchema = z.object({
   presetKey:  z.string().min(1),
   reason:     z.string().default(''),
   confidence: z.enum(['low', 'medium', 'high']).default('medium'),
+  // Defaults to 'ai' because anything arriving from the model carries no source of its own.
+  // The coverage pass below stamps its own additions 'rule_based'.
+  source:     z.enum(['ai', 'rule_based']).default('ai'),
 });
 
 export const AutopilotPlanSchema = z.object({
@@ -211,6 +217,7 @@ export function normalizeAdType(raw: unknown): AdType | null {
  */
 export function validateSettings(
   s: Pick<AutopilotSettings, 'target_acos' | 'bid_floor' | 'bid_ceiling' | 'break_even_acos'>,
+  limits: BidLimits = { currency: null, minBid: null, decimals: 2 },
 ): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
 
@@ -226,14 +233,43 @@ export function validateSettings(
     errors.push('Break-even ACoS must be a positive percentage when supplied.');
   }
 
-  if (!Number.isFinite(s.bid_floor) || s.bid_floor <= 0) {
+  // Null here means the seller has not filled the field in — the form leaves both blank on
+  // purpose, because nothing should pick the bounds on their bids for them. The message
+  // below is the same for blank and for nonsense, which is what the seller needs to hear.
+  const floor   = s.bid_floor   ?? NaN;
+  const ceiling = s.bid_ceiling ?? NaN;
+
+  if (!Number.isFinite(floor) || floor <= 0) {
     errors.push('Bid floor must be greater than zero.');
   }
-  if (!Number.isFinite(s.bid_ceiling) || s.bid_ceiling <= 0) {
+  if (!Number.isFinite(ceiling) || ceiling <= 0) {
     errors.push('Bid ceiling must be greater than zero.');
   }
-  if (Number.isFinite(s.bid_floor) && Number.isFinite(s.bid_ceiling) && s.bid_ceiling <= s.bid_floor) {
+  if (Number.isFinite(floor) && Number.isFinite(ceiling) && ceiling <= floor) {
     errors.push('Bid ceiling must be greater than bid floor.');
+  }
+
+  // The marketplace's own minimum, in the marketplace's own currency. A floor below it is
+  // not a cheap bid — it is a bid Amazon rejects outright, so every adjustment the rule
+  // engine derived from it would fail at the API and the seller would see nothing happen.
+  // `minBid` is null only where the currency is unknown; there we check nothing further
+  // rather than judge the figure against someone else's money.
+  const unit = limits.currency ? `${limits.currency} ` : '';
+  if (limits.minBid != null && Number.isFinite(floor) && floor > 0 && floor < limits.minBid) {
+    errors.push(`Bid floor must be at least ${unit}${limits.minBid} on this marketplace.`);
+  }
+  if (limits.minBid != null && Number.isFinite(ceiling) && ceiling > 0 && ceiling < limits.minBid) {
+    errors.push(`Bid ceiling must be at least ${unit}${limits.minBid} on this marketplace.`);
+  }
+
+  // Currencies with no minor unit (JPY). A fractional yen is not a bid Amazon accepts.
+  if (limits.decimals === 0) {
+    if (Number.isFinite(floor) && !Number.isInteger(floor)) {
+      errors.push(`Bid floor must be a whole number of ${limits.currency ?? 'units'}.`);
+    }
+    if (Number.isFinite(ceiling) && !Number.isInteger(ceiling)) {
+      errors.push(`Bid ceiling must be a whole number of ${limits.currency ?? 'units'}.`);
+    }
   }
 
   return { ok: errors.length === 0, errors };
@@ -404,6 +440,53 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
 
     seen.add(a.campaignId);
     kept.push({ ...a, reason: String(a.reason ?? '').slice(0, MAX_REASON_LENGTH) });
+  }
+
+  // ── coverage pass ──────────────────────────────────────────────────────────────────
+  //
+  // The model is only ever shown the top MAX_PROMPT_CAMPAIGNS campaigns by spend, so on a
+  // large account everything below that line used to get nothing at all — no strategy, no
+  // bid management, silently. Autopilot is meant to run the advertising, not the richest
+  // slice of it.
+  //
+  // So every eligible campaign the plan left out gets the DETERMINISTIC choice here. That
+  // costs no tokens and no API call: fallbackPresetKey was already computed for each
+  // campaign when the context was built.
+  //
+  // The skips below mirror the loop above exactly, and deliberately raise no rejections: a
+  // rejection records something that was PROPOSED and refused, and nothing here was ever
+  // proposed. A campaign with no safe deterministic answer is simply left alone.
+  if (ctx.fillCoverage) {
+    for (const c of ctx.campaigns) {
+      if (seen.has(c.campaignId)) continue;
+      if (excluded.has(c.campaignId)) continue;
+      if (manuallyManaged.has(c.campaignId)) continue;
+      if (c.state !== 'ENABLED') continue;
+
+      const key = c.fallbackPresetKey;
+      if (!key) continue;                       // not enough signal to act on
+
+      const preset = getPresetByKey(key);
+      if (!preset) continue;
+      if ((preset.adType ?? 'SPONSORED_PRODUCTS') !== c.adType) continue;
+      if (preset.needsBreakEven && !(Number.isFinite(ctx.breakEvenAcos ?? NaN) && (ctx.breakEvenAcos ?? 0) > 0)) continue;
+
+      // Same churn rule as above: a strategy must be given time to work before it is
+      // replaced, and that applies just as much to a change nobody asked for.
+      if (
+        c.currentPresetKey && c.currentPresetKey !== key &&
+        c.currentPresetAppliedAt != null && (ctx.now - c.currentPresetAppliedAt) < churnWindowSec
+      ) continue;
+
+      seen.add(c.campaignId);
+      kept.push({
+        campaignId: c.campaignId,
+        presetKey:  key,
+        reason:     'Covered by the deterministic planner — outside the set the model was shown.',
+        confidence: 'medium',
+        source:     'rule_based',
+      });
+    }
   }
 
   // Cap AFTER filtering, so rejected assignments do not consume the budget.

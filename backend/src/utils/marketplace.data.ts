@@ -27,7 +27,7 @@ export const MARKETPLACE_LIST: MarketplaceEntry[] = [
   { id: 'A2NODRKZP88ZB9', name: 'Sweden',                 url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.se',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: 'SE', currency_code: 'SEK' },
   { id: 'AE08WJ6YKNBMC',  name: 'South Africa',           url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.za',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: null, currency_code: null  },
   { id: 'A1C3SOZRARQ6R3', name: 'Poland',                 url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.pl',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: 'PL', currency_code: 'PLN' },
-  { id: 'ARBP9OOSHTCHU',  name: 'Egypt',                  url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.eg',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: null, currency_code: null  },
+  { id: 'ARBP9OOSHTCHU',  name: 'Egypt',                  url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.eg',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: 'EG', currency_code: 'EGP' },
   { id: 'A17E79C6D8DWNP', name: 'Saudi Arabia',           url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.sa',      sellercentral_url: 'https://sellercentral.amazon.co.uk',    country_code: 'SA', currency_code: 'SAR' },
   { id: 'A33AVAJ2PDY3EV', name: 'Turkey',                 url: 'https://mws-eu.amazonservices.com/',       region: 'Europe',        region_name: 'eu-west-1',  sales_channel: 'Amazon.tr',      sellercentral_url: 'https://sellercentral.amazon.com.tr',   country_code: 'TR', currency_code: 'TRY' },
   { id: 'A19VAU5U5O7RUS', name: 'Singapore',              url: 'https://sellingpartnerapi-fe.amazon.com',  region: 'Far East',      region_name: 'us-west-2',  sales_channel: 'Amazon.sg',      sellercentral_url: 'https://sellercentral.amazon.com.sg',   country_code: 'SG', currency_code: 'SGD' },
@@ -110,7 +110,25 @@ export const CURRENCY_SYMBOLS: Record<string, string> = {
   AUD: 'A$',
   JPY: '¥',
   INR: '₹',
+  // "E£" rather than a bare "£", which every UI would render identically to sterling.
+  EGP: 'E£',
 };
+
+/**
+ * The currency symbol for a marketplace, for text a seller reads.
+ *
+ * Every rule log, harvest log and day-parting remark used to be built with a hardcoded "$",
+ * so a UK account read "Bid INCREASE 15%: $0.45 → $0.52" about pounds, and a Japanese one
+ * about yen. The figure was right and the symbol was someone else's money.
+ *
+ * Falls back to the ISO code with a space ("SEK 4.50") rather than to a dollar sign: an
+ * unfamiliar code is a question, a wrong symbol is a wrong answer.
+ */
+export function currencySymbolFor(marketplaceId: string | null | undefined): string {
+  const code = getMarketplaceById(String(marketplaceId ?? ''))?.currency_code;
+  if (!code) return '';
+  return CURRENCY_SYMBOLS[code] ?? `${code} `;
+}
 
 export function getCurrencyByMarketplaces(): Record<string, string> {
   const result: Record<string, string> = {};

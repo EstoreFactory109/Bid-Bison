@@ -46,6 +46,20 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
   const [asinListFailed, setAsinListFailed] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
+
+  // Opened straight from elsewhere — the Autopilot page's "Not set up" row links here with
+  // ?new=1 so a seller who noticed stock rules were missing lands on the form rather than
+  // on a list they then have to find a button in. The flag is stripped immediately, or a
+  // refresh would reopen the dialog they had just closed.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('new') !== '1') return;
+    params.delete('new');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setEditing(null);
+    setModalOpen(true);
+  }, []);
   const [editing, setEditing] = useState<any>(null);
 
   const [logOpen, setLogOpen] = useState(false);
