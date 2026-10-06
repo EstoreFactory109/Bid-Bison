@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
 import ManageNegatives from "./lib/manage-negatives";
+import HarvestingAutomation from "./lib/harvesting-automation";
 import BetaBadge from "../../../../component/beta-badge";
 import { GlobalContext } from "../../../../commonContext";
 import {
@@ -24,6 +25,10 @@ const TABS = [
   { key: "keyword-targeting", label: "Search term as keyword" },
   { key: "negative-keyword-targeting", label: "Negative keyword targeting" },
   { key: "manage-negatives", label: "Manage negatives", beta: true },
+  // Last, because the three before it are the manual work and this is the alternative to
+  // doing it: a seller who has never heard of Autopilot still reads the page left to right
+  // and finds what they came for first.
+  { key: "automation", label: "Automation", beta: true },
 ];
 
 /**
@@ -142,7 +147,7 @@ const KeywordTargeting = (props) => {
 
   return (
     <div className="container-fluid" id="kt_content_container">
-      {harvestNotice && (
+      {harvestNotice && mode !== "automation" && (
         <div className="alert alert-light-primary d-flex align-items-start py-3 px-4 mb-6">
           <i className="ki-outline ki-rocket fs-2 me-3 mt-1" />
           <div className="fs-7">{harvestNotice}</div>
@@ -212,6 +217,11 @@ const KeywordTargeting = (props) => {
             marketplace_list={marketplace_list}
             {...props}
           />
+        )}
+      </div>
+      <div className="row">
+        {mode === "automation" && (
+          <HarvestingAutomation marketplaceId={selected_marketplace} />
         )}
       </div>
     </div>

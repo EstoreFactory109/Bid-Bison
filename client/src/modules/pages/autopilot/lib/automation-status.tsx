@@ -1,5 +1,6 @@
 import { Spin, Tag, Tooltip } from "antd";
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../core/api/httpClient";
 
@@ -33,17 +34,36 @@ const StateTag = ({ status }: { status: string | null }) => {
   return <Tag className="m-0">Not set up</Tag>;
 };
 
+/**
+ * `minWidth: 0` on the growing column is what makes the description wrap instead of forcing
+ * the row wider than the card. A flex child's default min-width is its content, so without
+ * it a long sentence pushes the status column off the edge rather than breaking.
+ */
 const Row = ({
-  title, hint, status, result,
-}: { title: string; hint: string; status: string | null; result: string }) => (
-  <div className="d-flex align-items-start justify-content-between py-4 border-bottom border-dashed">
-    <div className="pe-4">
+  title, hint, status, result, onSetUp,
+}: {
+  title: string; hint: string; status: string | null; result: string;
+  onSetUp?: () => void;
+}) => (
+  <div className="d-flex align-items-start justify-content-between gap-4 py-4 border-bottom border-dashed">
+    <div className="flex-grow-1" style={{ minWidth: 0 }}>
       <div className="fw-bold fs-7">{title}</div>
       <div className="text-muted fs-8 mt-1">{hint}</div>
     </div>
-    <div className="text-end flex-shrink-0" style={{ minWidth: 170 }}>
-      <StateTag status={status} />
-      <div className="text-muted fs-8 mt-2">{result}</div>
+    <div className="text-end flex-shrink-0" style={{ width: 190 }}>
+      {status === null && onSetUp ? (
+        // "Not set up" is the one state with something to do about it, so it is the link
+        // rather than a label the seller has to work out where to act on.
+        <button
+          className="btn btn-sm btn-light-primary py-1 px-3"
+          onClick={onSetUp}
+        >
+          Set up
+        </button>
+      ) : (
+        <StateTag status={status} />
+      )}
+      <div className="text-muted fs-8 mt-2" style={{ wordBreak: 'break-word' }}>{result}</div>
     </div>
   </div>
 );
@@ -57,6 +77,7 @@ const AutomationStatus = ({
   settings: any;
   refreshKey?: number;
 }) => {
+  const navigate = useNavigate();
   const [data, setData] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -112,6 +133,8 @@ const AutomationStatus = ({
               ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
               : mode === "off" ? "—" : "apply a plan to start"
           }
+          // The setup form is this same page, so this scrolls to it rather than navigating.
+          onSetUp={() => document.getElementById('autopilot-setup')?.scrollIntoView({ behavior: 'smooth' })}
         />
         <Row
           title="Keyword harvesting"
@@ -122,12 +145,14 @@ const AutomationStatus = ({
           }
           status={harvestOn ? (h?.status ?? null) : null}
           result={harvestOn ? harvestResult : "off"}
+          onSetUp={() => navigate('/keyword-management/keyword-harvesting/automation')}
         />
         <Row
           title="Stock rules"
           hint="Pauses ads for products about to run out, and brings them back when restocked."
           status={stockRule?.status ?? null}
-          result={stockRule ? (stockRule.status === "ACTIVE" ? "watching your stock" : "not started") : "not set up"}
+          result={stockRule ? (stockRule.status === "ACTIVE" ? "watching your stock" : "not started") : "none yet"}
+          onSetUp={() => navigate('/automation/stock-rules?new=1')}
         />
       </div>
     </div>

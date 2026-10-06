@@ -283,7 +283,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="card">
           <div className="card-header align-items-center">
             <div className="card-title flex-column">
-              <h3 className="fw-bold mb-1">Autopilot<BetaBadge /></h3>
+              <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
                 Set a target ACoS and your bid limits once. Autopilot picks a strategy for each campaign
                 and keeps it current.
