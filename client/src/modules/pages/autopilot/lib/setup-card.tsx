@@ -15,11 +15,29 @@ import { DisplayNotification } from "../../../../config";
  * the system does not keep.
  */
 
+/**
+ * Ordered so the thing most sellers want sits where the eye lands, and "Off" is a
+ * deliberate move away from it rather than the starting point.
+ */
 const MODES = [
-  { value: "off",     label: "Off" },
-  { value: "suggest", label: "Suggest" },
   { value: "auto",    label: "Automatic" },
+  { value: "suggest", label: "Suggest" },
+  { value: "off",     label: "Off" },
 ];
+
+/**
+ * What an account that has never been configured starts on.
+ *
+ * "Automatic", not "Off". A seller who opens this page has come to switch bid management
+ * on; starting them on Off meant the form they then filled in did nothing until they also
+ * noticed a toggle they had no reason to look at. Nothing is written until Save, and Save
+ * still refuses a non-off mode without a target ACoS and a bid range — so this changes
+ * which answer is pre-selected, not what gets saved without being asked for.
+ *
+ * An account that has explicitly chosen Off keeps it: `settings.mode` is only absent when
+ * no settings row exists.
+ */
+const DEFAULT_MODE = "auto";
 
 const MODE_HELP: Record<string, string> = {
   // Says explicitly that Off stops the running strategies too. The seller cannot see that
@@ -41,7 +59,7 @@ const SetupCard = ({
   settings: any;
   onSaved: (next: any) => void;
 }) => {
-  const [mode, setMode] = useState<string>("off");
+  const [mode, setMode] = useState<string>(DEFAULT_MODE);
   const [targetAcos, setTargetAcos] = useState<number | null>(null);
   const [breakEven, setBreakEven] = useState<number | null>(null);
   // Both start EMPTY, and stay empty until the seller types a figure or the server sends
@@ -72,7 +90,7 @@ const SetupCard = ({
   const inputFloor = minBid ?? (decimals === 0 ? 1 : 0.01);
 
   useEffect(() => {
-    setMode(settings?.mode ?? "off");
+    setMode(settings?.mode ?? DEFAULT_MODE);
     setTargetAcos(settings?.target_acos ?? null);
     setBreakEven(settings?.break_even_acos ?? null);
     setBidFloor(settings?.bid_floor ?? null);
