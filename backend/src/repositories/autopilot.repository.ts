@@ -244,6 +244,66 @@ export const autopilotRepository = {
     return row ? { id: Number(row['id']), status: String(row['rule_status'] ?? '') } : null;
   },
 
+  /**
+   * What Autopilot is actually running for a marketplace, for the seller to read.
+   *
+   * The Autopilot page could show the bid settings and the plan history, and nothing at all
+   * about keyword harvesting or stock rules — so a seller who switched all three on during
+   * setup could see evidence of one of them. This is the other two, in the same terms: is
+   * the rule there, is it live, and has it done anything.
+   *
+   * Counts come from adv_applied_rule_logs, which is where both the harvester and the rule
+   * engine record what they applied, so "47 keywords added" is the real number rather than
+   * a restatement of the setting.
+   */
+  async getAutomationSummary(dbName: string, marketplaceId: string): Promise<{
+    harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
+    stock:   { id: number; status: string } | null;
+    strategies: { active: number };
+  }> {
+    const pool = getTenantPool(dbName);
+
+    const named = async (ruleType: string, name: string) => {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT id, rule_status FROM master_rule_data
+          WHERE rule_type = ? AND marketplace_id = ? AND name = ? AND deleted_at IS NULL LIMIT 1`,
+        [ruleType, marketplaceId, name],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+      const r = (rows as RowDataPacket[])[0];
+      return r ? { id: Number(r['id']), status: String(r['rule_status'] ?? '') } : null;
+    };
+
+    const harvestMaster = await named('search_term', 'Autopilot — keyword harvesting');
+    const stock         = await named('inventory',  'Stock guard — pause ads when a product runs low');
+
+    let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
+    if (harvestMaster) {
+      const [logs] = await pool.query<RowDataPacket[]>(
+        `SELECT status, COUNT(*) n, MAX(created_at) last FROM adv_applied_rule_logs
+          WHERE master_rule_id = ? GROUP BY status`,
+        [harvestMaster.id],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+      let applied = 0, previewed = 0, lastRun: number | null = null;
+      for (const r of logs as RowDataPacket[]) {
+        const n = Number(r['n'] ?? 0);
+        if (String(r['status']) === 'success') applied = n;
+        if (String(r['status']) === 'dry_run') previewed = n;
+        const t = Number(r['last'] ?? 0);
+        if (t && (!lastRun || t > lastRun)) lastRun = t;
+      }
+      harvest = { ...harvestMaster, applied, previewed, lastRun };
+    }
+
+    const [act] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) n FROM master_rule_data
+        WHERE rule_mode = 'AI_STRATEGY' AND rule_status = 'ACTIVE'
+          AND marketplace_id = ? AND deleted_at IS NULL`,
+      [marketplaceId],
+    ).catch(() => [[{ n: 0 }] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    return { harvest, stock, strategies: { active: Number((act as RowDataPacket[])[0]?.['n'] ?? 0) } };
+  },
+
   /** Autopilot's own latch. Never shared with the first-analysis email's. */
   async touchLastPlanned(dbName: string, marketplaceId: string, ts: number): Promise<void> {
     const pool = getTenantPool(dbName);

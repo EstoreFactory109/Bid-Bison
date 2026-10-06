@@ -10,6 +10,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupCard from "./lib/setup-card";
+import AutomationStatus from "./lib/automation-status";
 import PlanReviewModal from "./lib/plan-review-modal";
 
 /**
@@ -54,6 +55,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [pausing, setPausing] = useState(false);
   const [reviewPlanId, setReviewPlanId] = useState<number | null>(null);
   const [applyingId, setApplyingId] = useState<number | null>(null);
+  // Bumped whenever something could have changed what is running, so the status card
+  // re-reads instead of showing the state from before the seller acted.
+  const [statusKey, setStatusKey] = useState(0);
 
   // ── Data ───────────────────────────────────────────────────────────────────
 
@@ -147,6 +151,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       return;
     }
     DisplayNotification("success", "Success", (res.data as any)?.message ?? "Plan applied.");
+    setStatusKey((k) => k + 1);
     if (selectedMarketplace) await loadPlans(selectedMarketplace);
   };
 
@@ -338,12 +343,24 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 settings={settings}
                 onSaved={(next: any) => {
                   setSettings(next);
+                  setStatusKey((k) => k + 1);
                   if (selectedMarketplace) loadPlans(selectedMarketplace);
                 }}
               />
             )}
           </div>
         </div>
+      </div>
+
+      {/* Between the settings and the plan history on purpose: this answers "is any of
+          what I just switched on actually doing anything?", which is the question the
+          settings card provokes and the plan list does not answer. */}
+      <div className="col-xxl-12">
+        <AutomationStatus
+          marketplaceId={selectedMarketplace}
+          settings={settings}
+          refreshKey={statusKey}
+        />
       </div>
 
       <div className="col-xxl-12">

@@ -385,6 +385,12 @@ export const autopilotService = {
     return requireDb(userId);
   },
 
+  /** What Autopilot is running for a marketplace — harvesting, stock rules, strategies. */
+  async getAutomationSummary(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    return autopilotRepository.getAutomationSummary(dbName, marketplaceId);
+  },
+
   /** Whether Autopilot has actually created its harvesting rule yet, and its status. */
   async getHarvestRule(userId: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
     const { dbName } = await requireDb(userId);

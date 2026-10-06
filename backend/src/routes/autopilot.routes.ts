@@ -55,6 +55,13 @@ router.put('/autopilot/settings', authMiddleware, validate({ body: SettingsSchem
   autopilotController.saveSettings(req, res),
 );
 
+// Before '/autopilot/plans/:id' so "automation" is never read as a plan id.
+router.get(
+  '/autopilot/automation',
+  authMiddleware,
+  (req, res) => autopilotController.getAutomationSummary(req, res),
+);
+
 router.get('/autopilot/plans', authMiddleware, (req, res) =>
   autopilotController.listPlans(req, res),
 );

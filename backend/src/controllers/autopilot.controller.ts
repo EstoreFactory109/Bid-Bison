@@ -170,6 +170,17 @@ export const autopilotController = {
     }
   },
 
+  // GET /api/v1/autopilot/automation?marketplace_id=
+  async getAutomationSummary(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const data = await autopilotService.getAutomationSummary(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getAutomationSummary', req.correlationId);
+    }
+  },
+
   // POST /api/v1/autopilot/plans/generate
   async generateNow(req: Request, res: Response): Promise<void> {
     try {
