@@ -56,7 +56,11 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [settingsLoading, setSettingsLoading] = useState(true);
 
   const [plans, setPlans] = useState<any[]>([]);
-  const [plansLoading, setPlansLoading] = useState(true);
+  const [plansLoading, setPlansLoading] = useState(false);
+  // Whether this marketplace's plans have been fetched at all, so opening the tab twice
+  // does not refetch and switching marketplace does.
+  const [plansFetched, setPlansFetched] = useState(false);
+  const [activeTab, setActiveTab] = useState("history");
 
   const [generating, setGenerating] = useState(false);
   const [pausing, setPausing] = useState(false);
@@ -90,6 +94,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
   const loadPlans = async (marketplaceId: string) => {
     setPlansLoading(true);
+    setPlansFetched(true);
     const res = await httpClient.get<any>(
       "autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 }, true,
     );
@@ -112,7 +117,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setMarketplaceName(list.find((m: any) => m?.marketplace_id === preferred)?.marketplace || "");
     setCurrencyList(marketplace?.currency_list || {});
     setCurrencySign(marketplace?.currency_list?.[preferred] || "$");
-    await Promise.all([loadSettings(preferred), loadPlans(preferred)]);
+    // Settings only. The plan list sits behind a tab nobody has opened yet, and on an
+    // account with a year of plans it was the slowest call on a page that cannot render
+    // until the settings arrive. Fetched when the tab is first shown instead.
+    await loadSettings(preferred);
   };
 
   useEffect(() => {
@@ -127,12 +135,19 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setMarketplaceName(marketplaceList.find((m: any) => m?.marketplace_id === mid)?.marketplace || "");
     setCurrencySign(currencyList?.[mid] || "$");
     loadSettings(mid);
-    loadPlans(mid);
+    // Whatever is on screen belongs to the previous marketplace. Cleared rather than left
+    // stale, and re-fetched only if the Plans tab is actually open.
+    setPlans([]);
+    setPlansFetched(false);
+    if (activeTab === "plans") loadPlans(mid);
   };
 
   const refreshAll = async () => {
     setStatusKey((k) => k + 1);
-    if (selectedMarketplace) await Promise.all([loadSettings(selectedMarketplace), loadPlans(selectedMarketplace)]);
+    if (!selectedMarketplace) return;
+    await loadSettings(selectedMarketplace);
+    // Only if they are on screen; otherwise the next open fetches them fresh anyway.
+    if (plansFetched) await loadPlans(selectedMarketplace);
   };
 
   // ── Actions ────────────────────────────────────────────────────────────────
@@ -304,7 +319,11 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="card">
           <div className="card-body pt-4">
             <Tabs
-              defaultActiveKey="history"
+              activeKey={activeTab}
+              onChange={(k) => {
+                setActiveTab(k);
+                if (k === "plans" && !plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
+              }}
               items={[
                 { key: "history", label: "History", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
                 {

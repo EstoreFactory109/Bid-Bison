@@ -219,15 +219,26 @@ export const changeHistoryService = {
     feature: HistoryFeature,
     page: number,
   ): Promise<{ weeks: Array<{ week_start: string; week_end: string; rows: SummaryRow[] }>; total_weeks: number }> {
-    // Only when looking at the current week, and at most once a minute per marketplace.
+    // The current week is rolled up on the way in — but only WAITED FOR when there is
+    // nothing stored for it yet.
     //
-    // rollupWeek recomputes all four features at once, so without the guard a seller
-    // clicking through four tabs would run sixteen aggregates over the same seven days —
-    // and paging back to a week from March would rebuild this week each time for nothing.
+    // rollupWeek runs four grouped aggregates over the two largest tables a tenant owns. On a
+    // busy account that is most of this page's response time, and paying it on every visit
+    // made the screen feel broken for the sake of refreshing counts that move by a handful an
+    // hour. Once the week has rows, the stored ones are returned immediately and the refresh
+    // happens behind the response, so the next load has it.
+    //
+    // The first visit of a week still waits: an empty table with a spinner that has already
+    // finished is worse than a short wait, and it happens once.
     if (page === 1) {
       const thisWeek = weekStartOf(new Date().toISOString().slice(0, 10));
       if (claimRollup(dbName, marketplaceId, thisWeek)) {
-        await changeHistoryRepository.rollupWeek(dbName, marketplaceId, thisWeek).catch(() => 0);
+        const stored = await changeHistoryRepository
+          .countWeeks(dbName, marketplaceId, feature)
+          .catch(() => 0);
+        const roll = changeHistoryRepository.rollupWeek(dbName, marketplaceId, thisWeek).catch(() => 0);
+        if (stored === 0) await roll;
+        else void roll;
       }
     }
 

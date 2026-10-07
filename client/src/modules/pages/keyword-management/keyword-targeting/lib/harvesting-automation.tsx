@@ -76,17 +76,34 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   if (loading) return <div className="text-center py-10"><Spin /></div>;
 
   const mode = settings?.mode ?? "off";
-  const on = mode !== "off" && settings?.harvesting_enabled !== false;
-  const negateOn = mode !== "off" && settings?.negation_enabled !== false;
   const rule = summary?.harvest ?? null;
+  const harvestWanted = settings?.harvesting_enabled !== false;
+  const negateOn = settings?.negation_enabled !== false;
 
-  // Off is not a failure state and should not be dressed as one — it is a setting, with one
-  // obvious thing to do about it.
-  if (!on) {
+  /**
+   * Whether this tab has anything to show.
+   *
+   * It used to require `mode !== "off"`, which hid a seller's own settings from them. Someone
+   * who filled the thresholds in and then left Autopilot switched off — or switched it off
+   * afterwards — came back here and was told "automatic harvesting is off" with an empty
+   * setup button, as though nothing had been saved. Worse, an account that HAD a harvesting
+   * rule running saw the same screen.
+   *
+   * A rule that exists, or thresholds that were saved, are shown. Whether the planner is
+   * currently switched on is a separate fact, said separately below.
+   */
+  const configured = Boolean(settings?.harvest_min_clicks || settings?.harvest_max_acos_multiple);
+  const hasSomething = Boolean(rule) || (harvestWanted && configured);
+  const autopilotOff = mode === "off";
+
+  // Nothing set up and nothing running. Not a failure state, and not dressed as one.
+  if (!hasSomething || !harvestWanted) {
     return (
       <div className="card">
         <div className="card-body">
-          <h3 className="fw-bold mb-2">Automatic harvesting is off</h3>
+          <h3 className="fw-bold mb-2">
+            {harvestWanted ? "Automatic harvesting is not set up yet" : "Automatic harvesting is switched off"}
+          </h3>
           <p className="text-muted fs-7 mb-5" style={{ maxWidth: 640 }}>
             Autopilot can promote search terms that are already converting into proper
             keywords, and negate the ones burning clicks without a sale — on a schedule,
@@ -96,7 +113,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           <button className="btn btn-primary" onClick={() => setSetupOpen(true)}>
             Set it up
           </button>
-          <AutomationNote className="mt-6" />
+          <AutomationNote what="keyword harvesting" className="mt-6" />
         </div>
         <HarvestingSetupModal
           open={setupOpen}
@@ -138,6 +155,18 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
       </div>
 
       <div className="card-body pt-2">
+        {autopilotOff && (
+          // The settings are real and saved; what is missing is the planner that acts on
+          // them. Showing the thresholds with no word about that reads as "this is running".
+          <div className="alert alert-warning d-flex flex-column py-3 px-4 fs-8 mb-5">
+            <span className="fw-bold">Your settings are saved, but Autopilot is switched off.</span>
+            <span>
+              Harvesting runs as part of Autopilot's weekly plan, so nothing happens until it
+              is switched on — on the Autopilot page.
+            </span>
+          </div>
+        )}
+
         <div className="row g-5 mb-6">
           <div className="col-md-4">
             <div className="text-muted fs-8">Keywords added</div>
@@ -199,7 +228,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </div>
         </div>
 
-        <AutomationNote className="mt-7" />
+        <AutomationNote what="keyword harvesting" className="mt-7" />
 
         <div className="d-flex align-items-center gap-3 mt-5">
           <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>

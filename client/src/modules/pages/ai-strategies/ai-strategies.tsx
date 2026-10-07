@@ -274,56 +274,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     refreshStrategies();
   };
 
-  /**
-   * Opens one strategy's log straight from the Autopilot history's "Details" button.
-   *
-   * The modal only needs the master rule id, which is what the history summary is keyed by,
-   * so nothing has to be matched against the strategies table first — and the link still
-   * works for a strategy that has since been switched off and dropped out of that list.
-   */
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("logs") !== "1") return;
-    const ruleId = Number(params.get("rule"));
-    params.delete("logs");
-    params.delete("rule");
-    params.delete("start");
-    const qs = params.toString();
-    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
-    if (!Number.isFinite(ruleId) || ruleId <= 0) return;
-    setSelectedActionLog({ id: ruleId } as never);
-    setActionLogOpen(true);
-  }, []);
-
-  /**
-   * `?preset=<key>` opens that strategy's input dialog.
-   *
-   * Deep-linked so a pointer from elsewhere can land on one strategy rather than on a page
-   * of them. It waits for the presets AND the marketplace, because openSetup needs both: it
-   * loads that ad type's campaigns before showing the dialog, and without a marketplace it
-   * refuses with an error the seller did not cause. The flag is stripped immediately, or a
-   * refresh would reopen a dialog they had just closed.
-   *
-   * There is deliberately no bare `?setup=1` any more. The automatic planner moved to the
-   * Autopilot page, which opens its own dialog in place, so a link here with nothing named
-   * would have nothing to open.
-   */
-  useEffect(() => {
-    if (presetsLoading || !presets?.length) return;
-    const params = new URLSearchParams(window.location.search);
-    const wanted = params.get("preset");
-    if (!wanted) return;
-
-    params.delete("preset");
-    const qs = params.toString();
-    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
-
-    document.getElementById("ai-strategy-presets")?.scrollIntoView({ behavior: "smooth" });
-    const target = presets.find((p: any) => p?.key === wanted);
-    if (target && selectedMarketplace) openSetup(target);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presetsLoading, presets, selectedMarketplace]);
-
   const setStatus = async (id, rule_status) => {
     const response = await MakeApiCall(
       `rule-presets/${id}/status`,
@@ -690,14 +640,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         {/* Active strategies */}
         <div className="col-xxl-12">
           <div className="card">
-            <div className="card-header border-0">
-              <div className="card-title fw-bold fs-4">Your strategies</div>
+            <div className="card-header border-0 flex-column align-items-stretch pt-5">
+              <div className="card-title fw-bold fs-4 mb-4">Your strategies</div>
+              {/* The only addition to this page. Someone picking presets by hand has no way
+                  to discover that the same thing can be done for them. */}
+              <AutomationNote what="strategies" />
             </div>
             <div className="card-body py-2">
-              {/* Rules written by the automatic planner land in this same list, named
-                  "(by Bid Bison AI)". Without this a seller finds a strategy they do not
-                  remember creating and cannot tell whose it is. */}
-              <AutomationNote className="mb-5" />
               <Table
                 rowKey={(r) => r?.id ?? r?.preset_key}
                 loading={strategiesLoading}
@@ -714,13 +663,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                     setStrategiesPageSize(size);
                   },
                 }}
-                size="small"
-                /* Capped and scrolled. An account that has been running a while has a
-                   strategy per campaign group, and at full height that pushed the preset
-                   catalogue — the thing someone comes here to use — a screen and a half
-                   down. Paging alone did not fix it: the default page of ten was already
-                   taller than the rest of the page put together. */
-                scroll={{ x: "max-content", y: 320 }}
                 locale={{
                   emptyText: isAgency
                     ? "No strategies broadcast yet. Use 'Apply to All Clients' on a preset below."
@@ -732,7 +674,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         </div>
 
         {/* Strategy cards — grouped by ad type */}
-        <div className="col-xxl-12" id="ai-strategy-presets">
+        <div className="col-xxl-12">
           <div className="fs-3 fw-bold text-gray-900 mb-4">AI Strategy Presets</div>
           {presetsLoading ? (
             <div className="text-center py-10">

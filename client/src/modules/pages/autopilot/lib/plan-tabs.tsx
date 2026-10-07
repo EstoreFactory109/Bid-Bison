@@ -1,6 +1,7 @@
 import { Button, Empty, Popconfirm, Table, Tabs, Tag, Tooltip } from "antd";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import dayjs from "dayjs";
 
 /**
  * What Autopilot proposed, split the same four ways the History below it is.
@@ -29,7 +30,14 @@ const STATUS_TAG: Record<string, { color: string; label: string }> = {
   superseded: { color: "default",    label: "Replaced" },
 };
 
-const when = (v: number | null) => (v ? new Date(v * 1000).toLocaleString() : "-");
+/**
+ * Day, month, year — never the browser's locale default.
+ *
+ * `toLocaleString` gives 10/07/2026, which is the tenth of July to half the world and the
+ * seventh of October to the other half. A spelled month cannot be read two ways, and these
+ * dates sit beside bid changes someone may be about to undo.
+ */
+const when = (v: number | null) => (v ? dayjs(v * 1000).format("DD MMM YYYY, HH:mm") : "-");
 
 const StatusCell = ({ v }: { v: string }) => {
   const t = STATUS_TAG[v] ?? { color: "default", label: v };
@@ -125,14 +133,37 @@ const PlanTabs = ({
     {
       title: "What it did",
       dataIndex: "summary",
+      // Capped and clamped to two lines, with the whole thing on hover. A model's summary
+      // runs to a paragraph when it feels like it, and one chatty plan was stretching every
+      // other row in the table to match it.
+      width: 320,
       render: (v: string | null, row: any) => {
-        if (row.error) return <span className="text-muted fs-8">{row.error}</span>;
-        if (v) return <span className="fs-8">{v}</span>;
-        const rejections = (() => {
-          try { return JSON.parse(row?.rejections ?? "[]"); } catch { return []; }
-        })();
-        if (rejections.length) return <span className="text-muted fs-8">{rejections.length} item(s) filtered out</span>;
-        return <span className="text-muted fs-8">-</span>;
+        const text = row.error || v || null;
+        if (!text) {
+          const rejections = (() => {
+            try { return JSON.parse(row?.rejections ?? "[]"); } catch { return []; }
+          })();
+          return (
+            <span className="text-muted fs-8">
+              {rejections.length ? `${rejections.length} item(s) filtered out` : "-"}
+            </span>
+          );
+        }
+        return (
+          <Tooltip title={text}>
+            <span
+              className={`fs-8 ${row.error ? "text-muted" : ""}`}
+              style={{
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {text}
+            </span>
+          </Tooltip>
+        );
       },
     },
     { title: "Action", width: 190, render: actionCell },

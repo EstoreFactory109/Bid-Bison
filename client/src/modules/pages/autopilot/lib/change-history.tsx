@@ -69,8 +69,9 @@ interface WeekBlock {
   rows: SummaryRow[];
 }
 
+/** Day month year throughout — a numeric date is read two different ways in two markets. */
 const fmtWeek = (w: WeekBlock): string =>
-  `${dayjs(w.week_start).format("MMM D")} – ${dayjs(w.week_end).format("MMM D, YYYY")}`;
+  `${dayjs(w.week_start).format("DD MMM")} – ${dayjs(w.week_end).format("DD MMM YYYY")}`;
 
 const n = (v: number | null | undefined): string => Number(v ?? 0).toLocaleString();
 

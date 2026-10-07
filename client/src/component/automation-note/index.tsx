@@ -1,67 +1,74 @@
 import { useNavigate } from "react-router-dom";
 
 /**
- * "This is one part of something bigger, and here is the rest of it."
+ * "You can have this done for you."
  *
  * Bid strategies, keyword harvesting and stock rules each have their own page, and each page
- * was built as though it were the whole feature. It is not: all three are run by the same
+ * was built as though it were the whole feature. It is not: all three can be run by the same
  * automation, switched on and off in one place, and reported on in one history. A seller who
- * reached one of these pages from the menu had no way to learn that — they could adjust a
- * harvesting threshold for months without ever finding out what else ran on their account,
- * or that there was a single switch for all of it.
+ * reached one of these pages from the menu had no way to learn that — they could build
+ * strategies by hand for months without ever finding out the product would do it for them.
+ *
+ * Phrased as an offer, not as orientation. On a page where someone is already doing the work
+ * themselves, "this is part of a bigger thing" is a fact about our architecture; "we can do
+ * this for you" is a fact about their afternoon.
  *
  * Amber, the same #F5A524 the BETA marker uses, and for the same reason: this is the colour
  * this product has already taught people means "the automatic part". A second accent for the
- * same idea would make them two ideas.
- *
- * The colours are literals rather than theme tokens, matching BetaBadge. A filled ground with
- * dark text reads identically in light and dark theme, where tinted text on a transparent
- * ground washes out in one of them.
+ * same idea would make them two ideas. The colours are literals rather than theme tokens,
+ * matching BetaBadge — a filled ground with dark text reads identically in light and dark
+ * theme, where tinted text on a transparent ground washes out in one of them.
  *
  * NOT shown on the Autopilot page itself, for the obvious reason.
  */
-const AutomationNote = ({ className = "" }: { className?: string }) => {
+const AutomationNote = ({
+  /** What this page's work is, finishing "…your <what>". Keep it to two or three words. */
+  what = "rules",
+  className = "",
+}: {
+  what?: string;
+  className?: string;
+}) => {
   const navigate = useNavigate();
 
   return (
     <div
-      className={`d-flex align-items-start gap-3 ${className}`}
+      className={`d-flex align-items-center gap-3 flex-wrap ${className}`}
       style={{
         background: "rgba(245, 165, 36, 0.12)",
         borderLeft: "3px solid #F5A524",
         borderRadius: 6,
-        padding: "14px 16px",
+        padding: "14px 18px",
       }}
     >
-      <i className="ki-outline ki-rocket fs-2" style={{ color: "#B07400", marginTop: 1 }} />
-      <div className="fs-7">
-        This is one part of <span className="fw-bold">Bid Bison's AI automation</span> — bid
-        strategies, keyword harvesting and stock rules all run together. To switch it on or
-        off, or see everything it has changed on your account,{" "}
-        {/* A button, not an <a>: this is a single-page app, and an href would reload the
-            whole bundle to reach a route the router already has.
-
-            Styled explicitly rather than with .btn-link, which the theme renders in its own
-            link colour on its own baseline — against an amber ground that came out as an
-            all-but-invisible word in the middle of a sentence. */}
-        <button
-          type="button"
-          onClick={() => navigate("/automation/autopilot")}
-          style={{
-            background: "none",
-            border: "none",
-            padding: 0,
-            font: "inherit",
-            fontWeight: 700,
-            color: "#8A5A00",
-            textDecoration: "underline",
-            cursor: "pointer",
-          }}
-        >
-          visit Autopilot
-        </button>
-        .
+      <i className="ki-outline ki-rocket fs-2x" style={{ color: "#B07400" }} />
+      <div className="fs-6 flex-grow-1" style={{ minWidth: 220 }}>
+        <span className="fw-bold">You don't have to build these by hand.</span>{" "}
+        Bid Bison's AI can set up and manage your {what} for you, and keep them current as your
+        campaigns move.
       </div>
+      {/* A button, not an <a>: this is a single-page app, and an href would reload the whole
+          bundle to reach a route the router already has.
+
+          Styled explicitly rather than with .btn-primary, which the theme paints in its own
+          blue — against an amber ground that reads as two unrelated things stuck together. */}
+      <button
+        type="button"
+        onClick={() => navigate("/automation/autopilot")}
+        className="flex-shrink-0"
+        style={{
+          background: "#F5A524",
+          color: "#3F2E00",
+          border: "none",
+          borderRadius: 6,
+          padding: "8px 18px",
+          fontWeight: 700,
+          cursor: "pointer",
+          whiteSpace: "nowrap",
+        }}
+      >
+        Let AI do it
+      </button>
     </div>
   );
 };
