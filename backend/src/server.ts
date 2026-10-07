@@ -53,9 +53,16 @@ if (getEnvPlans().length === 0) {
   logger.error('Set STRIPE_{STARTER,GROWTH,SCALE,UNLIMITED}_{PRICE,PRODUCT}_ID in .env.');
   logger.error('Until then, new users cannot start a trial or subscribe.');
   logger.error('=========================================================');
-} else if (getEnvPlans().length < 4) {
-  const configured = getEnvPlans().map((p) => p.key).join(', ');
-  logger.warn(`Only ${getEnvPlans().length}/4 subscription plans configured (${configured}) — the rest are unavailable for purchase.`);
+} else {
+  const monthly = getEnvPlans().filter((p) => p.interval === 'month').map((p) => p.key);
+  const yearly = new Set(getEnvPlans().filter((p) => p.interval === 'year').map((p) => p.key));
+  if (monthly.length < 4) {
+    logger.warn(`Only ${monthly.length}/4 subscription plans configured (${monthly.join(', ')}) — the rest are unavailable for purchase.`);
+  }
+  const noYearly = monthly.filter((key) => !yearly.has(key));
+  if (noYearly.length > 0) {
+    logger.warn(`No yearly price for: ${noYearly.join(', ')} — set STRIPE_<TIER>_YEARLY_PRICE_ID to offer yearly billing.`);
+  }
 }
 
 const PORT = Number(process.env['PORT'] ?? '3000');

@@ -790,7 +790,7 @@ export interface FormattedPlan {
   key: PlanName;
   name: string;
   stripe_price_id: string;
-  billing_interval: string;
+  billing_interval: BillingInterval;
   billing_interval_description: string;
   price: number;
   formatted_price: string;

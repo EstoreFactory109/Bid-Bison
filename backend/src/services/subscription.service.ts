@@ -1641,10 +1641,13 @@ async function changePlan(
     }
   }
 
+  // Switching monthly↔yearly resets the billing anchor, so without proration
+  // the customer would pay the full new price with no credit for unused time.
+  const intervalChanged = (sub.billing_interval ?? 'month') !== envPlan.interval;
   let updated = await stripeClient.updateSubscription(
     sub.stripe_subscription_id,
     priceId,
-    body.prorate !== false,
+    intervalChanged || body.prorate !== false,
   );
 
   // A price change leaves a paused subscription paused. If the customer already

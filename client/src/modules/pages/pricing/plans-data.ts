@@ -7,6 +7,22 @@
 
 export type PlanKey = "starter" | "growth" | "scale" | "unlimited";
 
+/** Each tier has a monthly price and, when configured, a yearly one (monthly × 10). */
+export type BillingInterval = "month" | "year";
+
+export function isBillingInterval(value: unknown): value is BillingInterval {
+  return value === "month" || value === "year";
+}
+
+export function intervalSuffix(interval: BillingInterval): string {
+  return interval === "year" ? "/yr" : "/mo";
+}
+
+/** True once the live catalogue offers at least one yearly price. */
+export function hasYearly(livePlans: LivePlan[] | null | undefined): boolean {
+  return (livePlans ?? []).some((p) => p?.billing_interval === "year");
+}
+
 /**
  * Fallback trial length, used only until the live plan list loads.
  *
@@ -22,9 +38,13 @@ export const DEFAULT_TRIAL_DAYS = 14;
  * accounts for the card-collection mode. Falls back while loading, or if the
  * catalogue is empty (unset price IDs).
  */
-export function trialDaysFrom(livePlans: LivePlan[] | null | undefined): number {
-  const days = (livePlans ?? []).find((p) => (p?.trial_period_days ?? 0) > 0)
-    ?.trial_period_days;
+export function trialDaysFrom(
+  livePlans: LivePlan[] | null | undefined,
+  interval: BillingInterval = "month"
+): number {
+  const days = (livePlans ?? []).find(
+    (p) => p?.billing_interval === interval && (p?.trial_period_days ?? 0) > 0
+  )?.trial_period_days;
   return days && days > 0 ? days : DEFAULT_TRIAL_DAYS;
 }
 
@@ -85,7 +105,7 @@ export interface LivePlan {
   key: PlanKey;
   name: string;
   stripe_price_id: string;
-  billing_interval: string;
+  billing_interval: BillingInterval;
   price: number;
   formatted_price: string;
   currency: string;
@@ -108,10 +128,15 @@ export type MergedPlan = PlanCopy & {
  * no CTA) rather than vanishing — a misconfigured price ID should degrade the
  * page, not silently shrink the product line-up.
  */
-export function mergePlans(livePlans: LivePlan[] | null | undefined): MergedPlan[] {
+export function mergePlans(
+  livePlans: LivePlan[] | null | undefined,
+  interval: BillingInterval = "month"
+): MergedPlan[] {
+  // Filter before keying: each tier has one row per interval, and keying the
+  // whole list would let the yearly row overwrite the monthly one.
   const byKey = new Map<string, LivePlan>(
     (livePlans ?? [])
-      .filter((p) => p && p.key)
+      .filter((p) => p && p.key && p.billing_interval === interval)
       .map((p) => [p.key, p])
   );
 
@@ -120,7 +145,8 @@ export function mergePlans(livePlans: LivePlan[] | null | undefined): MergedPlan
     return {
       ...copy,
       live,
-      displayPrice: live?.formatted_price ?? copy.price,
+      // The static fallback is a monthly amount, so it is never shown as yearly.
+      displayPrice: live?.formatted_price ?? (interval === "month" ? copy.price : "—"),
     };
   });
 }

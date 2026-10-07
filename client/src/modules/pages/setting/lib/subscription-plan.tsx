@@ -7,14 +7,19 @@ import CancelSubscriptionModal from "./cancel-subscription-modal";
 import dayjs from "dayjs";
 import { GlobalContext } from "../../../../commonContext";
 import {
+  BillingInterval,
   MANAGED_SERVICE,
   DEFAULT_TRIAL_DAYS,
+  intervalSuffix,
+  isBillingInterval,
   trialDaysFrom,
   mergePlans,
 } from "../../pricing/plans-data";
+import IntervalToggle from "../../pricing/interval-toggle";
 import {
   capturePlanFromUrl,
   consumePendingPlan,
+  peekPendingInterval,
   peekPendingPlan,
 } from "../../../../core/auth/planSelection";
 
@@ -34,6 +39,7 @@ const SubscriptionPlan = () => {
   const [cancelReason, setCancelReason] = useState("");
   const [showChangePlan, setShowChangePlan] = useState(false);
   const [marketplaceAllowance, setMarketplaceAllowance] = useState(null);
+  const [interval, setBillingInterval] = useState<BillingInterval>("month");
   // Fires at most once per mount — see the auto-apply effect below.
   const autoAppliedRef = useRef(false);
 
@@ -44,13 +50,15 @@ const SubscriptionPlan = () => {
 
   // Static copy overlaid with live Stripe pricing. A tier missing from the live
   // catalogue still renders, just without a working CTA.
-  const displayPlans = mergePlans(plans);
-  // 14 days when a card is collected at checkout, 90 when it isn't — the API
-  // reports whichever mode the admin has active, so it is never hardcoded here.
-  const trialDays = plans.length ? trialDaysFrom(plans) : DEFAULT_TRIAL_DAYS;
+  const displayPlans = mergePlans(plans, interval);
+  // 14 days monthly / 60 yearly when a card is collected at checkout, 90 when it
+  // isn't — the API reports whichever mode the admin has active.
+  const trialDays = plans.length ? trialDaysFrom(plans, interval) : DEFAULT_TRIAL_DAYS;
 
   const hasPaymentMethod = activePlanDetails?.has_payment_method === true;
   const currentPlanKey = activePlanDetails?.plan_key ?? null;
+  // `plan_id` in the details payload is the Stripe price id.
+  const currentPriceId = activePlanDetails?.plan_id ?? null;
   const trialEnd = activePlanDetails?.subscription_details?.trial_end ?? null;
   // A trial is cancelled outright — there is no paid period left to run out, so
   // access stops the moment the customer confirms. Anything else keeps its
@@ -115,12 +123,14 @@ const SubscriptionPlan = () => {
 
     const pending = peekPendingPlan();
     if (!pending) return;
+    const pendingInterval = peekPendingInterval();
 
     autoAppliedRef.current = true;
     // Consume before the request — see planSelection.ts on the redirect loop.
     consumePendingPlan();
+    setBillingInterval(pendingInterval);
 
-    const plan = displayPlans.find((p) => p.key === pending);
+    const plan = mergePlans(plans, pendingInterval).find((p) => p.key === pending);
     if (!plan?.live?.stripe_price_id) {
       DisplayNotification(
         "error",
@@ -130,7 +140,8 @@ const SubscriptionPlan = () => {
       return;
     }
 
-    if (hasActivePlan && currentPlanKey === pending) {
+    // Compared by price, so the same tier on the other interval is still a switch.
+    if (hasActivePlan && currentPriceId === plan.live.stripe_price_id) {
       DisplayNotification("success", "Plan confirmed", `You're on the ${plan.name} plan.`);
       return;
     }
@@ -140,7 +151,7 @@ const SubscriptionPlan = () => {
     } else {
       handleStartCheckout(plan);
     }
-  }, [loading, activePlanDetails, displayPlans, hasActivePlan, currentPlanKey]);
+  }, [loading, activePlanDetails, plans, hasActivePlan, currentPriceId]);
 
   /** How much of the tier's marketplace allowance is in use. Best-effort. */
   const GetMarketplaceAllowance = async () => {
@@ -332,6 +343,8 @@ const SubscriptionPlan = () => {
 
       if (response?.status) {
         const data = (response as any)?.data || {};
+        // Open the plan grid on the interval the customer is already billed on.
+        if (isBillingInterval(data?.billing_interval)) setBillingInterval(data.billing_interval);
         if (!data?.has_active_plan) {
           setHasActivePlan(false);
           // Still keep the payload: has_payment_method and user_data are
@@ -367,15 +380,14 @@ const SubscriptionPlan = () => {
   const handleChangePlan = async (plan) => {
     try {
       setSelectingPlan(true);
-      const billingInterval =
-        activePlanDetails?.subscription_details?.billing_interval || "";
 
+      // The server forces proration when this changes the interval.
       const response = await MakeApiCall(
         "subscription/change-plan",
         "post",
         {
           new_plan_id: plan?.stripe_price_id || "",
-          billing_interval: billingInterval,
+          billing_interval: plan?.billing_interval || "",
           prorate: false,
         },
         true
@@ -633,7 +645,11 @@ const SubscriptionPlan = () => {
                     <div>
                       <span className="billing-label">Billing cycle</span>
                       <span className="billing-value">
-                        {activePlanDetails.billing_interval}
+                        {activePlanDetails.billing_interval === "year"
+                          ? "Yearly"
+                          : activePlanDetails.billing_interval === "month"
+                          ? "Monthly"
+                          : activePlanDetails.billing_interval}
                       </span>
                     </div>
                   )}
@@ -694,6 +710,7 @@ const SubscriptionPlan = () => {
                       </div>
                     </div>
                   </div>
+                  <IntervalToggle livePlans={plans} value={interval} onChange={setBillingInterval} />
                   <div className="row g-4 justify-content-center">
                     {displayPlans.map((plan) => {
                       const purchasable = !!plan.live?.stripe_price_id;
@@ -709,7 +726,9 @@ const SubscriptionPlan = () => {
                             <p className="billing-plan-desc">{plan.description}</p>
                             <div className="billing-plan-price">
                               {plan.displayPrice}
-                              <span className="fs-6 fw-normal text-muted">/mo</span>
+                              <span className="fs-6 fw-normal text-muted">
+                                {intervalSuffix(interval)}
+                              </span>
                             </div>
                             <button
                               type="button"
@@ -753,6 +772,7 @@ const SubscriptionPlan = () => {
                   </div>
                 </div>
               </div>
+              <IntervalToggle livePlans={plans} value={interval} onChange={setBillingInterval} />
               <div className="row g-4 justify-content-center">
                 {displayPlans.map((plan) => {
                   const purchasable = !!plan.live?.stripe_price_id;
@@ -768,7 +788,9 @@ const SubscriptionPlan = () => {
                         <p className="billing-plan-desc">{plan.description}</p>
                         <div className="billing-plan-price">
                           {plan.displayPrice}
-                          <span className="fs-6 fw-normal text-muted">/mo</span>
+                          <span className="fs-6 fw-normal text-muted">
+                            {intervalSuffix(interval)}
+                          </span>
                         </div>
                         <span className="billing-plan-badge-free">
                           {trialDays}-day free trial

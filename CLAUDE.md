@@ -215,7 +215,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `queue.ts` | All BullMQ queue instances + `QUEUE_NAMES` constants. 13 named queues (see section 5.5). |
 | `amazon-advertising.client.ts` | `AmazonAdvertisingClient` — wraps Amazon Advertising API. LWA token refresh (including 403 force-refresh), chunked bulk updates (100/batch), SP/SB/SD/TV CRUD, keyword/target bid updates, portfolio management, bid suggestions. Regions: na/eu/fe. |
 | `stripe.client.ts` | `StripeClient` — Stripe SDK wrapper. Customers, checkout, subscriptions, billing portal, invoices, prices, products, webhook verification, `createTrialSubscription`. API version `2026-04-22.dahlia`. |
-| `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
+| `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), each with a monthly and optional yearly price, all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `YEARLY_TRIAL_PERIOD_DAYS` (60, yearly, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
 | `ai-provider.ts` | `AiProvider` — OpenAI Chat Completions (`gpt-4o-mini` default, override via `OPENAI_MODEL`). Uses `OPENAI_API_KEY`. Disabled gracefully if key absent. `complete()` returns token `usage`; `completeJson()` discards it — anything recording cost per call must use `complete()`. Optional `opts.jsonSchema` enables enforced structured output. 4xx and refusals are non-retryable; 429/5xx retry twice. |
 | `redis.ts` (`queues/redis.ts`) | Singleton IORedis with 5s-capped reconnect, throttled error logging (1 log/30s). `REDIS_TLS` env (default true). |
 
@@ -317,6 +317,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `STRIPE_GROWTH_PRICE_ID/PRODUCT_ID` | Growth package — $79/mo, 2 marketplaces |
 | `STRIPE_SCALE_PRICE_ID/PRODUCT_ID` | Scale package — $129/mo, 3 marketplaces |
 | `STRIPE_UNLIMITED_PRICE_ID/PRODUCT_ID` | Unlimited package — $179/mo, unlimited marketplaces |
+| `STRIPE_{STARTER,GROWTH,SCALE,UNLIMITED}_YEARLY_PRICE_ID` | Yearly price on the same Product (monthly × 10, 60-day trial). Optional per tier |
 | `STRIPE_LEGACY_PRICE_IDS` | Comma-separated retired price IDs; resolve to `unlimited` |
 | `OPENAI_API_KEY` | OpenAI (optional; AI features fall back to rule-based analysis if absent) |
 | `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
@@ -540,6 +541,8 @@ Four Stripe packages (driven by env vars, defined in `lib/stripe-plans.ts`). Eve
 | `growth` | $79/mo | 2 | `STRIPE_GROWTH_PRICE_ID` / `_PRODUCT_ID` |
 | `scale` | $129/mo | 3 | `STRIPE_SCALE_PRICE_ID` / `_PRODUCT_ID` |
 | `unlimited` | $179/mo | unlimited | `STRIPE_UNLIMITED_PRICE_ID` / `_PRODUCT_ID` |
+
+**Yearly billing.** Each tier also has a yearly Price on the **same Product**, priced at monthly × 10 in Stripe (`STRIPE_<TIER>_YEARLY_PRICE_ID`, optional per tier). The registry holds up to 8 `EnvPlan`s; both prices of a tier share its `key`, so limits never depend on interval. Card-collected trial is **60 days** for yearly (`YEARLY_TRIAL_PERIOD_DAYS`), 14 for monthly; no-card mode still gives 90 to everything, and its signup auto-trial and agency-managed clients stay on the **monthly** price (`getEnvPlanByKey(key, interval = 'month')`). `changePlan` always prorates when the interval changes (Stripe resets the billing anchor), ignoring the client's `prorate: false`. The client filters by `billing_interval` in `mergePlans(livePlans, interval)` and shows a Monthly/Yearly toggle (`pricing/interval-toggle.tsx`) only when a yearly price exists; deep links take `?plan=<key>&interval=year`.
 
 A tier whose price+product pair is missing from the env is silently dropped from the catalogue. `STRIPE_LEGACY_PRICE_IDS` (comma-separated) lists retired prices (the old Pro/Management packages) so grandfathered subscribers still resolve to `unlimited`.
 
