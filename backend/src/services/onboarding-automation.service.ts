@@ -27,6 +27,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { autopilotService } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { STOCK_RULE_NAME, STOCK_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
 import { USER_TYPE } from '../constants/user-types.js';
@@ -75,7 +76,9 @@ export interface AutomationChoiceResult {
 }
 
 /** The stock rule this service creates, so a later run can recognise its own work. */
-const STOCK_RULE_NAME = 'Stock guard — pause ads when a product runs low';
+// Carries the "(by Bid Bison AI)" suffix so the seller can tell it from a stock rule they
+// wrote themselves; the lookup below also accepts the name used before that existed.
+// See constants/automation-rule-names.ts.
 
 function nowSec(): number {
   return Math.floor(Date.now() / 1000);
@@ -206,11 +209,12 @@ async function createStockRule(
 
   // One per marketplace. Re-running onboarding, or answering the prompt twice, must not
   // leave an account with two rules pausing the same products on different thresholds.
+  const names = nameInClause(STOCK_RULE_NAMES);
   const [existing] = await pool.query<RowDataPacket[]>(
     `SELECT id FROM master_rule_data
-      WHERE rule_type = 'inventory' AND marketplace_id = ? AND name = ? AND deleted_at IS NULL
+      WHERE rule_type = 'inventory' AND marketplace_id = ? AND ${names.sql} AND deleted_at IS NULL
       LIMIT 1`,
-    [marketplaceId, STOCK_RULE_NAME],
+    [marketplaceId, ...names.params],
   );
   const found = (existing as RowDataPacket[])[0];
   if (found) return Number(found['id']);

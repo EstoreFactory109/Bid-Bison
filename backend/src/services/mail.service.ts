@@ -2615,3 +2615,199 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
     throw err;
   }
 }
+
+// ─── Weekly AI summary (accounts the automation is actually running) ─────────
+
+/**
+ * The second weekly email for a seller who has handed bid management over.
+ *
+ * It accompanies the ordinary weekly report rather than replacing it, because the two answer
+ * different questions and both are wanted. That one is the account's own Amazon numbers —
+ * what is there, whatever caused it. This one is what the automation did about them. Drop the
+ * first and a seller loses figures they still check; send only the first and the thing they
+ * are paying for stays invisible.
+ *
+ * The subjects are deliberately unalike — one names a date range, this one names a count of
+ * changes — so two emails arriving together read as two reports rather than a duplicate
+ * send.
+ *
+ * WHAT IT WILL NOT CLAIM:
+ *
+ *  - Sales growth appears only when sales grew, and says plainly that it is the account's own
+ *    total against the previous week rather than the automation's doing. There is no "sales
+ *    fell" line: this reports what the automation DID, and a market that moved against the
+ *    seller is not something it did. Claiming the good weeks while staying silent on the bad
+ *    ones would be the dishonest version, so the figure is labelled rather than dropped.
+ *  - Blocked spend is measured BACKWARDS — what those exact terms already took with nothing
+ *    to show for it — never projected forwards as "this will save you X a month". The
+ *    projection is a guess dressed as a fact, and the first seller whose blocked term would
+ *    have converted next week is owed better than that.
+ *
+ * One email per marketplace, like the report it replaces: the figures are per-marketplace and
+ * in that marketplace's own currency, and adding dollars to yen to save an email would be
+ * arithmetic nobody asked for.
+ */
+export async function sendAiWeeklySummaryEmail(
+  email: string,
+  name: string,
+  digest: {
+    marketplace_name: string;
+    currency: string;
+    week_start: string;
+    week_end: string;
+    bid_changes: number;
+    bids_raised: number;
+    bids_lowered: number;
+    campaigns_touched: number;
+    strategies_running: number;
+    keywords_added: number;
+    keywords_negated: number;
+    wasted_spend_blocked: number;
+    blocked_terms: Array<{ term: string; spend: number; clicks: number }>;
+    products_paused: number;
+    products_resumed: number;
+    sales_growth: { this_week: number; last_week: number; pct: number } | null;
+    acos: { this_week: number | null; last_week: number | null } | null;
+  },
+  userId?: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const money = (n: number): string =>
+    `${digest.currency}${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const num = (n: number): string => n.toLocaleString('en-US');
+  const fmtDay = (d: string): string =>
+    new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  const range = `${fmtDay(digest.week_start)} &ndash; ${fmtDay(digest.week_end)} ${digest.week_end.slice(0, 4)}`;
+
+  /** One line of the summary, rendered only when it has something to say. */
+  const line = (icon: string, text: string): string =>
+    `<tr><td style="padding:9px 0;border-bottom:1px solid #EEF2F6;font-size:14px;color:#334155;line-height:1.6;">
+       <span style="display:inline-block;width:22px;">${icon}</span>${text}
+     </td></tr>`;
+
+  const lines: string[] = [];
+
+  if (digest.bid_changes > 0) {
+    lines.push(line('&#128201;',
+      `<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
+      ` &mdash; ${num(digest.bids_raised)} raised, ${num(digest.bids_lowered)} lowered.`));
+  }
+  if (digest.keywords_added > 0) {
+    lines.push(line('&#10133;',
+      `<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
+      ` promoted from search terms that were already converting.`));
+  }
+  if (digest.keywords_negated > 0) {
+    lines.push(line('&#128683;',
+      `<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
+      ` for taking clicks without a sale.`));
+  }
+  if (digest.products_paused > 0 || digest.products_resumed > 0) {
+    const bits: string[] = [];
+    if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
+    if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
+    lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+  }
+
+  // The headline figure, and the one most worth getting right. Shown only when there is a
+  // real sum behind it — a "0.00 saved" badge would be worse than no badge.
+  const termRows = digest.blocked_terms
+    .map((t) =>
+      `<tr>
+         <td style="padding:5px 0;font-size:13px;color:#166534;">&ldquo;${escapeHtml(t.term)}&rdquo;</td>
+         <td style="padding:5px 0;font-size:13px;color:#15803D;text-align:right;white-space:nowrap;">${money(t.spend)} &middot; ${num(t.clicks)} clicks</td>
+       </tr>`)
+    .join('');
+
+  const wasteBlock = digest.wasted_spend_blocked > 0
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;margin:24px 0;">
+         <tr><td style="padding:20px 24px;">
+           <div style="font-size:11px;font-weight:700;color:#15803D;text-transform:uppercase;letter-spacing:1px;">Spend stopped</div>
+           <div style="font-size:30px;font-weight:700;color:#166534;margin:8px 0 6px;">${money(digest.wasted_spend_blocked)}</div>
+           <p style="margin:0;font-size:13px;color:#15803D;line-height:1.6;">
+             That is what the ${num(digest.keywords_negated)} term${digest.keywords_negated === 1 ? '' : 's'} blocked this week
+             had already spent over the previous 30 days, without a single sale between them.
+           </p>
+           ${termRows ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;">${termRows}</table>` : ''}
+         </td></tr>
+       </table>`
+    : '';
+
+  const growthBlock = digest.sales_growth
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFB;border:1px solid #E2E8F0;border-radius:10px;margin:0 0 24px;">
+         <tr><td style="padding:18px 24px;">
+           <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;">Sales, week on week</div>
+           <div style="font-size:24px;font-weight:700;color:#12B76A;margin:8px 0 4px;">
+             ${money(digest.sales_growth.this_week)}
+             <span style="font-size:15px;color:#15803D;">&#9650; ${digest.sales_growth.pct}%</span>
+           </div>
+           <p style="margin:0;font-size:12px;color:#64748B;line-height:1.6;">
+             Against ${money(digest.sales_growth.last_week)} the week before. This is your account&rsquo;s
+             total across every campaign &mdash; season, stock and pricing move it too.
+           </p>
+         </td></tr>
+       </table>`
+    : '';
+
+  const acosLine = digest.acos?.this_week != null && digest.acos.last_week != null
+    ? `<p style="margin:0 0 24px;font-size:13px;color:#64748B;line-height:1.7;">
+         ACoS this week was <strong style="color:#334155;">${digest.acos.this_week}%</strong>,
+         against ${digest.acos.last_week}% the week before.
+       </p>`
+    : '';
+
+  const totalChanges = digest.bid_changes + digest.keywords_added + digest.keywords_negated;
+
+  const body = `
+    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0F1923;">What your automation did this week</h1>
+    <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${range} &middot; ${escapeHtml(digest.marketplace_name)}</p>
+    <p style="margin:16px 0 22px;font-size:15px;color:#64748B;line-height:1.7;">
+      Hi ${escapeHtml(firstName)}, here is everything Bid Bison changed on your account this week${
+        digest.strategies_running > 0
+          ? `, across ${num(digest.strategies_running)} running ${digest.strategies_running === 1 ? 'strategy' : 'strategies'}`
+          : ''
+      }.
+    </p>
+
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+      ${lines.join('')}
+    </table>
+
+    ${wasteBlock}
+    ${growthBlock}
+    ${acosLine}
+
+    ${ctaButton('See every change &#8594;', `${appUrl.replace('/dashboard', '')}/automation/autopilot`)}
+
+    <p style="margin:22px 0 0;font-size:12px;color:#94A3B8;line-height:1.6;">
+      Every change above can be reviewed &mdash; and undone &mdash; from the Autopilot page.
+    </p>`;
+
+  try {
+    const info = await send({
+      from: `"Bid Bison" <${fromEmail}>`,
+      to: email,
+      subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
+      html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
+    });
+    console.log(`[mail] ai-weekly-summary sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] ai-weekly-summary failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Minimal HTML escape for the one thing in this email that is not ours: a seller's own
+ * search terms, which arrive from Amazon and go straight into the markup. An apostrophe in
+ * "jeep soft top o'ring" is harmless; a stray angle bracket would break the layout, and
+ * anything worse would be a hole.
+ */
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}

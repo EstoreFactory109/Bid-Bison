@@ -37,6 +37,27 @@ const Dayparting = () => {
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [selectedDaypartingId, setSelectedDaypartingId] = useState({});
   const [isOpenActionLogModel, setIsOpenActionLogModel] = useState(false);
+
+  /**
+   * Opens one schedule's log straight from the Autopilot history's "Details" button.
+   *
+   * Runs once, before the schedule list has loaded, because the modal fetches its own rows
+   * from the id alone — waiting for the table would mean a visible gap, and would break the
+   * link for a schedule that has since been removed from it.
+   */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("logs") !== "1") return;
+    const scheduleId = Number(params.get("rule"));
+    params.delete("logs");
+    params.delete("rule");
+    params.delete("start");
+    const qs = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
+    if (!Number.isFinite(scheduleId) || scheduleId <= 0) return;
+    setSelectedDaypartingId(scheduleId as never);
+    setIsOpenActionLogModel(true);
+  }, []);
   const [allowApi, setAllowApi] = useState(false);
 
   const [all_filters, set_all_filters] = useState({

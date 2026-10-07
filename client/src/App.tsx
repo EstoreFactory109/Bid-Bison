@@ -7,6 +7,10 @@ import { GlobalStyle } from "./app/theme/GlobalStyle";
 import { ThemeProvider, useTheme } from "./app/theme/ThemeContext";
 import { logger } from "./core/logging/logger";
 import { NotificationInit } from "./core/notification/NotificationInit";
+// Side-effect import: registers every feature's demo fixtures with the gate in
+// core/demo/demo-mode.ts. Tree-shaken out of nothing — the modules are tiny and the gate is
+// inert unless the address asks for it.
+import "./core/demo/fixtures";
 
 function ThemedApp() {
   const { mode } = useTheme();

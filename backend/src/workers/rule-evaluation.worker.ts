@@ -23,6 +23,7 @@ import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
+import { recordBaseline, type BaselineEntityType, type BaselineRow } from '../lib/automation-baseline.js';
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
@@ -221,6 +222,70 @@ async function entitiesToSkip(
 
 // ─── log helper ───────────────────────────────────────────────────────────────
 
+/**
+ * Works out what, if anything, this log row should pin a baseline for.
+ *
+ * Pure and exported so the mapping is testable without a database — it is the only thing
+ * standing between a seller pressing Undo and the value they get back, and a mistake here
+ * is invisible until the day someone uses it.
+ *
+ * Returns null for rows with nothing restorable: a preview, a failure, a "no change"
+ * remark, or a rule whose effect is not a number we captured beforehand.
+ */
+export function baselineFromLog(
+  p: Parameters<typeof writeLog>[1],
+): BaselineRow | null {
+  const kw     = p.keyword_id ? String(p.keyword_id) : '';
+  const target = p.target_id  ? String(p.target_id)  : '';
+  const camp   = p.campaign_id ? String(p.campaign_id) : '';
+  // TARGETING_EXPRESSION match types are auto-targeting clauses and product targets; they
+  // are restored through the targets API, not the keywords one, so they must not be
+  // recorded as keywords.
+  const asTarget = isTargetingClause(p.match_type);
+
+  const common = {
+    campaign_id: camp || null,
+    campaign_name: p.campaign_name ?? null,
+    ad_group_id: p.ad_group_id ?? null,
+    entity_text: p.keyword_text ?? p.target_text ?? null,
+    match_type: p.match_type ?? null,
+    advertising_type: p.advertising_type ?? null,
+    feature: 'bid',
+  };
+
+  if (p.old_state != null) {
+    if (kw) {
+      return { ...common, entity_type: asTarget ? 'target_state' : 'keyword_state',
+               entity_id: kw, original_state: p.old_state };
+    }
+    if (camp) return { ...common, entity_type: 'campaign_state', entity_id: camp, original_state: p.old_state };
+    return null;
+  }
+
+  if (p.old_budget != null) {
+    if (!camp) return null;
+    return {
+      ...common,
+      entity_type: p.baseline_entity_type ?? 'campaign_budget',
+      entity_id: camp,
+      original_budget: p.old_budget,
+    };
+  }
+
+  if (p.old_bid != null) {
+    const id = kw || target;
+    if (!id) return null;
+    return {
+      ...common,
+      entity_type: p.baseline_entity_type ?? (kw ? (asTarget ? 'target' : 'keyword') : 'target'),
+      entity_id: id,
+      original_bid: p.old_bid,
+    };
+  }
+
+  return null;
+}
+
 async function writeLog(
   pool: Pool,
   p: {
@@ -236,8 +301,16 @@ async function writeLog(
     target_id?: string;   target_text?: string;  asin?: string;
     old_bid?: number;   new_bid?: number;
     old_budget?: number; new_budget?: number;
-    display_change_text?: string; remark?: string;
+    // Not stored in the log row — the table has no state columns and does not need any,
+    // since display_change_text already says it in words. These exist so the baseline
+    // capture below gets the prior state as data rather than by parsing that sentence.
+    old_state?: string;  new_state?: string;
+    // Overrides the derivation in baselineFromLog, for the one case it cannot see: a
+    // portfolio budget rule writes the portfolio id into campaign_id, so by shape alone it
+    // is indistinguishable from a campaign budget change.
+    baseline_entity_type?: BaselineEntityType;
     marketplace_id: string; status: string;
+    display_change_text?: string; remark?: string;
   },
 ): Promise<void> {
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
@@ -270,7 +343,17 @@ async function writeLog(
   // today() (UTC), so they stay internally consistent regardless of DB session timezone.
   let lastErr: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    try { await pool.query(sql, params); return; }
+    try {
+      await pool.query(sql, params);
+      // Only for changes Amazon accepted. A dry run changed nothing, so recording a
+      // baseline for it would pin "original" to the value the seller still has — and the
+      // first real change afterwards would then find the key taken and go unrecorded.
+      if (p.status === 'success') {
+        const base = baselineFromLog(p);
+        if (base) await recordBaseline(pool, p.marketplace_id, base);
+      }
+      return;
+    }
     catch (e) { lastErr = e; }
   }
   logger.error(`rule-eval: log insert FAILED after 3 attempts (rule=${p.rule_id} entity=${p.keyword_id ?? p.campaign_id ?? '?'} status=${p.status}) — entity may be re-applied next run: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
@@ -837,6 +920,9 @@ async function executePortfolioBudgetRule(
       date: td, rule_type: 'budget', rule_id: ruleId, master_rule_id: masterId,
       campaign_id: pid, campaign_name: name,
       old_budget: currentCap, new_budget: newCap,
+      // campaign_id carries the portfolio id on this rule, so the baseline cannot be
+      // classified from the row's shape alone — say which it is.
+      baseline_entity_type: 'portfolio_budget',
       display_change_text: disp, remark, marketplace_id: data.marketplaceId, status,
     });
   }
@@ -931,6 +1017,9 @@ async function executeStateRule(
         ad_group_id: String(kw['ad_group_id'] ?? ''), ad_group_name: String(kw['ad_group_name'] ?? ''),
         keyword_id: keywordId, keyword_text: String(kw['keyword'] ?? ''), match_type: String(kw['match_type'] ?? ''),
         display_change_text: `${targetState === 'PAUSED' ? 'Pause' : 'Enable'}: ${fromState} → ${targetState}`,
+        // The prior state as data, so Undo can restore it without re-parsing the sentence
+        // above. Neither column is written to the log row.
+        old_state: fromState, new_state: targetState,
         marketplace_id: data.marketplaceId,
       },
     });
@@ -1009,6 +1098,7 @@ async function executeCampaignStateRule(
     await writeLog(pool, {
       date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, advertising_type: 'SPONSORED_PRODUCTS',
       campaign_id: campaignId, campaign_name: String(camp['campaign_name'] ?? ''),
+      old_state: String(camp['current_state'] ?? ''), new_state: targetState,
       display_change_text: disp, remark, marketplace_id: data.marketplaceId, status,
     });
   }

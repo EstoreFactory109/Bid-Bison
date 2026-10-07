@@ -3,6 +3,7 @@ import PageRouter from "../../router";
 import AutomationPromptModal from "../../component/automation-setup/automation-prompt-modal";
 import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
 import Sidebar from "../layout/sidebar";
+import DemoBanner from "../../component/demo-banner";
 import Header from "../layout/header";
 import Footer from "../layout/footer";
 import { PageJsWrapper } from "./style";
@@ -333,6 +334,11 @@ const PageIndex = () => {
               sidebarToggle={sidebarToggle}
               setSidebarToggle={setSidebarToggle}
             />
+            {/* Above every page, not on the one screen that happens to have fixtures: demo
+                mode is remembered for the tab, so without this a seller who opened one screen
+                with ?demo=1 and then clicked anywhere else saw a page of failures with
+                nothing explaining why. Renders nothing at all when demo mode is off. */}
+            <DemoBanner />
             <div
               className="content d-flex flex-column flex-column-fluid"
               id="kt_content"

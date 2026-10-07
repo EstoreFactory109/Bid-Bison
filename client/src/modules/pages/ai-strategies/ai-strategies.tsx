@@ -10,6 +10,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
+import AutomationNote from "../../../component/automation-note";
 import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewStrategyModal from "./lib/view-strategy-modal";
@@ -639,8 +640,11 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         {/* Active strategies */}
         <div className="col-xxl-12">
           <div className="card">
-            <div className="card-header border-0">
-              <div className="card-title fw-bold fs-4">Your strategies</div>
+            <div className="card-header border-0 flex-column align-items-stretch pt-5">
+              <div className="card-title fw-bold fs-4 mb-4">Your strategies</div>
+              {/* The only addition to this page. Someone picking presets by hand has no way
+                  to discover that the same thing can be done for them. */}
+              <AutomationNote target="bid" what="strategies" />
             </div>
             <div className="card-body py-2">
               <Table

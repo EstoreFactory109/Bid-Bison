@@ -27,8 +27,23 @@ vi.mock('../../repositories/user.repository.js', () => ({
   userRepository: { findActiveWithDb: vi.fn() },
 }));
 
+/**
+ * The change-history rollup rides this sweep, and it is mocked out here on purpose.
+ *
+ * It issues its own queries through the same pool, so leaving it real would make the
+ * statement counts below a count of two features at once — and a change to either would
+ * then break the other's tests for no reason. Its ORDERING relative to the purge is the
+ * part that matters, and that gets a test of its own at the bottom of this file.
+ */
+vi.mock('../../services/change-history.service.js', () => ({
+  changeHistoryService: { rollupForTenant: vi.fn(async () => 0) },
+}));
+
 const { logRetentionService, LOG_RETENTION_DAYS } = await import('../../services/log-retention.service.js');
 const { userRepository } = await import('../../repositories/user.repository.js');
+const { changeHistoryService } = await import('../../services/change-history.service.js');
+
+const history = changeHistoryService as unknown as { rollupForTenant: ReturnType<typeof vi.fn> };
 
 const repo = userRepository as unknown as { findActiveWithDb: ReturnType<typeof vi.fn> };
 
@@ -41,6 +56,8 @@ const statements = () => query.mock.calls.map(c => ({ sql: String(c[0]), params:
 beforeEach(() => {
   vi.clearAllMocks();
   repo.findActiveWithDb.mockResolvedValue([]);
+  // mockReset wipes implementations between tests, so the default has to be reinstalled.
+  history.rollupForTenant.mockResolvedValue(0);
 });
 
 describe('purgeForTenant', () => {
@@ -181,5 +198,46 @@ describe('run — the nightly sweep', () => {
     await logRetentionService.run();
 
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe('the change-history rollup rides this sweep', () => {
+  it('runs for every tenant', async () => {
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }, { db_name: 'esf_db_b' }]);
+    query.mockResolvedValue(deleted(0));
+
+    await logRetentionService.run();
+
+    expect(history.rollupForTenant).toHaveBeenCalledTimes(2);
+    expect(history.rollupForTenant).toHaveBeenCalledWith('esf_db_a');
+    expect(history.rollupForTenant).toHaveBeenCalledWith('esf_db_b');
+  });
+
+  it('rolls up BEFORE deleting, not after', async () => {
+    // The ordering is the whole point. The weekly summaries exist to outlive these rows, so
+    // a rollup running after the purge would be handed a window whose oldest week had just
+    // been deleted -- the one week it was there to preserve.
+    const order: string[] = [];
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }]);
+    history.rollupForTenant.mockImplementation(async () => { order.push('rollup'); return 0; });
+    query.mockImplementation(async () => { order.push('query'); return deleted(0); });
+
+    await logRetentionService.run();
+
+    expect(order[0]).toBe('rollup');
+    expect(order.slice(1).every(x => x === 'query')).toBe(true);
+  });
+
+  it('a failing rollup still leaves the tenant its trim', async () => {
+    // The rollup is bookkeeping; the purge is what keeps the table from growing without
+    // bound. Losing one week of summary must never cost a tenant the delete.
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }]);
+    history.rollupForTenant.mockRejectedValue(new Error('Unknown column'));
+    query.mockResolvedValue(deleted(3));
+
+    await expect(logRetentionService.run()).resolves.toBeUndefined();
+
+    expect(query).toHaveBeenCalled();
+    expect(statements()[0]!.sql).toMatch(/DELETE FROM adv_applied_rule_logs/);
   });
 });
