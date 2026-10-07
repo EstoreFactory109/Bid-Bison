@@ -2514,13 +2514,17 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
 // ─── Weekly AI summary (accounts the automation is actually running) ─────────
 
 /**
- * The weekly email for a seller who has handed bid management over.
+ * The second weekly email for a seller who has handed bid management over.
  *
- * A different question from the ordinary weekly report, so a different email. That one
- * answers "how did my advertising do"; this answers "what did the thing I am paying for do
- * about it". An account gets exactly one of the two — the worker picks by whether Autopilot
- * is switched on — because receiving both would make the product look like it is talking over
- * itself.
+ * It accompanies the ordinary weekly report rather than replacing it, because the two answer
+ * different questions and both are wanted. That one is the account's own Amazon numbers —
+ * what is there, whatever caused it. This one is what the automation did about them. Drop the
+ * first and a seller loses figures they still check; send only the first and the thing they
+ * are paying for stays invisible.
+ *
+ * The subjects are deliberately unalike — one names a date range, this one names a count of
+ * changes — so two emails arriving together read as two reports rather than a duplicate
+ * send.
  *
  * WHAT IT WILL NOT CLAIM:
  *

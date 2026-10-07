@@ -434,15 +434,17 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       /**
-       * Accounts the automation is running get a different email, and only that one.
+       * Accounts the automation is running get a SECOND email, alongside the usual one.
        *
-       * The ordinary report answers "how did my advertising do"; a seller who handed bid
-       * management over is asking "what did the thing I am paying for do about it". Sending
-       * both would have the product talking over itself, and the generic one would be the
-       * weaker of the two for exactly the customers most worth keeping.
+       * They answer different questions and both are wanted. The standard report is the
+       * account's own Amazon numbers — what is there, whatever caused it. This one is what
+       * the automation did about them. Replacing the first with the second would take away
+       * figures a seller still checks; sending only the first would leave the thing they are
+       * paying for invisible.
        *
-       * A failure here falls through to the ordinary report rather than leaving the week
-       * unreported: a seller is owed an email even when one query misbehaves.
+       * Sent BEFORE the standard report so the two arrive in a sensible order, and its
+       * failure is caught inside `sendAiWeekly` — a problem building this digest must not
+       * cost the seller their ordinary report.
        */
       let onAi = false;
       try {
@@ -452,15 +454,13 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       if (onAi) {
-        const sent = await sendAiWeekly(
+        // A marketplace with nothing to report sends nothing — a weekly "0 changes" email is
+        // how a seller learns to delete this one unopened. The standard report goes either
+        // way, so a quiet week still leaves them with a weekly email.
+        await sendAiWeekly(
           { email: user.email, name: user.name, db_name: user.db_name },
           userId,
         );
-        // Nothing happened on any marketplace this week. An email saying "0 changes" every
-        // week is how a seller learns to delete this one unopened, and the one that matters
-        // goes with it.
-        if (sent > 0) break;
-        logger.info(`email-worker: ai-weekly had nothing to report userId=${userId}, falling back to the standard report`);
       }
 
       // company_name is the seller's own business/brand identity; seller_name is the legacy
@@ -632,15 +632,14 @@ void emailSequenceWorker.run().catch((err: Error) => {
 export { emailSequenceWorker };
 
 /**
- * Sends the AI summary for every marketplace that has something to say, and reports how many
- * went out.
+ * Sends the AI summary for every marketplace that has something to say.
  *
  * Per marketplace rather than one combined email: the figures are per-marketplace and in that
  * marketplace's own currency, so adding dollars to yen to save an email would be arithmetic
- * nobody asked for. A marketplace with no changes is skipped rather than sent empty, which is
- * why the caller needs the count — zero means fall back to the ordinary report.
+ * nobody asked for. A marketplace with no changes is skipped rather than sent empty.
  *
- * One marketplace failing must not cost the others theirs.
+ * Nothing in here throws. One marketplace failing must not cost the others theirs, and none
+ * of it may cost the seller the standard report that follows.
  */
 async function sendAiWeekly(
   user: { email: string; name?: string | null; db_name: string },

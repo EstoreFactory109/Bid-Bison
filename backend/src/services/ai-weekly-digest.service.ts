@@ -3,11 +3,11 @@
  *
  * The weekly email for accounts the AI is actually running.
  *
- * A seller who has handed bid management over is asking a different question from one who
- * manages it themselves. The ordinary weekly report answers "how did my advertising do";
- * this answers "what did the thing I am paying for do about it, and was it worth it". Those
- * want different numbers on the page, so they are different emails — and an account gets
- * exactly one of them, chosen by `isOnAiAutomation` below.
+ * A seller who has handed bid management over is asking a question the ordinary weekly report
+ * does not answer. That one is their own Amazon numbers — what is there, whatever caused it.
+ * This is what the automation did about them, and whether it was worth it. Accounts running
+ * the automation get BOTH, chosen by `isOnAiAutomation` below; everyone else gets the
+ * ordinary report alone.
  *
  * Built on `automation_change_summary`, which the nightly rollup already maintains, rather
  * than on a fresh pass over the logs. Three reasons: the summaries survive the sixty-day log
