@@ -293,26 +293,6 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
 
           <div className="card-body">
-            {isDemoMode() && (
-              <div
-                className="d-flex align-items-start gap-3 mb-6"
-                style={{
-                  background: "rgba(245, 165, 36, 0.14)",
-                  borderLeft: "3px solid #F5A524",
-                  borderRadius: 6,
-                  padding: "14px 18px",
-                }}
-              >
-                <i className="ki-outline ki-information-5 fs-2x" style={{ color: "#B07400" }} />
-                <div className="fs-7">
-                  <span className="fw-bold">Demo data.</span> Every figure on this page is
-                  invented, nothing is read from your account, and nothing you press here
-                  changes anything. Remove <code>?demo=1</code> from the address to go back
-                  to your own data.
-                </div>
-              </div>
-            )}
-
             {!platformEnabled && (
               <div className="alert alert-info d-flex flex-column mb-6">
                 <span className="fw-bold">Autopilot is not switched on for your account yet.</span>

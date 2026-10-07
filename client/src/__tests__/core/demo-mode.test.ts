@@ -36,10 +36,25 @@ registerDemo('test-feature', [
 
 beforeEach(() => __setDemoScenario(null));
 
-describe('off', () => {
+describe('off — the property the whole app depends on', () => {
+  // This gate sits inside httpClient.request, which every request in the application passes
+  // through. If it ever answered while demo mode is off, nothing in the product would work.
+  // The 57 existing httpClient and MakeApiCall tests are the other half of this proof: they
+  // run with no ?demo and assert that real requests go out, unchanged.
   it('returns undefined so the request goes to the network', () => {
     expect(demoIntercept({ path: 'widgets', method: 'get' })).toBeUndefined();
     expect(demoIntercept({ path: 'anything/at/all', method: 'post' })).toBeUndefined();
+  });
+
+  it('stays off for a write, which is the path that could do damage', () => {
+    for (const method of ['post', 'put', 'patch', 'delete']) {
+      expect(demoIntercept({ path: 'autopilot/settings', method })).toBeUndefined();
+    }
+  });
+
+  it('stays off for a path that HAS fixtures registered', () => {
+    // The registration exists either way; what decides is the scenario, not the route table.
+    expect(demoIntercept({ path: 'widgets', method: 'get' })).toBeUndefined();
   });
 });
 

@@ -135,6 +135,26 @@ export function __setDemoScenario(s: DemoScenario | null): void {
   cached = s;
 }
 
+/**
+ * Leaves demo mode and reloads.
+ *
+ * The scenario is read once per page load and cached, so clearing the stored flag is not
+ * enough on its own — the reload is what makes the next request go to the network again.
+ * Doing it here, in the one control that offers an exit, is better than re-reading the flag
+ * on every request for a case that happens once.
+ */
+export function exitDemoMode(): void {
+  try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* private window */ }
+  cached = null;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("demo");
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
 // ── the gate ─────────────────────────────────────────────────────────────────
 
 const WRITE_METHODS = new Set(["post", "put", "patch", "delete"]);
