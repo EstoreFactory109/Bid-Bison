@@ -1,6 +1,7 @@
 import { Button, Modal, Popconfirm, Spin, Table, Tag } from "antd";
 import React, { useEffect, useState } from "react";
-import { apiGet, apiPost, isDemoMode } from "./demo";
+import { httpClient } from "../../../../core/api/httpClient";
+import { isDemoMode } from "../../../../core/demo/demo-mode";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -40,7 +41,7 @@ const PlanReviewModal = ({
   const load = async () => {
     if (!planId) return;
     setLoading(true);
-    const res = await apiGet(`autopilot/plans/${planId}`);
+    const res = await httpClient.get<any>(`autopilot/plans/${planId}`, undefined, true);
     if (res.status) {
       setPlan((res.data as any)?.data ?? null);
     } else {
@@ -60,9 +61,11 @@ const PlanReviewModal = ({
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
       const collected: any[] = [];
       for (const masterId of masterIds) {
-        const res = await apiGet("rule-management/get-applied-rule-logs", {
-          marketplace_id: marketplaceId, master_rule_id: masterId, page: 1, pageSize: 100,
-        });
+        const res = await httpClient.get<any>(
+          "rule-management/get-applied-rule-logs",
+          { marketplace_id: marketplaceId, master_rule_id: masterId, page: 1, pageSize: 100 },
+          true,
+        );
         if (res.status) {
           const records = (res.data as any)?.data?.records ?? (res.data as any)?.records ?? [];
           if (Array.isArray(records)) collected.push(...records);
@@ -92,7 +95,7 @@ const PlanReviewModal = ({
   const act = async (path: string, successMessage: string) => {
     if (!planId) return;
     setActing(true);
-    const res = await apiPost(`autopilot/plans/${planId}/${path}`, {});
+    const res = await httpClient.post<any>(`autopilot/plans/${planId}/${path}`, {}, true);
     if (res.status) {
       DisplayNotification("success", "Success", (res.data as any)?.message ?? successMessage);
       onChanged();

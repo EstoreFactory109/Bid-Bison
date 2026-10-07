@@ -2,7 +2,7 @@ import { Button, Collapse, Empty, Modal, Spin, Statistic, Tabs, Tag, Tooltip } f
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
-import { apiGet, apiPost, isDemoMode } from "./demo";
+import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -92,7 +92,8 @@ const PerformanceBlock = ({ marketplaceId }: { marketplaceId: string | null }) =
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
-    apiGet("autopilot/history/performance", { marketplace_id: marketplaceId })
+    httpClient
+      .get<any>("autopilot/history/performance", { marketplace_id: marketplaceId }, true)
       .then((res: any) => { if (!cancelled) setData(res?.data?.data ?? null); })
       .catch(() => { /* the history below still works */ })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -193,7 +194,7 @@ const RuleSummary = ({
 
   const openUndo = async () => {
     setOpening(true);
-    const res = await apiGet(`autopilot/history/${row.id}/undo-preview`);
+    const res = await httpClient.get<any>(`autopilot/history/${row.id}/undo-preview`, undefined, true);
     setOpening(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message ?? "Could not work out what to undo.");
@@ -205,10 +206,11 @@ const RuleSummary = ({
   const confirmUndo = async () => {
     if (!marketplaceId) return;
     setUndoing(true);
-    const res = await apiPost(`autopilot/history/${row.id}/undo`, {
-      marketplace_id: marketplaceId,
-      seen_week: row.week_start,
-    });
+    const res = await httpClient.post<any>(
+      `autopilot/history/${row.id}/undo`,
+      { marketplace_id: marketplaceId, seen_week: row.week_start },
+      true,
+    );
     setUndoing(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message ?? "The undo did not complete.");
@@ -423,7 +425,8 @@ const FeatureHistory = ({
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
-    apiGet("autopilot/history", { marketplace_id: marketplaceId, feature, page })
+    httpClient
+      .get<any>("autopilot/history", { marketplace_id: marketplaceId, feature, page }, true)
       .then((res: any) => {
         if (cancelled) return;
         const body = res?.data?.data ?? {};

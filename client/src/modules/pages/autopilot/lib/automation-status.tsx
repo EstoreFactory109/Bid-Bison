@@ -1,7 +1,7 @@
 import { Spin, Tag, Tooltip } from "antd";
 import { useEffect, useState } from "react";
 import dayjs from "dayjs";
-import { apiGet } from "./demo";
+import { httpClient } from "../../../../core/api/httpClient";
 
 /**
  * What Autopilot is running, and what it was told to do.
@@ -136,7 +136,8 @@ const AutomationStatus = ({
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
-    apiGet("autopilot/automation", { marketplace_id: marketplaceId })
+    httpClient
+      .get<any>("autopilot/automation", { marketplace_id: marketplaceId }, true)
       .then((res: any) => { if (!cancelled) setData(res?.data?.data ?? null); })
       .catch(() => { /* the rest of the page still works */ })
       .finally(() => { if (!cancelled) setLoading(false); });

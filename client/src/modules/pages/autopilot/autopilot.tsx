@@ -1,6 +1,8 @@
 import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
-import { apiGet, apiPost, apiPut, isDemoMode, DEMO_MARKETPLACE } from "./lib/demo";
+import { httpClient } from "../../../core/api/httpClient";
+import { isDemoMode } from "../../../core/demo/demo-mode";
+import { DEMO_MARKETPLACE } from "./lib/demo";
 import BetaBadge from "../../../component/beta-badge";
 import { GlobalContext } from "../../../commonContext";
 import {
@@ -86,7 +88,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
   const loadSettings = async (marketplaceId: string) => {
     setSettingsLoading(true);
-    const res = await apiGet("autopilot/settings", { marketplace_id: marketplaceId });
+    const res = await httpClient.get<any>("autopilot/settings", { marketplace_id: marketplaceId }, true);
     if (res.status) {
       setSettings((res.data as any)?.data ?? null);
     } else {
@@ -98,7 +100,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const loadPlans = async (marketplaceId: string) => {
     setPlansLoading(true);
     setPlansFetched(true);
-    const res = await apiGet("autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 });
+    const res = await httpClient.get<any>(
+      "autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 }, true,
+    );
     const body = res.status ? (res.data as any)?.data ?? {} : {};
     setPlans(Array.isArray(body?.rows) ? body.rows : []);
     setPlansLoading(false);
@@ -183,7 +187,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const generateNow = async () => {
     if (!selectedMarketplace) return;
     setGenerating(true);
-    const res = await apiPost("autopilot/plans/generate", { marketplace_id: selectedMarketplace });
+    const res = await httpClient.post<any>("autopilot/plans/generate", { marketplace_id: selectedMarketplace }, true);
     setGenerating(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
@@ -204,7 +208,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
    */
   const applyPlan = async (planId: number) => {
     setApplyingId(planId);
-    const res = await apiPost(`autopilot/plans/${planId}/activate`, {});
+    const res = await httpClient.post<any>(`autopilot/plans/${planId}/activate`, {}, true);
     setApplyingId(null);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message ?? "Could not apply the plan.");
@@ -217,7 +221,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const pauseAutopilot = async () => {
     if (!selectedMarketplace) return;
     setPausing(true);
-    const res = await apiPost("autopilot/pause", { marketplace_id: selectedMarketplace, reason: "Paused by user" });
+    const res = await httpClient.post<any>(
+      "autopilot/pause", { marketplace_id: selectedMarketplace, reason: "Paused by user" }, true,
+    );
     setPausing(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
@@ -229,7 +235,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
   const resumeAutopilot = async () => {
     if (!selectedMarketplace) return;
-    const res = await apiPost("autopilot/resume", { marketplace_id: selectedMarketplace });
+    const res = await httpClient.post<any>("autopilot/resume", { marketplace_id: selectedMarketplace }, true);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
       return;

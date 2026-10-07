@@ -1,38 +1,23 @@
-import { httpClient } from "../../../../core/api/httpClient";
-
 /**
- * Demo mode: the real Autopilot screens, rendered from fabricated data.
+ * Autopilot's demo fixtures.
  *
- * Reached with `?demo=1`. Every component on the page goes through `apiGet` below instead of
- * calling httpClient directly, so what you see is the actual markup with its actual states —
- * not a mockup that can drift from it. A new account has none of this data for weeks, and
- * judging a screen by its empty state is how a screen ships with the wrong numbers on it.
+ * Registered with the app-wide demo gate in `core/demo/demo-mode.ts`, which answers every
+ * request from here when the address carries `?demo=…` and lets nothing reach the network.
+ * This file holds DATA and the paths it answers; it does no transport of its own — an
+ * earlier version exported its own apiGet/apiPost wrappers for components to import instead
+ * of httpClient, which only worked as long as every author remembered to use them.
  *
- * SAFE BY CONSTRUCTION, not by access control:
+ * SCENARIOS. `full` is a mature account with four weeks of history. `new` is the one that
+ * actually needs looking at: connected, switched on, and with nothing to show yet — which is
+ * what a real seller stares at for their first week, and the state most likely to ship
+ * without anyone having seen it.
  *
- *  - Nothing is fetched. The handler never touches the network, so no account's figures can
- *    appear beside the invented ones.
- *  - Nothing is written. `apiPost` and `apiPut` refuse in demo mode and say so, so the Undo
- *    and Apply buttons are live enough to click and cannot reach Amazon.
- *  - The banner the page shows is not dismissible.
- *
- * That combination is why this is not gated to admins: a seller who stumbles onto the flag
- * sees obviously invented numbers under a banner that says so, and can change nothing. A
- * gate would add a failure mode (support cannot reproduce what a seller reports) without
- * removing one.
- *
- * The numbers are deliberately specific and plausible rather than round. A screen full of
- * 100s and 1,000s hides exactly the problems this is meant to surface: column widths,
- * thousands separators, and a percentage that needs a sign in front of it.
+ * The numbers are deliberately specific rather than round. A screen full of 100s and 1,000s
+ * hides exactly what this is for: column widths, thousands separators, and a percentage that
+ * needs a sign in front of it.
  */
 
-export const isDemoMode = (): boolean => {
-  try {
-    return new URLSearchParams(window.location.search).get("demo") === "1";
-  } catch {
-    return false;
-  }
-};
+import { registerDemo, demoOk, type DemoRequest } from "../../../../core/demo/demo-mode";
 
 const nowSec = Math.floor(Date.now() / 1000);
 const daysAgo = (n: number): number => nowSec - n * 86_400;
@@ -348,44 +333,81 @@ function demoGet(path: string, params?: Record<string, unknown>): ReturnType<typ
   return ok(null);
 }
 
-// ── the seam every Autopilot component uses ──────────────────────────────────
+// ── registration ─────────────────────────────────────────────────────────────
 
-export async function apiGet<T = any>(
-  path: string,
-  params?: Record<string, unknown>,
-): Promise<{ status: boolean; data?: any; message?: string }> {
-  if (isDemoMode()) {
-    // A beat of latency, so the spinners and the "loading" states are exercised rather than
-    // skipped — those are part of what there is to look at.
-    await new Promise((r) => setTimeout(r, 120));
-    return demoGet(path, params);
+/**
+ * `new` answers a handful of paths with an untouched account and declines the rest, so the
+ * gate's own "no sample data" message never appears for a screen that simply has nothing in
+ * it yet — an empty history is a state, not a missing fixture.
+ */
+const NEW_SETTINGS = {
+  ...SETTINGS,
+  mode: "auto",
+  last_planned_at: null,
+  harvest_min_clicks: null,
+  harvest_max_acos_multiple: null,
+  negation_min_clicks_no_sale: null,
+  target_acos: null,
+  break_even_acos: null,
+  bid_floor: null,
+  bid_ceiling: null,
+};
+
+const NEW_AUTOMATION = { harvest: null, stock: null, strategies: { active: 0 } };
+
+function answer(req: DemoRequest) {
+  const fresh = req.scenario !== "full";
+
+  if (req.path === "autopilot/settings") return demoOk(fresh ? NEW_SETTINGS : SETTINGS);
+  if (req.path === "autopilot/automation") return demoOk(fresh ? NEW_AUTOMATION : AUTOMATION);
+  if (req.path === "autopilot/plans") {
+    return demoOk(fresh ? { rows: [], total: 0 } : { rows: PLANS, total: PLANS.length });
   }
-  return httpClient.get<T>(path, params as never, true) as never;
+
+  if (req.path === "autopilot/history/performance") {
+    return demoOk(
+      fresh
+        ? { available: false, reason: "Automation has not changed anything yet, so there is nothing to compare." }
+        : PERFORMANCE,
+    );
+  }
+
+  if (req.path === "autopilot/history") {
+    const feature = String(req.params?.["feature"] ?? "bid");
+    const page = Math.max(1, Number(req.params?.["page"] ?? 1) || 1);
+    const all = fresh ? [] : historyWeeks(feature);
+    return demoOk({
+      weeks: all.slice(page - 1, page),
+      total_weeks: all.length,
+      page,
+      undo_unavailable_reason: UNDO_REASON[feature] ?? null,
+      dayparting_undo_stops_schedule: false,
+    });
+  }
+
+  if (/^autopilot\/history\/\d+\/undo-preview$/.test(req.path)) {
+    return demoOk({ ...UNDO_PREVIEW, dayparting_undo_stops_schedule: false });
+  }
+
+  if (/^autopilot\/plans\/\d+$/.test(req.path)) return demoOk(PLAN_DETAIL);
+
+  // The Review dialog reads its preview rows through the ordinary rule-log endpoint, so the
+  // fixtures have to answer that one too or the dialog polls and finds nothing.
+  if (req.path === "rule-management/get-applied-rule-logs") {
+    return demoOk({ records: fresh ? [] : DRY_RUN_ROWS, pagination: { totalCount: fresh ? 0 : DRY_RUN_ROWS.length } });
+  }
+
+  return undefined;
 }
 
-/** In demo mode a write is refused here, not at the server — nothing leaves the browser. */
-export function demoWriteBlocked(): { status: false; message: string } {
-  return {
-    status: false,
-    message: "Demo mode — nothing was changed. Drop ?demo=1 from the address to use your real account.",
-  };
-}
-
-export async function apiPost<T = any>(
-  path: string,
-  body?: unknown,
-): Promise<{ status: boolean; data?: any; message?: string }> {
-  if (isDemoMode()) return demoWriteBlocked();
-  return httpClient.post<T>(path, body as never, true) as never;
-}
-
-export async function apiPut<T = any>(
-  path: string,
-  body?: unknown,
-): Promise<{ status: boolean; data?: any; message?: string }> {
-  if (isDemoMode()) return demoWriteBlocked();
-  return httpClient.put<T>(path, body as never, true) as never;
-}
+registerDemo("autopilot", [
+  {
+    // Everything under /autopilot, plus the one shared endpoint the Review dialog borrows.
+    match: /^(autopilot\/|rule-management\/get-applied-rule-logs$)/,
+    methods: ["get"],
+    handler: answer,
+  },
+]);
 
 /** The marketplace the demo pretends to be on, when the account has none to offer. */
 export const DEMO_MARKETPLACE = {
