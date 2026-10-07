@@ -1,4 +1,4 @@
-import { Button, Empty, Popconfirm, Select, Spin, Table, Tabs, Tag, Tooltip } from "antd";
+import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import BetaBadge from "../../../component/beta-badge";
@@ -12,6 +12,7 @@ import {
 import SetupCard from "./lib/setup-card";
 import AutomationStatus from "./lib/automation-status";
 import ChangeHistory from "./lib/change-history";
+import PlanTabs from "./lib/plan-tabs";
 import AiSettingsModal from "./lib/ai-settings-modal";
 import PlanReviewModal from "./lib/plan-review-modal";
 import HarvestingSetupModal from "../keyword-management/keyword-targeting/lib/harvesting-setup-modal";
@@ -41,15 +42,6 @@ import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
  * agency_state rather than stripe_status. The server already enforces this properly
  * (403 SUBSCRIPTION_REQUIRED) and httpClient already turns that into the lockout screen.
  */
-
-const STATUS_TAG: Record<string, { color: string; label: string }> = {
-  pending:    { color: "default",    label: "Nothing to do" },
-  staged:     { color: "processing", label: "Awaiting your approval" },
-  applied:    { color: "success",    label: "Applied" },
-  discarded:  { color: "default",    label: "Discarded" },
-  failed:     { color: "error",      label: "Stopped" },
-  superseded: { color: "default",    label: "Replaced" },
-};
 
 const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const contextValue = useContext(GlobalContext);
@@ -217,136 +209,6 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const configured = Boolean(settings?.target_acos && settings?.bid_floor && settings?.bid_ceiling);
   const staged = plans.filter((p: any) => p?.status === "staged");
 
-  const planColumns = [
-    {
-      title: "When",
-      dataIndex: "created_at",
-      width: 170,
-      render: (v: number) => (v ? new Date(v * 1000).toLocaleString() : "-"),
-    },
-    {
-      title: "Status",
-      dataIndex: "status",
-      width: 180,
-      render: (v: string) => {
-        const t = STATUS_TAG[v] ?? { color: "default", label: v };
-        return <Tag color={t.color}>{t.label}</Tag>;
-      },
-    },
-    {
-      title: "Planner",
-      dataIndex: "source",
-      width: 120,
-      render: (v: string) =>
-        v === "ai" ? (
-          <Tag color="purple">AI</Tag>
-        ) : (
-          // Worth surfacing rather than hiding: a run of these means the AI provider is
-          // failing and the account is being managed by thresholds alone.
-          <Tooltip title="Generated from thresholds because the AI planner was unavailable.">
-            <Tag>Rule-based</Tag>
-          </Tooltip>
-        ),
-    },
-    {
-      title: "Notes",
-      dataIndex: "error",
-      render: (v: string, row: any) => {
-        const rejections = (() => {
-          try { return JSON.parse(row?.rejections ?? "[]"); } catch { return []; }
-        })();
-        if (v) return <span className="text-muted fs-8">{v}</span>;
-        if (rejections.length) return <span className="text-muted fs-8">{rejections.length} item(s) filtered out</span>;
-        return <span className="text-muted fs-8">-</span>;
-      },
-    },
-    {
-      title: "Action",
-      width: 190,
-      render: (_: unknown, row: any) => {
-        if (row.status === "staged") {
-          return (
-            <div className="d-flex align-items-center gap-2">
-              <Button size="small" onClick={() => setReviewPlanId(row.id)}>Review</Button>
-              <Popconfirm
-                title="Apply this plan?"
-                description="The strategies in it start managing bids on your campaigns."
-                okText="Apply"
-                onConfirm={() => applyPlan(row.id)}
-              >
-                <Button size="small" type="primary" loading={applyingId === row.id}>Apply</Button>
-              </Popconfirm>
-            </div>
-          );
-        }
-        if (row.status === "applied") {
-          return <Button size="small" onClick={() => setReviewPlanId(row.id)}>View</Button>;
-        }
-        return null;
-      },
-    },
-  ];
-
-  const plansTab = (
-    <div>
-      <div className="d-flex align-items-baseline justify-content-between gap-4 flex-wrap mb-4">
-        <div className="text-muted fs-8">
-          What Autopilot proposed, and what happened to it. A plan you have not applied is
-          replaced by the next one, so review it before then.
-        </div>
-        {isOn && configured && (
-          <Button size="small" loading={generating} disabled={!platformEnabled} onClick={generateNow}>
-            Plan now
-          </Button>
-        )}
-      </div>
-
-      {staged.length > 0 && (
-        <div className="alert alert-primary d-flex align-items-center justify-content-between gap-4 flex-wrap py-4 px-4 mb-5">
-          <div style={{ minWidth: 0 }}>
-            <div className="fw-bold">
-              {staged.length === 1
-                ? "A plan is waiting for your approval"
-                : `${staged.length} plans are waiting for your approval`}
-            </div>
-            <div className="fs-8 mt-1">Nothing changes on your campaigns until you apply it.</div>
-          </div>
-          <div className="d-flex align-items-center gap-2 flex-shrink-0">
-            <Button onClick={() => setReviewPlanId(staged[0].id)}>Review</Button>
-            <Popconfirm
-              title="Apply this plan?"
-              description="The strategies in it start managing bids on your campaigns."
-              okText="Apply"
-              onConfirm={() => applyPlan(staged[0].id)}
-            >
-              <Button type="primary" loading={applyingId === staged[0].id}>Apply</Button>
-            </Popconfirm>
-          </div>
-        </div>
-      )}
-
-      {/* Scrolled rather than left to run on. An account planning weekly has fifty rows
-          within a year, and this is one tab of a page, not the page. */}
-      <Table
-        rowKey="id"
-        size="small"
-        loading={plansLoading}
-        dataSource={plans}
-        columns={planColumns as any}
-        pagination={false}
-        scroll={{ x: "max-content", y: 380 }}
-        locale={{
-          emptyText: (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="No plans yet. Set your targets and switch Autopilot on, and the first plan arrives within a day."
-            />
-          ),
-        }}
-      />
-    </div>
-  );
-
   const inner = (
     <div className="row gy-5 g-xl-5">
       <div className="col-xxl-12">
@@ -445,7 +307,23 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
               defaultActiveKey="history"
               items={[
                 { key: "history", label: "History", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
-                { key: "plans",   label: "Plans",   children: plansTab },
+                {
+                  key: "plans",
+                  label: "Plans",
+                  children: (
+                    <PlanTabs
+                      plans={plans}
+                      loading={plansLoading}
+                      canPlan={isOn && configured && platformEnabled}
+                      generating={generating}
+                      onGenerate={generateNow}
+                      onReview={setReviewPlanId}
+                      onApply={applyPlan}
+                      applyingId={applyingId}
+                      onAddStock={() => setStockOpen(true)}
+                    />
+                  ),
+                },
               ]}
             />
           </div>

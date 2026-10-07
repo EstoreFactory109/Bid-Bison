@@ -90,6 +90,18 @@ export interface AutopilotPlanRow {
   created_at:            number | null;
   staged_at:             number | null;
   applied_at:            number | null;
+
+  // ── Derived in SQL by listPlans only, so the Plans screen can split by feature without
+  // the plan blobs crossing the wire. Absent on every other read.
+  assignment_count?:      number | null;
+  summary?:               string | null;
+  harvest_enabled?:       boolean | null;
+  harvest_min_clicks?:    number | null;
+  harvest_acos_multiple?: number | null;
+  harvest_campaigns?:     number | null;
+  negation_enabled?:      boolean | null;
+  negation_min_clicks?:   number | null;
+  negation_match_type?:   string | null;
 }
 
 function toPlan(row: RowDataPacket): AutopilotPlanRow {
@@ -112,6 +124,38 @@ function toPlan(row: RowDataPacket): AutopilotPlanRow {
     created_at:            row['created_at'] == null ? null : Number(row['created_at']),
     staged_at:             row['staged_at'] == null ? null : Number(row['staged_at']),
     applied_at:            row['applied_at'] == null ? null : Number(row['applied_at']),
+    // Present only on the list query, which derives them in SQL so the plan blob itself
+    // never leaves the database. Undefined elsewhere, and the UI treats that as "unknown"
+    // rather than as zero.
+    ...digestOf(row),
+  };
+}
+
+/**
+ * The per-feature figures the list query pulls out of `validated_plan`.
+ *
+ * Booleans come back from JSON_EXTRACT as the literals `true`/`false`, which arrive over the
+ * mysql2 wire as the strings "true"/"false" — not as JS booleans, and `Boolean("false")` is
+ * true. Normalised here, once, rather than in each caller that would have got it wrong.
+ */
+function digestOf(row: RowDataPacket): Partial<AutopilotPlanRow> {
+  if (!('assignment_count' in row)) return {};
+  const num = (v: unknown): number | null => (v == null ? null : Number(v));
+  const bool = (v: unknown): boolean | null => {
+    if (v == null) return null;
+    const t = String(v).toLowerCase();
+    return t === 'true' || t === '1';
+  };
+  return {
+    assignment_count:      num(row['assignment_count']),
+    summary:               row['summary'] == null ? null : String(row['summary']),
+    harvest_enabled:       bool(row['harvest_enabled']),
+    harvest_min_clicks:    num(row['harvest_min_clicks']),
+    harvest_acos_multiple: num(row['harvest_acos_multiple']),
+    harvest_campaigns:     num(row['harvest_campaigns']),
+    negation_enabled:      bool(row['negation_enabled']),
+    negation_min_clicks:   num(row['negation_min_clicks']),
+    negation_match_type:   row['negation_match_type'] == null ? null : String(row['negation_match_type']),
   };
 }
 
@@ -386,9 +430,21 @@ export const autopilotRepository = {
   },
 
   /**
-   * Paged plan history. `snapshot`, `raw_plan` and `validated_plan` are mediumtext and
-   * are excluded from the list query on purpose — a 50-row page carrying three blobs each
-   * is megabytes over the wire for a screen that shows status and a summary.
+   * Paged plan history.
+   *
+   * `snapshot`, `raw_plan` and `validated_plan` are mediumtext and stay out of the list on
+   * purpose — a 50-row page carrying three blobs each is megabytes over the wire for a
+   * screen that shows a status and a few counts.
+   *
+   * What the screen DOES need out of `validated_plan` is pulled server-side as scalars:
+   * how many campaigns a plan assigns, and what it set harvesting and negation to. Those are
+   * what let the Plans view split by feature — "this plan moved 84 campaigns and promoted
+   * search terms at 10 clicks" — without sending the plan itself.
+   *
+   * Every JSON read is wrapped in a JSON_VALID guard with a valid-JSON fallback rather than
+   * relying on the column being well formed. It holds a model's reply: a truncated write, or
+   * one from before the schema settled, makes JSON_LENGTH raise and takes the whole page down
+   * with it — turning one bad row into an empty screen.
    */
   async listPlans(
     dbName: string,
@@ -408,10 +464,23 @@ export const autopilotRepository = {
       `SELECT COUNT(*) AS total FROM autopilot_plans ${where}`, params,
     ).catch(() => [[{ total: 0 }] as unknown as RowDataPacket[], null] as [RowDataPacket[], null]);
 
+    // A plan that failed before it validated has no validated_plan at all; the fallback
+    // makes those read as an empty plan rather than as an error.
+    const plan = `CASE WHEN JSON_VALID(validated_plan) THEN validated_plan ELSE '{}' END`;
+
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, marketplace_id, status, source, \`trigger\`, rejections,
               applied_master_ids, superseded_master_ids, model, input_tokens, output_tokens,
-              error, created_at, staged_at, applied_at
+              error, created_at, staged_at, applied_at,
+              JSON_LENGTH(${plan}, '$.assignments')                        AS assignment_count,
+              JSON_UNQUOTE(JSON_EXTRACT(${plan}, '$.summary'))             AS summary,
+              JSON_EXTRACT(${plan}, '$.harvesting.enabled')                AS harvest_enabled,
+              JSON_EXTRACT(${plan}, '$.harvesting.minClicks')              AS harvest_min_clicks,
+              JSON_EXTRACT(${plan}, '$.harvesting.maxAcosMultiple')        AS harvest_acos_multiple,
+              JSON_LENGTH(${plan}, '$.harvesting.campaignIds')             AS harvest_campaigns,
+              JSON_EXTRACT(${plan}, '$.negation.enabled')                  AS negation_enabled,
+              JSON_EXTRACT(${plan}, '$.negation.minClicksNoSale')          AS negation_min_clicks,
+              JSON_UNQUOTE(JSON_EXTRACT(${plan}, '$.negation.matchType'))  AS negation_match_type
        FROM autopilot_plans ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
