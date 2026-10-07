@@ -2,9 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Spin } from 'antd';
 import { MakeApiCall } from '../../../../apis/make-api-call';
 import { DisplayNotification } from '../../../../config';
-import { DEFAULT_TRIAL_DAYS, mergePlans, trialDaysFrom } from '../../pricing/plans-data';
-import type { MergedPlan } from '../../pricing/plans-data';
-import { consumePendingPlan, peekPendingPlan } from '../../../../core/auth/planSelection';
+import { intervalSuffix, mergePlans, trialDaysFrom } from '../../pricing/plans-data';
+import type { BillingInterval, LivePlan, MergedPlan } from '../../pricing/plans-data';
+import IntervalToggle from '../../pricing/interval-toggle';
+import {
+  consumePendingPlan,
+  peekPendingInterval,
+  peekPendingPlan,
+} from '../../../../core/auth/planSelection';
 
 /**
  * Onboarding step 5 — choose a package.
@@ -31,11 +36,15 @@ interface Props {
 
 export default function BillingStep({ onContinue }: Props) {
   const [loading, setLoading] = useState(true);
-  const [plans, setPlans] = useState<MergedPlan[]>(mergePlans(null));
-  // Effective trial length — 14 days when a card is collected at checkout, 90
-  // when it isn't. The API reports whichever mode is active.
-  const [trialDays, setTrialDays] = useState(DEFAULT_TRIAL_DAYS);
-  const [currentPlanKey, setCurrentPlanKey] = useState<string | null>(null);
+  const [livePlans, setLivePlans] = useState<LivePlan[] | null>(null);
+  const [interval, setBillingInterval] = useState<BillingInterval>('month');
+  const plans = mergePlans(livePlans, interval);
+  // Effective trial length for the shown interval — 14 days monthly / 60 yearly
+  // when a card is collected at checkout, 90 when it isn't.
+  const trialDays = trialDaysFrom(livePlans, interval);
+  // The current subscription's Stripe price id. Compared by price, not tier, so
+  // switching the same tier between monthly and yearly is still a choice.
+  const [currentPriceId, setCurrentPriceId] = useState<string | null>(null);
   const [hasSubscription, setHasSubscription] = useState(false);
   const [hasPaymentMethod, setHasPaymentMethod] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -60,14 +69,17 @@ export default function BillingStep({ onContinue }: Props) {
       .then(([plansRes, detailsRes]) => {
         if (cancelled) return;
 
-        if (plansRes?.status && Array.isArray(plansRes.data)) {
-          setPlans(mergePlans(plansRes.data));
-          setTrialDays(trialDaysFrom(plansRes.data));
-        }
+        const catalogue: LivePlan[] | null =
+          plansRes?.status && Array.isArray(plansRes.data) ? plansRes.data : null;
+        if (catalogue) setLivePlans(catalogue);
         if (detailsRes?.status) {
           const data = detailsRes.data ?? {};
           setHasSubscription(data?.has_active_plan === true);
-          setCurrentPlanKey(data?.plan_key ?? null);
+          // `plan_id` in the details payload is the Stripe price id.
+          const priceId: string | null = data?.plan_id ?? null;
+          setCurrentPriceId(priceId);
+          const current = catalogue?.find((p) => p.stripe_price_id === priceId);
+          if (current) setBillingInterval(current.billing_interval);
           setHasPaymentMethod(data?.has_payment_method === true);
           setDetailsLoaded(true);
         }
@@ -127,7 +139,7 @@ export default function BillingStep({ onContinue }: Props) {
         )) as any;
 
         if (response?.status) {
-          setCurrentPlanKey(plan.key);
+          setCurrentPriceId(priceId);
           DisplayNotification('success', 'Plan updated', `You're on the ${plan.name} plan.`);
         } else {
           DisplayNotification('error', 'Error', response?.message || 'Could not change plan');
@@ -171,14 +183,16 @@ export default function BillingStep({ onContinue }: Props) {
 
     const pending = peekPendingPlan();
     if (!pending) return;
+    const pendingInterval = peekPendingInterval();
 
     autoAppliedRef.current = true;
     // Consume before the request, never after: Checkout's cancel_url carries no
     // marker, so a surviving selection would re-trigger this redirect on return
     // and trap the user in a loop.
     consumePendingPlan();
+    setBillingInterval(pendingInterval);
 
-    const plan = plans.find((p) => p.key === pending);
+    const plan = mergePlans(livePlans, pendingInterval).find((p) => p.key === pending);
     if (!plan?.live?.stripe_price_id) {
       // Tier isn't purchasable (price ID missing from the registry) — show the
       // grid with an explanation rather than a broken redirect.
@@ -186,9 +200,9 @@ export default function BillingStep({ onContinue }: Props) {
       return;
     }
 
-    // Already on this tier (in no-card mode the trial starts on Starter, so
-    // `?plan=starter` lands here) — nothing to do but confirm it.
-    if (hasSubscription && currentPlanKey === pending) {
+    // Already on this exact price (in no-card mode the trial starts on Starter
+    // monthly, so `?plan=starter` lands here) — nothing to do but confirm it.
+    if (hasSubscription && currentPriceId === plan.live.stripe_price_id) {
       DisplayNotification('success', 'Plan confirmed', `You're on the ${plan.name} plan.`);
       return;
     }
@@ -200,7 +214,7 @@ export default function BillingStep({ onContinue }: Props) {
       // on a redirect panel that will never redirect.
       if (!navigating) setAutoPlan(null);
     });
-  }, [loading, detailsLoaded, plans, hasSubscription, currentPlanKey]);
+  }, [loading, detailsLoaded, livePlans, hasSubscription, currentPriceId]);
 
   const handleAddCard = async () => {
     try {
@@ -250,7 +264,8 @@ export default function BillingStep({ onContinue }: Props) {
             Taking you to secure checkout for the {autoPlan.name} plan…
           </div>
           <div className="onb-billing-auto-meta">
-            {autoPlan.displayPrice}/month
+            {autoPlan.displayPrice}
+            {autoPlan.live?.billing_interval === 'year' ? '/year' : '/month'}
             {autoPlan.maxMarketplaces === -1
               ? ' · unlimited marketplaces'
               : ` · ${autoPlan.maxMarketplaces} marketplace${autoPlan.maxMarketplaces === 1 ? '' : 's'}`}
@@ -292,10 +307,13 @@ export default function BillingStep({ onContinue }: Props) {
         </div>
       )}
 
+      <IntervalToggle livePlans={livePlans} value={interval} onChange={setBillingInterval} />
+
       <div className="onb-billing-grid">
         {plans.map((plan) => {
           const purchasable = !!plan.live?.stripe_price_id;
-          const isCurrent = hasSubscription && currentPlanKey === plan.key;
+          const isCurrent =
+            hasSubscription && !!currentPriceId && currentPriceId === plan.live?.stripe_price_id;
           const busy = busyKey === plan.key;
 
           return (
@@ -309,7 +327,7 @@ export default function BillingStep({ onContinue }: Props) {
               <div className="onb-billing-name">{plan.name}</div>
               <div className="onb-billing-price">
                 {plan.displayPrice}
-                <small>/mo</small>
+                <small>{intervalSuffix(interval)}</small>
               </div>
               <div className="onb-billing-meta">
                 {plan.maxMarketplaces === -1

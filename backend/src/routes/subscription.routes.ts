@@ -35,6 +35,12 @@ router.get('/subscription/capabilities', authMiddleware, subscriptionController.
 // POST /api/v1/subscription/cancel
 router.post('/subscription/cancel', authMiddleware, subscriptionController.cancel);
 
+// POST /api/v1/subscription/pause — { days: 30 | 60 | 90, reason? } (monthly paid plans only)
+router.post('/subscription/pause', authMiddleware, subscriptionController.pause);
+
+// POST /api/v1/subscription/resume — end a customer pause early
+router.post('/subscription/resume', authMiddleware, subscriptionController.resumePause);
+
 // POST /api/v1/subscription/reactivate
 router.post('/subscription/reactivate', authMiddleware, subscriptionController.reactivate);
 

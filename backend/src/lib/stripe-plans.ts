@@ -2,7 +2,7 @@ import { stripeClient } from './stripe.client.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { getPlanLimits } from '../utils/plan-access.util.js';
 import { logger } from '../utils/logger.js';
-import type { FormattedPlan, PlanName } from '../types/advertising.types.js';
+import type { BillingInterval, FormattedPlan, PlanName } from '../types/advertising.types.js';
 
 /**
  * Env-driven plan registry.
@@ -16,8 +16,13 @@ import type { FormattedPlan, PlanName } from '../types/advertising.types.js';
  *   STRIPE_SCALE_PRICE_ID     / STRIPE_SCALE_PRODUCT_ID       $129 — 3 marketplaces
  *   STRIPE_UNLIMITED_PRICE_ID / STRIPE_UNLIMITED_PRODUCT_ID   $179 — unlimited
  *
- * Trial length depends on the admin card-collection mode, not on the tier:
- * TRIAL_PERIOD_DAYS (card collected) or NO_CARD_TRIAL_DAYS (no card).
+ * Each tier may also have a yearly Price on the same Product
+ * (STRIPE_<TIER>_YEARLY_PRICE_ID, priced at monthly × 10 in Stripe). A tier's
+ * monthly and yearly entries share its `key`, so limits never depend on interval.
+ *
+ * Trial length depends on the interval and the admin card-collection mode:
+ * TRIAL_PERIOD_DAYS / YEARLY_TRIAL_PERIOD_DAYS (card collected) or
+ * NO_CARD_TRIAL_DAYS (no card, any interval).
  *
  * The registry is still mirrored into the `subscription_plans` table (see
  * ensureDbPlans) so webhook handlers can keep resolving plan_id foreign keys
@@ -42,6 +47,9 @@ export const TRIAL_PERIOD_DAYS = 14;
  */
 export const NO_CARD_TRIAL_DAYS = 90;
 
+/** Card-collected trial for a yearly price — "2 months free" on top of the ×10 annual price. */
+export const YEARLY_TRIAL_PERIOD_DAYS = 60;
+
 /** Effective trial length for the current card-collection mode. */
 export function effectiveTrialDays(collectCard: boolean, planTrialDays: number): number {
   return collectCard ? planTrialDays : NO_CARD_TRIAL_DAYS;
@@ -61,6 +69,7 @@ export interface EnvPlan {
   name: string;
   priceId: string;
   productId: string;
+  interval: BillingInterval;
   trialPeriodDays: number;
   sortOrder: number;
   /** Connected Amazon marketplaces included. -1 = unlimited. */
@@ -68,11 +77,19 @@ export interface EnvPlan {
 }
 
 function buildEnvPlans(): EnvPlan[] {
-  const defs: Array<Omit<EnvPlan, 'priceId' | 'productId'> & { priceEnv: string; productEnv: string }> = [
-    { key: 'starter',   name: 'Starter',   trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 1, maxMarketplaces:  1, priceEnv: 'STRIPE_STARTER_PRICE_ID',   productEnv: 'STRIPE_STARTER_PRODUCT_ID' },
-    { key: 'growth',    name: 'Growth',    trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 2, maxMarketplaces:  2, priceEnv: 'STRIPE_GROWTH_PRICE_ID',    productEnv: 'STRIPE_GROWTH_PRODUCT_ID' },
-    { key: 'scale',     name: 'Scale',     trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 3, maxMarketplaces:  3, priceEnv: 'STRIPE_SCALE_PRICE_ID',     productEnv: 'STRIPE_SCALE_PRODUCT_ID' },
-    { key: 'unlimited', name: 'Unlimited', trialPeriodDays: TRIAL_PERIOD_DAYS, sortOrder: 4, maxMarketplaces: -1, priceEnv: 'STRIPE_UNLIMITED_PRICE_ID', productEnv: 'STRIPE_UNLIMITED_PRODUCT_ID' },
+  const defs: Array<{
+    key: PlanName;
+    name: string;
+    sortOrder: number;
+    maxMarketplaces: number;
+    priceEnv: string;
+    yearlyPriceEnv: string;
+    productEnv: string;
+  }> = [
+    { key: 'starter',   name: 'Starter',   sortOrder: 1, maxMarketplaces:  1, priceEnv: 'STRIPE_STARTER_PRICE_ID',   yearlyPriceEnv: 'STRIPE_STARTER_YEARLY_PRICE_ID',   productEnv: 'STRIPE_STARTER_PRODUCT_ID' },
+    { key: 'growth',    name: 'Growth',    sortOrder: 2, maxMarketplaces:  2, priceEnv: 'STRIPE_GROWTH_PRICE_ID',    yearlyPriceEnv: 'STRIPE_GROWTH_YEARLY_PRICE_ID',    productEnv: 'STRIPE_GROWTH_PRODUCT_ID' },
+    { key: 'scale',     name: 'Scale',     sortOrder: 3, maxMarketplaces:  3, priceEnv: 'STRIPE_SCALE_PRICE_ID',     yearlyPriceEnv: 'STRIPE_SCALE_YEARLY_PRICE_ID',     productEnv: 'STRIPE_SCALE_PRODUCT_ID' },
+    { key: 'unlimited', name: 'Unlimited', sortOrder: 4, maxMarketplaces: -1, priceEnv: 'STRIPE_UNLIMITED_PRICE_ID', yearlyPriceEnv: 'STRIPE_UNLIMITED_YEARLY_PRICE_ID', productEnv: 'STRIPE_UNLIMITED_PRODUCT_ID' },
   ];
 
   const plans: EnvPlan[] = [];
@@ -83,15 +100,14 @@ function buildEnvPlans(): EnvPlan[] {
       logger.warn(`stripe-plans: ${def.priceEnv}/${def.productEnv} not set — "${def.name}" plan unavailable`);
       continue;
     }
-    plans.push({
-      key: def.key,
-      name: def.name,
-      priceId,
-      productId,
-      trialPeriodDays: def.trialPeriodDays,
-      sortOrder: def.sortOrder,
-      maxMarketplaces: def.maxMarketplaces,
-    });
+    const base = { key: def.key, name: def.name, productId, sortOrder: def.sortOrder, maxMarketplaces: def.maxMarketplaces };
+    plans.push({ ...base, priceId, interval: 'month', trialPeriodDays: TRIAL_PERIOD_DAYS });
+
+    // Yearly is a second Price on the same Product; optional per tier.
+    const yearlyPriceId = process.env[def.yearlyPriceEnv];
+    if (yearlyPriceId) {
+      plans.push({ ...base, priceId: yearlyPriceId, interval: 'year', trialPeriodDays: YEARLY_TRIAL_PERIOD_DAYS });
+    }
   }
   return plans;
 }
@@ -105,8 +121,8 @@ export function getEnvPlanByPriceId(priceId: string): EnvPlan | null {
   return getEnvPlans().find((p) => p.priceId === priceId) ?? null;
 }
 
-export function getEnvPlanByKey(key: PlanName): EnvPlan | null {
-  return getEnvPlans().find((p) => p.key === key) ?? null;
+export function getEnvPlanByKey(key: PlanName, interval: BillingInterval = 'month'): EnvPlan | null {
+  return getEnvPlans().find((p) => p.key === key && p.interval === interval) ?? null;
 }
 
 export function isEnvPlanPrice(priceId: string): boolean {
@@ -207,7 +223,16 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
         stripeClient.getProduct(envPlan.productId),
       ]);
 
-      const interval = price.recurring?.interval ?? 'month';
+      // The registry's interval decides which toggle a price appears under, so a
+      // price pasted into the wrong env var is surfaced rather than mis-shelved silently.
+      const interval = envPlan.interval;
+      const stripeInterval = price.recurring?.interval ?? 'month';
+      if (stripeInterval !== interval) {
+        logger.error(
+          `stripe-plans: ${envPlan.priceId} is billed per ${stripeInterval} in Stripe but configured as ` +
+            `the ${interval}ly "${envPlan.name}" price — check the env vars.`,
+        );
+      }
       const amount = (price.unit_amount ?? 0) / 100;
       const currency = (price.currency ?? 'usd').toUpperCase();
       const dbPlan = await subscriptionRepository.getPlanByStripePrice(envPlan.priceId);
@@ -232,7 +257,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
       // Fallback: serve from the mirrored DB row so the page still renders
       const dbPlan = await subscriptionRepository.getPlanByStripePrice(envPlan.priceId);
       if (dbPlan) {
-        const interval = dbPlan.billing_interval ?? 'month';
+        const interval = envPlan.interval;
         const amount = Number(
           (interval === 'year' ? dbPlan.price_yearly : dbPlan.price_monthly) ?? 0,
         );
@@ -255,7 +280,11 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
     }
   }
 
-  plans.sort((a, b) => a.price - b.price);
+  plans.sort(
+    (a, b) =>
+      (a.billing_interval === b.billing_interval ? 0 : a.billing_interval === 'month' ? -1 : 1) ||
+      a.price - b.price,
+  );
 
   // Only cache a complete list — a partial result (some tiers failed to load
   // from Stripe and had no DB row to fall back on) would otherwise be served as
@@ -349,6 +378,8 @@ export async function ensureDbPlans(): Promise<void> {
       } catch (err) {
         logger.warn(`stripe-plans: seeding "${envPlan.name}" without live Stripe data: ${String(err)}`);
       }
+      // Both prices share one Product name; tell the two catalogue rows apart.
+      if (envPlan.interval === 'year') name = `${name} (Yearly)`;
 
       const limits = getPlanLimits(envPlan.key);
       // Per-plan try/catch: one bad row must not abort the other three. The old
@@ -373,7 +404,7 @@ export async function ensureDbPlans(): Promise<void> {
           max_users: limits.max_users,
           max_projects: limits.max_projects,
           is_active: true,
-          sort_order: envPlan.sortOrder,
+          sort_order: envPlan.interval === 'year' ? envPlan.sortOrder + 10 : envPlan.sortOrder,
         });
         seeded++;
       } catch (err) {

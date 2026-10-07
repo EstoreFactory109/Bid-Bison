@@ -1,6 +1,6 @@
 import { db } from '../config/db.js';
-import { users, subscriptionPlans, subscriptionCancellations } from '../db/schema.js';
-import { eq, and, notInArray } from 'drizzle-orm';
+import { users, subscriptionPlans, subscriptionCancellations, subscriptionPauses } from '../db/schema.js';
+import { eq, and, notInArray, gt, desc, isNull, count } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { parseUserId } from '../lib/user-id.js';
 import { logger } from '../utils/logger.js';
@@ -42,6 +42,49 @@ async function hasCancellationRecord(stripeSubscriptionId: string): Promise<bool
     .where(eq(subscriptionCancellations.stripe_subscription_id, stripeSubscriptionId))
     .limit(1);
   return rows.length > 0;
+}
+
+async function insertPause(data: typeof subscriptionPauses.$inferInsert): Promise<void> {
+  await db.insert(subscriptionPauses).values(data);
+}
+
+/** Pauses this user started strictly after `sinceUnix` — the rolling-window count. */
+async function countPausesSince(userId: string | number, sinceUnix: number): Promise<number> {
+  const id = parseUserId(userId);
+  if (id === null) return 0;
+  const rows = await db
+    .select({ n: count() })
+    .from(subscriptionPauses)
+    .where(and(eq(subscriptionPauses.user_id, id), gt(subscriptionPauses.paused_at, sinceUnix)));
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Stamp the most recent still-open pause as resumed early. */
+async function markLatestPauseResumed(userId: string | number, at: number): Promise<void> {
+  const id = parseUserId(userId);
+  if (id === null) return;
+  const rows = await db
+    .select({ id: subscriptionPauses.id })
+    .from(subscriptionPauses)
+    .where(and(
+      eq(subscriptionPauses.user_id, id),
+      isNull(subscriptionPauses.resumed_early_at),
+      gt(subscriptionPauses.resumes_at, at),
+    ))
+    .orderBy(desc(subscriptionPauses.paused_at))
+    .limit(1);
+  const pauseId = rows[0]?.id;
+  if (!pauseId) return;
+  await db
+    .update(subscriptionPauses)
+    .set({ resumed_early_at: at })
+    .where(eq(subscriptionPauses.id, pauseId));
+}
+
+async function setUserPausedUntil(userId: string | number, pausedUntil: number | null): Promise<void> {
+  const id = parseUserId(userId);
+  if (id === null) return;
+  await db.update(users).set({ subscription_paused_until: pausedUntil }).where(eq(users.id, id));
 }
 
 async function getPlans(): Promise<SubscriptionPlan[]> {
@@ -565,6 +608,10 @@ export const subscriptionRepository = {
   deactivatePlansNotIn,
   insertCancellation,
   hasCancellationRecord,
+  insertPause,
+  countPausesSince,
+  markLatestPauseResumed,
+  setUserPausedUntil,
   // Tenant DB
   getSubscription,
   upsertSubscription,

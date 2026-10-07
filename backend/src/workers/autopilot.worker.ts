@@ -22,6 +22,7 @@ import { autopilotService } from '../services/autopilot.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
+import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
 import type { AutopilotJobData, AutopilotSettings } from '../types/autopilot.types.js';
 
 const SECONDS_PER_DAY = 86_400;
@@ -84,6 +85,7 @@ let lastError = '';
 const autopilotWorker = new Worker<AutopilotJobData>(
   QUEUE_NAMES.AUTOPILOT,
   async (job) => {
+    if (await subscriptionPauseGate.shouldSkip(job.data.userId, 'autopilot')) return;
     await runAutopilot(job.data);
   },
   {

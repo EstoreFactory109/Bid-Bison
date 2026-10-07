@@ -23,10 +23,12 @@ import {
 } from '../utils/plan-access.util.js';
 import { userSettingRepository } from '../repositories/user-setting.repository.js';
 import { buildUsageSummary, dailyWindow, nowUnix } from '../utils/usage-metering.util.js';
+import { isPausedNow } from '../utils/subscription-pause.util.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { toPublic } from './auth.service.js';
 import {
   sendSubscriptionCancelledNotification,
+  sendSubscriptionPausedNotification,
   sendAccountAtRiskNotification,
   sendCardConnectedNotification,
   type AccountRiskKind,
@@ -52,6 +54,8 @@ import type {
   SubscriptionDetailsResult,
   ChangePlanRequest,
   UserSubscriptionRecord,
+  PauseState,
+  PauseIneligibleReason,
 } from '../types/advertising.types.js';
 import type { RawUsageRow } from '../utils/usage-metering.util.js';
 
@@ -112,6 +116,55 @@ function planKeyFor(plan: { stripe_price_id?: string | null; name?: string | nul
     );
   }
   return 'unlimited';
+}
+
+// ── Customer-requested pause ──────────────────────────────────────────────────
+
+export const PAUSE_DURATIONS_DAYS = [30, 60, 90] as const;
+export const MAX_PAUSES_PER_WINDOW = 3;
+export const PAUSE_WINDOW_SECONDS = 365 * 86400;
+
+/**
+ * Whether this subscription may be paused right now. Only a paying, monthly,
+ * Stripe-billed subscription qualifies: a yearly price's renewal rarely falls
+ * inside the window, so pausing it would save the customer nothing.
+ */
+export function getPauseEligibility(input: {
+  sub: Pick<UserSubscriptionRecord, 'status' | 'billing_interval' | 'cancel_at_period_end' | 'stripe_subscription_id'> | null;
+  pausesInWindow: number;
+  pausedUntil: number | null;
+  now: number;
+}): PauseState {
+  const remaining = Math.max(0, MAX_PAUSES_PER_WINDOW - input.pausesInWindow);
+  const paused = isPausedNow(input.pausedUntil, input.now);
+  const result = (reason: PauseIneligibleReason | null): PauseState => ({
+    paused_until: paused ? Number(input.pausedUntil) : null,
+    can_pause: reason === null,
+    pauses_remaining: remaining,
+    reason,
+  });
+
+  const { sub } = input;
+  if (!sub) return result('no_subscription');
+  if (!sub.stripe_subscription_id?.startsWith('sub_')) return result('managed');
+  if (paused) return result('already_paused');
+  if (sub.status !== 'active' || sub.cancel_at_period_end) return result('not_paid');
+  if (sub.billing_interval !== 'month') return result('not_monthly');
+  if (remaining === 0) return result('limit_reached');
+  return result(null);
+}
+
+async function loadPauseState(
+  userId: string,
+  sub: UserSubscriptionRecord | null,
+  now = nowUnix(),
+): Promise<PauseState> {
+  const [userRow, pausesInWindow] = await Promise.all([
+    subscriptionRepository.getUserRow(userId).catch(() => null),
+    subscriptionRepository.countPausesSince(userId, now - PAUSE_WINDOW_SECONDS).catch(() => 0),
+  ]);
+  const pausedUntil = (userRow?.['subscription_paused_until'] as number | null | undefined) ?? null;
+  return getPauseEligibility({ sub, pausesInWindow, pausedUntil, now });
 }
 
 // Compute the end of a billing period from anchor timestamp + interval
@@ -665,6 +718,12 @@ async function cancelSubscription(
     logger.info(`subscription cancel: userId=${userId} reason="${reason}"`);
   }
 
+  // A paused customer can still reach the billing page and cancel from there.
+  const userRowForPause = await subscriptionRepository.getUserRow(userId).catch(() => null);
+  if (isPausedNow(userRowForPause?.['subscription_paused_until'] as number | null, nowUnix())) {
+    await endPause(userId, sub.stripe_subscription_id);
+  }
+
   // Captured before the cancel call, because the branches below overwrite the
   // stored status and this is what tells a churned trial from a lost customer.
   const wasTrialing = sub.status === 'trialing';
@@ -827,6 +886,98 @@ async function reactivateSubscription(userId: string, dbName: string): Promise<v
   await subscriptionRepository.updateUserStripeStatus(userId, 'active');
   // Lifecycle flow 4 ends on reactivation (the sweep re-checks before every send too).
   void lifecycleCancelService.reactivated(userId);
+}
+
+// ── Pause / resume (offered in place of cancelling) ───────────────────────────
+
+/**
+ * Pause billing for 30/60/90 days. Stripe voids any invoice that falls due in the
+ * window and lifts the pause itself at `resumes_at`; the subscription stays
+ * `active`, so the seller keeps read access and report syncing. Amazon-changing
+ * automation stops via subscriptionPauseGate, keyed off users.subscription_paused_until.
+ *
+ * Deliberately not a cancellation: no cancellation record, no cancel email flow.
+ */
+async function pauseSubscription(
+  userId: string,
+  dbName: string,
+  days: number,
+  reason?: string,
+): Promise<{ user_data: Record<string, unknown> | null; paused_until: number }> {
+  if (!(PAUSE_DURATIONS_DAYS as readonly number[]).includes(days)) {
+    throw Object.assign(new Error('Pause length must be 30, 60 or 90 days'), { statusCode: 400 });
+  }
+
+  const now = nowUnix();
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  const state = await loadPauseState(userId, sub, now);
+  if (!state.can_pause || !sub) {
+    const message: Record<PauseIneligibleReason, string> = {
+      no_subscription: 'No active subscription to pause',
+      managed: 'This subscription is managed by your agency and cannot be paused',
+      not_monthly: 'Only monthly plans can be paused',
+      not_paid: 'Only an active paid subscription can be paused',
+      already_paused: 'Your subscription is already paused',
+      limit_reached: `You can pause at most ${MAX_PAUSES_PER_WINDOW} times in 12 months`,
+    };
+    const code = state.reason ?? 'no_subscription';
+    throw Object.assign(new Error(message[code]), { statusCode: 400, code: `PAUSE_${code.toUpperCase()}` });
+  }
+
+  const requestedEnd = now + days * 86400;
+  const paused = await stripeClient.pauseCollection(sub.stripe_subscription_id, requestedEnd);
+  const pausedUntil = paused.pause_collection?.resumes_at ?? requestedEnd;
+
+  await subscriptionRepository.setUserPausedUntil(userId, pausedUntil);
+  await subscriptionRepository.insertPause({
+    user_id: Number(userId),
+    stripe_subscription_id: sub.stripe_subscription_id,
+    duration_days: days,
+    reason: reason?.trim() || null,
+    paused_at: now,
+    resumes_at: pausedUntil,
+    created_at: now,
+  });
+  logger.info(`pause: userId=${userId} paused ${days}d until ${pausedUntil}`);
+
+  // Fire-and-forget: the pause is already committed at Stripe.
+  void (async () => {
+    const user = await subscriptionRepository.getUserRow(userId);
+    const plan = sub.plan_id ? await subscriptionRepository.getPlanById(sub.plan_id) : null;
+    await sendSubscriptionPausedNotification({
+      name: String(user?.['name'] ?? user?.['seller_name'] ?? '').trim() || 'Unknown',
+      email: String(user?.['email'] ?? ''),
+      userId,
+      plan: PLAN_DISPLAY_NAME[planKeyFor(plan)],
+      durationDays: days,
+      resumesAt: pausedUntil,
+      reason,
+      pauseNumber: MAX_PAUSES_PER_WINDOW - state.pauses_remaining + 1,
+    });
+  })().catch((err) => logger.error(`pause: team notification failed for userId=${userId}: ${String(err)}`));
+
+  return { user_data: await getPublicUserData(userId), paused_until: pausedUntil };
+}
+
+/** End a customer-requested pause now. Billing carries on from its normal schedule. */
+async function resumePausedSubscription(
+  userId: string,
+  dbName: string,
+): Promise<{ user_data: Record<string, unknown> | null }> {
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  if (!sub) throw Object.assign(new Error('No subscription found'), { statusCode: 404 });
+  await endPause(userId, sub.stripe_subscription_id);
+  logger.info(`pause: userId=${userId} resumed early`);
+  return { user_data: await getPublicUserData(userId) };
+}
+
+async function endPause(userId: string, stripeSubscriptionId: string): Promise<void> {
+  if (stripeSubscriptionId.startsWith('sub_')) {
+    await stripeClient.clearPauseCollection(stripeSubscriptionId);
+  }
+  const now = nowUnix();
+  await subscriptionRepository.setUserPausedUntil(userId, null);
+  await subscriptionRepository.markLatestPauseResumed(userId, now);
 }
 
 // ── Webhook handling ──────────────────────────────────────────────────────────
@@ -1098,6 +1249,15 @@ async function syncSubscriptionFromStripe(
   const nextStatus = mapUserStripeStatus(stripeSub);
 
   await subscriptionRepository.updateUserStripeStatus(ctx.userId, nextStatus, periodEnd);
+
+  // Mirror a customer pause from Stripe. Covers the automatic end at resumes_at
+  // (Stripe clears pause_collection and fires subscription.updated) and pauses
+  // set from the Stripe dashboard. An open-ended dashboard pause has no
+  // resumes_at and is not treated as a customer pause.
+  await subscriptionRepository.setUserPausedUntil(
+    ctx.userId,
+    stripeSub.pause_collection?.resumes_at ?? null,
+  );
 
   // Stripe fires customer.subscription.updated alongside a pause, so this path
   // reaches the at-risk state as often as the dedicated handlers do. Both share
@@ -1499,8 +1659,11 @@ async function getSubscriptionDetails(
     ? await stripeClient.hasDefaultPaymentMethod(stripeInfoForCard.stripe_id)
     : false;
 
+  const pause = await loadPauseState(userId, sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub : null);
+
   const emptyResult: SubscriptionDetailsResult = {
     has_active_plan: false,
+    pause,
     plan_key: null,
     is_legacy_plan: false,
     has_payment_method: hasPaymentMethod,
@@ -1542,6 +1705,7 @@ async function getSubscriptionDetails(
 
   return {
     has_active_plan: true,
+    pause,
     plan_key: planKeyFor(plan),
     // A retired package: a known price that the current registry doesn't sell.
     // Both guards matter — without the first, a subscription whose plan row is
@@ -1641,10 +1805,13 @@ async function changePlan(
     }
   }
 
+  // Switching monthly↔yearly resets the billing anchor, so without proration
+  // the customer would pay the full new price with no credit for unused time.
+  const intervalChanged = (sub.billing_interval ?? 'month') !== envPlan.interval;
   let updated = await stripeClient.updateSubscription(
     sub.stripe_subscription_id,
     priceId,
-    body.prorate !== false,
+    intervalChanged || body.prorate !== false,
   );
 
   // A price change leaves a paused subscription paused. If the customer already
@@ -1779,6 +1946,8 @@ export const subscriptionService = {
   assertCanConnectMarketplace,
   cancelSubscription,
   reactivateSubscription,
+  pauseSubscription,
+  resumePausedSubscription,
   handleWebhook,
   getUpcomingInvoice,
   changePlan,

@@ -1,5 +1,8 @@
-import React from "react";
-import { Modal, Select } from "antd";
+import React, { useState } from "react";
+import { Modal, Radio, Select } from "antd";
+import dayjs from "dayjs";
+
+const PAUSE_OPTIONS = [30, 60, 90];
 
 const CancelSubscriptionModal = ({
   open,
@@ -12,7 +15,14 @@ const CancelSubscriptionModal = ({
   // True while the subscription is still in trial: cancelling ends it outright,
   // because there is no paid period left for the customer to use up.
   revokesNow,
+  // `pause` from GET subscription/details: { can_pause, pauses_remaining, reason }.
+  pause = null,
+  onPause = (_days: number) => {},
+  pausing = false,
 }) => {
+  const [pauseDays, setPauseDays] = useState(30);
+  const canPause = pause?.can_pause === true;
+
   return (
     <Modal
       title="Cancel Subscription"
@@ -34,9 +44,46 @@ const CancelSubscriptionModal = ({
       ]}
     >
       <div className="mb-4">
+        {canPause && (
+          <div className="border rounded p-4 mb-5" style={{ background: "var(--bs-light, #f8f9fa)" }}>
+            <div className="fw-bold mb-1">Need a break instead?</div>
+            <p className="text-muted mb-3">
+              Pause your subscription and you won't be billed while it's paused.
+              Your reports keep updating; automations stop changing your campaigns
+              until you resume.
+            </p>
+            <Radio.Group
+              value={pauseDays}
+              onChange={(e) => setPauseDays(e.target.value)}
+              optionType="button"
+              buttonStyle="solid"
+              options={PAUSE_OPTIONS.map((d) => ({ label: `${d} days`, value: d }))}
+            />
+            <div className="text-muted small mt-3">
+              Billing resumes automatically on{" "}
+              {dayjs().add(pauseDays, "day").format("MMM DD, YYYY")}. You can resume
+              any time before that. You have {pause.pauses_remaining} of 3 pauses
+              left (up to 3 in any 12 months).
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary mt-4"
+              onClick={() => onPause(pauseDays)}
+              disabled={pausing || canceling}
+            >
+              {pausing ? "Pausing..." : `Pause for ${pauseDays} days`}
+            </button>
+          </div>
+        )}
+        {pause?.reason === "limit_reached" && (
+          <div className="alert alert-secondary mb-4">
+            You've already paused 3 times in the last 12 months, so pausing isn't
+            available right now.
+          </div>
+        )}
         <p className="text-muted mb-3">
-          We're sorry to see you go. Please let us know why you're cancelling
-          your subscription.
+          {canPause ? "Or, if you'd rather cancel: we're sorry to see you go. " : "We're sorry to see you go. "}
+          Please let us know why you're cancelling your subscription.
         </p>
         <div className="mb-3">
           <label className="form-label fw-semibold">
