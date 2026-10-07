@@ -423,22 +423,40 @@ export const changeHistoryRepository = {
     weekStart: string,
     scopeId: number,
     undoneEntities: number,
+    /**
+     * The entities Amazon actually accepted the restore for.
+     *
+     * Only these rows are marked reverted. Flipping the whole week would put "reverted" on an
+     * entity Amazon refused — the bid is still the one automation set, and the audit trail
+     * would say otherwise. A seller checking later would find a row claiming to be undone
+     * next to a bid that is not, and nothing to tell them which to believe.
+     *
+     * Empty means nothing landed, and no log row is touched.
+     */
+    restoredEntityIds: string[] = [],
   ): Promise<void> {
     const pool = getTenantPool(dbName);
     const weekEnd = weekEndOf(weekStart);
 
-    if (feature !== 'dayparting') {
-      await pool.query(
-        `UPDATE adv_applied_rule_logs l
-            SET l.status = 'reverted', l.updated_at = UNIX_TIMESTAMP()*1000
-          WHERE l.marketplace_id = ? AND l.master_rule_id = ?
-            AND l.date BETWEEN ? AND ? AND l.status = 'success'
-            AND ${FEATURE_PREDICATE[feature]}`,
-        [marketplaceId, scopeId, weekStart, weekEnd],
-      ).catch((err) => {
-        // Bookkeeping must never fail an undo that has already reached Amazon.
-        logger.warn(`change-history: could not mark logs reverted: ${(err as Error).message}`);
-      });
+    if (feature !== 'dayparting' && restoredEntityIds.length) {
+      // Chunked: a busy week can carry thousands of entities, and one IN list that long is
+      // rejected outright by the server's packet limit.
+      for (let i = 0; i < restoredEntityIds.length; i += 500) {
+        const chunk = restoredEntityIds.slice(i, i + 500);
+        await pool.query(
+          `UPDATE adv_applied_rule_logs l
+              SET l.status = 'reverted', l.updated_at = UNIX_TIMESTAMP()*1000
+            WHERE l.marketplace_id = ? AND l.master_rule_id = ?
+              AND l.date BETWEEN ? AND ? AND l.status = 'success'
+              AND COALESCE(NULLIF(l.keyword_id,''), NULLIF(l.target_id,''), l.campaign_id)
+                  IN (${chunk.map(() => '?').join(',')})
+              AND ${FEATURE_PREDICATE[feature]}`,
+          [marketplaceId, scopeId, weekStart, weekEnd, ...chunk],
+        ).catch((err) => {
+          // Bookkeeping must never fail an undo that has already reached Amazon.
+          logger.warn(`change-history: could not mark logs reverted: ${(err as Error).message}`);
+        });
+      }
     }
 
     await pool.query(

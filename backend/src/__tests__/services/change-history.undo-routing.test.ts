@@ -148,3 +148,21 @@ describe('undoUnavailableReason — the tabs where Undo is not a value restore',
     expect(Object.keys(UNDO_SUPPORTED).sort()).toEqual([...HISTORY_FEATURES].sort());
   });
 });
+
+describe('what Undo marks as reverted', () => {
+  // The audit trail must not claim an undo Amazon refused. A log row saying "reverted" next
+  // to a bid that is still the one automation set is worse than no mark at all: a seller
+  // checking later finds two statements and nothing to say which one is true.
+  it('only entities that were actually restored are passed through', () => {
+    // Expressed as a property of restorePlanFor, which is what decides the three outcomes
+    // the undo loop then counts: skipped (no baseline), restored-without-sending (already
+    // original), and sent-to-Amazon (everything else).
+    const noBaseline = restorePlanFor(c({ current_bid: 0.5 }));
+    const alreadyThere = restorePlanFor(c({ current_bid: 0.31, original_bid: 0.31 }));
+    const needsSending = restorePlanFor(c({ current_bid: 0.52, original_bid: 0.31 }));
+
+    expect(noBaseline).toBeNull();          // counted as skipped, never marked
+    expect(alreadyThere?.noop).toBe(true);  // counted as restored, marked
+    expect(needsSending?.noop).toBe(false); // marked only if Amazon accepts it
+  });
+});

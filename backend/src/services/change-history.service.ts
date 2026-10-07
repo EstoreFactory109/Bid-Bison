@@ -442,11 +442,17 @@ export const changeHistoryService = {
 
     // Grouped by the exact API that restores them, so one chunked call serves many entities
     // and a failure in one group cannot abort the others.
+    // Which entities really ended up back at their original value. Only these are marked
+    // reverted in the log, so the audit trail never claims an undo Amazon refused.
+    const restoredIds: string[] = [];
+
     const groups = new Map<string, UndoCandidate[]>();
     for (const c of candidates) {
       const plan = restorePlanFor(c);
       if (!plan) { skipped += 1; continue; }
-      if (plan.noop) { restored += 1; continue; }
+      // Already at its original — nothing to send, and it IS back where it belongs, so it
+      // counts as restored and its log row is marked with the rest.
+      if (plan.noop) { restored += 1; restoredIds.push(c.entity_id); continue; }
       const key = routeKey(c, plan.kind);
       if (!key) { skipped += 1; continue; }
       const list = groups.get(key) ?? [];
@@ -465,7 +471,8 @@ export const changeHistoryService = {
               .map((r) => String(r?.keywordId ?? r?.targetId ?? r?.campaignId ?? r?.adId ?? '')),
           );
           for (const c of batch) {
-            if (ok.has(c.entity_id)) restored += 1; else failed += 1;
+            if (ok.has(c.entity_id)) { restored += 1; restoredIds.push(c.entity_id); }
+            else failed += 1;
           }
         } catch (err) {
           failed += batch.length;
@@ -484,7 +491,8 @@ export const changeHistoryService = {
     }
 
     await changeHistoryRepository.markUndone(
-      dbName, summaryId, marketplaceId, summary.feature, summary.week_start, summary.scope_id, restored,
+      dbName, summaryId, marketplaceId, summary.feature, summary.week_start, summary.scope_id,
+      restored, restoredIds,
     );
 
     const parts = [`${restored} restored`];
