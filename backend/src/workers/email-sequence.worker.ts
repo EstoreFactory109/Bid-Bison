@@ -4,6 +4,7 @@ import { redisConnection } from '../queues/redis.js';
 import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { aiWeeklyDigestService } from '../services/ai-weekly-digest.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
@@ -22,6 +23,7 @@ import {
   sendDataArrivedEmail,
   sendReconnectRequiredEmail,
   sendWeeklyReportEmail,
+  sendAiWeeklySummaryEmail,
   sendAlertEmail,
   sendOtpReminderEmail,
   sendNextStepAdminNotification,
@@ -431,6 +433,36 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
+      /**
+       * Accounts the automation is running get a different email, and only that one.
+       *
+       * The ordinary report answers "how did my advertising do"; a seller who handed bid
+       * management over is asking "what did the thing I am paying for do about it". Sending
+       * both would have the product talking over itself, and the generic one would be the
+       * weaker of the two for exactly the customers most worth keeping.
+       *
+       * A failure here falls through to the ordinary report rather than leaving the week
+       * unreported: a seller is owed an email even when one query misbehaves.
+       */
+      let onAi = false;
+      try {
+        onAi = await aiWeeklyDigestService.isOnAiAutomation(user.db_name);
+      } catch (err) {
+        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation — ${String(err)}`);
+      }
+
+      if (onAi) {
+        const sent = await sendAiWeekly(
+          { email: user.email, name: user.name, db_name: user.db_name },
+          userId,
+        );
+        // Nothing happened on any marketplace this week. An email saying "0 changes" every
+        // week is how a seller learns to delete this one unopened, and the one that matters
+        // goes with it.
+        if (sent > 0) break;
+        logger.info(`email-worker: ai-weekly had nothing to report userId=${userId}, falling back to the standard report`);
+      }
+
       // company_name is the seller's own business/brand identity; seller_name is the legacy
       // Amazon storefront name — fall back to it when company_name was never set.
       const brandName = user.company_name || user.seller_name || null;
@@ -598,3 +630,39 @@ void emailSequenceWorker.run().catch((err: Error) => {
 });
 
 export { emailSequenceWorker };
+
+/**
+ * Sends the AI summary for every marketplace that has something to say, and reports how many
+ * went out.
+ *
+ * Per marketplace rather than one combined email: the figures are per-marketplace and in that
+ * marketplace's own currency, so adding dollars to yen to save an email would be arithmetic
+ * nobody asked for. A marketplace with no changes is skipped rather than sent empty, which is
+ * why the caller needs the count — zero means fall back to the ordinary report.
+ *
+ * One marketplace failing must not cost the others theirs.
+ */
+async function sendAiWeekly(
+  user: { email: string; name?: string | null; db_name: string },
+  userId: string,
+): Promise<number> {
+  const marketplaces = await aiWeeklyDigestService.activeMarketplaces(user.db_name).catch(() => []);
+  let sent = 0;
+
+  for (const marketplaceId of marketplaces) {
+    try {
+      const digest = await aiWeeklyDigestService.build(user.db_name, marketplaceId);
+      if (!digest) {
+        logger.info(`email-worker: ai-weekly nothing to report userId=${userId} marketplace=${marketplaceId}`);
+        continue;
+      }
+      await sendAiWeeklySummaryEmail(user.email, user.name ?? 'there', digest, userId);
+      sent += 1;
+      logger.info(`email-worker: ai-weekly sent userId=${userId} marketplace=${marketplaceId}`);
+    } catch (err) {
+      logger.error(`email-worker: ai-weekly failed userId=${userId} marketplace=${marketplaceId}: ${String(err)}`);
+    }
+  }
+
+  return sent;
+}
