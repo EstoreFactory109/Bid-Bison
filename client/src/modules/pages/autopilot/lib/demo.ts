@@ -1,0 +1,395 @@
+import { httpClient } from "../../../../core/api/httpClient";
+
+/**
+ * Demo mode: the real Autopilot screens, rendered from fabricated data.
+ *
+ * Reached with `?demo=1`. Every component on the page goes through `apiGet` below instead of
+ * calling httpClient directly, so what you see is the actual markup with its actual states —
+ * not a mockup that can drift from it. A new account has none of this data for weeks, and
+ * judging a screen by its empty state is how a screen ships with the wrong numbers on it.
+ *
+ * SAFE BY CONSTRUCTION, not by access control:
+ *
+ *  - Nothing is fetched. The handler never touches the network, so no account's figures can
+ *    appear beside the invented ones.
+ *  - Nothing is written. `apiPost` and `apiPut` refuse in demo mode and say so, so the Undo
+ *    and Apply buttons are live enough to click and cannot reach Amazon.
+ *  - The banner the page shows is not dismissible.
+ *
+ * That combination is why this is not gated to admins: a seller who stumbles onto the flag
+ * sees obviously invented numbers under a banner that says so, and can change nothing. A
+ * gate would add a failure mode (support cannot reproduce what a seller reports) without
+ * removing one.
+ *
+ * The numbers are deliberately specific and plausible rather than round. A screen full of
+ * 100s and 1,000s hides exactly the problems this is meant to surface: column widths,
+ * thousands separators, and a percentage that needs a sign in front of it.
+ */
+
+export const isDemoMode = (): boolean => {
+  try {
+    return new URLSearchParams(window.location.search).get("demo") === "1";
+  } catch {
+    return false;
+  }
+};
+
+const nowSec = Math.floor(Date.now() / 1000);
+const daysAgo = (n: number): number => nowSec - n * 86_400;
+
+/** Monday of the week containing `ymd`, as the server computes it. */
+function weekStartOf(d: Date): string {
+  const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7));
+  return x.toISOString().slice(0, 10);
+}
+const addDays = (ymd: string, n: number): string => {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+const THIS_WEEK = weekStartOf(new Date());
+
+const SETTINGS = {
+  marketplace_id: "ATVPDKIKX0DER",
+  mode: "auto",
+  target_acos: 28,
+  break_even_acos: 42,
+  bid_floor: 0.22,
+  bid_ceiling: 2.4,
+  aggressiveness: "balanced",
+  harvesting_enabled: true,
+  harvest_min_clicks: 12,
+  harvest_max_acos_multiple: 1.1,
+  negation_enabled: true,
+  negation_min_clicks_no_sale: 18,
+  negation_match_type: "NEGATIVE_EXACT",
+  dayparting_enabled: true,
+  last_planned_at: daysAgo(2),
+  paused_at: null,
+  paused_reason: null,
+  platform_enabled: true,
+  min_bid: 0.02,
+  bid_decimals: 2,
+  bid_currency: "$",
+  plan_weekday_label: "Monday",
+};
+
+const AUTOMATION = {
+  harvest: { id: 418, status: "ACTIVE", applied: 147, previewed: 0, lastRun: daysAgo(1) },
+  stock: { id: 402, status: "ACTIVE", pauseBelowDays: 14, resumeAtDays: 21 },
+  strategies: { active: 4 },
+};
+
+const PLANS = [
+  {
+    id: 912, status: "staged", source: "ai", trigger: "manual", error: null, rejections: "[]",
+    created_at: daysAgo(0) - 3_600, assignment_count: 87,
+    summary: "Scaled 14 campaigns that are converting under target, pulled back 23 that have drifted above it, and left 9 alone pending more clicks.",
+    harvest_enabled: true, harvest_min_clicks: 12, harvest_acos_multiple: 1.1, harvest_campaigns: 34,
+    negation_enabled: true, negation_min_clicks: 18, negation_match_type: "NEGATIVE_EXACT",
+  },
+  {
+    id: 908, status: "applied", source: "ai", trigger: "weekly", error: null,
+    rejections: '[{"code":"CHURN_GUARD"},{"code":"AD_TYPE_MISMATCH"},{"code":"CHURN_GUARD"}]',
+    created_at: daysAgo(2), assignment_count: 84,
+    summary: "Held most of the account steady and moved 11 strong performers onto Scale Winners.",
+    harvest_enabled: true, harvest_min_clicks: 12, harvest_acos_multiple: 1.1, harvest_campaigns: 31,
+    negation_enabled: true, negation_min_clicks: 18, negation_match_type: "NEGATIVE_EXACT",
+  },
+  {
+    id: 901, status: "superseded", source: "rule_based", trigger: "manual", error: null, rejections: "[]",
+    created_at: daysAgo(9), assignment_count: 79,
+    summary: null,
+    harvest_enabled: true, harvest_min_clicks: 10, harvest_acos_multiple: 1, harvest_campaigns: 28,
+    negation_enabled: false, negation_min_clicks: null, negation_match_type: null,
+  },
+  {
+    id: 894, status: "failed", source: "rule_based", trigger: "weekly",
+    error: "The AI planner was unavailable and the fallback found no campaign with enough data.",
+    rejections: "[]", created_at: daysAgo(16), assignment_count: null, summary: null,
+    harvest_enabled: null, harvest_min_clicks: null, harvest_acos_multiple: null, harvest_campaigns: null,
+    negation_enabled: null, negation_min_clicks: null, negation_match_type: null,
+  },
+];
+
+/** Four weeks of history per feature, so the pager has something to page through. */
+function historyWeeks(feature: string): any[] {
+  const week = (back: number, rows: any[]) => ({
+    week_start: addDays(THIS_WEEK, -7 * back),
+    week_end: addDays(THIS_WEEK, -7 * back + 6),
+    rows,
+  });
+
+  const row = (id: number, scope: number, name: string, over: Record<string, unknown>) => ({
+    id, feature, week_start: addDays(THIS_WEEK, 0), scope_id: scope, scope_name: name,
+    changes_applied: 0, changes_failed: 0, entities_touched: 0,
+    bid_increases: 0, bid_decreases: 0, avg_bid_change_pct: null, budget_changes: 0,
+    keywords_added: 0, keywords_negated: 0, entities_paused: 0, entities_enabled: 0,
+    undone_at: null, undone_entities: 0, ...over,
+  });
+
+  if (feature === "bid") {
+    return [
+      week(0, [
+        row(1, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+          changes_applied: 368, entities_touched: 289, bid_increases: 312, bid_decreases: 49,
+          budget_changes: 7, avg_bid_change_pct: 11.4,
+        }),
+        row(2, 772, "Reduce ACoS — Rein In the Bleeders (by Bid Bison AI)", {
+          changes_applied: 341, changes_failed: 12, entities_touched: 298,
+          bid_increases: 0, bid_decreases: 341, avg_bid_change_pct: -13.8,
+        }),
+        row(3, 605, "Soft-top summer push — my own rule", {
+          changes_applied: 146, entities_touched: 131, bid_decreases: 146,
+          avg_bid_change_pct: -9.2, undone_at: daysAgo(1), undone_entities: 131,
+        }),
+      ]),
+      week(1, [
+        row(4, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+          changes_applied: 294, entities_touched: 241, bid_increases: 277, bid_decreases: 17,
+          avg_bid_change_pct: 9.6,
+        }),
+        row(5, 772, "Reduce ACoS — Rein In the Bleeders (by Bid Bison AI)", {
+          changes_applied: 188, entities_touched: 170, bid_decreases: 188, avg_bid_change_pct: -16.1,
+        }),
+      ]),
+      week(2, [
+        row(6, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+          changes_applied: 412, entities_touched: 337, bid_increases: 365, bid_decreases: 47,
+          budget_changes: 3, avg_bid_change_pct: 12.8,
+        }),
+      ]),
+      week(3, [
+        row(7, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+          changes_applied: 58, entities_touched: 51, bid_increases: 58, avg_bid_change_pct: 7.1,
+        }),
+      ]),
+    ];
+  }
+
+  if (feature === "dayparting") {
+    return [
+      week(0, [
+        row(11, 23, "Jeep Soft Tops — SP Exact", {
+          changes_applied: 5488, entities_touched: 392, bid_increases: 2744, bid_decreases: 2744,
+          avg_bid_change_pct: -0.4,
+        }),
+        row(12, 24, "Racks — SP Broad", {
+          changes_applied: 3920, entities_touched: 280, bid_increases: 1960, bid_decreases: 1960,
+          avg_bid_change_pct: -0.2,
+        }),
+      ]),
+      week(1, [
+        row(13, 23, "Jeep Soft Tops — SP Exact", {
+          changes_applied: 5460, entities_touched: 390, bid_increases: 2730, bid_decreases: 2730,
+          avg_bid_change_pct: -0.4,
+        }),
+      ]),
+    ];
+  }
+
+  if (feature === "harvesting") {
+    return [
+      week(0, [
+        row(21, 418, "Keyword harvesting (by Bid Bison AI)", {
+          changes_applied: 63, entities_touched: 63, keywords_added: 41, keywords_negated: 22,
+        }),
+      ]),
+      week(1, [
+        row(22, 418, "Keyword harvesting (by Bid Bison AI)", {
+          changes_applied: 38, entities_touched: 38, keywords_added: 19, keywords_negated: 19,
+        }),
+      ]),
+      week(2, [
+        row(23, 418, "Keyword harvesting (by Bid Bison AI)", {
+          changes_applied: 46, changes_failed: 4, entities_touched: 46,
+          keywords_added: 31, keywords_negated: 15,
+        }),
+      ]),
+    ];
+  }
+
+  // stock
+  return [
+    week(0, [
+      row(31, 402, "Stock guard (by Bid Bison AI)", {
+        changes_applied: 9, entities_touched: 9, entities_paused: 6, entities_enabled: 3,
+      }),
+    ]),
+    week(2, [
+      row(32, 402, "Stock guard (by Bid Bison AI)", {
+        changes_applied: 4, entities_touched: 4, entities_paused: 4,
+      }),
+    ]),
+  ];
+}
+
+/** One plan in full, for the Review dialog: the same shape getPlanById returns. */
+const PLAN_DETAIL = {
+  ...PLANS[0],
+  marketplace_id: "ATVPDKIKX0DER",
+  applied_master_ids: [771, 772],
+  superseded_master_ids: [766],
+  model: "gpt-4o-mini",
+  input_tokens: 8412,
+  output_tokens: 1967,
+  staged_at: daysAgo(0) - 3_500,
+  applied_at: null,
+  validated_plan: JSON.stringify({
+    summary: PLANS[0]!.summary,
+    assignments: [
+      { campaignId: "c-4471", presetKey: "scale_winners", confidence: "high", source: "ai",
+        reason: "ACoS 19% against a 28% target across 41 orders — room to buy more of this." },
+      { campaignId: "c-4478", presetKey: "reduce_acos", confidence: "high", source: "ai",
+        reason: "ACoS 46% and climbing for three weeks; spend is outrunning the sales." },
+      { campaignId: "c-4502", presetKey: "maintain_acos", confidence: "medium", source: "ai",
+        reason: "Sitting within a point of target. Nothing to fix." },
+      { campaignId: "c-4510", presetKey: "new_launch", confidence: "medium", source: "rule_based",
+        reason: "31 days old with 6 orders — still gathering data." },
+    ],
+    harvesting: { enabled: true, campaignIds: ["c-4471", "c-4502"], minClicks: 12, maxAcosMultiple: 1.1 },
+    negation: { enabled: true, minClicksNoSale: 18, matchType: "NEGATIVE_EXACT" },
+    notes: ["Nine campaigns were left alone — too few clicks this window to tell anything from."],
+  }),
+  rejections: PLANS[0]!.rejections,
+};
+
+/** Dry-run rows for the Review dialog's preview table. */
+const DRY_RUN_ROWS = [
+  { id: 1, campaign_name: "Jeep Soft Tops — SP Exact", keyword_text: "jeep soft top", match_type: "EXACT", old_bid: 0.31, new_bid: 0.36, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
+  { id: 2, campaign_name: "Jeep Soft Tops — SP Exact", keyword_text: "jk soft top replacement", match_type: "PHRASE", old_bid: 0.95, new_bid: 1.01, display_change_text: "G2 Some room, push gently: +6%", status: "dry_run" },
+  { id: 3, campaign_name: "Racks — SP Broad", keyword_text: "wrangler roof rack", match_type: "BROAD", old_bid: 0.78, new_bid: 0.90, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
+  { id: 4, campaign_name: "Summer Tops — SP Exact", keyword_text: "bikini top jeep", match_type: "EXACT", old_bid: 0.25, new_bid: 0.22, display_change_text: "G3 Trim laggards: -12%", status: "dry_run" },
+];
+
+const UNDO_REASON: Record<string, string | null> = {
+  bid: null,
+  dayparting: null,
+  harvesting:
+    "Harvesting adds keywords and negatives rather than changing a value, so there is nothing to restore. Pause or remove them on the Keyword Harvesting page.",
+  stock:
+    "Stock rules pause ads while a product is running out and bring them back on their own once it is restocked. Switch the rule off to stop that.",
+};
+
+const UNDO_PREVIEW = {
+  feature: "bid",
+  week_start: THIS_WEEK,
+  scope_id: 771,
+  scope_name: "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)",
+  currency: "$",
+  supported: true,
+  unavailable_reason: null,
+  restorable: 238,
+  unrestorable: 9,
+  already_original: 4,
+  sample: [
+    { label: "jeep soft top", campaign_name: "Jeep Soft Tops — SP Exact", current: "$0.52", original: "$0.31" },
+    { label: "wrangler roof rack", campaign_name: "Racks — SP Broad", current: "$1.14", original: "$0.78" },
+    { label: "jk soft top replacement", campaign_name: "Jeep Soft Tops — SP Phrase", current: "$0.89", original: "$0.95" },
+    { label: "bikini top jeep", campaign_name: "Summer Tops — SP Exact", current: "$0.41", original: "$0.25" },
+    { label: "tj soft top black", campaign_name: "Jeep Soft Tops — SP Broad", current: "$0.67", original: "$0.44" },
+  ],
+};
+
+const PERFORMANCE = {
+  available: true,
+  automation_started_on: new Date(nowSec * 1000 - 62 * 86_400_000).toISOString().slice(0, 10),
+  days_compared: 62,
+  before: { spend: 14340.18, sales: 41206.44, orders: 712, clicks: 18944, acos: 34.8, roas: 2.87 },
+  after:  { spend: 14331.07, sales: 52884.91, orders: 918, clicks: 19106, acos: 27.1, roas: 3.69 },
+  change: { acos: -22.1, spend: -0.1, sales: 28.3, roas: 28.6 },
+};
+
+/** The shape httpClient hands back, so callers need no special case. */
+const ok = (payload: unknown) => ({ status: true as const, data: { data: payload }, message: "" });
+
+/**
+ * Routes one GET to its demo payload.
+ *
+ * Matched on the path prefix rather than an exact string, because two of these carry an id
+ * in the middle and one carries a query the caller built. An unmatched path returns an empty
+ * success rather than throwing: a demo that breaks the page it is demonstrating is worse
+ * than one with a gap in it.
+ */
+function demoGet(path: string, params?: Record<string, unknown>): ReturnType<typeof ok> {
+  if (path === "autopilot/settings") return ok(SETTINGS);
+  if (path === "autopilot/automation") return ok(AUTOMATION);
+  if (path === "autopilot/plans") return ok({ rows: PLANS, total: PLANS.length });
+
+  if (path === "autopilot/history/performance") return ok(PERFORMANCE);
+
+  if (path === "autopilot/history") {
+    const feature = String(params?.["feature"] ?? "bid");
+    const page = Math.max(1, Number(params?.["page"] ?? 1) || 1);
+    const all = historyWeeks(feature);
+    return ok({
+      weeks: all.slice(page - 1, page),
+      total_weeks: all.length,
+      page,
+      undo_unavailable_reason: UNDO_REASON[feature] ?? null,
+      dayparting_undo_stops_schedule: false,
+    });
+  }
+
+  if (/^autopilot\/history\/\d+\/undo-preview$/.test(path)) {
+    return ok({ ...UNDO_PREVIEW, dayparting_undo_stops_schedule: false });
+  }
+
+  if (/^autopilot\/plans\/\d+$/.test(path)) return ok(PLAN_DETAIL);
+
+  // The Review dialog reads its preview rows through the ordinary rule-log endpoint, so the
+  // demo has to answer that one too or the dialog polls a real account and finds nothing.
+  if (path === "rule-management/get-applied-rule-logs") {
+    return ok({ records: DRY_RUN_ROWS, pagination: { totalCount: DRY_RUN_ROWS.length } });
+  }
+
+  return ok(null);
+}
+
+// ── the seam every Autopilot component uses ──────────────────────────────────
+
+export async function apiGet<T = any>(
+  path: string,
+  params?: Record<string, unknown>,
+): Promise<{ status: boolean; data?: any; message?: string }> {
+  if (isDemoMode()) {
+    // A beat of latency, so the spinners and the "loading" states are exercised rather than
+    // skipped — those are part of what there is to look at.
+    await new Promise((r) => setTimeout(r, 120));
+    return demoGet(path, params);
+  }
+  return httpClient.get<T>(path, params as never, true) as never;
+}
+
+/** In demo mode a write is refused here, not at the server — nothing leaves the browser. */
+export function demoWriteBlocked(): { status: false; message: string } {
+  return {
+    status: false,
+    message: "Demo mode — nothing was changed. Drop ?demo=1 from the address to use your real account.",
+  };
+}
+
+export async function apiPost<T = any>(
+  path: string,
+  body?: unknown,
+): Promise<{ status: boolean; data?: any; message?: string }> {
+  if (isDemoMode()) return demoWriteBlocked();
+  return httpClient.post<T>(path, body as never, true) as never;
+}
+
+export async function apiPut<T = any>(
+  path: string,
+  body?: unknown,
+): Promise<{ status: boolean; data?: any; message?: string }> {
+  if (isDemoMode()) return demoWriteBlocked();
+  return httpClient.put<T>(path, body as never, true) as never;
+}
+
+/** The marketplace the demo pretends to be on, when the account has none to offer. */
+export const DEMO_MARKETPLACE = {
+  marketplace_id: "ATVPDKIKX0DER",
+  marketplace: "Amazon.com",
+  country: "United States",
+};

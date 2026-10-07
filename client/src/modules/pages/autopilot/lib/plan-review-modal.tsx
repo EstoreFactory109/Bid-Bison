@@ -1,6 +1,6 @@
 import { Button, Modal, Popconfirm, Spin, Table, Tag } from "antd";
 import React, { useEffect, useState } from "react";
-import { httpClient } from "../../../../core/api/httpClient";
+import { apiGet, apiPost, isDemoMode } from "./demo";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -40,7 +40,7 @@ const PlanReviewModal = ({
   const load = async () => {
     if (!planId) return;
     setLoading(true);
-    const res = await httpClient.get<any>(`autopilot/plans/${planId}`, undefined, true);
+    const res = await apiGet(`autopilot/plans/${planId}`);
     if (res.status) {
       setPlan((res.data as any)?.data ?? null);
     } else {
@@ -52,16 +52,17 @@ const PlanReviewModal = ({
   const loadDryRun = async (masterIds: number[]) => {
     if (!masterIds.length || !marketplaceId) return;
     setRowsLoading(true);
-    await sleep(FIRST_POLL_MS);
+    // The wait exists because the dry run is still being written when the dialog opens.
+    // In demo mode the rows are already there, and a ten-second spinner would be the most
+    // memorable thing about the screen.
+    if (!isDemoMode()) await sleep(FIRST_POLL_MS);
 
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
       const collected: any[] = [];
       for (const masterId of masterIds) {
-        const res = await httpClient.get<any>(
-          "rule-management/get-applied-rule-logs",
-          { marketplace_id: marketplaceId, master_rule_id: masterId, page: 1, pageSize: 100 },
-          true,
-        );
+        const res = await apiGet("rule-management/get-applied-rule-logs", {
+          marketplace_id: marketplaceId, master_rule_id: masterId, page: 1, pageSize: 100,
+        });
         if (res.status) {
           const records = (res.data as any)?.data?.records ?? (res.data as any)?.records ?? [];
           if (Array.isArray(records)) collected.push(...records);
@@ -91,7 +92,7 @@ const PlanReviewModal = ({
   const act = async (path: string, successMessage: string) => {
     if (!planId) return;
     setActing(true);
-    const res = await httpClient.post<any>(`autopilot/plans/${planId}/${path}`, {}, true);
+    const res = await apiPost(`autopilot/plans/${planId}/${path}`, {});
     if (res.status) {
       DisplayNotification("success", "Success", (res.data as any)?.message ?? successMessage);
       onChanged();

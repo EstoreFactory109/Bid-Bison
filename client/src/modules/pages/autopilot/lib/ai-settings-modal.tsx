@@ -1,6 +1,6 @@
 import { InputNumber, Modal, Segmented, Tooltip } from "antd";
 import { useEffect, useState } from "react";
-import { httpClient } from "../../../../core/api/httpClient";
+import { apiPut } from "./demo";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -103,14 +103,14 @@ const AiSettingsModal = ({
     // `mode` is deliberately NOT sent. It belongs to the switch on the Autopilot page, and
     // posting it back from here would re-assert whatever value this dialog happened to load
     // — undoing a seller who switched Autopilot off in another tab.
-    const res = await httpClient.put<any>("autopilot/settings", {
+    const res = await apiPut("autopilot/settings", {
       marketplace_id: marketplaceId,
       target_acos: targetAcos,
       break_even_acos: breakEven ?? null,
       bid_floor: bidFloor,
       bid_ceiling: bidCeiling,
       aggressiveness,
-    }, true);
+    });
     setSaving(false);
 
     if (!res.status) {

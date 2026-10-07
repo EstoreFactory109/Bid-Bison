@@ -1,6 +1,6 @@
 import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
-import { httpClient } from "../../../core/api/httpClient";
+import { apiGet, apiPost, apiPut, isDemoMode, DEMO_MARKETPLACE } from "./lib/demo";
 import BetaBadge from "../../../component/beta-badge";
 import { GlobalContext } from "../../../commonContext";
 import {
@@ -86,7 +86,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
   const loadSettings = async (marketplaceId: string) => {
     setSettingsLoading(true);
-    const res = await httpClient.get<any>("autopilot/settings", { marketplace_id: marketplaceId }, true);
+    const res = await apiGet("autopilot/settings", { marketplace_id: marketplaceId });
     if (res.status) {
       setSettings((res.data as any)?.data ?? null);
     } else {
@@ -98,17 +98,17 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const loadPlans = async (marketplaceId: string) => {
     setPlansLoading(true);
     setPlansFetched(true);
-    const res = await httpClient.get<any>(
-      "autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 }, true,
-    );
+    const res = await apiGet("autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 });
     const body = res.status ? (res.data as any)?.data ?? {} : {};
     setPlans(Array.isArray(body?.rows) ? body.rows : []);
     setPlansLoading(false);
   };
 
   const bootstrap = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    const list = marketplace?.marketplace_list || [];
+    const marketplace = isDemoMode() ? null : await GetMarketplaceDropdown();
+    // In demo mode the account's own marketplaces are not read at all — an invented one is
+    // used instead, so the screens render on a brand-new account with nothing connected.
+    const list = isDemoMode() ? [DEMO_MARKETPLACE] : (marketplace?.marketplace_list || []);
     if (!list.length) {
       setSettingsLoading(false);
       setPlansLoading(false);
@@ -183,7 +183,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const generateNow = async () => {
     if (!selectedMarketplace) return;
     setGenerating(true);
-    const res = await httpClient.post<any>("autopilot/plans/generate", { marketplace_id: selectedMarketplace }, true);
+    const res = await apiPost("autopilot/plans/generate", { marketplace_id: selectedMarketplace });
     setGenerating(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
@@ -204,7 +204,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
    */
   const applyPlan = async (planId: number) => {
     setApplyingId(planId);
-    const res = await httpClient.post<any>(`autopilot/plans/${planId}/activate`, {}, true);
+    const res = await apiPost(`autopilot/plans/${planId}/activate`, {});
     setApplyingId(null);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message ?? "Could not apply the plan.");
@@ -217,9 +217,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const pauseAutopilot = async () => {
     if (!selectedMarketplace) return;
     setPausing(true);
-    const res = await httpClient.post<any>(
-      "autopilot/pause", { marketplace_id: selectedMarketplace, reason: "Paused by user" }, true,
-    );
+    const res = await apiPost("autopilot/pause", { marketplace_id: selectedMarketplace, reason: "Paused by user" });
     setPausing(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
@@ -231,7 +229,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
   const resumeAutopilot = async () => {
     if (!selectedMarketplace) return;
-    const res = await httpClient.post<any>("autopilot/resume", { marketplace_id: selectedMarketplace }, true);
+    const res = await apiPost("autopilot/resume", { marketplace_id: selectedMarketplace });
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
       return;
@@ -289,6 +287,26 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
 
           <div className="card-body">
+            {isDemoMode() && (
+              <div
+                className="d-flex align-items-start gap-3 mb-6"
+                style={{
+                  background: "rgba(245, 165, 36, 0.14)",
+                  borderLeft: "3px solid #F5A524",
+                  borderRadius: 6,
+                  padding: "14px 18px",
+                }}
+              >
+                <i className="ki-outline ki-information-5 fs-2x" style={{ color: "#B07400" }} />
+                <div className="fs-7">
+                  <span className="fw-bold">Demo data.</span> Every figure on this page is
+                  invented, nothing is read from your account, and nothing you press here
+                  changes anything. Remove <code>?demo=1</code> from the address to go back
+                  to your own data.
+                </div>
+              </div>
+            )}
+
             {!platformEnabled && (
               <div className="alert alert-info d-flex flex-column mb-6">
                 <span className="fw-bold">Autopilot is not switched on for your account yet.</span>

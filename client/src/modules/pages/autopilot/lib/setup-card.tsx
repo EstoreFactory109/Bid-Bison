@@ -1,6 +1,6 @@
 import { Button, Segmented } from "antd";
 import { useEffect, useState } from "react";
-import { httpClient } from "../../../../core/api/httpClient";
+import { apiPut } from "./demo";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -99,10 +99,7 @@ const SetupCard = ({
     // Only `mode` is sent. Everything else on the settings row belongs to other screens, and
     // echoing this component's copy of it back would overwrite a change made elsewhere with
     // whatever was loaded when this page opened.
-    const res = await httpClient.put<any>("autopilot/settings", {
-      marketplace_id: marketplaceId,
-      mode,
-    }, true);
+    const res = await apiPut("autopilot/settings", { marketplace_id: marketplaceId, mode });
     setSaving(false);
 
     if (!res.status) {
