@@ -99,17 +99,40 @@ export function isUnlockedPath(pathname: string): boolean {
  *     switch, not a Stripe subscription state.
  */
 export function isSubscriptionBlocked(): boolean {
-  if (localStorage.getItem("isAdmin") === "1") return false;
+  if (isExemptFromSubscriptionGates()) return false;
+  const userData = safeJsonParse(localStorage.getItem("user_data"));
+  return !isSubscriptionActive(userData?.stripe_status);
+}
+
+function isExemptFromSubscriptionGates(): boolean {
+  if (localStorage.getItem("isAdmin") === "1") return true;
 
   const userType = localStorage.getItem("user_type");
-  if (userType === "1" || userType === "2") return false;
+  if (userType === "1" || userType === "2") return true;
 
   const userData = safeJsonParse(localStorage.getItem("user_data"));
-  if (userData?.login_source === "switch_user") return false;
-  if (safeJsonParse(localStorage.getItem("agency_parent_data"))) return false;
+  if (userData?.login_source === "switch_user") return true;
+  if (safeJsonParse(localStorage.getItem("agency_parent_data"))) return true;
 
   // An agency governs this client — the agency lockout is the relevant gate.
-  if (userData?.agency_state != null && String(userData.agency_state) !== "") return false;
+  return userData?.agency_state != null && String(userData.agency_state) !== "";
+}
 
-  return !isSubscriptionActive(userData?.stripe_status);
+/**
+ * Unix seconds a customer-requested pause ends, or null when not paused.
+ *
+ * Distinct from `stripe_status === "paused"`, which means a trial ended without a
+ * card and locks the account. A customer pause keeps the account usable behind
+ * the resume popup.
+ */
+export function subscriptionPausedUntil(userData: unknown, nowMs: number = Date.now()): number | null {
+  const raw = (userData as { subscription_paused_until?: unknown } | null)?.subscription_paused_until;
+  const until = Number(raw);
+  return raw != null && Number.isFinite(until) && until * 1000 > nowMs ? until : null;
+}
+
+/** True when this session should see the "resume your subscription" popup. */
+export function shouldShowPausedPopup(pathname: string): boolean {
+  if (isUnlockedPath(pathname) || isExemptFromSubscriptionGates()) return false;
+  return subscriptionPausedUntil(safeJsonParse(localStorage.getItem("user_data"))) !== null;
 }

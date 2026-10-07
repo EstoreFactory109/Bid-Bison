@@ -1731,8 +1731,26 @@ export interface BudgetRecommendedEventsRequest {
  * consumes: top-level has_active_plan / next_billing_date / user_data plus a
  * nested subscription_details block.
  */
+/** Why a subscription cannot be paused right now; null when it can. */
+export type PauseIneligibleReason =
+  | 'no_subscription'
+  | 'managed'
+  | 'not_monthly'
+  | 'not_paid'
+  | 'already_paused'
+  | 'limit_reached';
+
+export interface PauseState {
+  /** Unix seconds the current pause ends; null when not paused. */
+  paused_until: number | null;
+  can_pause: boolean;
+  pauses_remaining: number;
+  reason: PauseIneligibleReason | null;
+}
+
 export interface SubscriptionDetailsResult {
   has_active_plan: boolean;
+  pause: PauseState;
   /** Stable tier key ('starter' | 'growth' | …), null when there is no plan. */
   plan_key: PlanName | null;
   /**

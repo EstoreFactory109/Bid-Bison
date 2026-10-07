@@ -37,6 +37,8 @@ const SubscriptionPlan = () => {
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelingSubscription, setCancelingSubscription] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [pausing, setPausing] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [showChangePlan, setShowChangePlan] = useState(false);
   const [marketplaceAllowance, setMarketplaceAllowance] = useState(null);
   const [interval, setBillingInterval] = useState<BillingInterval>("month");
@@ -74,6 +76,11 @@ const SubscriptionPlan = () => {
     activePlanDetails?.subscription_details?.status ?? stripeStatus ?? ""
   ).toLowerCase();
   const isPaused = subStatus === "paused";
+  // A customer-requested pause (billing skipped, automations off) — NOT the no-card
+  // trial pause above, which locks the account until a card is added.
+  const pauseState = activePlanDetails?.pause ?? null;
+  const pausedUntil = pauseState?.paused_until ?? null;
+  const isVoluntarilyPaused = pausedUntil != null && pausedUntil * 1000 > Date.now();
   const isPastDue = subStatus === "past_due";
 
   /**
@@ -421,6 +428,55 @@ const SubscriptionPlan = () => {
     }
   };
 
+  const handlePauseSubscription = async (days) => {
+    try {
+      setPausing(true);
+      const response = await MakeApiCall(
+        "subscription/pause",
+        "post",
+        { days, reason: cancelReason || undefined },
+        true
+      );
+      if (response?.status) {
+        DisplayNotification(
+          "success",
+          "Subscription paused",
+          `You won't be billed for the next ${days} days.`
+        );
+        mergeUserData((response as any)?.data?.user_data);
+        setShowCancelModal(false);
+        setCancelReason("");
+        await CheckCurrentSubscription();
+      } else {
+        DisplayNotification("error", "Error", response?.message || "Failed to pause subscription");
+      }
+    } catch (error) {
+      DisplayNotification("error", "Error", "Something went wrong while pausing your subscription");
+      console.error("Error pausing subscription:", error);
+    } finally {
+      setPausing(false);
+    }
+  };
+
+  const handleResumeSubscription = async () => {
+    try {
+      setResuming(true);
+      const response = await MakeApiCall("subscription/resume", "post", null, true);
+      if (response?.status) {
+        DisplayNotification("success", "Subscription resumed", "Billing and automations are running again.");
+        mergeUserData({ ...((response as any)?.data?.user_data ?? {}), subscription_paused_until: null });
+        await CheckCurrentSubscription();
+      } else {
+        DisplayNotification("error", "Error", response?.message || "Failed to resume subscription");
+      }
+    } catch (error) {
+      DisplayNotification("error", "Error", "Something went wrong while resuming your subscription");
+      console.error("Error resuming subscription:", error);
+    } finally {
+      setResuming(false);
+    }
+  };
+
   const handleCancelSubscription = async () => {
     if (!cancelReason) {
       DisplayNotification(
@@ -569,6 +625,33 @@ const SubscriptionPlan = () => {
                     : isPastDue
                     ? "Update payment method"
                     : "Add payment method"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isVoluntarilyPaused && hasActivePlan && (
+            <div className="alert alert-warning billing-alert mb-6" role="alert">
+              <div className="d-flex align-items-start gap-3 flex-wrap">
+                <i className="fas fa-pause-circle mt-1" />
+                <div className="flex-grow-1">
+                  <div className="fw-bold mb-1">
+                    Subscription paused until{" "}
+                    {dayjs(pausedUntil * 1000).format("MMM DD, YYYY")}
+                  </div>
+                  <div className="billing-alert-text">
+                    You won't be billed while paused, and your automations aren't
+                    changing your campaigns. Reports keep updating. Billing resumes
+                    automatically on that date, or resume now.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary billing-btn-secondary"
+                  onClick={handleResumeSubscription}
+                  disabled={resuming}
+                >
+                  {resuming ? "Resuming…" : "Resume now"}
                 </button>
               </div>
             </div>
@@ -950,6 +1033,9 @@ const SubscriptionPlan = () => {
         onSubmit={handleCancelSubscription}
         cancelReasons={cancelReasons}
         revokesNow={cancelRevokesNow}
+        pause={pauseState}
+        onPause={handlePauseSubscription}
+        pausing={pausing}
       />
     </div>
   );

@@ -13,6 +13,8 @@ import {
   isSubscriptionBlocked,
   isUnlockedPath,
   safeLandingPath,
+  shouldShowPausedPopup,
+  subscriptionPausedUntil,
   SUBSCRIPTION_REQUIRED_EVENT,
 } from "../../core/auth/subscriptionAccess";
 import { GlobalContext } from "../../commonContext";
@@ -20,6 +22,7 @@ import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
 import SubscriptionLocked from "./subscription-locked";
 import AddPhoneModal from "./add-phone-modal";
+import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
 import { rememberReturnTo } from "../../core/auth/returnTo";
 
@@ -66,6 +69,7 @@ const PageIndex = () => {
   const location = useLocation();
   const [sidebarToggle, setSidebarToggle] = useState(false);
   const [agencyBlocked, setAgencyBlocked] = useState(() => isAgencyBlocked());
+  const [pausedPopup, setPausedPopup] = useState(() => shouldShowPausedPopup(location.pathname));
   const [subscriptionBlocked, setSubscriptionBlocked] = useState(() =>
     isSubscriptionBlocked()
   );
@@ -207,6 +211,7 @@ const PageIndex = () => {
 
         setAgencyBlocked(isAgencyBlocked());
         setSubscriptionBlocked(isSubscriptionBlocked());
+        setPausedPopup(shouldShowPausedPopup(location.pathname));
       })
       .catch(() => {
         // Fail open — a transient error must never lock out a valid session.
@@ -268,6 +273,7 @@ const PageIndex = () => {
   useEffect(() => {
     setAgencyBlocked(isAgencyBlocked());
     setSubscriptionBlocked(isSubscriptionBlocked());
+    setPausedPopup(shouldShowPausedPopup(location.pathname));
 
     const onAgencyInactive = () => setAgencyBlocked(true);
     const onSubscriptionRequired = () => setSubscriptionBlocked(true);
@@ -352,6 +358,13 @@ const PageIndex = () => {
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign
                   was Amazon's raw error on whatever page the seller happened to open. */}
               <ReconnectPromptModal />
+              <SubscriptionPausedModal
+                open={pausedPopup}
+                pausedUntil={subscriptionPausedUntil(
+                  safeJsonParse(localStorage.getItem("user_data"))
+                )}
+                onResumed={() => setPausedPopup(false)}
+              />
             </div>
             <Footer />
           </div>

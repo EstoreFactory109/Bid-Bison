@@ -1895,6 +1895,111 @@ function cancellationEmailHtml(
 </html>`;
 }
 
+// ─── Subscription paused (team notification) ─────────────────────────────────
+
+export interface SubscriptionPauseNotice {
+  name: string;
+  email: string;
+  userId: string | number;
+  plan: string;
+  durationDays: number;
+  /** Unix seconds billing resumes automatically. */
+  resumesAt: number;
+  /** Cancel reason the customer had picked before choosing to pause instead. */
+  reason?: string | null;
+  /** 1-based count of pauses in the last 365 days, including this one. */
+  pauseNumber: number;
+}
+
+/** A customer chose a pause over cancelling — a save, but one worth following up. */
+export async function sendSubscriptionPausedNotification(notice: SubscriptionPauseNotice): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const fmt = (d: Date) => d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
+  const reason = notice.reason?.trim() || 'Not provided';
+
+  const rows: Array<[string, string]> = [
+    ['Name',            escHtml(notice.name)],
+    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['User ID',         escHtml(String(notice.userId))],
+    ['Plan',            escHtml(notice.plan)],
+    ['Paused for',      `${notice.durationDays} days`],
+    ['Billing resumes', escHtml(fmt(new Date(notice.resumesAt * 1000)))],
+    ['Pauses this year', `${notice.pauseNumber} of 3`],
+  ];
+  const rowHtml = rows
+    .map(
+      ([label, value], i, all) => `
+              <tr>
+                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                </td>
+              </tr>`,
+    )
+    .join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Subscription Paused — Bid Bison</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:#FEF3C7;color:#92400E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                &#10074;&#10074; Subscription Paused
+              </td></tr>
+            </table>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A customer paused instead of cancelling</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">Billing and automations are paused; reports keep syncing. Billing resumes on its own on the date below.</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;margin-bottom:28px;">
+              <tr>
+                <td style="padding:18px 24px;">
+                  <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason they were cancelling</div>
+                  <div style="font-size:17px;font-weight:700;color:#0F1923;line-height:1.5;">${escHtml(reason)}</div>
+                </td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+
+  const info = await send({
+    from:    `"Bid Bison" <${fromEmail}>`,
+    to:      NOTIFY_EMAILS,
+    subject: `Subscription paused ${notice.durationDays} days — ${notice.name} (${notice.email}) — ${reason}`,
+    html,
+  });
+  console.log(`[mail] Pause notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+}
+
 // ─── Next-step admin notification ────────────────────────────────────────────
 
 export async function sendNextStepAdminNotification(

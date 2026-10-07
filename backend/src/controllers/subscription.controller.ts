@@ -26,10 +26,12 @@ async function getUserDbName(userId: string | number): Promise<string | null> {
 }
 
 function serviceError(res: Response, err: unknown): void {
-  const e = err as { statusCode?: number; message?: string };
+  const e = err as { statusCode?: number; message?: string; code?: unknown };
   const status = e.statusCode ?? 500;
   const message = e.message ?? 'Internal server error';
-  res.status(status).json({ message });
+  // Machine-readable codes are ours (e.g. PAUSE_LIMIT_REACHED); never echo a driver's.
+  const code = status < 500 && typeof e.code === 'string' ? e.code : undefined;
+  res.status(status).json(code ? { message, code } : { message });
 }
 
 const FRONTEND_FALLBACK_URL = 'https://members.bidbison.com';
@@ -218,6 +220,47 @@ export const subscriptionController = {
         message: 'Subscription cancelled successfully',
         user_data: result.user_data,
       });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async pause(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) {
+        res.status(404).json({ message: 'User database not provisioned' });
+        return;
+      }
+      const body = (req.body ?? {}) as { days?: unknown; reason?: unknown };
+      const result = await subscriptionService.pauseSubscription(
+        userId,
+        dbName,
+        Number(body.days),
+        typeof body.reason === 'string' ? body.reason.slice(0, 255) : undefined,
+      );
+      res.json({
+        status: true,
+        message: 'Subscription paused',
+        user_data: result.user_data,
+        paused_until: result.paused_until,
+      });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
+  async resumePause(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) {
+        res.status(404).json({ message: 'User database not provisioned' });
+        return;
+      }
+      const result = await subscriptionService.resumePausedSubscription(userId, dbName);
+      res.json({ status: true, message: 'Subscription resumed', user_data: result.user_data });
     } catch (err) {
       serviceError(res, err);
     }
