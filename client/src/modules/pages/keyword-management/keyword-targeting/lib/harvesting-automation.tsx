@@ -113,7 +113,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           <button className="btn btn-primary" onClick={() => setSetupOpen(true)}>
             Set it up
           </button>
-          <AutomationNote what="keyword harvesting" className="mt-6" />
+          <AutomationNote target="harvesting" what="keyword harvesting" className="mt-6" />
         </div>
         <HarvestingSetupModal
           open={setupOpen}
@@ -228,7 +228,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </div>
         </div>
 
-        <AutomationNote what="keyword harvesting" className="mt-7" />
+        <AutomationNote target="harvesting" what="keyword harvesting" className="mt-7" />
 
         <div className="d-flex align-items-center gap-3 mt-5">
           <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>

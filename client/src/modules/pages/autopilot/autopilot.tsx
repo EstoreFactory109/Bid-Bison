@@ -61,6 +61,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // does not refetch and switching marketplace does.
   const [plansFetched, setPlansFetched] = useState(false);
   const [activeTab, setActiveTab] = useState("history");
+  // Which feature's plans are showing. Lifted out of PlanTabs so a card below can point
+  // at its own without the two components having to agree on a ref.
+  const [planFeature, setPlanFeature] = useState("bid");
 
   const [generating, setGenerating] = useState(false);
   const [pausing, setPausing] = useState(false);
@@ -129,6 +132,31 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     // selected ads account remounts the whole router, so that case needs no dep here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contextValue?.data?.selected_sub_user]);
+
+  /**
+   * Opened straight from another page's "Let AI do it", which links here with ?setup=<what>.
+   *
+   * Waits for the settings, because two of these dialogs decide what to ask for from them: a
+   * dialog opened against a null settings object asks an already-configured account for
+   * everything again, and then re-initialises itself into a shorter form under the seller's
+   * hands when the real values land a moment later.
+   *
+   * The flag is stripped only once a dialog actually opens, so a refresh cannot reopen one
+   * the seller has just closed, and an early return cannot consume it.
+   */
+  useEffect(() => {
+    if (settingsLoading || !selectedMarketplace) return;
+    const params = new URLSearchParams(window.location.search);
+    const want = params.get("setup");
+    if (!want) return;
+    params.delete("setup");
+    const qs = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
+
+    if (want === "bid") setBidOpen(true);
+    else if (want === "harvesting") setHarvestOpen(true);
+    else if (want === "stock") setStockOpen(true);
+  }, [settingsLoading, selectedMarketplace]);
 
   const onMarketplaceChange = (mid: string) => {
     setSelectedMarketplace(mid);
@@ -303,10 +331,16 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <AutomationStatus
           marketplaceId={selectedMarketplace}
           settings={settings}
+          currencySign={currencySign}
           refreshKey={statusKey}
-          onAddBid={() => setBidOpen(true)}
-          onAddHarvest={() => setHarvestOpen(true)}
-          onAddStock={() => setStockOpen(true)}
+          onSetUpBid={() => setBidOpen(true)}
+          onSetUpHarvest={() => setHarvestOpen(true)}
+          onSetUpStock={() => setStockOpen(true)}
+          onViewPlans={(feature) => {
+            setPlanFeature(feature);
+            setActiveTab("plans");
+            if (!plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
+          }}
         />
       </div>
 
@@ -331,6 +365,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                   label: "Plans",
                   children: (
                     <PlanTabs
+                      feature={planFeature}
+                      onFeatureChange={setPlanFeature}
                       plans={plans}
                       loading={plansLoading}
                       canPlan={isOn && configured && platformEnabled}

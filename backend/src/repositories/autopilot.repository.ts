@@ -311,7 +311,10 @@ export const autopilotRepository = {
    */
   async getAutomationSummary(dbName: string, marketplaceId: string): Promise<{
     harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
-    stock:   { id: number; status: string } | null;
+    // `pauseBelowDays` / `resumeAtDays` so the card can state the rule in the seller's own
+    // numbers rather than just "set up" — the thresholds ARE the rule, and a card that will
+    // not say them is asking the seller to go and look somewhere else to trust it.
+    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
     strategies: { active: number };
   }> {
     const pool = getTenantPool(dbName);
@@ -328,7 +331,41 @@ export const autopilotRepository = {
     };
 
     const harvestMaster = await named('search_term', HARVEST_RULE_NAMES);
-    const stock         = await named('inventory',  STOCK_RULE_NAMES);
+    const stockMaster   = await named('inventory',  STOCK_RULE_NAMES);
+
+    /**
+     * The two days-of-cover figures, read back out of the sub-rule's criteria JSON.
+     *
+     * Stored as the rule engine's generic `[{attribute, operator, value}]` rather than as
+     * columns, so they are picked out by attribute. A rule with no resume criterion is
+     * normal — the Stock Rules page treats that as "ads come back as soon as stock is no
+     * longer below the pause level" — so null there is a value, not a failure.
+     */
+    let stock = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['stock'];
+    if (stockMaster) {
+      const [subRows] = await pool.query<RowDataPacket[]>(
+        `SELECT criteria, negative_criteria FROM rule_management
+          WHERE master_rule_id = ? AND rule_type = 'products' LIMIT 1`,
+        [stockMaster.id],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+      const daysIn = (raw: unknown): number | null => {
+        try {
+          const list = JSON.parse(String(raw ?? '[]'));
+          if (!Array.isArray(list)) return null;
+          const hit = list.find((c) => String(c?.attribute ?? '') === 'days_of_stock');
+          const v = Number(hit?.value);
+          return Number.isFinite(v) ? v : null;
+        } catch { return null; }
+      };
+
+      const sub = (subRows as RowDataPacket[])[0];
+      stock = {
+        ...stockMaster,
+        pauseBelowDays: daysIn(sub?.['criteria']),
+        resumeAtDays:   daysIn(sub?.['negative_criteria']),
+      };
+    }
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {

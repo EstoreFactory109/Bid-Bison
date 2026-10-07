@@ -1,5 +1,4 @@
 import { Button, Empty, Popconfirm, Table, Tabs, Tag, Tooltip } from "antd";
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 
@@ -71,6 +70,8 @@ const NothingPlanned = ({
 );
 
 const PlanTabs = ({
+  feature,
+  onFeatureChange,
   plans,
   loading,
   canPlan,
@@ -81,6 +82,9 @@ const PlanTabs = ({
   applyingId,
   onAddStock,
 }: {
+  /** Controlled by the page, so a card above can open its own feature's plans. */
+  feature: string;
+  onFeatureChange: (f: string) => void;
   plans: any[];
   loading: boolean;
   canPlan: boolean;
@@ -92,7 +96,6 @@ const PlanTabs = ({
   onAddStock: () => void;
 }) => {
   const navigate = useNavigate();
-  const [tab, setTab] = useState("bid");
 
   const staged = plans.filter((p) => p?.status === "staged");
 
@@ -271,8 +274,8 @@ const PlanTabs = ({
       )}
 
       <Tabs
-        activeKey={tab}
-        onChange={setTab}
+        activeKey={feature}
+        onChange={onFeatureChange}
         items={[
           { key: "bid", label: "Bid strategies", children: table(bidColumns) },
           {

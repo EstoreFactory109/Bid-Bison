@@ -416,7 +416,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             rule's log.
           </div>
 
-          <AutomationNote what="stock rules" className="mb-5" />
+          <AutomationNote target="stock" what="stock rules" className="mb-5" />
 
           <Table
             columns={columns}

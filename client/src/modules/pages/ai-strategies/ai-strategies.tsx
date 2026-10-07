@@ -644,7 +644,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               <div className="card-title fw-bold fs-4 mb-4">Your strategies</div>
               {/* The only addition to this page. Someone picking presets by hand has no way
                   to discover that the same thing can be done for them. */}
-              <AutomationNote what="strategies" />
+              <AutomationNote target="bid" what="strategies" />
             </div>
             <div className="card-body py-2">
               <Table

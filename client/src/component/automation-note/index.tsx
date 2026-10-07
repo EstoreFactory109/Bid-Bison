@@ -13,6 +13,11 @@ import { useNavigate } from "react-router-dom";
  * themselves, "this is part of a bigger thing" is a fact about our architecture; "we can do
  * this for you" is a fact about their afternoon.
  *
+ * The button opens the matching dialog on the Autopilot page — the bid targets from the
+ * strategies page, the harvesting thresholds from the harvesting page, and so on. Landing on
+ * the page and leaving them to find the right card would be the same "relocating the problem"
+ * the dialogs were introduced to avoid.
+ *
  * Amber, the same #F5A524 the BETA marker uses, and for the same reason: this is the colour
  * this product has already taught people means "the automatic part". A second accent for the
  * same idea would make them two ideas. The colours are literals rather than theme tokens,
@@ -21,12 +26,21 @@ import { useNavigate } from "react-router-dom";
  *
  * NOT shown on the Autopilot page itself, for the obvious reason.
  */
+/**
+ * Which setup dialog the Autopilot page should open on arrival. The page reads this back off
+ * the query string, so the seller lands on the thing they were already looking at rather
+ * than on a page of three cards they then have to match against where they came from.
+ */
+export type AutomationTarget = "bid" | "harvesting" | "stock";
+
 const AutomationNote = ({
   /** What this page's work is, finishing "…your <what>". Keep it to two or three words. */
   what = "rules",
+  target,
   className = "",
 }: {
   what?: string;
+  target: AutomationTarget;
   className?: string;
 }) => {
   const navigate = useNavigate();
@@ -54,7 +68,7 @@ const AutomationNote = ({
           blue — against an amber ground that reads as two unrelated things stuck together. */}
       <button
         type="button"
-        onClick={() => navigate("/automation/autopilot")}
+        onClick={() => navigate(`/automation/autopilot?setup=${target}`)}
         className="flex-shrink-0"
         style={{
           background: "#F5A524",
