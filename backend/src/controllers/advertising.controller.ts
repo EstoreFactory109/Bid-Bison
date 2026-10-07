@@ -1224,7 +1224,7 @@ export const advertisingController = {
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      const status = msg.includes('not found') ? 404 : 500;
+      const status = msg.includes('not found') ? 404 : msg.includes('managed by Autopilot') ? 409 : 500;
       res.status(status).json({ success: false, message: msg });
     }
   },

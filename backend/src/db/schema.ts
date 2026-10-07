@@ -323,3 +323,35 @@ export const lifecycleEmailLog = mysqlTable('lifecycle_email_log', {
   uniqueIndex('udx-lifecycle_email_log-user-email-run').on(t.user_id, t.email_key, t.flow_entered_at),
   index('idx-lifecycle_email_log-user_id-sent_at').on(t.user_id, t.sent_at),
 ]);
+
+/**
+ * One row per Amazon Marketing Stream subscription (user × ad profile × dataset).
+ *
+ * Lives in the MAIN DB because the SQS poller sees every tenant's messages on shared queues
+ * and needs a global lookup to route them. A message carries Amazon's numeric advertiser_id,
+ * which nothing else in the system stores — so `advertiser_id` starts NULL and is learned by
+ * the ingest worker the first time it matches one of the message's campaigns to this tenant.
+ */
+export const amsSubscriptions = mysqlTable('ams_subscriptions', {
+  id:              int('id').primaryKey().autoincrement(),
+  user_id:         int('user_id').notNull(),
+  db_name:         varchar('db_name', { length: 100 }).notNull(),
+  marketplace_id:  varchar('marketplace_id', { length: 50 }).notNull(),
+  profile_id:      varchar('profile_id', { length: 50 }).notNull(),
+  advertiser_id:   varchar('advertiser_id', { length: 50 }),
+  // Ads API region: na | eu | fe
+  region:          varchar('region', { length: 8 }).notNull(),
+  dataset_id:      varchar('dataset_id', { length: 50 }).notNull(),
+  subscription_id: varchar('subscription_id', { length: 255 }),
+  destination_arn: varchar('destination_arn', { length: 512 }),
+  // PENDING | ACTIVE | ARCHIVED | FAILED (mirrors Amazon's status where known)
+  status:          varchar('status', { length: 32 }).notNull(),
+  last_message_at: bigint('last_message_at', { mode: 'number' }),
+  last_error:      text('last_error'),
+  created_at:      bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:      bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('udx-ams_subscriptions-user-profile-dataset').on(t.user_id, t.profile_id, t.dataset_id),
+  index('idx-ams_subscriptions-advertiser-mkt').on(t.advertiser_id, t.marketplace_id),
+  index('idx-ams_subscriptions-mkt-status').on(t.marketplace_id, t.status),
+]);

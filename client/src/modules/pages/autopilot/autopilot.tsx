@@ -12,6 +12,7 @@ import {
 import SetupCard from "./lib/setup-card";
 import AutomationStatus from "./lib/automation-status";
 import PlanReviewModal from "./lib/plan-review-modal";
+import DaypartingCard from "./lib/dayparting-card";
 
 /**
  * Autopilot page.
@@ -406,6 +407,15 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
             />
           </div>
         </div>
+      </div>
+
+      <div className="col-xxl-12">
+        <DaypartingCard
+          marketplaceId={selectedMarketplace}
+          currencySign={currencySign}
+          autopilotOn={isOn && platformEnabled}
+          refreshKey={settings}
+        />
       </div>
 
       <PlanReviewModal

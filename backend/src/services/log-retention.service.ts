@@ -42,6 +42,7 @@ export const LOG_RETENTION_DAYS = 60;
  * change weeks later, and because the row itself survives — only the bulky JSON is dropped.
  */
 export const AUTOPILOT_BLOB_RETENTION_DAYS = 90;
+export const AMS_RETENTION_DAYS = 90;
 
 /**
  * Rows deleted per statement.
@@ -129,6 +130,27 @@ export const logRetentionService = {
     return Number(res?.affectedRows ?? 0);
   },
 
+  /**
+   * Trims the hourly Marketing Stream tables. The day-parting planner reads 28 days; 90 leaves
+   * room for a pilot's comparison against daily reports. Tenants without the tables are skipped.
+   */
+  async purgeAmsHourly(dbName: string, days = AMS_RETENTION_DAYS): Promise<number> {
+    const pool = getTenantPool(dbName);
+    let deleted = 0;
+    for (const table of ['ams_sp_traffic_hourly', 'ams_sp_conversion_hourly']) {
+      for (let i = 0; i < MAX_CHUNKS_PER_TENANT; i++) {
+        const [res] = await pool.query<ResultSetHeader>(
+          `DELETE FROM ${table} WHERE time_window_start < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?`,
+          [days, DELETE_CHUNK],
+        ).catch(() => [{ affectedRows: 0 } as ResultSetHeader, null] as [ResultSetHeader, null]);
+        const n = Number(res?.affectedRows ?? 0);
+        deleted += n;
+        if (n < DELETE_CHUNK) break;
+      }
+    }
+    return deleted;
+  },
+
   async run(days = LOG_RETENTION_DAYS): Promise<void> {
     const tenants = await userRepository.findActiveWithDb().catch((err: unknown) => {
       logger.error(`log-retention: could not list tenants — ${(err as Error).message}`);
@@ -148,6 +170,11 @@ export const logRetentionService = {
         swept += 1;
         if (n > 0) {
           logger.info(`log-retention: removed ${n} rule logs older than ${days}d from ${tenant.db_name}`);
+        }
+
+        const amsRows = await this.purgeAmsHourly(tenant.db_name);
+        if (amsRows > 0) {
+          logger.info(`log-retention: removed ${amsRows} Marketing Stream rows from ${tenant.db_name}`);
         }
 
         const blobs = await this.purgeAutopilotBlobs(tenant.db_name);

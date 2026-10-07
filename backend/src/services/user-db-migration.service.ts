@@ -5,7 +5,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
-  lifecycleFlowState, lifecycleEvents, lifecycleEmailLog,
+  lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, amsSubscriptions,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
@@ -21,10 +21,15 @@ import { masterRuleData } from '../migration/user_migrations/master_rule_data.js
 import { productReportData } from '../migration/user_migrations/product_report_data.js';
 import { dayPartingData } from '../migration/user_migrations/day_parting_data.js';
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
+import { advDayParting } from '../migration/user_migrations/adv_day_parting.js';
 import { advInventoryGuardState } from '../migration/user_migrations/adv_inventory_guard_state.js';
 import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
 import { autopilotSettings } from '../migration/user_migrations/autopilot_settings.js';
 import { autopilotPlans } from '../migration/user_migrations/autopilot_plans.js';
+import { daypartingAutopilotPlans } from '../migration/user_migrations/dayparting_autopilot_plans.js';
+import { amsSpTrafficHourly } from '../migration/user_migrations/ams/ams_sp_traffic_hourly.js';
+import { amsSpConversionHourly } from '../migration/user_migrations/ams/ams_sp_conversion_hourly.js';
+import { amsBudgetUsage } from '../migration/user_migrations/ams/ams_budget_usage.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
@@ -699,6 +704,8 @@ export const dayPartingBidStateBackfillService = {
       try {
         await connection.query(`USE ${quoteIdentifier(tenant.db_name)}`);
         await applyTable(connection, dayPartingBidState as unknown as DrizzleTable);
+        // adv_day_parting.bid_ceiling — read by the executor's SELECT, so it must land with it.
+        await applyTable(connection, advDayParting as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
         logger.warn(`dayPartingBidStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
@@ -795,6 +802,7 @@ export const autopilotSchemaBackfillService = {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
       await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
+      await applyTable(connection, daypartingAutopilotPlans as unknown as DrizzleTable);
 
       // Raise the old 200 action cap on rows written before Autopilot was required to cover
       // every live campaign. A column default only applies to NEW rows, so without this the
@@ -831,6 +839,26 @@ export const autopilotSchemaBackfillService = {
   },
 };
 
+/**
+ * Creates the Marketing Stream tables (ams_*) on a tenant. Called when a tenant is subscribed —
+ * before Amazon can deliver anything — and lazily by the ingest worker, so a tenant subscribed
+ * before a column was added still gets it. Existing tenants never re-run migrateDatabase().
+ */
+export const amsSchemaBackfillService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, amsSpTrafficHourly as unknown as DrizzleTable);
+      await applyTable(connection, amsSpConversionHourly as unknown as DrizzleTable);
+      await applyTable(connection, amsBudgetUsage as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'amsSchemaBackfill');
+    }
+  },
+};
+
 export const mainDbMigrationService = {
   async syncSchema(): Promise<void> {
     const connection = await pool.getConnection();
@@ -845,6 +873,7 @@ export const mainDbMigrationService = {
         lifecycleFlowState as unknown as DrizzleTable,
         lifecycleEvents as unknown as DrizzleTable,
         lifecycleEmailLog as unknown as DrizzleTable,
+        amsSubscriptions as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

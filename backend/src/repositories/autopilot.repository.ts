@@ -60,6 +60,9 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     negation_min_clicks_no_sale: row['negation_min_clicks_no_sale'] == null ? null : Number(row['negation_min_clicks_no_sale']),
     negation_match_type:         row['negation_match_type'] == null ? null : String(row['negation_match_type']),
     dayparting_enabled:  Number(row['dayparting_enabled'] ?? 0) === 1,
+    dayparting_min_mult: Number(row['dayparting_min_mult'] ?? 0.6),
+    dayparting_max_mult: Number(row['dayparting_max_mult'] ?? 1.4),
+    dayparting_last_planned_at: row['dayparting_last_planned_at'] == null ? null : Number(row['dayparting_last_planned_at']),
     last_planned_at:     row['last_planned_at'] == null ? null : Number(row['last_planned_at']),
     paused_at:           row['paused_at'] == null ? null : Number(row['paused_at']),
     paused_reason:       row['paused_reason'] == null ? null : String(row['paused_reason']),
@@ -126,6 +129,8 @@ export interface SettingsPatch {
   negation_min_clicks_no_sale?: number | null;
   negation_match_type?:         string | null;
   dayparting_enabled?:  boolean;
+  dayparting_min_mult?: number;
+  dayparting_max_mult?: number;
 }
 
 export interface NewPlanRow {
@@ -209,6 +214,8 @@ export const autopilotRepository = {
     if (patch.negation_min_clicks_no_sale !== undefined) cols['negation_min_clicks_no_sale'] = patch.negation_min_clicks_no_sale;
     if (patch.negation_match_type         !== undefined) cols['negation_match_type']         = patch.negation_match_type;
     if (patch.dayparting_enabled  !== undefined) cols['dayparting_enabled']  = patch.dayparting_enabled ? 1 : 0;
+    if (patch.dayparting_min_mult !== undefined) cols['dayparting_min_mult'] = patch.dayparting_min_mult;
+    if (patch.dayparting_max_mult !== undefined) cols['dayparting_max_mult'] = patch.dayparting_max_mult;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];

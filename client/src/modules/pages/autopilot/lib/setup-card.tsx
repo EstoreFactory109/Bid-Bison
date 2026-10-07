@@ -1,4 +1,4 @@
-import { Button, InputNumber, Segmented, Select, Tooltip } from "antd";
+import { Button, InputNumber, Segmented, Select, Switch, Tooltip } from "antd";
 import React, { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
@@ -70,6 +70,9 @@ const SetupCard = ({
   const [bidFloor, setBidFloor] = useState<number | null>(null);
   const [bidCeiling, setBidCeiling] = useState<number | null>(null);
   const [aggressiveness, setAggressiveness] = useState<string>("balanced");
+  const [daypartingEnabled, setDaypartingEnabled] = useState(false);
+  const [minMult, setMinMult] = useState<number | null>(0.6);
+  const [maxMult, setMaxMult] = useState<number | null>(1.4);
   const [saving, setSaving] = useState(false);
 
   // The lowest bid we will set, denominated in the MARKETPLACE'S currency — ¥2 in Japan,
@@ -96,6 +99,9 @@ const SetupCard = ({
     setBidFloor(settings?.bid_floor ?? null);
     setBidCeiling(settings?.bid_ceiling ?? null);
     setAggressiveness(settings?.aggressiveness ?? "balanced");
+    setDaypartingEnabled(Boolean(settings?.dayparting_enabled));
+    setMinMult(settings?.dayparting_min_mult ?? 0.6);
+    setMaxMult(settings?.dayparting_max_mult ?? 1.4);
   }, [settings, marketplaceId]);
 
   const save = async () => {
@@ -128,6 +134,10 @@ const SetupCard = ({
         return;
       }
     }
+    if (daypartingEnabled && (!minMult || !maxMult || minMult > 1 || maxMult < 1)) {
+      DisplayNotification("error", "Error", "Day-parting limits must be a minimum of 1 or less and a maximum of 1 or more.");
+      return;
+    }
 
     setSaving(true);
     const res = await httpClient.put<any>("autopilot/settings", {
@@ -138,6 +148,9 @@ const SetupCard = ({
       bid_floor: bidFloor,
       bid_ceiling: bidCeiling,
       aggressiveness,
+      dayparting_enabled: daypartingEnabled,
+      dayparting_min_mult: minMult,
+      dayparting_max_mult: maxMult,
     }, true);
 
     if (res.status) {
@@ -275,6 +288,41 @@ const SetupCard = ({
             Save
           </Button>
         </div>
+      </div>
+
+      <div className="border rounded p-5 mb-4">
+        <div className="d-flex align-items-center justify-content-between flex-wrap gap-3">
+          <div>
+            <div className="fs-6 fw-bold">Day-parting autopilot</div>
+            <div className="text-muted fs-8">
+              Learns which hours convert best for each Sponsored Products campaign and adjusts bids by
+              hour. Needs about two weeks of hourly data before the first plan.
+            </div>
+          </div>
+          <Switch checked={daypartingEnabled} onChange={setDaypartingEnabled} />
+        </div>
+        {daypartingEnabled && (
+          <div className="row mt-4">
+            <div className="col-md-3 mb-2">
+              <label className="fs-7 fw-bold mb-1 d-block">Lowest multiplier</label>
+              <InputNumber
+                className="w-100" min={0.1} max={1} step={0.05}
+                value={minMult} onChange={(v) => setMinMult(v as number)}
+              />
+              <div className="text-muted fs-8 mt-1">0.6 = weakest hours bid at 60% of normal.</div>
+            </div>
+            <div className="col-md-3 mb-2">
+              <label className="fs-7 fw-bold mb-1 d-block">Highest multiplier</label>
+              <InputNumber
+                className="w-100" min={1} max={3} step={0.05}
+                value={maxMult} onChange={(v) => setMaxMult(v as number)}
+              />
+              <div className="text-muted fs-8 mt-1">
+                1.4 = best hours bid up to 140%, never above the bid ceiling.
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {mode === "auto" && (

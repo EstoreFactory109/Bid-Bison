@@ -25,5 +25,9 @@ export const dayPartingData = mysqlTable(
     // agency later list/replay/delete exactly the configs it pushed out, the same way
     // master_rule_data.description carries this marker for rules and AI strategies.
     broadcast_by_agency_id: int('broadcast_by_agency_id'),
+    // 'manual' | 'autopilot'. Autopilot rows are written and removed only by
+    // dayparting-autopilot.service.ts and are read-only in the UI.
+    source: varchar('source', { length: 16 }).default('manual'),
+    autopilot_plan_id: int('autopilot_plan_id'),
   },
 );

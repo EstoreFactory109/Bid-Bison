@@ -28,6 +28,7 @@ export const QUEUE_NAMES = {
   LOG_RETENTION:         'log-retention',
   AUTOPILOT:             'autopilot',
   LIFECYCLE_EMAIL:       'lifecycle-email',
+  AMS_INGEST:            'ams-ingest',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -86,3 +87,9 @@ export const autopilotQueue         = makeQueue<AutopilotJobData>(QUEUE_NAMES.AU
 // so "send immediately" means seconds, not up to a quarter of an hour. Each send
 // is claimed in lifecycle_email_log first, so a retried job can never send twice.
 export const lifecycleEmailQueue    = makeQueue<{ userId?: number }>(QUEUE_NAMES.LIFECYCLE_EMAIL, 2, 60_000, 'fixed');
+// Amazon Marketing Stream records, one job per SQS receive batch (≤10 records). Never keyed on
+// the record's idempotency_id: Amazon re-sends corrected records under the same id, and a
+// jobId dedupe would silently drop exactly those corrections. Writes are upserts, so a
+// redelivered batch is harmless.
+export interface AmsIngestJobData { queueDataset: string; records: Array<Record<string, unknown>> }
+export const amsIngestQueue         = makeQueue<AmsIngestJobData>(QUEUE_NAMES.AMS_INGEST, 5, 10_000);

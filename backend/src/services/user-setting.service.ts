@@ -14,6 +14,7 @@ import { schedulerService } from './scheduler.service.js';
 import { sendAccountConnectedNotification } from './mail.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
+import { amsSubscriptionService } from './ams-subscription.service.js';
 
 function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
   const types = new Set(rows.map((r) => String(r['credential_type'])));
@@ -364,6 +365,7 @@ export const userSettingService = {
       marketplaceIdsInBatch.add(marketplaceId);
     }
 
+    const connectedProfiles: Array<{ marketplaceId: string; profileId: string }> = [];
     for (const adProfileId of adProfileIds) {
       const profileId = String(adProfileId);
       const profileData = allProfiles.find(
@@ -472,6 +474,8 @@ export const userSettingService = {
         ).catch(() => {});
       }
 
+      if (marketplaceId) connectedProfiles.push({ marketplaceId, profileId });
+
       if (marketplaceId) {
         const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
         const tzExists = await userSettingRepository.findTimezone(user.db_name, userId, marketplaceId);
@@ -492,6 +496,11 @@ export const userSettingService = {
     // have to log out and back in before the first sync fires.
     schedulerService.registerForUser(userId, user.db_name).catch(() => {});
 
+    // Hourly Marketing Stream feed (day-parting autopilot). Gated and non-throwing inside.
+    for (const p of connectedProfiles) {
+      void amsSubscriptionService.ensureForProfile(userId, user.db_name, p.marketplaceId, p.profileId);
+    }
+
     // Notify team for each marketplace that was just connected
     for (const marketplaceId of marketplaceIdsInBatch) {
       const mkt = getMarketplaceById(marketplaceId);
@@ -506,6 +515,21 @@ export const userSettingService = {
 
     const credential = await userSettingRepository.findCredentialById(dbName, credentialId);
     if (!credential) throw new Error('Credential not found');
+
+    // Archive Marketing Stream subscriptions first: the Ads client authenticates with the
+    // credential row, which is unusable once soft-deleted.
+    if (credential['credential_type'] === 'Advertising-API') {
+      let amsProfileId = String(credential['profile_id'] ?? '');
+      if (!amsProfileId) {
+        try { amsProfileId = JSON.parse(credential['credential_details'] as string)?.profile_id ?? ''; }
+        catch { /* ignore */ }
+      }
+      const amsMarketplaceId = String(credential['marketplace_id'] ?? '');
+      if (amsProfileId && amsMarketplaceId) {
+        await amsSubscriptionService.archiveForProfile(userId, dbName, amsMarketplaceId, amsProfileId)
+          .catch(() => {});
+      }
+    }
 
     await userSettingRepository.deleteCredentialById(dbName, credentialId, Number(user.id ?? 0));
 

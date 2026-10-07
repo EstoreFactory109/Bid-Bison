@@ -321,6 +321,10 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `OPENAI_API_KEY` | OpenAI (optional; AI features fall back to rule-based analysis if absent) |
 | `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
+| `AMS_ENABLED` | `true` turns on Amazon Marketing Stream (subscriptions + SQS poller). Off by default |
+| `AMS_ALLOWED_USER_IDS` | Comma-separated pilot allowlist for AMS; unset = everyone (same semantics as `AUTOPILOT_ALLOWED_USER_IDS`) |
+| `AMS_AWS_ACCESS_KEY_ID/SECRET_ACCESS_KEY` | IAM user that may receive/delete on the AMS SQS queues. Unset → AWS SDK default chain |
+| `AMS_DESTINATIONS` | JSON `{ na\|eu\|fe: { "sp-traffic"\|"sp-conversion"\|"budget-usage": { queueUrl, queueArn } } }` |
 | `NODE_ENV` | `production` enables strict mode |
 | `LOG_LEVEL` | Logger level (default `info`) |
 
@@ -606,6 +610,7 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
 | `first-analysis-email` | 2 | 60s fixed | Periodic sweep |
 | `email-sequence` | 3 | 60s exp | Event-driven |
 | `user-db-migration` | 5 | 5s exp | On signup |
+| `ams-ingest` | 5 | 10s exp | Continuous (fed by the SQS poller) |
 
 ### 4.6 Email System
 
@@ -661,6 +666,15 @@ The digest lists, in two sections, every signup from the last `OPS_DIGEST_LOOKBA
 3. `ts_pipeline reportRequester` polls pending events, calls Amazon to create report request, saves `report_id`
 4. `ts_pipeline reportDownloader` polls IN_PROGRESS events, downloads completed reports, saves parsed data to tenant DB tables
 5. Data is now available for rule evaluation, dashboard, and analytics
+
+### 4.7a Amazon Marketing Stream & day-parting autopilot
+
+AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and stays the source for dashboards and rules.
+
+- **Subscriptions:** `ams-subscription.service.ts` — one per (ad profile × dataset: `sp-traffic`, `sp-conversion`, `budget-usage`) via `POST /streams/subscriptions`, created on profile connect (`saveAdProfile`) and archived on disconnect (before the credential is soft-deleted). Main-DB table `ams_subscriptions` routes messages to tenants. Admin: `GET /admin/ams/subscriptions`, `POST /admin/ams/subscribe`, `POST /admin/ams/reconcile`.
+- **Delivery:** Amazon SNS → our SQS queues → `ams-poller.service.ts` (long-poll inside the backend process, confirms SNS subscriptions) → `ams-ingest` BullMQ queue → `ams-ingest.service.ts` → tenant tables `ams_sp_traffic_hourly`, `ams_sp_conversion_hourly`, `ams_budget_usage`. Upserts on Amazon's `idempotency_id` (revisions replace). Records carry only Amazon's numeric `advertiser_id`; the tenant is LEARNED by matching a record's campaign id against `all_campaign_list`, then stored on `ams_subscriptions.advertiser_id`. Retention 90 days (log-retention worker). Respects the no-card data-fetch cut-off: gated sellers are neither subscribed nor written to.
+- **Day-parting autopilot:** `dayparting-autopilot.service.ts`, gated by `autopilot_settings.dayparting_enabled`, a non-null `bid_ceiling`, and ≥14 days of AMS data. Builds a 7×24 multiplier grid per SP campaign from 28 days of hourly data (`utils/dayparting-profile.util.ts`: local-time bucketing, shrinkage toward 1.0, weekday/weekend pooling when sparse); the AI only picks a preset per campaign (`config/dayparting-presets.ts`). Plans live in tenant `dayparting_autopilot_plans`; staged plans write nothing — activation creates ordinary `day_parting_data` rows with `source='autopilot'` (read-only in the UI) and the existing hourly executor runs them. Runs weekly inside the autopilot worker. Pause / switch-off / revert delete its schedules.
+- **Execution changes:** schedules that stop (off, deleted, re-saved) have their bids restored to `original_bid` by `dayparting-restore.service.ts` (immediately, and at the start of every hourly run). Autopilot schedules carry `adv_day_parting.bid_ceiling` (caps boosts) and get budget pacing: boosts are held at ×1.0 once `budget-usage` reports ≥80% of today's budget spent.
 
 ### 4.8 Agency Broadcast
 
