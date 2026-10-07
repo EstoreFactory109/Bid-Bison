@@ -10,6 +10,7 @@ import {
 } from "../../../config";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import StockRuleModal from "./lib/stock-rule-modal";
+import AutomationNote from "../../../component/automation-note";
 
 /**
  * Stock Rules — the Automation page's third tab.
@@ -441,6 +442,8 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             or none of it yet synced, is left alone and the reason is written to the
             rule's log.
           </div>
+
+          <AutomationNote className="mb-5" />
 
           <Table
             columns={columns}

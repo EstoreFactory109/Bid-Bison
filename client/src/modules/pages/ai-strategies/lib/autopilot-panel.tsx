@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 import PlanReviewModal from "../../autopilot/lib/plan-review-modal";
+import AutomationNote from "../../../../component/automation-note";
 
 /**
  * The bid-strategy half of Autopilot, on the page where bid strategies live.
@@ -276,6 +277,8 @@ const AutopilotPanel = ({
       </div>
 
       <div className="card-body pt-2">
+        <AutomationNote className="mb-5" />
+
         {/* The switch itself lives on the Autopilot page. Said here, with the way back,
             because a seller who fills this form in and sees nothing happen has no way to
             discover that a toggle on another page is what starts it. */}

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../../core/api/httpClient";
 import HarvestingSetupModal from "./harvesting-setup-modal";
+import AutomationNote from "../../../../../component/automation-note";
 
 /**
  * The automatic half of this page.
@@ -83,6 +84,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           <button className="btn btn-primary" onClick={() => setSetupOpen(true)}>
             Set it up
           </button>
+          <AutomationNote className="mt-6" />
         </div>
         <HarvestingSetupModal
           open={setupOpen}
@@ -185,7 +187,9 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </div>
         </div>
 
-        <div className="d-flex align-items-center gap-3 mt-7">
+        <AutomationNote className="mt-7" />
+
+        <div className="d-flex align-items-center gap-3 mt-5">
           <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>
             Change these settings
           </button>

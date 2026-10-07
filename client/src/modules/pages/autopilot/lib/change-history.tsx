@@ -103,13 +103,20 @@ const PerformanceBlock = ({ marketplaceId }: { marketplaceId: string | null }) =
   if (!data) return null;
 
   if (!data.available) {
+    // Replaced by the real before/after numbers as soon as two things are true: automation
+    // has changed something (which puts a week in the history below), and enough days have
+    // passed on both sides of the day it started. Saying which of the two is outstanding is
+    // the difference between "wait" and "something is wrong".
     return (
       <div className="alert alert-light-primary py-4 px-4 fs-7 mb-0">
-        {data.reason ?? "Not enough data yet to compare."}
+        <div>{data.reason ?? "Not enough data yet to compare."}</div>
         {data.automation_started_on && (
-          <span className="text-muted">
-            {" "}Automation started changing things on {dayjs(data.automation_started_on).format("MMM D, YYYY")}.
-          </span>
+          <div className="text-muted fs-8 mt-2">
+            First change: {dayjs(data.automation_started_on).format("MMM D, YYYY")}.
+            {data.available_on && (
+              <> This comparison appears on {dayjs(data.available_on).format("MMM D, YYYY")}.</>
+            )}
+          </div>
         )}
       </div>
     );

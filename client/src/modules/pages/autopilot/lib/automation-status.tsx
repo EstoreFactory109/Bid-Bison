@@ -12,10 +12,14 @@ import { httpClient } from "../../../../core/api/httpClient";
  * Keyword harvesting and stock rules ran — or silently did not — with nothing on screen
  * either way.
  *
- * Each row answers the same three questions: is it set up, is it live, and has it done
- * anything. "Set up but not live" is a real and common state — in suggest mode a plan's
- * rules exist as soon as the plan is prepared and only start working when it is applied —
- * so it is shown as its own thing rather than collapsed into "off".
+ * Three cards, side by side, each answering the same four things in the same order: what it
+ * is, whether it is live, what it has done, and where to go to look at it or add to it.
+ * Stacked rows read as a list of settings on one thing; side by side they read as what they
+ * are — three independent automations, each of which can be on or off on its own.
+ *
+ * "Set up but not live" is a real and common state — in manual-approval mode a plan's rules
+ * exist as soon as it is prepared and only start working once it is applied — so it is shown
+ * as its own thing rather than collapsed into "off".
  */
 
 interface Summary {
@@ -35,35 +39,51 @@ const StateTag = ({ status }: { status: string | null }) => {
 };
 
 /**
- * `minWidth: 0` on the growing column is what makes the description wrap instead of forcing
- * the row wider than the card. A flex child's default min-width is its content, so without
- * it a long sentence pushes the status column off the edge rather than breaking.
+ * One automation.
+ *
+ * Both actions are always present, never swapped for one another by state. "View rules" on
+ * an account with nothing set up still goes somewhere useful — the page where that kind of
+ * rule lives — and hiding it until something exists stops a seller going to look at what
+ * they would be creating before they create it.
  */
-const Row = ({
-  title, hint, status, result, onSetUp,
+const Card = ({
+  title, hint, status, result, onView, onAdd, addLabel, disabled, disabledNote,
 }: {
-  title: string; hint: string; status: string | null; result: string;
-  onSetUp?: () => void;
+  title: string;
+  hint: string;
+  status: string | null;
+  result: string;
+  onView: () => void;
+  onAdd: () => void;
+  addLabel: string;
+  disabled?: boolean;
+  disabledNote?: string;
 }) => (
-  <div className="d-flex align-items-start justify-content-between gap-4 py-4 border-bottom border-dashed">
-    <div className="flex-grow-1" style={{ minWidth: 0 }}>
-      <div className="fw-bold fs-7">{title}</div>
-      <div className="text-muted fs-8 mt-1">{hint}</div>
-    </div>
-    <div className="text-end flex-shrink-0" style={{ width: 190 }}>
-      {status === null && onSetUp ? (
-        // "Not set up" is the one state with something to do about it, so it is the link
-        // rather than a label the seller has to work out where to act on.
-        <button
-          className="btn btn-sm btn-light-primary py-1 px-3"
-          onClick={onSetUp}
-        >
-          Set up
-        </button>
-      ) : (
-        <StateTag status={status} />
-      )}
-      <div className="text-muted fs-8 mt-2" style={{ wordBreak: 'break-word' }}>{result}</div>
+  <div className="col-12 col-lg-4">
+    {/* h-100 on the card inside the column, so three different text lengths still line their
+        buttons up along one bottom edge instead of floating at three heights. */}
+    <div className="card border border-dashed h-100 shadow-none">
+      <div className="card-body d-flex flex-column p-5">
+        {/* Stacked, not title-and-tag on one line. The status is the thing a seller came to
+            read, and a tag floated to the right edge is scanned as decoration. */}
+        <div className="fw-bold fs-5 mb-2">{title}</div>
+        <div className="mb-3"><StateTag status={disabled ? null : status} /></div>
+
+        <div className="fs-7 fw-semibold mb-2">{disabled ? "Off" : result}</div>
+
+        <div className="text-muted fs-8 mb-4 flex-grow-1">
+          {disabled ? disabledNote : hint}
+        </div>
+
+        <div className="d-flex gap-2 mt-auto">
+          <button className="btn btn-sm btn-light flex-grow-1 py-2 px-2" onClick={onView}>
+            View rules
+          </button>
+          <button className="btn btn-sm btn-light-primary flex-grow-1 py-2 px-2" onClick={onAdd}>
+            {addLabel}
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 );
@@ -87,7 +107,7 @@ const AutomationStatus = ({
     setLoading(true);
     httpClient
       .get<any>("autopilot/automation", { marketplace_id: marketplaceId }, true)
-      .then((res) => { if (!cancelled) setData((res?.data as any)?.data ?? null); })
+      .then((res: any) => { if (!cancelled) setData(res?.data?.data ?? null); })
       .catch(() => { /* the rest of the page still works */ })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -106,12 +126,12 @@ const AutomationStatus = ({
       ? `${h.applied} keyword${h.applied === 1 ? "" : "s"} added${h.lastRun ? ` · ${dayjs(h.lastRun * 1000).format("MMM DD")}` : ""}`
       : h.previewed > 0
         ? `${h.previewed} previewed, none added yet`
-        : "nothing yet"
+        : "Nothing yet"
     : mode === "off"
       ? "—"
       // The commonest state for a new account, and the one most likely to be read as
       // broken: harvesting needs search-term data, which arrives with the first plan.
-      : "starts with your first plan";
+      : "Starts with your first plan";
 
   return (
     <div className="card mb-5 mb-xl-8">
@@ -123,43 +143,50 @@ const AutomationStatus = ({
           </span>
         </div>
       </div>
-      <div className="card-body pt-0">
-        <Row
-          title="Bid strategies"
-          hint="Keeps each campaign near your target ACoS, within your bid floor and ceiling."
-          status={data.strategies.active > 0 ? "ACTIVE" : mode === "off" ? null : "STAGED"}
-          result={
-            data.strategies.active > 0
-              ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
-              : mode === "off" ? "—" : "apply a plan to start"
-          }
-          // Goes to AI Strategies rather than scrolling to the card above it.
-          //
-          // The card above sets a target ACoS and a bid range for the WHOLE marketplace and
-          // lets the planner choose a strategy per campaign. A seller who clicks "Set up"
-          // next to "Bid strategies" is asking to choose one, with its own inputs, for
-          // campaigns they pick — which is the AI Strategies page, and the rules it creates
-          // show up in this history like any other.
-          onSetUp={() => navigate('/automation/ai-strategies?setup=1')}
-        />
-        <Row
-          title="Keyword harvesting"
-          hint={
-            harvestOn
-              ? "Promotes search terms that are already converting, and negates ones burning clicks without a sale."
-              : "Switched off in your settings above."
-          }
-          status={harvestOn ? (h?.status ?? null) : null}
-          result={harvestOn ? harvestResult : "off"}
-          onSetUp={() => navigate('/keyword-management/keyword-harvesting/automation?setup=1')}
-        />
-        <Row
-          title="Stock rules"
-          hint="Pauses ads for products about to run out, and brings them back when restocked."
-          status={stockRule?.status ?? null}
-          result={stockRule ? (stockRule.status === "ACTIVE" ? "watching your stock" : "not started") : "none yet"}
-          onSetUp={() => navigate('/automation/stock-rules?new=1')}
-        />
+      <div className="card-body pt-2">
+        <div className="row g-5">
+          <Card
+            title="Bid strategies"
+            hint="Keeps each campaign near your target ACoS, within your bid floor and ceiling."
+            status={data.strategies.active > 0 ? "ACTIVE" : mode === "off" ? null : "STAGED"}
+            result={
+              data.strategies.active > 0
+                ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
+                : mode === "off" ? "—" : "Apply a plan to start"
+            }
+            onView={() => navigate("/automation/ai-strategies")}
+            // ?setup=1 lands on the automatic-planning panel, which holds the target ACoS and
+            // the bid range. It deliberately does not pick a strategy — that is the seller's.
+            onAdd={() => navigate("/automation/ai-strategies?setup=1")}
+            addLabel="Add a strategy"
+          />
+
+          <Card
+            title="Keyword harvesting"
+            hint="Promotes search terms that are already converting, and negates ones burning clicks without a sale."
+            status={h?.status ?? null}
+            result={harvestResult}
+            onView={() => navigate("/keyword-management/keyword-harvesting/automation")}
+            onAdd={() => navigate("/keyword-management/keyword-harvesting/automation?setup=1")}
+            addLabel={h ? "Change settings" : "Set it up"}
+            disabled={!harvestOn}
+            disabledNote="Switched off in your Autopilot settings."
+          />
+
+          <Card
+            title="Stock rules"
+            hint="Pauses ads for products about to run out, and brings them back when restocked."
+            status={stockRule?.status ?? null}
+            result={
+              stockRule
+                ? stockRule.status === "ACTIVE" ? "Watching your stock" : "Not started"
+                : "None yet"
+            }
+            onView={() => navigate("/automation/stock-rules")}
+            onAdd={() => navigate("/automation/stock-rules?new=1")}
+            addLabel={stockRule ? "Add another" : "Set it up"}
+          />
+        </div>
       </div>
     </div>
   );

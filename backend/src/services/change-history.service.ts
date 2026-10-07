@@ -131,11 +131,15 @@ export function undoUnavailableReason(feature: HistoryFeature): string | null {
   return 'Stock rules pause ads while a product is running out and bring them back on their own once it is restocked. Switch the rule off to stop that.';
 }
 
+const ymdOf = (d: Date): string => d.toISOString().slice(0, 10);
+
 export interface PerformanceBlock {
   available: boolean;
   reason?: string;
   automation_started_on?: string;
   days_compared?: number;
+  /** When the before/after block will have enough data, while it does not yet. */
+  available_on?: string;
   before?: PerfTotals;
   after?: PerfTotals;
   change?: { acos: number | null; spend: number | null; sales: number | null; roas: number | null };
@@ -263,7 +267,13 @@ export const changeHistoryService = {
   async getPerformance(dbName: string, marketplaceId: string): Promise<PerformanceBlock> {
     const startWeek = await changeHistoryRepository.firstChangeWeek(dbName, marketplaceId).catch(() => null);
     if (!startWeek) {
-      return { available: false, reason: 'Automation has not changed anything yet.' };
+      return {
+        available: false,
+        // Deliberately about what has HAPPENED, not about what is switched on. An account
+        // that turned Autopilot on this morning is correctly described by this sentence, and
+        // "automation is off" would not be.
+        reason: 'Automation has not changed anything yet, so there is nothing to compare.',
+      };
     }
 
     const start = new Date(`${startWeek}T00:00:00Z`);
@@ -274,14 +284,18 @@ export const changeHistoryService = {
     const span = Math.min(MAX_COMPARE_DAYS, daysSince);
 
     if (span < MIN_COMPARE_DAYS) {
+      // Says WHEN, not just "not yet". A seller told to wait with no date comes back the
+      // next day, sees the same sentence, and concludes it is broken.
+      const readyOn = ymdOf(new Date(start.getTime() + MIN_COMPARE_DAYS * 86_400_000));
       return {
         available: false,
-        reason: `Not enough time has passed yet — the comparison needs at least ${MIN_COMPARE_DAYS} days of data after automation started.`,
+        reason: `Autopilot has started making changes, but the comparison needs ${MIN_COMPARE_DAYS} days either side of the day it began.`,
         automation_started_on: startWeek,
+        available_on: readyOn,
       };
     }
 
-    const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+    const ymd = ymdOf;
     const shift = (base: Date, days: number): Date => new Date(base.getTime() + days * 86_400_000);
 
     const afterStart = ymd(start);
