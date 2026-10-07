@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../core/api/httpClient";
+import { SHOW_DAYPARTING } from "./flags";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -27,12 +28,17 @@ import { DisplayNotification } from "../../../../config";
 
 type Feature = "bid" | "dayparting" | "harvesting" | "stock";
 
-const TABS: Array<{ key: Feature; label: string; blurb: string }> = [
+const ALL_TABS: Array<{ key: Feature; label: string; blurb: string }> = [
   { key: "bid",        label: "Bid strategies",   blurb: "Bids and budgets moved to hold your target ACoS." },
   { key: "dayparting", label: "Day parting",      blurb: "Bids raised and lowered by time of day." },
   { key: "harvesting", label: "Keyword harvesting", blurb: "Search terms promoted to keywords, and wasteful ones negated." },
   { key: "stock",      label: "Stock rules",      blurb: "Ads paused before a product runs out, and brought back after." },
 ];
+
+// Day parting is filtered out rather than deleted: the server keeps summarising it the whole
+// time, so switching it on later shows a full history instead of one that starts the day
+// someone flipped a flag. See lib/flags.ts.
+const TABS = ALL_TABS.filter((t) => t.key !== "dayparting" || SHOW_DAYPARTING);
 
 /** Where "Details" goes for each tab — that feature's own page, where its logs live. */
 const DETAIL_ROUTE: Record<Feature, string> = {

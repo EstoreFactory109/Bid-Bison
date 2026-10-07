@@ -1,6 +1,7 @@
 import { Button, Empty, Popconfirm, Table, Tabs, Tag, Tooltip } from "antd";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
+import { SHOW_DAYPARTING } from "./flags";
 
 /**
  * What Autopilot proposed, split the same four ways the History below it is.
@@ -304,7 +305,8 @@ const PlanTabs = ({
         onChange={onFeatureChange}
         items={[
           { key: "bid", label: "Bid strategies", children: table(bidColumns) },
-          {
+          // Hidden until Autopilot can actually plan a schedule — see lib/flags.ts.
+          ...(SHOW_DAYPARTING ? [{
             key: "dayparting",
             label: "Day parting",
             children: (
@@ -314,7 +316,7 @@ const PlanTabs = ({
                 action={{ label: "Set a schedule", onClick: () => navigate("/automation/day-parting") }}
               />
             ),
-          },
+          }] : []),
           { key: "harvesting", label: "Keyword harvesting", children: table(harvestColumns) },
           {
             key: "stock",
