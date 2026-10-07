@@ -25,6 +25,9 @@ import { advInventoryGuardState } from '../migration/user_migrations/adv_invento
 import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
 import { autopilotSettings } from '../migration/user_migrations/autopilot_settings.js';
 import { autopilotPlans } from '../migration/user_migrations/autopilot_plans.js';
+import { automationBaseline } from '../migration/user_migrations/automation_baseline.js';
+import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
+import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
@@ -795,6 +798,15 @@ export const autopilotSchemaBackfillService = {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
       await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
+      // The change-history pair. They ride this backfill rather than getting their own
+      // sweep because they are useless without Autopilot's own tables and would otherwise
+      // double the per-tenant connection churn at every boot for no gain.
+      await applyTable(connection, automationBaseline as unknown as DrizzleTable);
+      await applyTable(connection, automationChangeSummary as unknown as DrizzleTable);
+      // Not a new table — this is here purely to add the (marketplace, date, schedule)
+      // index the history rollup needs. applyTable only ever ADDs, so on a tenant that
+      // already has it this is a SHOW INDEX and nothing more.
+      await applyTable(connection, dayPartingHistoryLogs as unknown as DrizzleTable);
 
       // Raise the old 200 action cap on rows written before Autopilot was required to cover
       // every live campaign. A column default only applies to NEW rows, so without this the

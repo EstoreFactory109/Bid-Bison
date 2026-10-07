@@ -42,6 +42,11 @@ export const dayPartingHistoryLogs = mysqlTable(
   },
   (table) => [
     index('idx-date').on(table.date),
+    // The change-history rollup reads one marketplace's rows for one week and groups them
+    // by schedule. Without this it falls back to idx-date, which on the largest table a
+    // tenant owns (1.4M rows on one account) means reading every schedule's rows for those
+    // seven days and discarding most of them.
+    index('idx-dphl-mkt_date_schedule').on(table.marketplace_id, table.date, table.day_parting_id),
     index('idx-day_parting_id').on(table.day_parting_id),
     index('idx-time').on(table.time),
     index('idx-campaign_name').on(table.campaign_name),

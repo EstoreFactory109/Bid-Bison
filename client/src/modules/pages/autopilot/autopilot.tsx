@@ -1,4 +1,4 @@
-import { Button, Empty, Popconfirm, Select, Spin, Table, Tag, Tooltip } from "antd";
+import { Button, Popconfirm, Select, Spin } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import BetaBadge from "../../../component/beta-badge";
@@ -12,6 +12,7 @@ import {
 import SetupCard from "./lib/setup-card";
 import AutomationStatus from "./lib/automation-status";
 import PlanReviewModal from "./lib/plan-review-modal";
+import ChangeHistory from "./lib/change-history";
 
 /**
  * Autopilot page.
@@ -28,15 +29,6 @@ import PlanReviewModal from "./lib/plan-review-modal";
  * so a client-side pre-gate would only add a stale-localStorage failure mode.
  */
 
-const STATUS_TAG: Record<string, { color: string; label: string }> = {
-  pending:    { color: "default",   label: "Nothing to do" },
-  staged:     { color: "processing", label: "Awaiting your approval" },
-  applied:    { color: "success",   label: "Applied" },
-  discarded:  { color: "default",   label: "Discarded" },
-  failed:     { color: "error",     label: "Stopped" },
-  superseded: { color: "default",   label: "Replaced" },
-};
-
 const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const contextValue = useContext(GlobalContext);
 
@@ -49,7 +41,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [settingsLoading, setSettingsLoading] = useState(true);
 
   const [plans, setPlans] = useState<any[]>([]);
-  const [plansLoading, setPlansLoading] = useState(true);
+  // The value is unread now that the plan table is gone; the setter still gates the
+  // initial fetch, and the staged-plan banner simply does not render until it lands.
+  const [, setPlansLoading] = useState(true);
 
   const [generating, setGenerating] = useState(false);
   const [pausing, setPausing] = useState(false);
@@ -192,90 +186,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // False while Autopilot is still gated platform-wide. Without saying so, the seller
   // would switch it on, be told it is on, and watch nothing ever happen.
   const platformEnabled = settings?.platform_enabled !== false;
-  // Server-derived, from the same hash the scheduler uses to pick this account's slot.
-  // "week" is the honest fallback before settings load — better than naming a wrong day.
-  const planDay: string = settings?.plan_weekday_label ?? "week";
-
-  const planColumns = [
-    {
-      title: "When",
-      dataIndex: "created_at",
-      width: 160,
-      render: (v: number) => (v ? new Date(v * 1000).toLocaleString() : "-"),
-    },
-    {
-      title: "Status",
-      dataIndex: "status",
-      width: 180,
-      render: (v: string) => {
-        const t = STATUS_TAG[v] ?? { color: "default", label: v };
-        return <Tag color={t.color}>{t.label}</Tag>;
-      },
-    },
-    {
-      title: "Planner",
-      dataIndex: "source",
-      width: 130,
-      render: (v: string) =>
-        v === "ai" ? (
-          <Tag color="purple">AI</Tag>
-        ) : (
-          // Worth surfacing rather than hiding: a run of these means the AI provider is
-          // failing and the account is being managed by thresholds alone.
-          <Tooltip title="Generated from thresholds because the AI planner was unavailable.">
-            <Tag>Rule-based</Tag>
-          </Tooltip>
-        ),
-    },
-    {
-      title: "Trigger",
-      dataIndex: "trigger",
-      width: 110,
-      render: (v: string) => <span className="text-muted fs-8">{v ?? "-"}</span>,
-    },
-    {
-      title: "Notes",
-      dataIndex: "error",
-      render: (v: string, row: any) => {
-        const rejections = (() => {
-          try { return JSON.parse(row?.rejections ?? "[]"); } catch { return []; }
-        })();
-        if (v) return <span className="text-muted fs-8">{v}</span>;
-        if (rejections.length) return <span className="text-muted fs-8">{rejections.length} item(s) filtered out</span>;
-        return <span className="text-muted fs-8">-</span>;
-      },
-    },
-    {
-      title: "Action",
-      width: 210,
-      render: (_: unknown, row: any) => {
-        if (row.status === "staged") {
-          return (
-            <div className="d-flex align-items-center gap-2">
-              <Button size="small" onClick={() => setReviewPlanId(row.id)}>Review</Button>
-              {/* Apply sits in the row as well as inside the review modal. A plan waiting
-                  for approval is the one thing on this page that needs an action, and
-                  making the seller open a dialog to find it buried the only button that
-                  does anything. Review stays first, and the confirm names what Apply does,
-                  so applying without reading is still a deliberate act. */}
-              <Popconfirm
-                title="Apply this plan?"
-                description="The strategies in it start managing bids on your campaigns."
-                okText="Apply"
-                onConfirm={() => applyPlan(row.id)}
-              >
-                <Button size="small" type="primary" loading={applyingId === row.id}>Apply</Button>
-              </Popconfirm>
-            </div>
-          );
-        }
-        if (row.status === "applied") {
-          return <Button size="small" onClick={() => setReviewPlanId(row.id)}>View</Button>;
-        }
-        return null;
-      },
-    },
-  ];
+  // Only `staged` is actionable. Applied, discarded and superseded plans are history, and
+  // history is what the section below is for.
+  const stagedPlans = plans.filter((p: any) => p?.status === "staged");
 
   const inner = (
     <div className="row gy-5 g-xl-5">
@@ -363,49 +276,52 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         />
       </div>
 
-      <div className="col-xxl-12">
-        <div className="card">
-          <div className="card-header align-items-center">
-            <div className="card-title flex-column">
-              <h3 className="fw-bold mb-1">Plan history</h3>
-              <span className="text-muted fs-7">
-                Every plan Autopilot has produced, and what happened to it.
-              </span>
-              {/* The cadence is invisible otherwise: a seller sees a plan appear and has no
-                  way to know when the next one is due, or that an unapproved one is replaced
-                  rather than kept. Both facts change whether they act on it today.
+      {/* The one thing on this page that needs the seller to act.
 
-                  The day is NOT the same for every account. Accounts are spread across the
-                  week so the whole platform does not plan inside one hour, so the server
-                  sends this account's own day; naming a fixed "Monday" here would be wrong
-                  for six sellers in seven. */}
-              <span className="text-muted fs-8 mt-1">
-                A new plan is prepared every <strong>{planDay}</strong>, or whenever you press
-                {" "}<strong>Plan now</strong>. A plan you have not applied is replaced by the
-                next one, so review it before then.
-              </span>
+          It used to be a row inside the plan table, which is gone — and a plan waiting for
+          approval buried in a history of outcomes is a plan that never gets applied. Only
+          staged plans appear here, so a seller in `auto` mode never sees this block at all. */}
+      {stagedPlans.length > 0 && (
+        <div className="col-xxl-12">
+          <div className="card border border-primary">
+            <div className="card-body py-5">
+              <div className="d-flex align-items-center justify-content-between gap-4 flex-wrap">
+                <div style={{ minWidth: 0 }}>
+                  <div className="fw-bold fs-6">
+                    {stagedPlans.length === 1
+                      ? "A plan is waiting for your approval"
+                      : `${stagedPlans.length} plans are waiting for your approval`}
+                  </div>
+                  <div className="text-muted fs-8 mt-1">
+                    Prepared {new Date((stagedPlans[0]?.created_at ?? 0) * 1000).toLocaleString()}.
+                    Nothing changes on your campaigns until you apply it.
+                  </div>
+                </div>
+                <div className="d-flex align-items-center gap-2 flex-shrink-0">
+                  <Button onClick={() => setReviewPlanId(stagedPlans[0].id)}>Review</Button>
+                  <Popconfirm
+                    title="Apply this plan?"
+                    description="The strategies in it start managing bids on your campaigns."
+                    okText="Apply"
+                    onConfirm={() => applyPlan(stagedPlans[0].id)}
+                  >
+                    <Button type="primary" loading={applyingId === stagedPlans[0].id}>Apply</Button>
+                  </Popconfirm>
+                </div>
+              </div>
             </div>
           </div>
-          <div className="card-body pt-0">
-            <Table
-              rowKey="id"
-              size="small"
-              loading={plansLoading}
-              dataSource={plans}
-              columns={planColumns as any}
-              pagination={false}
-              scroll={{ x: "max-content" }}
-              locale={{
-                emptyText: (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="No plans yet. Turn Autopilot on and the first plan arrives within a day."
-                  />
-                ),
-              }}
-            />
-          </div>
         </div>
+      )}
+
+      {/* Replaces the plan list that used to sit here.
+
+          A plan is an intention; this is the outcome. The plan list answered "did it run",
+          which no seller has ever asked — the question at renewal is "did it work", and the
+          only thing that answers it is what the changes did to ACoS and sales. The plans
+          themselves are still reachable through Review on a staged plan above. */}
+      <div className="col-xxl-12">
+        <ChangeHistory marketplaceId={selectedMarketplace} />
       </div>
 
       <PlanReviewModal

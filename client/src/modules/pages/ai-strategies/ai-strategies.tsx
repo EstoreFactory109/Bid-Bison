@@ -273,6 +273,61 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     refreshStrategies();
   };
 
+  /**
+   * Opens one strategy's log straight from the Autopilot history's "Details" button.
+   *
+   * The modal only needs the master rule id, which is what the history summary is keyed by,
+   * so nothing has to be matched against the strategies table first — and the link still
+   * works for a strategy that has since been switched off and dropped out of that list.
+   */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("logs") !== "1") return;
+    const ruleId = Number(params.get("rule"));
+    params.delete("logs");
+    params.delete("rule");
+    params.delete("start");
+    const qs = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
+    if (!Number.isFinite(ruleId) || ruleId <= 0) return;
+    setSelectedActionLog({ id: ruleId } as never);
+    setActionLogOpen(true);
+  }, []);
+
+  /**
+   * Arriving from elsewhere with a strategy already in mind.
+   *
+   * `?preset=<key>` opens that strategy's input dialog; `?setup=1` on its own opens the one
+   * the catalogue marks Recommended, and scrolls to the cards either way.
+   *
+   * It waits for the presets AND the marketplace, because openSetup needs both: it loads
+   * that ad type's campaigns before showing the dialog, and without a marketplace it refuses
+   * with an error the seller did not cause. The flag is stripped immediately, or a refresh
+   * would reopen a dialog they had just closed.
+   *
+   * With nothing marked Recommended it scrolls and stops rather than picking a strategy on
+   * the seller's behalf — the choice of strategy is the decision this page exists to make.
+   */
+  useEffect(() => {
+    if (presetsLoading || !presets?.length) return;
+    const params = new URLSearchParams(window.location.search);
+    const wanted = params.get("preset");
+    if (!wanted && params.get("setup") !== "1") return;
+
+    params.delete("preset");
+    params.delete("setup");
+    const qs = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
+
+    document.getElementById("ai-strategy-presets")?.scrollIntoView({ behavior: "smooth" });
+
+    const target = wanted
+      ? presets.find((p: any) => p?.key === wanted)
+      : presets.find((p: any) => p?.recommended);
+    if (target && selectedMarketplace) openSetup(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetsLoading, presets, selectedMarketplace]);
+
   const setStatus = async (id, rule_status) => {
     const response = await MakeApiCall(
       `rule-presets/${id}/status`,
@@ -670,7 +725,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         </div>
 
         {/* Strategy cards — grouped by ad type */}
-        <div className="col-xxl-12">
+        <div className="col-xxl-12" id="ai-strategy-presets">
           <div className="fs-3 fw-bold text-gray-900 mb-4">AI Strategy Presets</div>
           {presetsLoading ? (
             <div className="text-center py-10">

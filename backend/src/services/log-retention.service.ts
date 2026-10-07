@@ -1,6 +1,7 @@
 import type { ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { changeHistoryService } from './change-history.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -11,6 +12,8 @@ import { logger } from '../utils/logger.js';
  *      described below).
  *   2. autopilot_plans — the two large JSON blobs stripped past
  *      AUTOPILOT_BLOB_RETENTION_DAYS, rows kept. See purgeAutopilotBlobs.
+ *   3. automation_change_summary — the weekly change-history rollup, run FIRST, because it
+ *      summarises exactly the rows step 1 is about to delete.
  *
  * ── adv_applied_rule_logs, the table this service was written for ──
  *
@@ -143,6 +146,14 @@ export const logRetentionService = {
     for (const tenant of tenants) {
       if (!tenant.db_name) continue;
       try {
+        // BEFORE the purge, never after. The weekly summaries exist precisely to outlive
+        // these rows, and rolling up after the delete would hand the rollup a window whose
+        // oldest week had just been removed — the one week it was there to preserve.
+        await changeHistoryService.rollupForTenant(tenant.db_name).catch((err: unknown) => {
+          logger.warn(`log-retention: change-history rollup failed for ${tenant.db_name} — ${(err as Error).message}`);
+          return 0;
+        });
+
         const n = await this.purgeForTenant(tenant.db_name, days);
         totalDeleted += n;
         swept += 1;

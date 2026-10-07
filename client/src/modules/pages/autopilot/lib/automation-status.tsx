@@ -133,8 +133,14 @@ const AutomationStatus = ({
               ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
               : mode === "off" ? "—" : "apply a plan to start"
           }
-          // The setup form is this same page, so this scrolls to it rather than navigating.
-          onSetUp={() => document.getElementById('autopilot-setup')?.scrollIntoView({ behavior: 'smooth' })}
+          // Goes to AI Strategies rather than scrolling to the card above it.
+          //
+          // The card above sets a target ACoS and a bid range for the WHOLE marketplace and
+          // lets the planner choose a strategy per campaign. A seller who clicks "Set up"
+          // next to "Bid strategies" is asking to choose one, with its own inputs, for
+          // campaigns they pick — which is the AI Strategies page, and the rules it creates
+          // show up in this history like any other.
+          onSetUp={() => navigate('/automation/ai-strategies?setup=1')}
         />
         <Row
           title="Keyword harvesting"
