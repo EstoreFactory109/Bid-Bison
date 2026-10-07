@@ -108,12 +108,34 @@ export const aiWeeklyDigestService = {
     // than arriving empty.
     await changeHistoryRepository.rollupWeek(dbName, marketplaceId, lastWeekStart).catch(() => 0);
 
+    /**
+     * Only rules Autopilot wrote itself are counted.
+     *
+     * The History screen deliberately shows everything — every rule is named there, and the
+     * seller's own "Summer push" sits beside ours with its own line. This email has no such
+     * breakdown: it gives one total under the heading "what your automation did". Summing a
+     * seller's hand-made rules into that would credit us for their work, which is the kind of
+     * claim that is believed until the day they check it.
+     *
+     * `applied_master_ids` is the ownership record, written when a plan stages its strategies
+     * and its harvesting rule. `rule_mode = 'AI_STRATEGY'` cannot serve: the manual AI
+     * Strategies page writes the same marker for a strategy a seller applied by hand.
+     */
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, marketplaceId).catch(() => new Set<number>());
+    const automationEarly = await autopilotRepository.getAutomationSummary(dbName, marketplaceId).catch(() => null);
+    // The stock rule predates any plan — it is written at onboarding — so it is not in
+    // applied_master_ids. It is still ours: nothing else creates a rule by that name.
+    if (automationEarly?.stock?.id) owned.add(automationEarly.stock.id);
+
     const features = await Promise.all(
       (['bid', 'harvesting', 'stock'] as const).map(async (feature) => {
         const { rows } = await changeHistoryRepository
           .listSummaries(dbName, marketplaceId, feature, 60, 0)
           .catch(() => ({ rows: [], weeks: 0 }));
-        return { feature, rows: rows.filter((r) => r.week_start === lastWeekStart) };
+        return {
+          feature,
+          rows: rows.filter((r) => r.week_start === lastWeekStart && owned.has(r.scope_id)),
+        };
       }),
     );
 
@@ -135,11 +157,11 @@ export const aiWeeklyDigestService = {
       return null;
     }
 
-    const [waste, sales, automation] = await Promise.all([
-      blockedTermWaste(dbName, marketplaceId, lastWeekStart, lastWeekEnd),
+    const [waste, sales] = await Promise.all([
+      blockedTermWaste(dbName, marketplaceId, lastWeekStart, lastWeekEnd, owned),
       weekOnWeekSales(dbName, marketplaceId, lastWeekStart, lastWeekEnd),
-      autopilotRepository.getAutomationSummary(dbName, marketplaceId).catch(() => null),
     ]);
+    const automation = automationEarly;
 
     return {
       marketplace_id: marketplaceId,
@@ -188,20 +210,25 @@ async function blockedTermWaste(
   marketplaceId: string,
   weekStart: string,
   weekEnd: string,
+  /** Masters Autopilot wrote. A term a seller negated by hand is not our saving to claim. */
+  owned: Set<number>,
 ): Promise<{ total: number; terms: Array<{ term: string; spend: number; clicks: number }> }> {
   const pool = getTenantPool(dbName);
   const empty = { total: 0, terms: [] };
+  if (!owned.size) return empty;
 
+  const ownedIds = [...owned];
   const [negRows] = await pool.query<RowDataPacket[]>(
     `SELECT DISTINCT LOWER(keyword_text) AS term
        FROM adv_applied_rule_logs
       WHERE marketplace_id = ? AND rule_type = 'search_term'
+        AND master_rule_id IN (${ownedIds.map(() => '?').join(',')})
         AND date BETWEEN ? AND ?
         AND status IN ('success','reverted')
         AND display_change_text LIKE 'Negate %'
         AND keyword_text IS NOT NULL AND keyword_text <> ''
       LIMIT 2000`,
-    [marketplaceId, weekStart, weekEnd],
+    [marketplaceId, ...ownedIds, weekStart, weekEnd],
   ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
 
   const terms = (negRows as RowDataPacket[]).map((r) => String(r['term'])).filter(Boolean);

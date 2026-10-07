@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 vi.mock('../../repositories/autopilot.repository.js', () => ({
-  autopilotRepository: { listSettings: vi.fn(), getAutomationSummary: vi.fn() },
+  autopilotRepository: { listSettings: vi.fn(), getAutomationSummary: vi.fn(), listOwnMasterIds: vi.fn() },
 }));
 vi.mock('../../repositories/change-history.repository.js', async () => {
   const actual = await vi.importActual<typeof import('../../repositories/change-history.repository.js')>(
@@ -70,6 +70,8 @@ beforeEach(() => {
   vi.mocked(autopilotRepository.getAutomationSummary).mockResolvedValue({
     harvest: null, stock: null, strategies: { active: 3 },
   } as never);
+  // Every summary row the tests build uses scope_id 1, so this owns them by default.
+  vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([1]));
   vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({ sp: [], sb: [], sd: [] } as never);
   poolReturning(() => [[], null]);
 });
@@ -244,5 +246,51 @@ describe('build — a week with changes', () => {
     const d = await aiWeeklyDigestService.build(DB, MKT);
     expect(d!.wasted_spend_blocked).toBe(0);
     expect(d!.blocked_terms).toEqual([]);
+  });
+});
+
+describe('build — whose work it counts', () => {
+  // The History screen shows every rule by name, so a seller's own sits beside ours with its
+  // own line. This email gives ONE total under "what your automation did". Summing their
+  // hand-made rules into that would credit us for their work — the kind of claim that is
+  // believed right up until the day they check it.
+  beforeEach(() => {
+    vi.mocked(changeHistoryRepository.listSummaries).mockImplementation(async (_db, _mkt, feature) => {
+      const rollup = vi.mocked(changeHistoryRepository.rollupWeek).mock.calls[0];
+      const week = String(rollup?.[2] ?? '');
+      if (String(feature) !== 'bid') return { rows: [], weeks: 0 };
+      return {
+        rows: [
+          // scope 1 is Autopilot's; scope 77 is a rule the seller wrote.
+          { ...row({ scope_id: 1, changes_applied: 100, bid_increases: 100 }), week_start: week },
+          { ...row({ scope_id: 77, changes_applied: 900, bid_increases: 900 }), week_start: week },
+        ] as never[],
+        weeks: 1,
+      };
+    });
+  });
+
+  it('counts only the rules Autopilot wrote', async () => {
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([1]));
+    const d = await aiWeeklyDigestService.build(DB, MKT);
+    expect(d!.bid_changes).toBe(100);
+  });
+
+  it('sends nothing at all when every change came from a hand-made rule', async () => {
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([999]));
+    expect(await aiWeeklyDigestService.build(DB, MKT)).toBeNull();
+  });
+
+  it('treats the stock rule as ours even though no plan created it', async () => {
+    // It is written at onboarding, so it never appears in applied_master_ids — but nothing
+    // else creates a rule by that name.
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set<number>());
+    vi.mocked(autopilotRepository.getAutomationSummary).mockResolvedValue({
+      harvest: null, stock: { id: 77, status: 'ACTIVE', pauseBelowDays: 14, resumeAtDays: 21 },
+      strategies: { active: 0 },
+    } as never);
+
+    const d = await aiWeeklyDigestService.build(DB, MKT);
+    expect(d!.bid_changes).toBe(900);
   });
 });
