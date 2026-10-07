@@ -38,6 +38,28 @@ const STATUS_TAG: Record<string, { color: string; label: string }> = {
  */
 const when = (v: number | null) => (v ? dayjs(v * 1000).format("DD MMM YYYY, HH:mm") : "-");
 
+/**
+ * Why this plan exists, in words.
+ *
+ * More than one plan can land on the same day — the weekly one, then another because the
+ * seller pressed Plan now, or because they switched Autopilot on. Without this, two rows an
+ * hour apart look like the planner ran twice by accident, and the seller has no way to tell
+ * which of them was their own doing.
+ */
+const TRIGGER_LABEL: Record<string, string> = {
+  weekly: "Weekly plan",
+  manual: "You pressed Plan now",
+  first:  "First plan for this account",
+};
+
+/** Timestamp with the reason underneath, so same-day rows explain themselves. */
+const WhenCell = (v: number | null, row: any) => (
+  <div>
+    <div>{when(v)}</div>
+    <div className="text-muted fs-8">{TRIGGER_LABEL[row?.trigger] ?? row?.trigger ?? ""}</div>
+  </div>
+);
+
 const StatusCell = ({ v }: { v: string }) => {
   const t = STATUS_TAG[v] ?? { color: "default", label: v };
   return <Tag color={t.color}>{t.label}</Tag>;
@@ -121,7 +143,7 @@ const PlanTabs = ({
   };
 
   const bidColumns = [
-    { title: "When", dataIndex: "created_at", width: 170, render: when },
+    { title: "When", dataIndex: "created_at", width: 190, render: WhenCell },
     { title: "Status", dataIndex: "status", width: 180, render: (v: string) => <StatusCell v={v} /> },
     {
       title: "Campaigns",
@@ -173,7 +195,7 @@ const PlanTabs = ({
   ];
 
   const harvestColumns = [
-    { title: "When", dataIndex: "created_at", width: 170, render: when },
+    { title: "When", dataIndex: "created_at", width: 190, render: WhenCell },
     { title: "Status", dataIndex: "status", width: 180, render: (v: string) => <StatusCell v={v} /> },
     {
       title: "Promoting",
@@ -237,9 +259,13 @@ const PlanTabs = ({
   return (
     <div>
       <div className="d-flex align-items-baseline justify-content-between gap-4 flex-wrap mb-4">
+        {/* The replacement rule is stated here because it is what makes two plans on the
+            same day legible: only the newest unapplied one can still be acted on. Without
+            it, a "Replaced" tag on a plan from an hour ago looks like a fault. */}
         <div className="text-muted fs-8">
-          What Autopilot proposed, and what happened to it. A plan you have not applied is
-          replaced by the next one, so review it before then.
+          What Autopilot proposed, and what happened to it. Only one plan can be waiting at a
+          time — a newer one <strong>replaces</strong> any you have not applied, so review it
+          before then. Plans you already applied are kept as they are.
         </div>
         {canPlan && (
           <Button size="small" loading={generating} onClick={onGenerate}>Plan now</Button>
