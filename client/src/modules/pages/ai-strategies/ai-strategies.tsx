@@ -10,6 +10,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
+import AutopilotPanel from "./lib/autopilot-panel";
 import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewStrategyModal from "./lib/view-strategy-modal";
@@ -295,35 +296,40 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   }, []);
 
   /**
-   * Arriving from elsewhere with a strategy already in mind.
+   * Arriving from elsewhere with something already in mind.
    *
-   * `?preset=<key>` opens that strategy's input dialog; `?setup=1` on its own opens the one
-   * the catalogue marks Recommended, and scrolls to the cards either way.
+   * `?setup=1` — sent by "Set up" beside Bid strategies on the Autopilot page — scrolls to
+   * the automatic-planning panel, which holds the target ACoS and bid range that card used
+   * to ask for. `?preset=<key>` opens that one strategy's input dialog instead.
    *
-   * It waits for the presets AND the marketplace, because openSetup needs both: it loads
-   * that ad type's campaigns before showing the dialog, and without a marketplace it refuses
-   * with an error the seller did not cause. The flag is stripped immediately, or a refresh
-   * would reopen a dialog they had just closed.
+   * `?setup=1` deliberately does NOT open a preset. Which strategy to run is the decision
+   * this page exists to make, and opening one unasked would have the seller approving a
+   * choice made for them.
    *
-   * With nothing marked Recommended it scrolls and stops rather than picking a strategy on
-   * the seller's behalf — the choice of strategy is the decision this page exists to make.
+   * The preset branch waits for the presets AND the marketplace, because openSetup needs
+   * both: it loads that ad type's campaigns before showing the dialog, and without a
+   * marketplace it refuses with an error the seller did not cause. The flag is stripped
+   * immediately, or a refresh would reopen a dialog they had just closed.
    */
   useEffect(() => {
-    if (presetsLoading || !presets?.length) return;
     const params = new URLSearchParams(window.location.search);
     const wanted = params.get("preset");
-    if (!wanted && params.get("setup") !== "1") return;
+    const toPanel = params.get("setup") === "1";
+    if (!wanted && !toPanel) return;
+    if (wanted && (presetsLoading || !presets?.length)) return;
 
     params.delete("preset");
     params.delete("setup");
     const qs = params.toString();
     window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
 
-    document.getElementById("ai-strategy-presets")?.scrollIntoView({ behavior: "smooth" });
+    if (toPanel && !wanted) {
+      document.getElementById("autopilot-panel")?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
 
-    const target = wanted
-      ? presets.find((p: any) => p?.key === wanted)
-      : presets.find((p: any) => p?.recommended);
+    document.getElementById("ai-strategy-presets")?.scrollIntoView({ behavior: "smooth" });
+    const target = presets.find((p: any) => p?.key === wanted);
     if (target && selectedMarketplace) openSetup(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [presetsLoading, presets, selectedMarketplace]);
@@ -723,6 +729,23 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             </div>
           </div>
         </div>
+
+        {/* Automatic strategy selection.
+
+            Between the strategies a seller made themselves and the catalogue they made them
+            from, because that is what it sits between: it produces rows for the table above,
+            out of the same presets listed below. On the Autopilot page it was a target ACoS
+            with no visible connection to either. Agencies broadcast strategies to clients
+            instead of running a planner per marketplace, so it is not shown to them. */}
+        {!isAgency && (
+          <div className="col-xxl-12" id="autopilot-panel">
+            <AutopilotPanel
+              marketplaceId={selectedMarketplace}
+              currencySign={currencySign}
+              onStrategiesChanged={refreshStrategies}
+            />
+          </div>
+        )}
 
         {/* Strategy cards — grouped by ad type */}
         <div className="col-xxl-12" id="ai-strategy-presets">

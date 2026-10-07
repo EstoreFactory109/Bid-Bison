@@ -430,9 +430,22 @@ export const autopilotService = {
     };
     const nextMode = input.mode ?? existing?.mode ?? 'off';
 
-    // Only validate numbers when Autopilot will actually run on them. A seller switching
-    // OFF must never be blocked by a target ACoS they have not filled in yet.
-    if (nextMode !== 'off') {
+    // Validate when Autopilot will run on these numbers, AND whenever this call is setting
+    // one — the bid limits are edited on the AI Strategies page, which can happen while the
+    // switch is still off, and a ceiling below the floor accepted silently there would only
+    // surface days later as a refusal to turn on.
+    //
+    // A seller switching OFF is still never blocked by a target ACoS they have not filled
+    // in: that call carries `mode` alone and no numbers, so neither condition holds.
+    //
+    // `!= null`, not `!== undefined`: an explicit null is a seller clearing a field, and the
+    // very first save an account makes carries nulls for the floor and ceiling the form
+    // leaves blank. Those have to store as "not set yet" rather than be rejected before the
+    // seller has entered anything.
+    const settingNumbers =
+      input.target_acos != null || input.break_even_acos != null ||
+      input.bid_floor != null   || input.bid_ceiling != null;
+    if (nextMode !== 'off' || settingNumbers) {
       const check = validateSettings(merged, getBidLimits(marketplaceId));
       if (!check.ok) throw new Error(check.errors.join(' '));
     }

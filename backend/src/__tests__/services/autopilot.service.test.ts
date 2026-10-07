@@ -1106,3 +1106,32 @@ describe('dateWindow', () => {
     expect(prior.end < recent.start).toBe(true);
   });
 });
+
+describe('saveSettings — bid limits edited while Autopilot is off', () => {
+  // The limits live on the AI Strategies page now, and that page can be used with the
+  // switch still off. A ceiling below the floor accepted silently there would only surface
+  // days later, as a refusal to turn Autopilot on that names a form the seller is not
+  // looking at.
+  it('still validates numbers when the mode is off', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'off' }));
+    await expect(
+      autopilotService.saveSettings(USER, MKT, { bid_floor: 2.5, bid_ceiling: 0.2 }),
+    ).rejects.toThrow();
+  });
+
+  it('accepts valid numbers while off, and does not turn anything on', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'off' }));
+    await autopilotService.saveSettings(USER, MKT, { target_acos: 30, bid_floor: 0.2, bid_ceiling: 2.5 });
+
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch).toMatchObject({ mode: 'off', bid_floor: 0.2, bid_ceiling: 2.5 });
+  });
+
+  it('never blocks a seller switching off, whatever their numbers look like', async () => {
+    // The one property the old `nextMode !== 'off'` guard existed to protect.
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(
+      settings({ mode: 'suggest', target_acos: null, bid_floor: null, bid_ceiling: null }),
+    );
+    await expect(autopilotService.saveSettings(USER, MKT, { mode: 'off' })).resolves.toBeDefined();
+  });
+});
