@@ -10,7 +10,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
-import AutopilotPanel from "./lib/autopilot-panel";
+import AutomationNote from "../../../component/automation-note";
 import AgencyBroadcastModal from "./lib/agency-broadcast-modal";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewStrategyModal from "./lib/view-strategy-modal";
@@ -296,37 +296,27 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   }, []);
 
   /**
-   * Arriving from elsewhere with something already in mind.
+   * `?preset=<key>` opens that strategy's input dialog.
    *
-   * `?setup=1` — sent by "Set up" beside Bid strategies on the Autopilot page — scrolls to
-   * the automatic-planning panel, which holds the target ACoS and bid range that card used
-   * to ask for. `?preset=<key>` opens that one strategy's input dialog instead.
+   * Deep-linked so a pointer from elsewhere can land on one strategy rather than on a page
+   * of them. It waits for the presets AND the marketplace, because openSetup needs both: it
+   * loads that ad type's campaigns before showing the dialog, and without a marketplace it
+   * refuses with an error the seller did not cause. The flag is stripped immediately, or a
+   * refresh would reopen a dialog they had just closed.
    *
-   * `?setup=1` deliberately does NOT open a preset. Which strategy to run is the decision
-   * this page exists to make, and opening one unasked would have the seller approving a
-   * choice made for them.
-   *
-   * The preset branch waits for the presets AND the marketplace, because openSetup needs
-   * both: it loads that ad type's campaigns before showing the dialog, and without a
-   * marketplace it refuses with an error the seller did not cause. The flag is stripped
-   * immediately, or a refresh would reopen a dialog they had just closed.
+   * There is deliberately no bare `?setup=1` any more. The automatic planner moved to the
+   * Autopilot page, which opens its own dialog in place, so a link here with nothing named
+   * would have nothing to open.
    */
   useEffect(() => {
+    if (presetsLoading || !presets?.length) return;
     const params = new URLSearchParams(window.location.search);
     const wanted = params.get("preset");
-    const toPanel = params.get("setup") === "1";
-    if (!wanted && !toPanel) return;
-    if (wanted && (presetsLoading || !presets?.length)) return;
+    if (!wanted) return;
 
     params.delete("preset");
-    params.delete("setup");
     const qs = params.toString();
     window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
-
-    if (toPanel && !wanted) {
-      document.getElementById("autopilot-panel")?.scrollIntoView({ behavior: "smooth" });
-      return;
-    }
 
     document.getElementById("ai-strategy-presets")?.scrollIntoView({ behavior: "smooth" });
     const target = presets.find((p: any) => p?.key === wanted);
@@ -704,6 +694,10 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
               <div className="card-title fw-bold fs-4">Your strategies</div>
             </div>
             <div className="card-body py-2">
+              {/* Rules written by the automatic planner land in this same list, named
+                  "(by Bid Bison AI)". Without this a seller finds a strategy they do not
+                  remember creating and cannot tell whose it is. */}
+              <AutomationNote className="mb-5" />
               <Table
                 rowKey={(r) => r?.id ?? r?.preset_key}
                 loading={strategiesLoading}
@@ -720,6 +714,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                     setStrategiesPageSize(size);
                   },
                 }}
+                size="small"
+                /* Capped and scrolled. An account that has been running a while has a
+                   strategy per campaign group, and at full height that pushed the preset
+                   catalogue — the thing someone comes here to use — a screen and a half
+                   down. Paging alone did not fix it: the default page of ten was already
+                   taller than the rest of the page put together. */
+                scroll={{ x: "max-content", y: 320 }}
                 locale={{
                   emptyText: isAgency
                     ? "No strategies broadcast yet. Use 'Apply to All Clients' on a preset below."
@@ -729,23 +730,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             </div>
           </div>
         </div>
-
-        {/* Automatic strategy selection.
-
-            Between the strategies a seller made themselves and the catalogue they made them
-            from, because that is what it sits between: it produces rows for the table above,
-            out of the same presets listed below. On the Autopilot page it was a target ACoS
-            with no visible connection to either. Agencies broadcast strategies to clients
-            instead of running a planner per marketplace, so it is not shown to them. */}
-        {!isAgency && (
-          <div className="col-xxl-12" id="autopilot-panel">
-            <AutopilotPanel
-              marketplaceId={selectedMarketplace}
-              currencySign={currencySign}
-              onStrategiesChanged={refreshStrategies}
-            />
-          </div>
-        )}
 
         {/* Strategy cards — grouped by ad type */}
         <div className="col-xxl-12" id="ai-strategy-presets">

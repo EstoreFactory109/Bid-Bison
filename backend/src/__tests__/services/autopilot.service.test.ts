@@ -87,6 +87,10 @@ import { rulePresetService } from '../../services/rule-preset.service.js';
 import { aiProvider } from '../../lib/ai-provider.js';
 import { appSettingsRepository } from '../../repositories/app-settings.repository.js';
 import { autopilotQueue } from '../../lib/queue.js';
+import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES } from '../../constants/automation-rule-names.js';
+
+/** The name used before the AI suffix existed; it must still resolve to the same rule. */
+const LEGACY_HARVEST_NAME = HARVEST_RULE_NAMES[1]!;
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -852,22 +856,55 @@ describe('keyword harvesting — the rule that makes it actually happen', () => 
     expect(await autopilotService.syncHarvestingRule(DB, MKT, settings(), empty as never, false)).toBeNull();
   });
 
-  it('updates the existing rule rather than creating a second one each week', async () => {
+  /** Pool whose master-rule lookup answers with one existing row, under `name`. */
+  const poolWithExisting = (name: string) =>
     vi.mocked(getTenantPool).mockReturnValue({
       query: vi.fn(async (q: string, p: unknown[]) => {
         sql.push(q.replace(/\s+/g, ' ').trim());
         params.push(p ?? []);
-        if (/SELECT id FROM master_rule_data/i.test(q)) return [[{ id: 90 }], null];
+        if (/SELECT id.*FROM master_rule_data/i.test(q)) return [[{ id: 90, name }], null];
         if (/SELECT id FROM rule_management/i.test(q)) return [[{ id: 91 }], null];
         return [{ insertId: 0 }, null];
       }),
     } as never);
+
+  it('updates the existing rule rather than creating a second one each week', async () => {
+    poolWithExisting(HARVEST_RULE_NAME);
 
     const id = await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, true);
     expect(id).toBe(90);
     expect(sql.some((q) => /INSERT INTO/i.test(q))).toBe(false);
     expect(sql.some((q) => /UPDATE master_rule_data/i.test(q))).toBe(true);
     expect(sql.some((q) => /UPDATE rule_management/i.test(q))).toBe(true);
+  });
+
+  // Rules written before the "(by Bid Bison AI)" suffix existed still carry the old name.
+  // A lookup that only knew the new one would decide the account had no rule and write a
+  // SECOND one beside it, which is how an account ends up harvesting twice a day.
+  it('finds a rule still carrying the legacy name, and does not write a second', async () => {
+    poolWithExisting(LEGACY_HARVEST_NAME);
+
+    const id = await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, true);
+    expect(id).toBe(90);
+    expect(sql.some((q) => /INSERT INTO master_rule_data/i.test(q))).toBe(false);
+  });
+
+  it('renames a legacy rule in place, so the mark appears without a migration', async () => {
+    poolWithExisting(LEGACY_HARVEST_NAME);
+
+    await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, true);
+    const written = params.flat().map(String);
+    expect(written).toContain(HARVEST_RULE_NAME);
+    // The sub-rule's display name too — the Keyword Harvesting page shows that one, so
+    // renaming only the master would leave the two disagreeing on the same screen.
+    expect(sql.some((q) => /UPDATE rule_management SET rule_name/i.test(q))).toBe(true);
+  });
+
+  it('leaves a rule that is already correctly named alone', async () => {
+    poolWithExisting(HARVEST_RULE_NAME);
+
+    await autopilotService.syncHarvestingRule(DB, MKT, settings(), plan() as never, true);
+    expect(sql.some((q) => /UPDATE rule_management SET rule_name/i.test(q))).toBe(false);
   });
 });
 

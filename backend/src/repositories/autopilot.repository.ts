@@ -16,6 +16,11 @@
  */
 
 import { getTenantPool } from '../lib/tenant-db.js';
+import {
+  HARVEST_RULE_NAMES,
+  STOCK_RULE_NAMES,
+  nameInClause,
+} from '../constants/automation-rule-names.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
@@ -233,12 +238,16 @@ export const autopilotRepository = {
    */
   async getHarvestRule(dbName: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
     const pool = getTenantPool(dbName);
+    // Matched against the legacy name too: a rule written before the "(by Bid Bison AI)"
+    // suffix existed is still Autopilot's own, and treating it as absent would have the
+    // service write a second one alongside it.
+    const harvestNames = nameInClause(HARVEST_RULE_NAMES);
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_status FROM master_rule_data
         WHERE rule_type = 'search_term' AND marketplace_id = ?
-          AND name = 'Autopilot — keyword harvesting' AND deleted_at IS NULL
+          AND ${harvestNames.sql} AND deleted_at IS NULL
         LIMIT 1`,
-      [marketplaceId],
+      [marketplaceId, ...harvestNames.params],
     ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
     const row = (rows as RowDataPacket[])[0];
     return row ? { id: Number(row['id']), status: String(row['rule_status'] ?? '') } : null;
@@ -263,18 +272,19 @@ export const autopilotRepository = {
   }> {
     const pool = getTenantPool(dbName);
 
-    const named = async (ruleType: string, name: string) => {
+    const named = async (ruleType: string, names: readonly string[]) => {
+      const n = nameInClause(names);
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, rule_status FROM master_rule_data
-          WHERE rule_type = ? AND marketplace_id = ? AND name = ? AND deleted_at IS NULL LIMIT 1`,
-        [ruleType, marketplaceId, name],
+          WHERE rule_type = ? AND marketplace_id = ? AND ${n.sql} AND deleted_at IS NULL LIMIT 1`,
+        [ruleType, marketplaceId, ...n.params],
       ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
       const r = (rows as RowDataPacket[])[0];
       return r ? { id: Number(r['id']), status: String(r['rule_status'] ?? '') } : null;
     };
 
-    const harvestMaster = await named('search_term', 'Autopilot — keyword harvesting');
-    const stock         = await named('inventory',  'Stock guard — pause ads when a product runs low');
+    const harvestMaster = await named('search_term', HARVEST_RULE_NAMES);
+    const stock         = await named('inventory',  STOCK_RULE_NAMES);
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {

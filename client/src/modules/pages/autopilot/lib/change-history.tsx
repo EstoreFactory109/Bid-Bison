@@ -507,45 +507,56 @@ const FeatureHistory = ({
 
 // ── the card ─────────────────────────────────────────────────────────────────
 
-const ChangeHistory = ({ marketplaceId }: { marketplaceId: string | null }) => {
+const ChangeHistory = ({
+  marketplaceId,
+  embedded = false,
+}: {
+  marketplaceId: string | null;
+  /** Rendered inside another card's tab, so it supplies no card chrome of its own. */
+  embedded?: boolean;
+}) => {
   const [tab, setTab] = useState<Feature>("bid");
+
+  const body = (
+    <>
+      <div className="mb-6">
+        <h4 className="fw-bold mb-1">
+          Here is what the AI changed in your account, and the result
+        </h4>
+        <div className="text-muted fs-8">
+          What your advertising looked like before automation started, against where it is now.
+        </div>
+      </div>
+
+      <PerformanceBlock marketplaceId={marketplaceId} />
+
+      <div className="separator separator-dashed my-6" />
+
+      <div className="fw-bold fs-5 mb-1">Look at what changed, how, and how much</div>
+      <div className="text-muted fs-8 mb-4">
+        One week at a time, broken down by the rule that did it. Use the arrows below to go
+        further back.
+      </div>
+
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => setTab(k as Feature)}
+        items={TABS.map((t) => ({
+          key: t.key,
+          label: t.label,
+          children: (
+            <FeatureHistory feature={t.key} marketplaceId={marketplaceId} blurb={t.blurb} />
+          ),
+        }))}
+      />
+    </>
+  );
+
+  if (embedded) return body;
 
   return (
     <div className="card">
-      <div className="card-header align-items-center">
-        <div className="card-title flex-column">
-          <h3 className="fw-bold mb-1">
-            Here is the history of what AI changed in your account, and the result
-          </h3>
-          <span className="text-muted fs-7">
-            What your advertising looked like before automation started, against where it is now.
-          </span>
-        </div>
-      </div>
-
-      <div className="card-body pt-2">
-        <PerformanceBlock marketplaceId={marketplaceId} />
-
-        <div className="separator separator-dashed my-6" />
-
-        <h4 className="fw-bold mb-1">Look at what changed, how, and how much</h4>
-        <div className="text-muted fs-8 mb-4">
-          One week at a time, broken down by the rule that did it. Use the arrows below to go
-          further back.
-        </div>
-
-        <Tabs
-          activeKey={tab}
-          onChange={(k) => setTab(k as Feature)}
-          items={TABS.map((t) => ({
-            key: t.key,
-            label: t.label,
-            children: (
-              <FeatureHistory feature={t.key} marketplaceId={marketplaceId} blurb={t.blurb} />
-            ),
-          }))}
-        />
-      </div>
+      <div className="card-body pt-5">{body}</div>
     </div>
   );
 };

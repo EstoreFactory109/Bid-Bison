@@ -92,10 +92,19 @@ const AutomationStatus = ({
   marketplaceId,
   settings,
   refreshKey,
+  onAddBid,
+  onAddHarvest,
+  onAddStock,
 }: {
   marketplaceId: string | null;
   settings: any;
   refreshKey?: number;
+  // The three dialogs are owned by the page, not by this card: two of them are reused from
+  // other pages and need data this card has no reason to fetch, and keeping them above means
+  // saving in any of them refreshes everything at once rather than three cards separately.
+  onAddBid: () => void;
+  onAddHarvest: () => void;
+  onAddStock: () => void;
 }) => {
   const navigate = useNavigate();
   const [data, setData] = useState<Summary | null>(null);
@@ -118,6 +127,9 @@ const AutomationStatus = ({
 
   const mode = settings?.mode ?? "off";
   const harvestOn = settings?.harvesting_enabled !== false;
+  // Bid strategies need a target and a range before anything can be planned, so the button
+  // says which of the two things it is about to do.
+  const configured = Boolean(settings?.target_acos && settings?.bid_floor && settings?.bid_ceiling);
   const stockRule = data.stock;
   const h = data.harvest;
 
@@ -154,11 +166,12 @@ const AutomationStatus = ({
                 ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
                 : mode === "off" ? "—" : "Apply a plan to start"
             }
+            // View goes to the page the rules live on; Add opens the dialog here. Sending
+            // someone to another page to answer three questions, and leaving them there, is
+            // not setting something up.
             onView={() => navigate("/automation/ai-strategies")}
-            // ?setup=1 lands on the automatic-planning panel, which holds the target ACoS and
-            // the bid range. It deliberately does not pick a strategy — that is the seller's.
-            onAdd={() => navigate("/automation/ai-strategies?setup=1")}
-            addLabel="Add a strategy"
+            onAdd={onAddBid}
+            addLabel={configured ? "Change targets" : "Add a rule with our AI"}
           />
 
           <Card
@@ -167,7 +180,7 @@ const AutomationStatus = ({
             status={h?.status ?? null}
             result={harvestResult}
             onView={() => navigate("/keyword-management/keyword-harvesting/automation")}
-            onAdd={() => navigate("/keyword-management/keyword-harvesting/automation?setup=1")}
+            onAdd={onAddHarvest}
             addLabel={h ? "Change settings" : "Set it up"}
             disabled={!harvestOn}
             disabledNote="Switched off in your Autopilot settings."
@@ -183,7 +196,7 @@ const AutomationStatus = ({
                 : "None yet"
             }
             onView={() => navigate("/automation/stock-rules")}
-            onAdd={() => navigate("/automation/stock-rules?new=1")}
+            onAdd={onAddStock}
             addLabel={stockRule ? "Add another" : "Set it up"}
           />
         </div>

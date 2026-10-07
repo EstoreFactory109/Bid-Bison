@@ -19,6 +19,7 @@
 
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -218,8 +219,9 @@ async function setOwnMasterStatus(
   await rulePresetService.setStrategyStatus(userId, masterId, status);
 }
 
-/** The name Autopilot's own harvesting rule carries, so it can find and update its own. */
-const HARVEST_RULE_NAME = 'Autopilot — keyword harvesting';
+// The name Autopilot's own harvesting rule carries, so it can find and update its own, plus
+// the legacy name rules written before the "(by Bid Bison AI)" suffix still hold. See
+// constants/automation-rule-names.ts for why the lookup has to accept both.
 
 /**
  * Creates or updates Autopilot's single `search_term` rule for a marketplace.
@@ -249,19 +251,33 @@ async function upsertHarvestRule(
   const ts = nowSec();
   const status = cfg.activate ? 'ACTIVE' : 'INACTIVE';
 
+  const names = nameInClause(HARVEST_RULE_NAMES);
   const [found] = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM master_rule_data
-      WHERE rule_type = 'search_term' AND marketplace_id = ? AND name = ? AND deleted_at IS NULL
+    `SELECT id, name FROM master_rule_data
+      WHERE rule_type = 'search_term' AND marketplace_id = ? AND ${names.sql} AND deleted_at IS NULL
       LIMIT 1`,
-    [marketplaceId, HARVEST_RULE_NAME],
+    [marketplaceId, ...names.params],
   );
-  let masterId = Number((found as RowDataPacket[])[0]?.['id'] ?? 0);
+  const foundRow = (found as RowDataPacket[])[0];
+  let masterId = Number(foundRow?.['id'] ?? 0);
 
   if (masterId) {
+    // Renamed in place when it is still carrying the old name, so existing accounts pick up
+    // the "(by Bid Bison AI)" mark on their next plan instead of needing a migration — and
+    // so the seller stops seeing two different names for the same thing across accounts.
+    const needsRename = String(foundRow?.['name'] ?? '') !== HARVEST_RULE_NAME;
     await pool.query(
-      `UPDATE master_rule_data SET rule_status = ?, rule_mode = 'auto-run', updated_at = ? WHERE id = ?`,
-      [status, ts, masterId],
+      needsRename
+        ? `UPDATE master_rule_data SET name = ?, rule_status = ?, rule_mode = 'auto-run', updated_at = ? WHERE id = ?`
+        : `UPDATE master_rule_data SET rule_status = ?, rule_mode = 'auto-run', updated_at = ? WHERE id = ?`,
+      needsRename ? [HARVEST_RULE_NAME, status, ts, masterId] : [status, ts, masterId],
     );
+    if (needsRename) {
+      await pool.query(
+        `UPDATE rule_management SET rule_name = ?, updated_at = ? WHERE master_rule_id = ?`,
+        [HARVEST_RULE_NAME, ts, masterId],
+      ).catch(() => null);
+    }
   } else {
     const [ins] = await pool.query<ResultSetHeader>(
       // No advertising_type column on master_rule_data — the UI sends that field to the

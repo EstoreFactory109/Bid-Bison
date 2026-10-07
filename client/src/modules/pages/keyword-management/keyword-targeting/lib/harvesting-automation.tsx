@@ -26,26 +26,13 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   const [loading, setLoading] = useState(true);
   const [setupOpen, setSetupOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-
-  // Opened straight from the Autopilot page's "Set up" row, which links here with ?setup=1.
-  // Landing on the tab was not setting anything up — the seller still had to find a second
-  // button. The flag is stripped immediately, or a refresh would reopen a dialog they had
-  // just closed.
-  //
-  // Waits for `loading` so the dialog opens with the account's real settings: it decides
-  // whether to ask for the core Autopilot fields from them, and would ask for all of them
-  // from an account that already has them if it opened against an empty object.
-  useEffect(() => {
-    if (loading) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('setup') !== '1') return;
-    params.delete('setup');
-    const qs = params.toString();
-    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
-    setSetupOpen(true);
-  }, [loading]);
+  // True only once a real fetch has returned — NOT when loading merely stopped. See below.
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
+    // The parent resolves its marketplace asynchronously, so this component's first render
+    // always gets null. Returning early here is right; what was wrong was letting that count
+    // as "finished loading" for the dialog below.
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
@@ -57,9 +44,34 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
       setSettings((s?.data as any)?.data ?? null);
       setSummary((a?.data as any)?.data ?? null);
       setLoading(false);
+      setSettingsLoaded(true);
     });
     return () => { cancelled = true; };
   }, [marketplaceId, reloadKey]);
+
+  /**
+   * Opened straight from the Autopilot page's card, which links here with ?setup=1.
+   *
+   * Gated on `settingsLoaded`, not on `loading`. The two are not the same thing, and the
+   * difference was a visible bug: on the first render the parent has not resolved its
+   * marketplace yet, so the fetch above returns early and sets `loading` false without
+   * having fetched anything. The dialog therefore opened against `settings = null`, decided
+   * the account had no Autopilot configured, and asked for the target ACoS and bid range
+   * from a seller who had already set them — and then, when the real settings landed a
+   * moment later, re-initialised itself into a different, shorter form under their hands.
+   *
+   * The flag is stripped once the dialog is actually opened, so a refresh does not reopen a
+   * dialog the seller has just closed, and an early return cannot consume it.
+   */
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('setup') !== '1') return;
+    params.delete('setup');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setSetupOpen(true);
+  }, [settingsLoaded]);
 
   if (loading) return <div className="text-center py-10"><Spin /></div>;
 

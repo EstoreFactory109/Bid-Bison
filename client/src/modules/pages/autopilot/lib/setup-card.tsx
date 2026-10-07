@@ -1,6 +1,5 @@
 import { Button, Segmented } from "antd";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 
@@ -8,13 +7,12 @@ import { DisplayNotification } from "../../../../config";
  * The switch, and nothing else.
  *
  * This card used to carry the target ACoS, the bid floor and ceiling and the approach as
- * well. Those are decisions about how BIDS should be managed, and they now sit on the AI
- * Strategies page beside the strategies they produce — a seller was otherwise entering a
- * target ACoS here, finding the strategies it created on another page, and having no way to
- * tell the two were one feature.
+ * well — five inputs sitting permanently open above everything else on the page, which made
+ * the screen read as a settings form rather than as a switch. They moved into a dialog,
+ * opened from here or from the Bid strategies card below.
  *
- * What is left is the one question this page exists to answer: should Bid Bison manage
- * bids, and may it act without asking.
+ * What is left is the one question this card exists to answer: should Bid Bison manage bids,
+ * and may it act without asking.
  *
  * `max_bid_change_pct` remains intentionally unexposed. The column exists, but no code path
  * reads it — preset tiers carry fixed percentages — so a control for it would be a promise
@@ -60,12 +58,14 @@ const SetupCard = ({
   marketplaceId,
   settings,
   onSaved,
+  onOpenTargets,
 }: {
   marketplaceId: string | null;
   settings: any;
   onSaved: (next: any) => void;
+  /** Opens the targets dialog, which the page owns. */
+  onOpenTargets: () => void;
 }) => {
-  const navigate = useNavigate();
   const [mode, setMode] = useState<string>(DEFAULT_MODE);
   const [saving, setSaving] = useState(false);
 
@@ -73,9 +73,9 @@ const SetupCard = ({
     setMode(settings?.mode ?? DEFAULT_MODE);
   }, [settings, marketplaceId]);
 
-  // Autopilot cannot plan without a target ACoS and a bid range, and those are entered on
-  // another page now. Checked here so the seller is told BEFORE they switch it on, rather
-  // than by a server error naming fields this screen does not contain.
+  // Autopilot cannot plan without a target ACoS and a bid range. Checked here so the seller
+  // is told BEFORE they switch it on, rather than by a server error naming fields that are
+  // behind a dialog they have not opened.
   const configured = Boolean(settings?.target_acos && settings?.bid_floor && settings?.bid_ceiling);
 
   const save = async () => {
@@ -86,9 +86,12 @@ const SetupCard = ({
     if (mode !== "off" && !configured) {
       DisplayNotification(
         "error",
-        "Set your bid limits first",
-        "Autopilot needs a target ACoS and a bid range before it can plan. You can enter them on the AI Strategies page.",
+        "Set your targets first",
+        "Autopilot needs a target ACoS and a bid range before it can plan.",
       );
+      // Opened for them rather than left as an instruction — the dialog is one click away
+      // and they have already said what they want to happen.
+      onOpenTargets();
       return;
     }
 
@@ -133,11 +136,11 @@ const SetupCard = ({
           <span className="fw-bold">Your bid limits are not set yet.</span>
           <span className="fs-7">
             Autopilot needs a target ACoS and the range bids may move in before it can plan
-            anything. They live with your strategies.
+            anything.
           </span>
           <div className="mt-3">
-            <Button size="small" onClick={() => navigate("/automation/ai-strategies")}>
-              Set them on AI Strategies
+            <Button size="small" type="primary" onClick={onOpenTargets}>
+              Set your targets
             </Button>
           </div>
         </div>
@@ -151,7 +154,13 @@ const SetupCard = ({
           <span className="text-muted fs-8">
             Target ACoS {settings.target_acos}% · bids between {settings.bid_floor} and{" "}
             {settings.bid_ceiling}.{" "}
-            <a href="/automation/ai-strategies">Change</a>
+            <button
+              type="button"
+              className="btn btn-link p-0 align-baseline fs-8"
+              onClick={onOpenTargets}
+            >
+              Change
+            </button>
           </span>
         )}
       </div>
