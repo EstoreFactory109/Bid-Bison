@@ -9,8 +9,16 @@
  * to a guessed value. Skipping it is the correct outcome and is counted as such.
  */
 import { describe, it, expect } from 'vitest';
-import { restorePlanFor, routeKey } from '../../services/change-history.service.js';
-import type { UndoCandidate } from '../../repositories/change-history.repository.js';
+import {
+  restorePlanFor,
+  routeKey,
+  undoUnavailableReason,
+  UNDO_SUPPORTED,
+} from '../../services/change-history.service.js';
+import {
+  HISTORY_FEATURES,
+  type UndoCandidate,
+} from '../../repositories/change-history.repository.js';
 
 const base: UndoCandidate = {
   entity_type: 'keyword',
@@ -113,5 +121,30 @@ describe('routeKey', () => {
       .toBe('SB_KEYWORD_STATE');
     expect(routeKey(c({ entity_type: 'campaign_state', advertising_type: 'SPONSORED_DISPLAY' }), 'state'))
       .toBe('SD_CAMPAIGN_STATE');
+  });
+});
+
+describe('undoUnavailableReason — the tabs where Undo is not a value restore', () => {
+  it('allows bids and day parting', () => {
+    expect(undoUnavailableReason('bid')).toBeNull();
+    expect(undoUnavailableReason('dayparting')).toBeNull();
+  });
+
+  it('refuses harvesting, which creates things rather than replacing values', () => {
+    // Without this the tab offers a button that comes back "0 of 340 restorable" — true,
+    // and indistinguishable from a bug.
+    expect(undoUnavailableReason('harvesting')).toMatch(/nothing to restore/i);
+  });
+
+  it('refuses stock rules, which re-enable their own ads once stock recovers', () => {
+    expect(undoUnavailableReason('stock')).toMatch(/bring them back/i);
+  });
+
+  it('every feature is accounted for', () => {
+    // A fifth tab added without a decision here would silently default to "undoable".
+    for (const f of HISTORY_FEATURES) {
+      expect(typeof UNDO_SUPPORTED[f]).toBe('boolean');
+    }
+    expect(Object.keys(UNDO_SUPPORTED).sort()).toEqual([...HISTORY_FEATURES].sort());
   });
 });

@@ -16,6 +16,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import {
   changeHistoryService,
   DAYPARTING_UNDO_DISABLES_SCHEDULE,
+  undoUnavailableReason,
 } from '../services/change-history.service.js';
 import {
   HISTORY_FEATURES,
@@ -66,6 +67,9 @@ export const changeHistoryController = {
         data: {
           ...data,
           page,
+          // So the tab can disable Undo with a reason instead of offering a button that
+          // would come back "0 of 340 restorable".
+          undo_unavailable_reason: undoUnavailableReason(feature),
           // The client cannot know this and must not guess: while the flag is off, an
           // undone day-parting week needs the schedule stopped by hand or the next hour
           // puts the bids back.

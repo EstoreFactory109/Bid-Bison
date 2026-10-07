@@ -51,6 +51,30 @@ import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
  */
 export const ROLLUP_LOOKBACK_DAYS = 21;
 
+/**
+ * How long a current-week rollup stands before the next page view refreshes it.
+ *
+ * In-process and deliberately crude. It exists to stop one person clicking between tabs from
+ * recomputing the same week a dozen times, not to be a cache — a miss simply recomputes, and
+ * two server processes each doing it once a minute is still a hundredth of the old cost. The
+ * nightly sweep remains the authority.
+ */
+const ROLLUP_THROTTLE_MS = 60_000;
+const lastRollup = new Map<string, number>();
+
+function claimRollup(dbName: string, marketplaceId: string, week: string): boolean {
+  const key = `${dbName}|${marketplaceId}|${week}`;
+  const now = Date.now();
+  const prev = lastRollup.get(key) ?? 0;
+  if (now - prev < ROLLUP_THROTTLE_MS) return false;
+  lastRollup.set(key, now);
+  // The key is per week, so yesterday's entries are dead weight. Cleared wholesale rather
+  // than with a timer: the map is tiny, and a process that has served a thousand distinct
+  // marketplace-weeks has been running long enough that one extra rollup each is free.
+  if (lastRollup.size > 1_000) lastRollup.clear();
+  return true;
+}
+
 /** Longest comparison window on each side of the automation start date. */
 const MAX_COMPARE_DAYS = 90;
 /** Shortest window that is worth showing at all — below this the numbers are noise. */
@@ -72,6 +96,40 @@ const APPLY_CHUNK = 100;
  * gone. Flip this one constant to release it.
  */
 export const DAYPARTING_UNDO_DISABLES_SCHEDULE = false;
+
+/**
+ * Which tabs can be undone, and why the other two cannot.
+ *
+ * Undo here means "restore the value this had before", which only answers a change that
+ * REPLACED a value. Two features do something else entirely:
+ *
+ *   harvesting  created a keyword, or added a negative. There is no prior value to go back
+ *               to — undoing it means removing a thing that did not exist before, and the
+ *               harvester records only the keyword's TEXT, not the id Amazon assigned, so
+ *               even finding it again is a lookup rather than a restore.
+ *   stock       paused a product's ads and will re-enable them itself once stock recovers.
+ *               The inventory guard keeps its own `paused_ads` state for exactly that, and a
+ *               second mechanism reaching into the same ads would fight it.
+ *
+ * Stated here rather than left to fail quietly. Without it both tabs would show an Undo
+ * button that reports "0 restorable, 340 with no original value" — technically accurate,
+ * and indistinguishable from a bug.
+ */
+export const UNDO_SUPPORTED: Record<HistoryFeature, boolean> = {
+  bid: true,
+  dayparting: true,
+  harvesting: false,
+  stock: false,
+};
+
+/** Why a tab's Undo is unavailable, in the seller's terms. Null when it is available. */
+export function undoUnavailableReason(feature: HistoryFeature): string | null {
+  if (UNDO_SUPPORTED[feature]) return null;
+  if (feature === 'harvesting') {
+    return 'Harvesting adds keywords and negatives rather than changing a value, so there is nothing to restore. Pause or remove them on the Keyword Harvesting page.';
+  }
+  return 'Stock rules pause ads while a product is running out and bring them back on their own once it is restocked. Switch the rule off to stop that.';
+}
 
 export interface PerformanceBlock {
   available: boolean;
@@ -98,6 +156,9 @@ export interface UndoPreview {
   scope_id: number;
   scope_name: string | null;
   currency: string;
+  /** False for tabs where undo is not a value restore — see UNDO_SUPPORTED. */
+  supported: boolean;
+  unavailable_reason: string | null;
   /** Entities that have a baseline and will be restored. */
   restorable: number;
   /** Entities changed in this week with no baseline on record — these are left alone. */
@@ -154,8 +215,17 @@ export const changeHistoryService = {
     feature: HistoryFeature,
     page: number,
   ): Promise<{ weeks: Array<{ week_start: string; week_end: string; rows: SummaryRow[] }>; total_weeks: number }> {
-    const thisWeek = weekStartOf(new Date().toISOString().slice(0, 10));
-    await changeHistoryRepository.rollupWeek(dbName, marketplaceId, thisWeek).catch(() => 0);
+    // Only when looking at the current week, and at most once a minute per marketplace.
+    //
+    // rollupWeek recomputes all four features at once, so without the guard a seller
+    // clicking through four tabs would run sixteen aggregates over the same seven days —
+    // and paging back to a week from March would rebuild this week each time for nothing.
+    if (page === 1) {
+      const thisWeek = weekStartOf(new Date().toISOString().slice(0, 10));
+      if (claimRollup(dbName, marketplaceId, thisWeek)) {
+        await changeHistoryRepository.rollupWeek(dbName, marketplaceId, thisWeek).catch(() => 0);
+      }
+    }
 
     // One week per page: the screen shows a single week and pages through the rest.
     const { rows, weeks } = await changeHistoryRepository.listSummaries(
@@ -262,10 +332,22 @@ export const changeHistoryService = {
     const summary = await changeHistoryRepository.getSummaryById(dbName, summaryId);
     if (!summary) return null;
 
+    const currency = currencySymbolFor(summary.marketplace_id);
+    const unavailable = undoUnavailableReason(summary.feature);
+    if (unavailable) {
+      // Returned rather than thrown: the client asked what Undo would do, and "nothing, for
+      // this reason" is the answer, not an error.
+      return {
+        feature: summary.feature, week_start: summary.week_start,
+        scope_id: summary.scope_id, scope_name: summary.scope_name,
+        currency, supported: false, unavailable_reason: unavailable,
+        restorable: 0, unrestorable: 0, already_original: 0, sample: [],
+      };
+    }
+
     const candidates = await changeHistoryRepository.listUndoCandidates(
       dbName, summary.marketplace_id, summary.feature, summary.week_start, summary.scope_id,
     );
-    const currency = currencySymbolFor(summary.marketplace_id);
 
     let restorable = 0, unrestorable = 0, alreadyOriginal = 0;
     const sample: UndoPreview['sample'] = [];
@@ -291,6 +373,8 @@ export const changeHistoryService = {
       scope_id: summary.scope_id,
       scope_name: summary.scope_name,
       currency,
+      supported: true,
+      unavailable_reason: null,
       restorable,
       unrestorable,
       already_original: alreadyOriginal,
@@ -318,6 +402,11 @@ export const changeHistoryService = {
     if (summary.undone_at) {
       return { restored: 0, failed: 0, skipped: 0, message: 'This week has already been undone.' };
     }
+    // The preview hides the button, but the endpoint is the thing that must refuse — a
+    // client built against an older build would otherwise mark a week undone having changed
+    // nothing at all.
+    const unavailable = undoUnavailableReason(summary.feature);
+    if (unavailable) throw new Error(unavailable);
 
     const candidates = await changeHistoryRepository.listUndoCandidates(
       dbName, marketplaceId, summary.feature, summary.week_start, summary.scope_id,

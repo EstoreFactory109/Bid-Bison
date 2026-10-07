@@ -169,12 +169,15 @@ const RuleSummary = ({
   marketplaceId,
   onUndone,
   daypartingStopsSchedule,
+  undoUnavailable,
 }: {
   row: SummaryRow;
   feature: Feature;
   marketplaceId: string | null;
   onUndone: () => void;
   daypartingStopsSchedule: boolean;
+  /** Set when this tab's changes are not value restores — see the server's UNDO_SUPPORTED. */
+  undoUnavailable: string | null;
 }) => {
   const navigate = useNavigate();
   const [preview, setPreview] = useState<any>(null);
@@ -279,15 +282,23 @@ const RuleSummary = ({
 
       <div className="d-flex gap-2 mt-4">
         <Button size="small" onClick={openDetails}>Details</Button>
-        <Button
-          size="small"
-          danger
-          loading={opening}
-          disabled={Boolean(row.undone_at) || row.changes_applied === 0}
-          onClick={openUndo}
-        >
-          {row.undone_at ? "Undone" : "Undo"}
-        </Button>
+        {/* Disabled with the reason rather than hidden. A tab whose Undo quietly vanishes
+            reads as a missing feature; one that explains itself answers the question. */}
+        <Tooltip title={undoUnavailable ?? ""}>
+          <span>
+            <Button
+              size="small"
+              danger
+              loading={opening}
+              disabled={
+                Boolean(undoUnavailable) || Boolean(row.undone_at) || row.changes_applied === 0
+              }
+              onClick={openUndo}
+            >
+              {row.undone_at ? "Undone" : "Undo"}
+            </Button>
+          </span>
+        </Tooltip>
       </div>
 
       <Modal
@@ -396,6 +407,7 @@ const FeatureHistory = ({
   const [weeks, setWeeks] = useState<WeekBlock[]>([]);
   const [totalWeeks, setTotalWeeks] = useState(0);
   const [stopsSchedule, setStopsSchedule] = useState(false);
+  const [undoUnavailable, setUndoUnavailable] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -413,6 +425,7 @@ const FeatureHistory = ({
         setWeeks(Array.isArray(body.weeks) ? body.weeks : []);
         setTotalWeeks(Number(body.total_weeks ?? 0));
         setStopsSchedule(Boolean(body.dayparting_undo_stops_schedule));
+        setUndoUnavailable(body.undo_unavailable_reason ?? null);
       })
       .catch(() => { if (!cancelled) setWeeks([]); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -462,6 +475,7 @@ const FeatureHistory = ({
                 feature={feature}
                 marketplaceId={marketplaceId}
                 daypartingStopsSchedule={stopsSchedule}
+                undoUnavailable={undoUnavailable}
                 onUndone={() => setReloadKey((k) => k + 1)}
               />
             )),
