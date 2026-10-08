@@ -85,7 +85,8 @@ const HarvestTable = (props) => {
   const applyDest = (list: any[]) => {
     if (!destEnabled || !destCampaignId || !destAdGroupId) return list;
     return list.map((r) =>
-      savedKeys.has(r.uid) || r.already_harvested
+      // An SB negative stays in its own campaign — see sb_locked in toRow.
+      savedKeys.has(r.uid) || r.already_harvested || r.sb_locked
         ? r
         : {
             ...r,
@@ -192,7 +193,11 @@ const HarvestTable = (props) => {
     // to the SP endpoint, which Amazon rejects — so, like an auto-sourced term, the seller
     // picks an SP manual campaign for it.
     const isSbSourced = String(rec?.campaign_type ?? "") === "SPONSORED_BRANDS";
-    const needsTarget = isAutoSourced || isSbSourced;
+    // On the NEGATIVE tab it is the other way round. An SB term is blocked inside its own SB
+    // campaign and ad group — an SP negative would not stop it serving in Sponsored Brands,
+    // and an SB negative needs both ids — so the row is locked to where the term came from.
+    const sbLocked = isNegative && isSbSourced;
+    const needsTarget = isAutoSourced || (isSbSourced && !isNegative);
     return {
       uid: `${rec?.campaign_id}::${rec?.ad_group_id}::${rec?.search_term}`,
       search_term: rec?.search_term,
@@ -203,6 +208,7 @@ const HarvestTable = (props) => {
       source_targeting_type: rec?.source_targeting_type || null,
       is_auto_sourced: isAutoSourced,
       is_sb_sourced: isSbSourced,
+      sb_locked: sbLocked,
       // Has no valid default destination and must be given one before it can be harvested.
       needs_target: needsTarget,
       // Persisted state from the backend so a refresh doesn't lose the "Harvested" mark.
@@ -332,7 +338,7 @@ const HarvestTable = (props) => {
     for (const c of autoCampaignList || [])
       if (c?.campaign_id) map.set(String(c.campaign_id), { label: c.campaign_name, value: c.campaign_id });
     for (const r of rows)
-      if (r?.source_campaign_id && !r.needs_target && !map.has(String(r.source_campaign_id)))
+      if (r?.source_campaign_id && !r.needs_target && !r.is_sb_sourced && !map.has(String(r.source_campaign_id)))
         map.set(String(r.source_campaign_id), { label: r.source_campaign_name, value: r.source_campaign_id });
     return Array.from(map.values());
   }, [autoCampaignList, rows]);
@@ -372,9 +378,9 @@ const HarvestTable = (props) => {
     match_type: override.match_type ?? row.match_type,
     state: "ENABLED",
     marketplace_id: selected_marketplace,
-    // The DESTINATION's ad type, not the source's: destinations are Sponsored Products manual
-    // campaigns even when the term came from Sponsored Brands.
-    advertising_type: "SPONSORED_PRODUCTS",
+    // The DESTINATION's ad type, not the source's. Keywords always go to Sponsored Products
+    // manual campaigns; a negative goes to SB only when it is an SB term blocked in place.
+    advertising_type: row.sb_locked ? "SPONSORED_BRANDS" : "SPONSORED_PRODUCTS",
     ...(isNegative ? {} : { bid: Number(override.bid ?? row.bid) }),
   });
 
@@ -585,15 +591,23 @@ const HarvestTable = (props) => {
         <div>
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder="Select manual campaign"
-            disabled={isDone(r)}
+            disabled={isDone(r) || r.sb_locked}
             status={r.needs_target && !r.target_campaign_id ? "warning" : undefined}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
-            value={r.target_campaign_id} options={campaignOptions}
+            value={r.target_campaign_id}
+            options={r.sb_locked
+              ? [{ label: r.source_campaign_name || r.source_campaign_id, value: r.source_campaign_id }]
+              : campaignOptions}
             onChange={(val) => {
               updateRow(r.uid, { target_campaign_id: val, target_ad_group_id: undefined });
               GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
             }}
           />
+          {r.sb_locked ? (
+            <div className="fs-9 text-muted mt-1">
+              Sponsored Brands — blocked in its own campaign
+            </div>
+          ) : null}
           {r.needs_target && !r.target_campaign_id ? (
             <div className="fs-9 text-warning mt-1">
               {r.is_sb_sourced
@@ -614,7 +628,7 @@ const HarvestTable = (props) => {
         return (
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder={opts.length ? "Ad group" : "No ad groups"}
-            disabled={isDone(r)}
+            disabled={isDone(r) || r.sb_locked}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
             value={r.target_ad_group_id} options={opts}
             onChange={(val) => updateRow(r.uid, { target_ad_group_id: val })}

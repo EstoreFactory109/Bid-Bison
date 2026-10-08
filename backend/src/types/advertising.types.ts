@@ -1016,6 +1016,11 @@ export interface CreateNegativeKeywordItem {
   ad_group_id?: string;
   keyword_text: string;
   match_type?: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+  /**
+   * Which Amazon resource the negative is created on. Absent means Sponsored Products, which
+   * is what every caller sent before Sponsored Brands negatives existed.
+   */
+  advertising_type?: 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS';
 }
 
 export interface CreateNegativeKeywordsRequest {

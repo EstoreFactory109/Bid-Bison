@@ -81,13 +81,8 @@ const NegativeKeywordSearchtermFilter = (props) => {
               value: "SPONSORED_PRODUCTS",
             },
             { label: "SPONSORED BRANDS", value: "SPONSORED_BRANDS" },
-            // See keyword-searchterm-filter.tsx's matching comment: the underlying report is
-            // Sponsored-Products-only today, so this isn't filtered server-side yet — kept
-            // available for when harvesting supports it.
-            {
-              label: "SPONSORED DISPLAY",
-              value: "SPONSORED_DISPLAY",
-            },
+            // No Sponsored Display: SD has no search-term report, so the option could only
+            // ever return an empty list.
           ]}
           value={search_term_filters?.campaign_type}
           onChange={(e) => {

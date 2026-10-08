@@ -2603,16 +2603,15 @@ export const advertisingService = {
     // Server-side pagination + performance-threshold filtering so the UI can narrow tens of
     // thousands of terms to the qualifying set instead of eyeballing them.
     const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize);
-    // The harvest tab reads SP and SB terms and hides what is already a keyword; the negative
-    // tab keeps reading SP only and shows everything, as before. SB is left out there because
-    // there is no Amazon route here for SB negative keywords — listing them would offer an
-    // action that cannot be carried out.
+    // Both tabs read SP and SB terms. Only the harvest tab hides terms that are already a
+    // keyword — on the negative tab a term that is a keyword somewhere can still be wasting
+    // money elsewhere, so it stays listed.
     const isNegative = String(q.is_negative ?? '0') === '1';
     const includeExisting =
       q.include_existing === true || String(q.include_existing) === 'true' || String(q.include_existing) === '1';
     const { rows, total } = await advertisingRepository.listSearchTerms(
       dbName, { ...q, start_date, end_date, metric_filter }, limit, offset,
-      { includeSb: !isNegative, hideExisting: !isNegative && !includeExisting },
+      { includeSb: true, hideExisting: !isNegative && !includeExisting },
     );
 
     // Look up each source campaign's targeting type (AUTO/MANUAL) so the UI can require a
@@ -2815,7 +2814,19 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const results = await client.createNegativeKeywords(body.negative_keywords);
+        // Sponsored Brands negatives are a different Amazon resource; each item goes to the
+        // endpoint for its own ad type, and the results are put back in the request's order
+        // so every per-item check below still lines up with the item it describes.
+        const isSb = (k: { advertising_type?: string }): boolean => k.advertising_type === 'SPONSORED_BRANDS';
+        const spIdx: number[] = [], sbIdx: number[] = [];
+        body.negative_keywords.forEach((k, i) => (isSb(k) ? sbIdx : spIdx).push(i));
+        const [spRes, sbRes] = await Promise.all([
+          spIdx.length ? client.createNegativeKeywords(spIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
+          sbIdx.length ? client.createSBNegativeKeywords(sbIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
+        ]);
+        const results: Array<(typeof spRes)[number] | undefined> = new Array(body.negative_keywords.length);
+        spIdx.forEach((orig, j) => { results[orig] = spRes[j]; });
+        sbIdx.forEach((orig, j) => { results[orig] = sbRes[j]; });
         for (let i = 0; i < body.negative_keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -2842,6 +2853,7 @@ export const advertisingService = {
           campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
           keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
           is_negative: true,
+          advertising_type: k.advertising_type ?? 'SPONSORED_PRODUCTS',
         })));
 
         // Record the new negatives where Manage negatives reads them, immediately.
@@ -2854,8 +2866,13 @@ export const advertisingService = {
         //
         // Only ids Amazon actually returned are written: the row is addressed by its
         // Amazon id everywhere afterwards, and a row without one could never be deleted.
+        //
+        // Sponsored Products only. Manage negatives deletes through the SP negative endpoints
+        // by id, so an SB negative listed there would offer a Remove button that fails. SB
+        // negatives are still logged above, so they appear in the harvest history and the
+        // download; managing them waits for SB support on that page.
         const newRows = body.negative_keywords
-          .map((k, i) => ({ k, id: results[i]?.keywordId }))
+          .map((k, i) => ({ k, id: isSb(k) ? undefined : results[i]?.keywordId }))
           .filter((x): x is { k: typeof body.negative_keywords[number]; id: string } => Boolean(x.id))
           .map(({ k, id }) => ({
             amazon_id: String(id),

@@ -939,6 +939,30 @@ export class AmazonAdvertisingClient {
     return this.normalizeCreateResponse(raw, 'negativeKeywords', body.length);
   }
 
+  /**
+   * Create Sponsored Brands negative keywords.
+   *
+   * A different resource from SP negatives: POST /sb/negativeKeywords, a flat array body,
+   * camelCase match types (negativeExact / negativePhrase) and both campaignId AND adGroupId
+   * required. Uses the same paired media types as createSBKeywords above (application/json
+   * in, sbkeywordresponse.v3 out), which is the combination Amazon documents for this path
+   * and the one already verified on /sb/keywords. At most 100 per request, which
+   * runChunkedUpdate enforces.
+   */
+  async createSBNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!negKeywords.length) return [];
+    return this.runChunkedUpdate(negKeywords, k => String(k.keyword_text), async (batch) => {
+      const body = batch.map(k => ({
+        campaignId:  String(k.campaign_id),
+        adGroupId:   String(k.ad_group_id),
+        keywordText: k.keyword_text,
+        matchType:   k.match_type === 'NEGATIVE_PHRASE' ? 'negativePhrase' : 'negativeExact',
+      }));
+      return this.normalizeUpdateResponse(
+        await this.post('/sb/negativeKeywords', body, 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT));
+    });
+  }
+
   // ── Negative keywords / targets: list & delete ──────────────────────────────
 
   /**

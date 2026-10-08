@@ -117,3 +117,13 @@ describe('listSearchTerms — what counts as "already a keyword"', () => {
     expect((sql.match(/\?/g) ?? []).length).toBe(params.length);
   });
 });
+
+describe('listSearchTerms — the Auto/Manual filter', () => {
+  it('narrows Sponsored Products rows only, so SB terms survive the negative tab default', async () => {
+    // SB campaigns carry no targeting setting. Applied to every row, "Manual" dropped them all.
+    await advertisingRepository.listSearchTerms(
+      DB, { ...Q, targeting_type: ['MANUAL'] }, 10, 0, { includeSb: true },
+    );
+    expect(sqlOf(1)).toContain("(s.campaign_type <> 'SPONSORED_PRODUCTS' OR s.campaign_id IN (SELECT campaign_id FROM all_campaign_list");
+  });
+});

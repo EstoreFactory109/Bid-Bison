@@ -2217,9 +2217,12 @@ export const advertisingRepository = {
         ? []
         : (Array.isArray(q.targeting_type) ? q.targeting_type : [q.targeting_type]).filter((v) => v !== '' && v != null);
       if (targetingValues.length) {
+        // Auto/Manual is a Sponsored Products idea — SB campaigns carry no targeting setting
+        // at all. Applied to every row, the negative tab's default "Manual" filter would drop
+        // every SB term; so it narrows SP rows only and lets SB rows through.
         conds.push(
-          `s.campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
-          `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')}))`,
+          `(s.campaign_type <> 'SPONSORED_PRODUCTS' OR s.campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
+          `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')})))`,
         );
         params.push(q.marketplace_id, ...targetingValues);
       }
@@ -2295,6 +2298,7 @@ export const advertisingRepository = {
     rows: Array<{
       marketplace_id: string; campaign_id: string; ad_group_id: string;
       keyword_text: string; match_type: string; bid?: number; is_negative?: boolean;
+      advertising_type?: string;
     }>,
   ): Promise<void> {
     if (!rows.length) return;
@@ -2302,12 +2306,13 @@ export const advertisingRepository = {
     await ensureAppliedRuleLogSchema(pool);
     const today = new Date().toISOString().slice(0, 10);
     const values = rows.map(() =>
-      `(?, 'search_term', 0, 0, 'SPONSORED_PRODUCTS', ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
+      `(?, 'search_term', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
     ).join(',');
     const params: unknown[] = [];
     for (const r of rows) {
       params.push(
-        today, r.campaign_id, r.ad_group_id, r.keyword_text, r.match_type,
+        today, r.advertising_type ?? 'SPONSORED_PRODUCTS',
+        r.campaign_id, r.ad_group_id, r.keyword_text, r.match_type,
         r.bid ?? 0,
         r.is_negative ? `Manual: negate "${r.keyword_text}"` : `Manual: harvest "${r.keyword_text}"`,
         'manual',

@@ -81,13 +81,8 @@ const KeywordSearchtermFilter = (props) => {
               value: "SPONSORED_PRODUCTS",
             },
             { label: "SPONSORED BRANDS", value: "SPONSORED_BRANDS" },
-            // Products and Brands are both read and filtered server-side. SPONSORED_DISPLAY
-            // has no search-term report, so selecting it on its own returns no rows; kept for
-            // when it does.
-            {
-              label: "SPONSORED DISPLAY",
-              value: "SPONSORED_DISPLAY",
-            },
+            // No Sponsored Display: SD has no search-term report, so the option could only
+            // ever return an empty list.
           ]}
           value={search_term_filters?.campaign_type}
           onChange={(e) => {
