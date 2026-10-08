@@ -230,14 +230,47 @@ function searchTermSource(
   const fromParams: unknown[] = withSb ? [...branchParams, ...branchParams] : [...branchParams];
 
   if (hideExisting) {
+    // Three sources for "already a keyword", because no single one is complete:
+    //
+    //  1. all_targeting_list — the synced keywords. Holds the text for Sponsored Products.
+    //  2. Sponsored Brands keywords. The sync stores their ids but NOT their text (both
+    //     `keyword` and `targeting` come back null), so on their own they match nothing. The
+    //     SB search-term report carries the triggering keyword's text against its id, which
+    //     recovers every SB keyword that has ever served — measured 39 of 62 on a live account;
+    //     the rest have no impressions to recover a text from.
+    //  3. What Bid Bison itself harvested and has not yet seen synced. targeting-sync runs
+    //     daily, so without this a keyword added this morning is offered again this afternoon.
+    const kw = `match_type IN ('EXACT', 'PHRASE', 'BROAD')
+                AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'`;
+    const sbRecovered = withSb
+      ? `UNION
+         SELECT LOWER(st.keyword) AS kw
+           FROM all_targeting_list a
+           JOIN sb_search_term_report st
+             ON st.keyword_id = a.keyword_id AND st.marketplace_id = a.marketplace_id
+          WHERE a.marketplace_id = ? AND a.campaign_type = 'SPONSORED_BRANDS'
+            AND a.match_type IN ('EXACT', 'PHRASE', 'BROAD')
+            AND COALESCE(UPPER(a.ad_keyword_status), '') <> 'ARCHIVED'
+            AND NULLIF(st.keyword, '') IS NOT NULL`
+      : '';
     from += ` LEFT JOIN (
-        SELECT DISTINCT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw
-          FROM all_targeting_list
-         WHERE marketplace_id = ?
-           AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
-           AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
-           AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'
+        SELECT DISTINCT kw FROM (
+          SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw
+            FROM all_targeting_list
+           WHERE marketplace_id = ? AND ${kw}
+             AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+          ${sbRecovered}
+          UNION
+          SELECT LOWER(keyword_text) AS kw
+            FROM adv_applied_rule_logs
+           WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
+             AND COALESCE(display_change_text, '') NOT LIKE 'Negate %'
+             AND COALESCE(display_change_text, '') NOT LIKE 'Manual: negate %'
+             AND NULLIF(keyword_text, '') IS NOT NULL
+        ) known WHERE kw IS NOT NULL
       ) ex ON ex.kw = LOWER(s.search_term)`;
+    fromParams.push(q.marketplace_id);
+    if (withSb) fromParams.push(q.marketplace_id);
     fromParams.push(q.marketplace_id);
   }
 

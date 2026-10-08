@@ -186,6 +186,13 @@ const HarvestTable = (props) => {
     // target to the source; the user must pick a manual campaign/ad group. Manual-sourced
     // terms default to their own campaign/ad group (valid, one-click).
     const isAutoSourced = String(rec?.source_targeting_type ?? "").toUpperCase() === "AUTO";
+    // A Sponsored Brands term cannot go back into its own campaign either: keywords are
+    // created through the Sponsored Products endpoint, and the destination list holds SP
+    // manual campaigns only. Defaulting an SB row to its source would send an SB campaign id
+    // to the SP endpoint, which Amazon rejects — so, like an auto-sourced term, the seller
+    // picks an SP manual campaign for it.
+    const isSbSourced = String(rec?.campaign_type ?? "") === "SPONSORED_BRANDS";
+    const needsTarget = isAutoSourced || isSbSourced;
     return {
       uid: `${rec?.campaign_id}::${rec?.ad_group_id}::${rec?.search_term}`,
       search_term: rec?.search_term,
@@ -195,6 +202,9 @@ const HarvestTable = (props) => {
       source_ad_group_name: rec?.ad_group_name,
       source_targeting_type: rec?.source_targeting_type || null,
       is_auto_sourced: isAutoSourced,
+      is_sb_sourced: isSbSourced,
+      // Has no valid default destination and must be given one before it can be harvested.
+      needs_target: needsTarget,
       // Persisted state from the backend so a refresh doesn't lose the "Harvested" mark.
       already_harvested: !!rec?.already_harvested,
       // Match types this term already exists as, e.g. ['PHRASE']. Only a collision with the
@@ -212,8 +222,8 @@ const HarvestTable = (props) => {
       acos: Number(rec?.ACoS ?? 0),
       cpc,
       ctr: Number(rec?.CTR ?? 0),
-      target_campaign_id: isAutoSourced ? undefined : rec?.campaign_id,
-      target_ad_group_id: isAutoSourced ? undefined : rec?.ad_group_id,
+      target_campaign_id: needsTarget ? undefined : rec?.campaign_id,
+      target_ad_group_id: needsTarget ? undefined : rec?.ad_group_id,
       match_type: DEFAULT_MATCH,
       bid: Math.max(Math.round(cpc * 100) / 100, 0.02),
     };
@@ -322,7 +332,7 @@ const HarvestTable = (props) => {
     for (const c of autoCampaignList || [])
       if (c?.campaign_id) map.set(String(c.campaign_id), { label: c.campaign_name, value: c.campaign_id });
     for (const r of rows)
-      if (r?.source_campaign_id && !r.is_auto_sourced && !map.has(String(r.source_campaign_id)))
+      if (r?.source_campaign_id && !r.needs_target && !map.has(String(r.source_campaign_id)))
         map.set(String(r.source_campaign_id), { label: r.source_campaign_name, value: r.source_campaign_id });
     return Array.from(map.values());
   }, [autoCampaignList, rows]);
@@ -331,9 +341,15 @@ const HarvestTable = (props) => {
     const opts = (adGroupList || [])
       .filter((ag) => String(ag?.campaign_id) === String(campaignId))
       .map((ag) => ({ label: ag?.ad_group_name ?? ag?.name, value: ag?.ad_group_id }));
-    // Ensure the row's own source ad group is always an option (label from the record) even
-    // before the ad-group fetch resolves.
-    if (row?.source_ad_group_id && !opts.some((o) => String(o.value) === String(row.source_ad_group_id)))
+    // The row's own source ad group is an option before the ad-group fetch resolves — but only
+    // when the chosen campaign IS the source campaign. Offering it under any other campaign
+    // put an ad group from a different campaign (for an auto or Sponsored Brands term, one
+    // that cannot hold the keyword at all) into the list, and Amazon rejects that pairing.
+    if (
+      row?.source_ad_group_id &&
+      String(campaignId) === String(row?.source_campaign_id) &&
+      !opts.some((o) => String(o.value) === String(row.source_ad_group_id))
+    )
       opts.unshift({ label: row.source_ad_group_name || row.source_ad_group_id, value: row.source_ad_group_id });
     return opts;
   };
@@ -356,7 +372,9 @@ const HarvestTable = (props) => {
     match_type: override.match_type ?? row.match_type,
     state: "ENABLED",
     marketplace_id: selected_marketplace,
-    advertising_type: row.campaign_type || "SPONSORED_PRODUCTS",
+    // The DESTINATION's ad type, not the source's: destinations are Sponsored Products manual
+    // campaigns even when the term came from Sponsored Brands.
+    advertising_type: "SPONSORED_PRODUCTS",
     ...(isNegative ? {} : { bid: Number(override.bid ?? row.bid) }),
   });
 
@@ -568,7 +586,7 @@ const HarvestTable = (props) => {
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder="Select manual campaign"
             disabled={isDone(r)}
-            status={r.is_auto_sourced && !r.target_campaign_id ? "warning" : undefined}
+            status={r.needs_target && !r.target_campaign_id ? "warning" : undefined}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
             value={r.target_campaign_id} options={campaignOptions}
             onChange={(val) => {
@@ -576,9 +594,12 @@ const HarvestTable = (props) => {
               GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
             }}
           />
-          {r.is_auto_sourced && !r.target_campaign_id ? (
+          {r.needs_target && !r.target_campaign_id ? (
             <div className="fs-9 text-warning mt-1">
-              Auto-sourced — pick a campaign, or use "Apply one campaign to all" above
+              {r.is_sb_sourced
+                ? "From Sponsored Brands — pick a Sponsored Products manual campaign"
+                : "Auto-sourced — pick a manual campaign"}
+              , or use "Apply one campaign to all" above
             </div>
           ) : null}
         </div>

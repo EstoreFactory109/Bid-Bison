@@ -89,3 +89,31 @@ describe('listSearchTerms — the harvest tab', () => {
     expect(sqlOf(2)).not.toContain('sb_search_term_report');
   });
 });
+
+describe('listSearchTerms — what counts as "already a keyword"', () => {
+  it('recovers Sponsored Brands keyword text from the SB search-term report', async () => {
+    // The sync stores SB keyword ids but not their text, so all_targeting_list alone would
+    // never match an SB keyword and every one of them would be offered again.
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { includeSb: true, hideExisting: true });
+    expect(sqlOf(1)).toMatch(/JOIN sb_search_term_report st ON st\.keyword_id = a\.keyword_id/);
+  });
+
+  it('counts what Bid Bison harvested but the daily sync has not caught up with', async () => {
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { hideExisting: true });
+    const sql = sqlOf(1);
+    expect(sql).toContain('FROM adv_applied_rule_logs');
+    expect(sql).toContain("NOT LIKE 'Negate %'");
+  });
+
+  it('leaves the SB recovery out when SB is not read, so the SP-only fallback still runs', async () => {
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { hideExisting: true });
+    expect(sqlOf(1)).not.toContain('sb_search_term_report');
+  });
+
+  it('passes one marketplace parameter per placeholder', async () => {
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { includeSb: true, hideExisting: true });
+    const sql = String(query.mock.calls[1]?.[0] ?? '');
+    const params = query.mock.calls[1]?.[1] as unknown[];
+    expect((sql.match(/\?/g) ?? []).length).toBe(params.length);
+  });
+});
