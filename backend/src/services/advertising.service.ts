@@ -2571,8 +2571,16 @@ export const advertisingService = {
     // Server-side pagination + performance-threshold filtering so the UI can narrow tens of
     // thousands of terms to the qualifying set instead of eyeballing them.
     const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize);
+    // The harvest tab reads SP and SB terms and hides what is already a keyword; the negative
+    // tab keeps reading SP only and shows everything, as before. SB is left out there because
+    // there is no Amazon route here for SB negative keywords — listing them would offer an
+    // action that cannot be carried out.
+    const isNegative = String(q.is_negative ?? '0') === '1';
+    const includeExisting =
+      q.include_existing === true || String(q.include_existing) === 'true' || String(q.include_existing) === '1';
     const { rows, total } = await advertisingRepository.listSearchTerms(
       dbName, { ...q, start_date, end_date, metric_filter }, limit, offset,
+      { includeSb: !isNegative, hideExisting: !isNegative && !includeExisting },
     );
 
     // Look up each source campaign's targeting type (AUTO/MANUAL) so the UI can require a
@@ -2598,7 +2606,8 @@ export const advertisingService = {
       match_type: r['match_type'],
       campaign_id: r['campaign_id'],
       campaign_name: r['campaign_name'],
-      campaign_type: 'SPONSORED_PRODUCTS',
+      // From the row now that the source holds both ad types.
+      campaign_type: r['campaign_type'] ?? 'SPONSORED_PRODUCTS',
       source_targeting_type: targetingMap[String(r['campaign_id'] ?? '')] || null, // 'AUTO' | 'MANUAL' | null
       already_harvested: harvested.has(String(r['search_term'] ?? '').toLowerCase()),
       // Which match types this term already exists as (so the UI only warns on a real collision

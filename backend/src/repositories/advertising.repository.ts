@@ -186,6 +186,64 @@ function isActiveStatus(status: unknown): boolean {
   return s === '1' || s === 'ACTIVE';
 }
 
+/**
+ * The search-term rows the Keyword Harvesting tab reads from, as one derived table `s`.
+ *
+ * Sponsored Products and Sponsored Brands keep search terms in two tables with different
+ * names for the same things — SP's `sales14d`/`purchases14d`, SB's plain `sales`/`purchases`.
+ * The SB branch is renamed to the SP names so every expression above it (the SELECT, the
+ * metric filters, the sort) serves both without a second set of formulas.
+ *
+ * Marketplace and date range are applied INSIDE each branch, where the report tables'
+ * indexes can serve them; MySQL does not reliably push an outer WHERE down through a UNION.
+ *
+ * With `hideExisting`, an anti-join against keywords already in place: any EXACT, PHRASE or
+ * BROAD keyword in the marketplace that is not archived. Those three match types exist only
+ * in manual targeting — an auto campaign targets with predefined expressions, never keywords —
+ * so the match type alone is the manual-campaign test. Joining all_campaign_list for
+ * `targeting_settings = 'MANUAL'` instead would miss Sponsored Brands, whose campaigns carry
+ * no targeting setting. Any match type counts, by the seller's choice: a term that is
+ * already a Broad keyword is not offered again as an Exact one.
+ */
+function searchTermSource(
+  q: { marketplace_id: string; start_date?: string; end_date?: string },
+  withSb: boolean,
+  hideExisting: boolean,
+): { from: string; fromParams: unknown[] } {
+  const branchConds = ['marketplace_id = ?', 'search_term IS NOT NULL', "search_term <> ''"];
+  const branchParams: unknown[] = [q.marketplace_id];
+  if (q.start_date && q.end_date) {
+    branchConds.push('report_date BETWEEN ? AND ?');
+    branchParams.push(q.start_date, q.end_date);
+  }
+  const bw = branchConds.join(' AND ');
+  const cols =
+    'search_term, keyword, match_type, campaign_id, campaign_name, ad_group_id, ad_group_name, ' +
+    'campaign_status, ad_keyword_status, report_date, impressions, clicks, cost, marketplace_id';
+
+  const sp = `SELECT ${cols}, sales14d, purchases14d, 'SPONSORED_PRODUCTS' AS campaign_type
+                FROM sp_search_term_report WHERE ${bw}`;
+  const sb = `SELECT ${cols}, sales AS sales14d, purchases AS purchases14d, 'SPONSORED_BRANDS' AS campaign_type
+                FROM sb_search_term_report WHERE ${bw}`;
+
+  let from = withSb ? `(${sp} UNION ALL ${sb}) s` : `(${sp}) s`;
+  const fromParams: unknown[] = withSb ? [...branchParams, ...branchParams] : [...branchParams];
+
+  if (hideExisting) {
+    from += ` LEFT JOIN (
+        SELECT DISTINCT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw
+          FROM all_targeting_list
+         WHERE marketplace_id = ?
+           AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
+           AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+           AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'
+      ) ex ON ex.kw = LOWER(s.search_term)`;
+    fromParams.push(q.marketplace_id);
+  }
+
+  return { from, fromParams };
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -2066,14 +2124,35 @@ export const advertisingRepository = {
       metric_filter?: MetricFilter[];
       campaign_state?: string | string[]; match_type?: string | string[];
       keyword_state?: string | string[]; targeting_type?: string | string[];
+      campaign_type?: string | string[];
     },
     limit: number,
     offset: number,
+    opts: {
+      /**
+       * Read Sponsored Brands search terms alongside Sponsored Products.
+       *
+       * On for the harvest tab, off for the negative tab: there is no Amazon route here for
+       * SB negative keywords, so listing SB terms there would offer an action that cannot be
+       * carried out.
+       */
+      includeSb?: boolean;
+      /**
+       * Hide terms that already exist as a keyword in a manual campaign.
+       *
+       * Done HERE, in the query, rather than after the page comes back — filtering a fetched
+       * page would leave it with three rows where ten were asked for, and a total that counts
+       * rows the seller can never see.
+       */
+      hideExisting?: boolean;
+    } = {},
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
     const SAFE_COLS = new Set(['search_term', 'clicks', 'spend', 'sales', 'orders', 'ACoS', 'CTR']);
-    const conds: string[] = ['marketplace_id = ?'];
-    const params: unknown[] = [q.marketplace_id];
+    // The marketplace is applied inside each UNION branch (see searchTermSource); the outer
+    // WHERE starts from a tautology so the optional filters below can all be ANDed on.
+    const conds: string[] = ['1 = 1'];
+    const params: unknown[] = [];
 
     // Accepts either a single value or an array (multi-select) — normalizes both to an IN(...)
     // list. No-ops (adds nothing) for undefined/null/empty, exactly like the plain `if` checks
@@ -2086,16 +2165,17 @@ export const advertisingRepository = {
       params.push(...values);
     };
 
-    if (q.campaign_id)  { conds.push('campaign_id = ?');   params.push(q.campaign_id); }
-    if (q.keyword)      { conds.push('keyword LIKE ?');     params.push(`%${q.keyword}%`); }
-    if (q.search_term)  { conds.push('search_term LIKE ?'); params.push(`%${q.search_term}%`); }
-    if (q.start_date && q.end_date) {
-      conds.push('report_date BETWEEN ? AND ?');
-      params.push(q.start_date, q.end_date);
-    }
-    addInClause('campaign_status', q.campaign_state);
-    addInClause('match_type', q.match_type);
-    addInClause('ad_keyword_status', q.keyword_state);
+    if (q.campaign_id)  { conds.push('s.campaign_id = ?');   params.push(q.campaign_id); }
+    if (q.keyword)      { conds.push('s.keyword LIKE ?');     params.push(`%${q.keyword}%`); }
+    if (q.search_term)  { conds.push('s.search_term LIKE ?'); params.push(`%${q.search_term}%`); }
+    // The date range is applied inside each UNION branch, where the report tables' own indexes
+    // can serve it — see searchTermSource.
+    addInClause('s.campaign_status', q.campaign_state);
+    addInClause('s.match_type', q.match_type);
+    addInClause('s.ad_keyword_status', q.keyword_state);
+    // Ad type, now that the source holds more than one. Previously accepted and ignored,
+    // because the only table read was Sponsored-Products-only.
+    addInClause('s.campaign_type', q.campaign_type);
     // targeting_type isn't a column on sp_search_term_report — AUTO/MANUAL lives on
     // all_campaign_list, scoped by marketplace + campaign_id (same source the response's
     // own source_targeting_type already resolves from — see getCampaignTargetingMap above).
@@ -2105,50 +2185,70 @@ export const advertisingRepository = {
         : (Array.isArray(q.targeting_type) ? q.targeting_type : [q.targeting_type]).filter((v) => v !== '' && v != null);
       if (targetingValues.length) {
         conds.push(
-          `campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
+          `s.campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
           `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')}))`,
         );
         params.push(q.marketplace_id, ...targetingValues);
       }
     }
 
-    const where = `WHERE ${conds.join(' AND ')}`;
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
     // Server-side performance-threshold filter (e.g. orders >= 2 AND ACoS <= 30) so the DB
     // returns only qualifying terms instead of the caller having to review thousands.
+    // The 'sp' map serves both ad types: the SB branch renames its columns to the SP names.
     const { clause: having, params: havingParams } = buildHavingClause(q.metric_filter ?? [], 'sp');
     // One row per term PER source campaign/ad group — harvesting promotes a term into the
     // campaign/ad group where it actually performed.
-    const groupBy = 'GROUP BY search_term, campaign_id, ad_group_id';
+    const groupBy = 'GROUP BY s.search_term, s.campaign_id, s.ad_group_id, s.campaign_type';
 
-    // Count must reflect the WHERE + HAVING, over the same grouping.
-    const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM (
-         SELECT 1 FROM sp_search_term_report ${where} ${groupBy} ${having}
-       ) t`,
-      [...params, ...havingParams],
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    const run = async (withSb: boolean): Promise<{ rows: RowDataPacket[]; total: number }> => {
+      const { from, fromParams } = searchTermSource(q, withSb, opts.hideExisting === true);
+      const allConds = opts.hideExisting ? [...conds, 'ex.kw IS NULL'] : conds;
+      const where = `WHERE ${allConds.join(' AND ')}`;
 
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT search_term, campaign_id, ad_group_id,
-              MAX(keyword) AS keyword, MAX(match_type) AS match_type,
-              MAX(campaign_name) AS campaign_name, MAX(ad_group_name) AS ad_group_name,
-              IFNULL(SUM(impressions),0) AS impressions,
-              IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
-              IFNULL(SUM(purchases14d),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
-       FROM sp_search_term_report ${where}
-       ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, ...havingParams, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+      // Count must reflect the WHERE + HAVING, over the same grouping.
+      const [countRows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM (
+           SELECT 1 FROM ${from} ${where} ${groupBy} ${having}
+         ) t`,
+        [...fromParams, ...params, ...havingParams],
+      );
+      const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
-    return { rows: rows as RowDataPacket[], total };
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT s.search_term, s.campaign_id, s.ad_group_id, s.campaign_type,
+                MAX(s.keyword) AS keyword, MAX(s.match_type) AS match_type,
+                MAX(s.campaign_name) AS campaign_name, MAX(s.ad_group_name) AS ad_group_name,
+                IFNULL(SUM(s.impressions),0) AS impressions,
+                IFNULL(SUM(s.clicks),0) AS clicks,
+                ROUND(IFNULL(SUM(s.cost),0),2) AS spend,
+                ROUND(IFNULL(SUM(s.sales14d),0),2) AS sales,
+                IFNULL(SUM(s.purchases14d),0) AS orders,
+                ROUND(IFNULL(SUM(s.cost)/NULLIF(SUM(s.clicks),0),0),2) AS CPC,
+                ROUND(IFNULL((SUM(s.clicks)/NULLIF(SUM(s.impressions),0))*100,0),2) AS CTR,
+                ROUND(IFNULL((SUM(s.cost)/NULLIF(SUM(s.sales14d),0))*100,0),2) AS ACoS
+         FROM ${from} ${where}
+         ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+        [...fromParams, ...params, ...havingParams, limit, offset],
+      );
+      return { rows: rows as RowDataPacket[], total };
+    };
+
+    const includeSb = opts.includeSb === true;
+    try {
+      return await run(includeSb);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // A tenant missing the SB report table must still get its SP terms. Anything else is a
+      // real failure and is logged rather than swallowed: an empty list on this page reads as
+      // "you have no search terms", which is a much worse thing to be told wrongly.
+      if (includeSb && /sb_search_term_report|doesn't exist|ER_NO_SUCH_TABLE/i.test(msg)) {
+        try { return await run(false); } catch { /* fall through to the log below */ }
+      }
+      logger.warn(`listSearchTerms failed for ${dbName}: ${msg}`);
+      return { rows: [], total: 0 };
+    }
   },
 
   /**

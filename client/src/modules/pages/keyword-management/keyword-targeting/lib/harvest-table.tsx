@@ -108,6 +108,9 @@ const HarvestTable = (props) => {
   const [activeMetricFilter, setActiveMetricFilter] = useState<any[]>([]);
   const [sortColumn, setSortColumn] = useState("spend");
   const [sortDir, setSortDir] = useState<"SORT_ASC" | "SORT_DESC">("SORT_DESC");
+  // Harvest tab only. Off by default: the list is for finding NEW keywords, so terms that are
+  // already a keyword in a manual campaign (any match type) are left out by the server.
+  const [showExisting, setShowExisting] = useState(false);
 
   const [campaign_filters] = useState({ campaign_type: "", state: "", targeting_type: "MANUAL" });
   const [search_term_filters, set_search_term_filters] = useState<any>({
@@ -217,6 +220,7 @@ const HarvestTable = (props) => {
   const buildBody = (overrides: any = {}) => ({
     marketplace_id: selected_marketplace,
     is_negative: isNegative ? 1 : 0,
+    include_existing: overrides.include_existing ?? showExisting,
     campaign_type: search_term_filters.campaign_type,
     targeting_type: search_term_filters.targeting_type,
     // Newly wired server-side (were previously collected in the UI but silently dropped).
@@ -538,7 +542,11 @@ const HarvestTable = (props) => {
       render: (t, r) => (
         <div>
           <div className="fw-bold text-gray-800 fs-6">{t}</div>
-          <div className="mt-1"><Tag color={campaignTypeColor(r.campaign_type)}>{r.source_campaign_name}</Tag></div>
+          <div className="mt-1"><Tag color={campaignTypeColor(r.campaign_type)}>
+            {/* Two ad types in one list now — say which one a term came from. */}
+            <span className="fw-bold me-1">{r.campaign_type === "SPONSORED_BRANDS" ? "SB" : "SP"}</span>
+            {r.source_campaign_name}
+          </Tag></div>
           <div className="fs-8 mt-1">
             {metric("Clicks", NumberWithCommas(r.clicks))}
             {metric("Spend", `${currency}${NumberWithCommas(r.spend)}`)}
@@ -740,6 +748,21 @@ const HarvestTable = (props) => {
                 <span className="fw-semibold">{PRESET_LABEL}</span> = {PRESET_DESC} — {PRESET_WHY}
               </div>
             </div>
+
+            {!isNegative && (
+              <div className="d-flex align-items-center flex-wrap gap-3 mx-9 mb-3 px-1">
+                <Switch
+                  size="small"
+                  checked={showExisting}
+                  onChange={(v) => { setShowExisting(v); fetchList({ page: 1, include_existing: v }); }}
+                />
+                <span className="fw-semibold text-gray-800 fs-7">Show already-added terms</span>
+                <span className="text-muted fs-8">
+                  Search terms that are already a keyword in one of your manual campaigns are
+                  hidden, so this list only shows what is new.
+                </span>
+              </div>
+            )}
 
             {/* Single-destination mode — send every term to one campaign at one bid */}
             <div className="border border-gray-300 border-dashed rounded mx-9 mb-3 px-6 py-3">
