@@ -348,3 +348,26 @@ export const lifecycleEmailLog = mysqlTable('lifecycle_email_log', {
   uniqueIndex('udx-lifecycle_email_log-user-email-run').on(t.user_id, t.email_key, t.flow_entered_at),
   index('idx-lifecycle_email_log-user_id-sent_at').on(t.user_id, t.sent_at),
 ]);
+
+/**
+ * Every email sent to a user (team notifications are not logged), for the admin
+ * Email Logs page: 'sent' once SES accepts the message, 'failed' when the SMTP
+ * call throws. Rows are deleted after EMAIL_LOG_RETENTION_DAYS (email-log.service.ts).
+ */
+export const emailLogs = mysqlTable('email_logs', {
+  id:         int('id').primaryKey().autoincrement(),
+  // Resolved from the recipient address at send time; NULL when no account has it.
+  user_id:    int('user_id'),
+  recipient:  varchar('recipient', { length: 255 }).notNull(),
+  // Which email this was, e.g. 'OTP verification', 'Flow 2 · Email 01'.
+  email_name: varchar('email_name', { length: 100 }).notNull(),
+  subject:    varchar('subject', { length: 255 }),
+  // 'sent' | 'failed'
+  status:     varchar('status', { length: 20 }).notNull(),
+  // The SMTP error, for a failed send.
+  detail:     varchar('detail', { length: 255 }),
+  sent_at:    bigint('sent_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-email_logs-sent_at').on(t.sent_at),
+  index('idx-email_logs-user_id').on(t.user_id),
+]);

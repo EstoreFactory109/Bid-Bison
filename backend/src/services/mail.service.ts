@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
+import { emailLogService, lifecycleEmailName } from './email-log.service.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -69,6 +70,11 @@ function htmlToText(html: string): string {
 interface MailOptions extends nodemailer.SendMailOptions {
   /** When set, adds List-Unsubscribe + List-Unsubscribe-Post headers. */
   listUnsubUrl?: string;
+  /**
+   * The email's name on the admin Email Logs page. Set on every email sent to a
+   * user; team notifications leave it out and are not logged.
+   */
+  logAs?: string;
 }
 
 /**
@@ -79,7 +85,7 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
-  const { listUnsubUrl, ...base } = opts;
+  const { listUnsubUrl, logAs, ...base } = opts;
 
   if (base.html && !base.text) {
     base.text = htmlToText(String(base.html));
@@ -93,7 +99,17 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
     };
   }
 
-  return transporter.sendMail(base);
+  if (!logAs) return transporter.sendMail(base);
+
+  // Admin Email Logs: one row per user email, sent or failed.
+  try {
+    const info = await transporter.sendMail(base);
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true });
+    return info;
+  } catch (err) {
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err });
+    throw err;
+  }
 }
 
 // Comma-separated list of emails that receive new-user notifications
@@ -156,6 +172,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   const info = await send({
     from:         `"${mail.fromName}" <${fromEmail}>`,
     to:           mail.to,
+    logAs:        lifecycleEmailName(mail.emailKey),
     subject:      mail.subject,
     html:         mail.html,
     replyTo:      mail.replyTo,
@@ -173,6 +190,7 @@ export async function sendOtpEmail(email: string, otp: string): Promise<void> {
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
+      logAs: 'OTP verification',
       subject: 'Your BidBison verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
     });
@@ -371,6 +389,7 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
+      logAs: 'Welcome',
       subject: `Welcome to Bid Bison, ${firstName}!`,
       html: welcomeEmailHtml(name),
     });
@@ -551,6 +570,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
     const info = await send({
       from:    `"Bid Bison Support" <${fromEmail}>`,
       to:      fromUserEmail,
+      logAs:   'Support request received',
       subject: `We received your message: ${subject}`,
       html:    confirmHtml,
     });
@@ -779,6 +799,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Welcome (connected)',
       subject:      `Welcome, ${firstName} — your Amazon accounts are connected!`,
       html:         sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -818,6 +839,7 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Welcome (not connected)',
       subject:      `${firstName}, one step left — connect your Amazon accounts`,
       html:         sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -862,6 +884,7 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   `Follow-up #${num}`,
       subject:      copy.subject,
       html:         sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -902,6 +925,7 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Email 1 · Connect nudge',
       subject: `You're in. One step left to see BidBison actually work`,
       html:    sequenceBase('Connect Your Amazon Account', body),
     });
@@ -946,6 +970,7 @@ export async function sendTrustObjectionEmail(
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 2 · Trust objection',
       subject:      `Quick question about connecting your account`,
       html:         sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -971,6 +996,7 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 3 · Live call offer',
       subject:      `Want to walk through it live instead?`,
       html:         sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -997,6 +1023,7 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 4 · Final nudge',
       subject:      `Still want in? (closing this loop)`,
       html:         sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -1044,6 +1071,7 @@ export async function sendConnectedInsightEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Email 5 · Connected insight',
       subject: `Your account is connected. Here's what we found already`,
       html:    sequenceBase('Your Account Is Connected', body),
     });
@@ -1067,6 +1095,7 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 6 · Inactive login',
       subject:      `Did the numbers make sense?`,
       html:         sequenceBase('Checking In', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -1110,6 +1139,7 @@ export async function sendTrialEndingEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Trial ending',
       subject: hasPaymentMethod
         ? `Your Bid Bison trial ends ${dayLabel}`
         : `Action needed: your Bid Bison trial ends ${dayLabel}`,
@@ -1208,6 +1238,7 @@ export async function sendDataArrivedEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Data arrived',
       subject:      `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
       html:         sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1249,6 +1280,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Reconnect required',
       subject:      `${firstName}, reconnect your Amazon account`,
       html:         sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1353,6 +1385,7 @@ export async function sendWeeklyPerformanceEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Weekly performance',
       subject:      `Your weekly Amazon advertising report — ${range}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1464,6 +1497,7 @@ export async function sendWeeklyReportEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Weekly report',
       subject:      `${brandName ? brandName + ' — ' : ''}${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1577,6 +1611,7 @@ export async function sendRecommendationAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Recommendation alert',
       subject:      `${subjectParts.join(' & ')} in your account`,
       html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1616,6 +1651,7 @@ export async function sendAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Alert',
       subject:      `${alertType} — review needed in your account`,
       html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1658,6 +1694,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'OTP reminder',
       subject:      `${firstName}, complete your Bid Bison signup`,
       html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -2468,6 +2505,7 @@ export async function sendIntegrationCompleteEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Integration complete',
       subject:      `${firstName}, we have finished integrating your Amazon data`,
       html:         sequenceBase('Integration Complete', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -2787,6 +2825,7 @@ export async function sendAiWeeklySummaryEmail(
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
+      logAs: 'AI weekly summary',
       subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,

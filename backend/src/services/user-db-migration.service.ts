@@ -5,7 +5,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
-  subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog,
+  subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
@@ -858,6 +858,7 @@ export const mainDbMigrationService = {
         lifecycleFlowState as unknown as DrizzleTable,
         lifecycleEvents as unknown as DrizzleTable,
         lifecycleEmailLog as unknown as DrizzleTable,
+        emailLogs as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);
