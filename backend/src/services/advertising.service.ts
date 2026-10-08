@@ -15,7 +15,8 @@ import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-gr
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
-import { getMarketplaceById } from '../utils/marketplace.data.js';
+import { getMarketplaceById, currencySymbolFor } from '../utils/marketplace.data.js';
+import type { RowDataPacket } from 'mysql2/promise';
 import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
 import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
@@ -498,6 +499,37 @@ function buildAdGroupSummary(rows: Record<string, unknown>[]) {
     SPC: calcSpc(sales14d, clicks),
     CVR: calcCvr(purchases, clicks),
   };
+}
+
+/**
+ * A text cell that Excel and Sheets will show as text.
+ *
+ * Search terms are typed by Amazon shoppers, and a cell beginning with = + - or @ is run as a
+ * formula when the file is opened — a shopper who typed "=HYPERLINK(...)" would put a working
+ * link in the seller's spreadsheet. A leading apostrophe keeps it inert and is not displayed.
+ * Applied only to free-text columns: numbers and dates are ours, and a negative number must
+ * stay a number.
+ */
+/** Characters that make a spreadsheet treat a cell as a formula (tab and CR included). */
+const FORMULA_LEADS = new Set(['=', '+', '-', '@', String.fromCharCode(9), String.fromCharCode(13)]);
+
+function csvText(v: unknown): string {
+  const s = String(v ?? '');
+  return FORMULA_LEADS.has(s.charAt(0)) ? `'${s}` : s;
+}
+
+/** A DATE column comes back as a Date or a string depending on the driver; both become YYYY-MM-DD. */
+function dayOf(v: unknown): string {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  return String(v ?? '').slice(0, 10);
+}
+
+/** "NEGATIVE_EXACT" → "Negative exact"; "EXACT/PHRASE" → "Exact/Phrase". */
+function matchTypeLabel(v: unknown): string {
+  return String(v ?? '')
+    .split('/')
+    .map((t) => t.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()))
+    .join('/');
 }
 
 export const advertisingService = {
@@ -2629,6 +2661,84 @@ export const advertisingService = {
       ACoS: r['ACoS'],
     }));
     return { records, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  /**
+   * The CSV behind "Download" on the Keyword Harvesting page: everything Bid Bison added (or
+   * blocked) in this marketplace, automatic and manual, newest first.
+   *
+   * Returns null when there is nothing, so the controller can say so in words — an empty
+   * file with only a header row reads like a broken download.
+   */
+  async exportHarvestedKeywords(
+    userId: string,
+    q: { marketplace_id: string; kind?: string },
+  ): Promise<{ csv: string; filename: string } | null> {
+    const { dbName } = await requireDb(userId);
+    const kind: 'keyword' | 'negative' = q.kind === 'negative' ? 'negative' : 'keyword';
+
+    // The log keeps sixty days, so that is everything there is; asking for more would only
+    // suggest there could be.
+    const end = new Date();
+    const start = new Date(end.getTime() - 60 * 86_400_000);
+    const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+
+    const rows = await advertisingRepository.listHarvestedForExport(
+      dbName, q.marketplace_id, kind, ymd(start), ymd(end),
+    );
+    if (!rows.length) return null;
+
+    const currency = currencySymbolFor(q.marketplace_id);
+    const isManual = (r: RowDataPacket): boolean => String(r['remark'] ?? '') === 'manual';
+
+    const out = rows.map((r) => {
+      const manual = isManual(r);
+      const base: Record<string, unknown> = {
+        date: dayOf(r['date']),
+        source: manual ? 'Manual' : 'Automatic',
+        rule: manual ? '' : csvText(r['rule_name'] ?? ''),
+        campaign: csvText(r['campaign_name'] ?? r['campaign_id'] ?? ''),
+      };
+      if (kind === 'negative') {
+        return {
+          ...base,
+          // The two writers record different campaigns, and the file has to say which. The
+          // automatic harvester logs the campaign where the term was wasting money; the
+          // negative itself goes into the rule's exclusion campaigns. A manual negate logs
+          // the campaign it was added to.
+          campaign_role: manual ? 'Where it was blocked' : 'Where the term was found',
+          term: csvText(r['keyword_text'] ?? ''),
+          match_type: matchTypeLabel(r['match_type']),
+          status: r['status'] === 'reverted' ? 'Removed later' : 'Blocked',
+        };
+      }
+      return {
+        ...base,
+        ad_group: csvText(r['ad_group_name'] ?? r['ad_group_id'] ?? ''),
+        keyword: csvText(r['keyword_text'] ?? ''),
+        match_type: matchTypeLabel(r['match_type']),
+        bid: r['new_bid'] == null ? '' : Number(r['new_bid']).toFixed(2),
+        status: r['status'] === 'reverted' ? 'Removed later' : 'Added',
+      };
+    });
+
+    const labels: Record<string, string> = kind === 'negative'
+      ? {
+          date: 'Date', source: 'Source', rule: 'Rule', campaign: 'Campaign',
+          campaign_role: 'Campaign is', term: 'Search term', match_type: 'Match type', status: 'Status',
+        }
+      : {
+          date: 'Date', source: 'Source', rule: 'Rule', campaign: 'Campaign', ad_group: 'Ad group',
+          keyword: 'Keyword', match_type: 'Match type', bid: `Bid (${currency})`, status: 'Status',
+        };
+
+    const today = ymd(end);
+    return {
+      csv: rowsToCsv(out, Object.keys(labels), labels),
+      filename: kind === 'negative'
+        ? `bid-bison-blocked-search-terms-${today}.csv`
+        : `bid-bison-harvested-keywords-${today}.csv`,
+    };
   },
 
   async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {

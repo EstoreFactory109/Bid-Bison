@@ -2294,6 +2294,65 @@ export const advertisingRepository = {
   },
 
   /**
+   * Every keyword Bid Bison added — or every search term it blocked — for one marketplace,
+   * for the download on the Keyword Harvesting page.
+   *
+   * Both routes count: the automatic harvester (Autopilot or a rule) and the seller pressing
+   * Harvest / Negate on the page itself. Both are written to adv_applied_rule_logs with
+   * rule_type 'search_term'; a manual row carries remark = 'manual'.
+   *
+   * Keywords and negatives are told apart by the sentence each writer records — automatic
+   * negations begin "Negate ", manual ones "Manual: negate ". Kept to this one predicate so
+   * the two files cannot both claim, or both miss, the same row.
+   *
+   * `reverted` rows are included and labelled: a negative the seller later removed was still
+   * something Bid Bison did, and dropping it would make the file disagree with the log.
+   *
+   * Bounded by the log itself, which keeps sixty days.
+   */
+  async listHarvestedForExport(
+    dbName: string,
+    marketplaceId: string,
+    kind: 'keyword' | 'negative',
+    startDate: string,
+    endDate: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const isNegate = `(COALESCE(l.display_change_text, '') LIKE 'Negate %'
+                       OR COALESCE(l.display_change_text, '') LIKE 'Manual: negate %')`;
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT l.date, l.created_at, l.remark, l.status,
+              m.name AS rule_name,
+              l.campaign_id,
+              COALESCE(NULLIF(l.campaign_name, ''), c.campaign_name) AS campaign_name,
+              l.ad_group_id,
+              COALESCE(NULLIF(l.ad_group_name, ''), g.ad_group_name) AS ad_group_name,
+              l.keyword_text, l.match_type, l.new_bid
+         FROM adv_applied_rule_logs l
+         LEFT JOIN master_rule_data m ON m.id = l.master_rule_id AND l.master_rule_id > 0
+         -- Manual rows are written without campaign or ad group names; the synced lists
+         -- supply them, so the file names things the way the seller's console does.
+         LEFT JOIN (
+           SELECT campaign_id, MAX(campaign_name) AS campaign_name
+             FROM all_campaign_list WHERE marketplace_id = ? GROUP BY campaign_id
+         ) c ON c.campaign_id = l.campaign_id
+         LEFT JOIN (
+           SELECT ad_group_id, MAX(ad_group_name) AS ad_group_name
+             FROM all_targeting_list WHERE marketplace_id = ? GROUP BY ad_group_id
+         ) g ON g.ad_group_id = l.ad_group_id
+        WHERE l.marketplace_id = ?
+          AND l.rule_type = 'search_term'
+          AND l.status IN ('success', 'reverted')
+          AND l.date BETWEEN ? AND ?
+          AND ${kind === 'negative' ? isNegate : `NOT ${isNegate}`}
+        ORDER BY l.date DESC, l.id DESC
+        LIMIT 50000`,
+      [marketplaceId, marketplaceId, marketplaceId, startDate, endDate],
+    );
+    return rows as RowDataPacket[];
+  },
+
+  /**
    * For a set of search terms, report which are already harvested (via our log) and which
    * already exist as a keyword on Amazon (via all_targeting_list). Used to mark rows in the
    * Keyword Harvesting table so a term is not harvested twice.

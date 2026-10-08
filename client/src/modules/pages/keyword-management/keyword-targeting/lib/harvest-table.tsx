@@ -10,6 +10,8 @@ import NoDataTable from "../../../../../component/no-data-table";
 import {
   DefaultPerPage,
   DisplayNotification,
+  DownloadCsvUsingApi,
+  ENDPOINT,
   NumberWithCommas,
 } from "../../../../../config";
 import KeywordSearchtermFilter from "./keyword-searchterm-filter";
@@ -742,6 +744,24 @@ const HarvestTable = (props) => {
                     Clear filter <i className="ki-outline ki-cross fs-5 ms-1" />
                   </button>
                 ) : null}
+                {/* Everything Bid Bison added (or blocked) here — automatic and by hand from
+                    this page — as a CSV. Independent of the table's filters: it is the record
+                    of what was done, not a copy of what is on screen. */}
+                <Tooltip title={isNegative
+                  ? "Every search term Bid Bison blocked in the last 60 days, automatic and manual."
+                  : "Every keyword Bid Bison added in the last 60 days, automatic and manual."}>
+                  <button
+                    className="btn btn-light btn-sm"
+                    disabled={!selected_marketplace}
+                    onClick={() => DownloadCsvUsingApi(
+                      `${ENDPOINT}advertising/keyword-targeting/harvested/export?marketplace_id=${encodeURIComponent(String(selected_marketplace))}&kind=${isNegative ? "negative" : "keyword"}`,
+                      `${isNegative ? "bid-bison-blocked-search-terms" : "bid-bison-harvested-keywords"}-${dayjs().format("YYYY-MM-DD")}`,
+                    )}
+                  >
+                    <i className="ki-outline ki-file-down fs-4 me-1" />
+                    {isNegative ? "Download blocked terms" : "Download added keywords"}
+                  </button>
+                </Tooltip>
               </div>
               {/* Always-visible explanation of what the recommended preset does */}
               <div className="text-muted fs-8 px-2 pb-2">

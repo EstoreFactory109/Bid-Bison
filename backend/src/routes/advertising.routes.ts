@@ -3,6 +3,7 @@ import { authMiddleware } from "../middleware/auth.middleware.js";
 import { adminMiddleware } from "../middleware/admin.middleware.js";
 import { advertisingController } from "../controllers/advertising.controller.js";
 import { upload } from "../utils/upload.util.js";
+import { exportLimiter } from "../middleware/rate-limit.middleware.js";
 
 const router = Router();
 
@@ -132,6 +133,10 @@ router.get("/advertising/keyword-targeting", authMiddleware, (req, res) =>
 );
 router.get("/advertising/keyword-targeting/search-term", authMiddleware, (req, res) =>
   advertisingController.getSearchTermData(req, res),
+);
+// Download of what Bid Bison harvested or blocked. Rate-limited like every other export.
+router.get("/advertising/keyword-targeting/harvested/export", exportLimiter, authMiddleware, (req, res) =>
+  advertisingController.exportHarvestedKeywords(req, res),
 );
 router.post("/advertising/keyword-targeting/create-keywords", authMiddleware, (req, res) =>
   advertisingController.createKeywords(req, res),

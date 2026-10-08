@@ -845,6 +845,36 @@ export const advertisingController = {
     }
   },
 
+  // GET /api/v1/advertising/keyword-targeting/harvested/export?marketplace_id=&kind=keyword|negative
+  async exportHarvestedKeywords(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const kind = String(req.query['kind'] ?? 'keyword');
+      const out = await advertisingService.exportHarvestedKeywords(req.user!.id, { marketplace_id: marketplaceId, kind });
+      if (!out) {
+        // Said in words: the client shows this message instead of saving an empty file.
+        res.status(404).json({
+          success: false,
+          message: kind === 'negative'
+            ? 'Bid Bison has not blocked any search terms here in the last 60 days.'
+            : 'Bid Bison has not added any keywords here in the last 60 days.',
+        });
+        return;
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+      // BOM first, so Excel opens a non-English search term as text rather than mojibake.
+      res.status(200).send(String.fromCharCode(0xfeff) + out.csv);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // POST /api/v1/advertising/keyword-targeting/create-keywords
   async createKeywords(req: Request, res: Response): Promise<void> {
     try {
