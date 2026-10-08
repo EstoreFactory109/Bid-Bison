@@ -2,10 +2,12 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logRetentionService, LOG_RETENTION_DAYS } from '../services/log-retention.service.js';
+import { emailLogService, EMAIL_LOG_RETENTION_DAYS } from '../services/email-log.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Nightly trim of adv_applied_rule_logs across every tenant.
+ * Nightly trim of adv_applied_rule_logs across every tenant, and of the main-DB
+ * email_logs table (admin Email Logs page) past EMAIL_LOG_RETENTION_DAYS.
  *
  * Concurrency 1 on purpose: this deletes from a table the rule workers write to, and
  * running several tenants' deletes at once would put avoidable pressure on the same
@@ -16,6 +18,13 @@ const logRetentionWorker = new Worker(
   async (job) => {
     logger.info(`log-retention: sweep starting jobId=${job.id} (keeping ${LOG_RETENTION_DAYS} days)`);
     await logRetentionService.run();
+    // Own try/catch: a failure here must not fail (and retry) the tenant sweep above.
+    try {
+      const removed = await emailLogService.purgeExpired();
+      if (removed > 0) logger.info(`log-retention: removed ${removed} email logs older than ${EMAIL_LOG_RETENTION_DAYS}d`);
+    } catch (err) {
+      logger.error(`log-retention: email log purge failed — ${(err as Error).message}`);
+    }
     logger.info(`log-retention: sweep done jobId=${job.id}`);
   },
   { connection: redisConnection, concurrency: 1, autorun: false },

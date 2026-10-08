@@ -110,6 +110,10 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 **`agencySellerMapping`** — agency↔seller many-to-many:
 - `id`, `agency_id`, `seller_id`, `status`, `created_at`, `updated_at`, `deleted_at`
 
+**`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged):
+- `user_id` (resolved from the recipient), `recipient`, `email_name`, `subject`, `status` (`sent` = SES accepted it / `failed` = SMTP error), `detail` (the error), `sent_at`
+- Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
+
 ### 1.5 Middleware — `backend/src/middleware/`
 
 | File | Purpose |
@@ -158,6 +162,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 | `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and daily via `seederQueue`. |
 | `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. Also closes the integration-complete latch for accounts that owe no follow-up. |
 | `integration-complete-email.service.ts` | Sweep (rides the first-analysis sweep): sends the "we have finished integrating everything" email once a large account's onboarding backlog drains. Owns the one-time rollout backfill of the latch. |
+| `email-log.service.ts` | Admin Email Logs: `record()` (called by `mail.service` `send()` for every email given a `logAs` name — set on user emails only), `list()`, `purgeExpired()` (30 days). |
 | `ops-digest.service.ts` | Builds the end-of-day team digest: recent signups with no Amazon connection and/or no card on file. |
 | `report-export.service.ts` | Generates downloadable PDF/Excel reports from tenant DB data. |
 | `structural-insight.service.ts` | Computes live structural insight for Email 5 (connected-insight email). |
@@ -180,7 +185,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `ai.routes.ts` | `/ai/campaigns/health`, `/ai/recommendations`, `/ai/anomalies`, `/ai/simulate`, `/ai/insights`, `/ai/history`, `/ai/trends/:campaignId/:metric` |
 | `subscription.routes.ts` | `/subscription/plans` (public), checkout, billing-portal, status, usage, capabilities, cancel, reactivate, details, upcoming-invoice, change-plan, invoices, update-payment-method, add-plan, webhook |
 | `user-setting.routes.ts` | `/user-credentials`, credential generate/update/delete endpoints |
-| `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle |
+| `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle, `GET /admin/email-logs` (search, from/to unix seconds, status, paging) |
 | `agency-broadcast.routes.ts` | `GET /agency/broadcast/marketplaces`, `POST /agency/broadcast/ai-strategy`, `POST /agency/broadcast/rule`, `POST /agency/broadcast/day-parting` |
 | `email-preference.routes.ts` | `GET /unsubscribe?token=` (public, registered before auth) |
 | `email-track.routes.ts` | `GET /email-track/click?token=` (public click-tracking redirect) |
@@ -364,6 +369,7 @@ Route table selected at runtime by `localStorage.getItem("user_type")`:
 **Admin routes (`manage-user.tsx`, user_type=1):**
 - `/manage-user` → ManageUser
 - `/manage-agencies` → ManageAgencies
+- `/email-logs` → EmailLogs (every email sent to a user: search, date range, status; 30-day retention)
 
 **Agency routes (`agency-route.tsx`, user_type=2):**
 - `/user-accounts`, `/setting`, `/profile`, `/support`, `/book-a-call`, `/subscription-plan`
