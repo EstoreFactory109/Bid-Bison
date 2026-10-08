@@ -356,3 +356,60 @@ describe('deleteNegatives', () => {
     expect(Object.keys(calls[2]!.body)).toEqual(['campaignNegativeTargetIdFilter']);
   });
 });
+
+describe('Sponsored Brands negative keywords', () => {
+  const stubGet = (pages: unknown[][]) => {
+    const get = vi.fn(async (_path: string) => pages.shift() ?? []);
+    (client as unknown as { get: typeof get }).get = get;
+    return get;
+  };
+  const stubDel = (respond: (path: string) => unknown) => {
+    const del = vi.fn(async (path: string) => respond(path));
+    (client as unknown as { del: typeof del }).del = del;
+    return del;
+  };
+
+  it('lists them into the shared row shape, tagged SB, with the SP match-type names', async () => {
+    const get = stubGet([[
+      { keywordId: 9, campaignId: 'c9', adGroupId: 'g9', keywordText: 'free', matchType: 'negativePhrase', state: 'enabled' },
+    ]]);
+
+    const rows = await client.listSbNegativeKeywords();
+
+    expect(String(get.mock.calls[0]?.[0])).toContain('/sb/negativeKeywords?startIndex=0&count=100');
+    expect(rows).toEqual([expect.objectContaining({
+      amazon_id: '9', level: 'AD_GROUP', entity: 'keyword', campaign_id: 'c9', ad_group_id: 'g9',
+      keyword_text: 'free', match_type: 'NEGATIVE_PHRASE', state: 'ENABLED',
+      advertising_type: 'SPONSORED_BRANDS',
+    })]);
+  });
+
+  it('pages on until a short page', async () => {
+    const full = Array.from({ length: 100 }, (_, i) => ({ keywordId: `k${i}`, matchType: 'negativeExact' }));
+    const get = stubGet([full, [{ keywordId: 'last', matchType: 'negativeExact' }]]);
+
+    const rows = await client.listSbNegativeKeywords();
+
+    expect(rows).toHaveLength(101);
+    expect(String(get.mock.calls[1]?.[0])).toContain('startIndex=100');
+  });
+
+  it('archives one id per call and reads SUCCESS as gone', async () => {
+    const del = stubDel(() => ({ keywordId: 'x', code: 'SUCCESS' }));
+    const out = await client.deleteSbNegativeKeywords(['x', 'y']);
+    expect(del.mock.calls.map(c => c[0])).toEqual(['/sb/negativeKeywords/x', '/sb/negativeKeywords/y']);
+    expect(out.get('x')).toEqual({ ok: true, code: 'SUCCESS' });
+  });
+
+  it('treats a 404 as already gone, and any other failure as failed for that id only', async () => {
+    stubDel((path) => {
+      if (path.endsWith('/gone')) throw new Error('Amazon Ads API 404: {"code":"NOT_FOUND"}');
+      if (path.endsWith('/bad')) throw new Error('Amazon Ads API 500: boom');
+      return { code: 'SUCCESS' };
+    });
+    const out = await client.deleteSbNegativeKeywords(['gone', 'bad', 'ok']);
+    expect(out.get('gone')?.ok).toBe(true);
+    expect(out.get('bad')?.ok).toBe(false);
+    expect(out.get('ok')?.ok).toBe(true);
+  });
+});

@@ -275,6 +275,9 @@ const ManageNegatives = (props) => {
           <div className="fw-bold text-gray-800 fs-6">{v || "-"}</div>
           <div className="mt-1">
             <Tag color={r.entity === "keyword" ? "volcano" : "geekblue"}>{kindLabel(r)}</Tag>
+            <Tag color={r.advertising_type === "SPONSORED_BRANDS" ? "gold" : "cyan"}>
+              {r.advertising_type === "SPONSORED_BRANDS" ? "SB" : "SP"}
+            </Tag>
           </div>
         </div>
       ),

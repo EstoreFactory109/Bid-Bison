@@ -67,6 +67,9 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
   // Tracks, per entity table, whether every contributing listing succeeded across every
   // profile. One failure anywhere disables that table's reconcile for this run.
   const entityClean: Record<NegativeEntity, boolean> = { keyword: true, target: true };
+  // Sponsored Brands negative keywords: a separate endpoint, so a separate clean flag and a
+  // separate reconcile — an SB failure must not stop the SP one, nor the other way round.
+  let sbClean = true;
   let totalUpserted = 0;
 
   for (const profileId of profiles) {
@@ -103,6 +106,25 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
         `profileId=${profileId} userId=${userId}`,
       );
     }
+
+    try {
+      const sbRows = await client.listSbNegativeKeywords();
+      const written = await advertisingRepository.upsertNegatives(
+        dbName, marketplaceId, profileId, sbRows, syncedAt,
+      );
+      totalUpserted += written;
+      if (written < sbRows.length) sbClean = false;
+      logger.info(
+        `negative-sync: SB_AD_GROUP_KEYWORD upserted ${written}/${sbRows.length} ` +
+        `profileId=${profileId} userId=${userId}`,
+      );
+    } catch (err) {
+      sbClean = false;
+      logger.warn(
+        `negative-sync: SB_AD_GROUP_KEYWORD listing failed userId=${userId} profileId=${profileId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   for (const entity of ['keyword', 'target'] as const) {
@@ -119,6 +141,17 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
     if (removed) {
       logger.info(`negative-sync: soft-deleted ${removed} ${entity} rows no longer on Amazon userId=${userId}`);
     }
+  }
+
+  if (sbClean) {
+    const removed = await advertisingRepository.softDeleteNegativesMissingFromSync(
+      dbName, marketplaceId, 'keyword', syncedAt, 'SPONSORED_BRANDS',
+    );
+    if (removed) {
+      logger.info(`negative-sync: soft-deleted ${removed} SB keyword rows no longer on Amazon userId=${userId}`);
+    }
+  } else {
+    logger.warn(`negative-sync: skipping SB keyword reconcile userId=${userId} marketplace=${marketplaceId}`);
   }
 
   logger.info(

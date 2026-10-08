@@ -5,7 +5,7 @@ import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filt
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import type {
   CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter,
-  AmazonNegativeRow, NegativeDeleteTarget, NegativeEntity,
+  AmazonNegativeRow, NegativeAdType, NegativeDeleteTarget, NegativeEntity,
 } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
@@ -2516,7 +2516,7 @@ export const advertisingRepository = {
       const batch = keywords.slice(i, i + BATCH);
       const values = batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',');
       const params = batch.flatMap(r => [
-        'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
+        r.advertising_type ?? 'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
         r.keyword_text, r.match_type, r.state, marketplaceId, profileId,
         syncedAt, syncedAt, syncedAt,
       ]);
@@ -2527,6 +2527,7 @@ export const advertisingRepository = {
             last_synced_at, created_at, updated_at)
          VALUES ${values}
          ON DUPLICATE KEY UPDATE
+           advertising_type=VALUES(advertising_type),
            level=VALUES(level), campaign_id=VALUES(campaign_id), ad_group_id=VALUES(ad_group_id),
            keyword_text=VALUES(keyword_text), match_type=VALUES(match_type), state=VALUES(state),
            profile_id=VALUES(profile_id), last_synced_at=VALUES(last_synced_at),
@@ -2575,12 +2576,16 @@ export const advertisingRepository = {
    *
    * Only ever called after a resource listed cleanly end to end. A partially-failed listing
    * would look identical to "everything was removed", and would wipe the user's whole list.
+   *
+   * Scoped to one ad type: SP and SB are listed by different endpoints, so a clean SP pass
+   * says nothing about the SB rows (rows from before the column was filled count as SP).
    */
   async softDeleteNegativesMissingFromSync(
     dbName: string,
     marketplaceId: string,
     entity: NegativeEntity,
     syncedAt: number,
+    advertisingType: NegativeAdType = 'SPONSORED_PRODUCTS',
   ): Promise<number> {
     const pool = getTenantPool(dbName);
     const table = entity === 'keyword'
@@ -2590,9 +2595,10 @@ export const advertisingRepository = {
       `UPDATE ${table}
        SET deleted_at = ?, updated_at = ?
        WHERE marketplace_id = ?
+         AND COALESCE(advertising_type, 'SPONSORED_PRODUCTS') = ?
          AND deleted_at IS NULL
          AND (last_synced_at IS NULL OR last_synced_at < ?)`,
-      [syncedAt, syncedAt, marketplaceId, syncedAt],
+      [syncedAt, syncedAt, marketplaceId, advertisingType, syncedAt],
     ).catch((err: Error) => {
       logger.warn(`softDeleteNegativesMissingFromSync(${entity}) failed for ${dbName}: ${err.message}`);
       return [null];
@@ -2630,7 +2636,8 @@ export const advertisingRepository = {
              nk.keyword_id AS amazon_id, nk.keyword_text AS value,
              nk.match_type AS match_type, NULL AS expression_type,
              nk.state AS state, nk.campaign_id AS campaign_id, nk.ad_group_id AS ad_group_id,
-             nk.created_at AS created_at, nk.last_synced_at AS last_synced_at
+             nk.created_at AS created_at, nk.last_synced_at AS last_synced_at,
+             COALESCE(nk.advertising_type, 'SPONSORED_PRODUCTS') AS advertising_type
       FROM advertising_negative_keywords nk
       WHERE nk.marketplace_id = ? AND nk.deleted_at IS NULL`;
 
@@ -2640,7 +2647,8 @@ export const advertisingRepository = {
              COALESCE(nt.resolved_expression_value, nt.expression_value) AS value,
              NULL AS match_type, nt.expression_type AS expression_type,
              nt.state AS state, nt.campaign_id AS campaign_id, nt.ad_group_id AS ad_group_id,
-             nt.created_at AS created_at, nt.last_synced_at AS last_synced_at
+             nt.created_at AS created_at, nt.last_synced_at AS last_synced_at,
+             'SPONSORED_PRODUCTS' AS advertising_type
       FROM advertising_negative_product_targeting nt
       WHERE nt.marketplace_id = ? AND nt.deleted_at IS NULL`;
 
@@ -2757,7 +2765,8 @@ export const advertisingRepository = {
 
     if (keywordIds.length) {
       const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT id, level, keyword_id, keyword_text, campaign_id, ad_group_id, match_type, profile_id
+        `SELECT id, level, keyword_id, keyword_text, campaign_id, ad_group_id, match_type, profile_id,
+                advertising_type
          FROM advertising_negative_keywords
          WHERE marketplace_id = ? AND deleted_at IS NULL AND id IN (${keywordIds.map(() => '?').join(',')})`,
         [marketplaceId, ...keywordIds],
@@ -2770,6 +2779,7 @@ export const advertisingRepository = {
           campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
           match_type: (r['match_type'] as string) ?? null,
           profile_id: (r['profile_id'] as string) ?? null,
+          advertising_type: r['advertising_type'] === 'SPONSORED_BRANDS' ? 'SPONSORED_BRANDS' : 'SPONSORED_PRODUCTS',
         });
       }
     }
@@ -2790,6 +2800,7 @@ export const advertisingRepository = {
           campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
           match_type: null,
           profile_id: (r['profile_id'] as string) ?? null,
+          advertising_type: 'SPONSORED_PRODUCTS',
         });
       }
     }

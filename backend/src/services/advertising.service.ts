@@ -2867,12 +2867,9 @@ export const advertisingService = {
         // Only ids Amazon actually returned are written: the row is addressed by its
         // Amazon id everywhere afterwards, and a row without one could never be deleted.
         //
-        // Sponsored Products only. Manage negatives deletes through the SP negative endpoints
-        // by id, so an SB negative listed there would offer a Remove button that fails. SB
-        // negatives are still logged above, so they appear in the harvest history and the
-        // download; managing them waits for SB support on that page.
+        // SB rows are tagged as such: Manage negatives removes them through the SB endpoint.
         const newRows = body.negative_keywords
-          .map((k, i) => ({ k, id: isSb(k) ? undefined : results[i]?.keywordId }))
+          .map((k, i) => ({ k, id: results[i]?.keywordId }))
           .filter((x): x is { k: typeof body.negative_keywords[number]; id: string } => Boolean(x.id))
           .map(({ k, id }) => ({
             amazon_id: String(id),
@@ -2885,6 +2882,7 @@ export const advertisingService = {
             expression_type: null,
             expression_value: null,
             state: 'ENABLED',
+            advertising_type: isSb(k) ? 'SPONSORED_BRANDS' as const : 'SPONSORED_PRODUCTS' as const,
           }));
 
         if (newRows.length) {
@@ -3106,9 +3104,13 @@ export const advertisingService = {
     // the client reads as "already gone", so the row would be soft-deleted here while the
     // negative stayed live on Amazon. Rows synced before profile_id was recorded fall back
     // to the marketplace's default credential, which is the old behaviour.
-    const groups = new Map<string, { resource: NegativeResourceKey; profileId?: string; items: NegativeDeleteTarget[] }>();
+    //
+    // Sponsored Brands keywords have their own endpoint, so they get their own group ('SB').
+    const groups = new Map<string, { resource: NegativeResourceKey | 'SB'; profileId?: string; items: NegativeDeleteTarget[] }>();
     for (const f of found) {
-      const resource = RESOURCE_OF[`${f.entity}|${f.level}`];
+      const resource = f.advertising_type === 'SPONSORED_BRANDS'
+        ? (f.entity === 'keyword' ? 'SB' as const : undefined)
+        : RESOURCE_OF[`${f.entity}|${f.level}`];
       if (!resource) continue;
       const key = `${f.profile_id ?? ''}|${resource}`;
       const group = groups.get(key)
@@ -3123,7 +3125,9 @@ export const advertisingService = {
       const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, profileId);
       let outcomes: Map<string, NegativeDeleteOutcome>;
       try {
-        outcomes = await client.deleteNegatives(resource, items.map(i => i.amazon_id));
+        outcomes = resource === 'SB'
+          ? await client.deleteSbNegativeKeywords(items.map(i => i.amazon_id))
+          : await client.deleteNegatives(resource, items.map(i => i.amazon_id));
       } catch (err) {
         // deleteNegatives isolates per batch, so reaching here means the call could not be
         // made at all (no credential, token refresh failed). Fail every id in the group.

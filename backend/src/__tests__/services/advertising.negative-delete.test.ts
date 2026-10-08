@@ -20,6 +20,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const deleteNegatives = vi.fn();
+const deleteSbNegativeKeywords = vi.fn();
 /** Every profile id a client was constructed with, in order. */
 const clientProfiles: Array<string | undefined> = [];
 
@@ -33,6 +34,7 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
       clientProfiles.push(profileId);
     }
     deleteNegatives = deleteNegatives;
+    deleteSbNegativeKeywords = deleteSbNegativeKeywords;
   },
 }));
 
@@ -265,5 +267,35 @@ describe('deleteNegativeTargeting — harvest-table dedupe release', () => {
     await call(['t-1']);
 
     expect(repo.revertNegativeHarvestLogs).toHaveBeenCalledWith('esf_db_test', 'ATVPDKIKX0DER', []);
+  });
+});
+
+describe('deleteNegativeTargeting — Sponsored Brands', () => {
+  it('sends an SB keyword to the SB endpoint and an SP one to the SP endpoint', async () => {
+    repo.getNegativesByIds.mockResolvedValue([
+      row({ id: 'k-1', row_id: 1, amazon_id: 'SP1', advertising_type: 'SPONSORED_PRODUCTS' }),
+      row({ id: 'k-2', row_id: 2, amazon_id: 'SB1', advertising_type: 'SPONSORED_BRANDS', value: 'free' }),
+    ]);
+    deleteNegatives.mockImplementation(async (_r: string, ids: string[]) => allOk(ids));
+    deleteSbNegativeKeywords.mockImplementation(async (ids: string[]) => allOk(ids));
+
+    await call(['k-1', 'k-2']);
+
+    expect(deleteNegatives).toHaveBeenCalledWith('SP_AD_GROUP_KEYWORD', ['SP1']);
+    expect(deleteSbNegativeKeywords).toHaveBeenCalledWith(['SB1']);
+    expect(repo.softDeleteNegativesByIds).toHaveBeenCalledWith('esf_db_test', 'keyword', [1, 2]);
+  });
+
+  it('keeps an SB row Amazon did not confirm', async () => {
+    repo.getNegativesByIds.mockResolvedValue([
+      row({ id: 'k-2', row_id: 2, amazon_id: 'SB1', advertising_type: 'SPONSORED_BRANDS' }),
+    ]);
+    deleteSbNegativeKeywords.mockResolvedValue(new Map([['SB1', { ok: false, code: 'ERROR' }]]));
+
+    const out = await call(['k-2']);
+
+    const kwCall = repo.softDeleteNegativesByIds.mock.calls.find(c => c[1] === 'keyword');
+    expect(kwCall?.[2] ?? []).toEqual([]);
+    expect(JSON.stringify(out)).toContain('ERROR');
   });
 });

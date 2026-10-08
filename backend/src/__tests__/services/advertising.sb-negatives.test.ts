@@ -9,8 +9,8 @@
  *  2. Results come back in the REQUEST's order. Every per-item check after the call (failed
  *     vs accepted, what gets logged) indexes by position; a mis-ordered merge would mark the
  *     wrong row failed and log a keyword Amazon refused.
- *  3. SB negatives are NOT written to the Manage negatives list, which deletes through the SP
- *     endpoints by id — listing them there would offer a Remove button that fails.
+ *  3. SB negatives ARE written to the Manage negatives list, tagged SB — that tag is what
+ *     sends their Remove to the SB endpoint instead of the SP one.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -79,7 +79,7 @@ describe('createNegativeKeywords — SP and SB together', () => {
     expect(logged.find(l => l.keyword_text === 'b')?.advertising_type).toBe('SPONSORED_PRODUCTS');
   });
 
-  it('does not put SB negatives on the Manage negatives list', async () => {
+  it('puts SB negatives on the Manage negatives list, tagged SB', async () => {
     createNegativeKeywords.mockResolvedValue([{ code: 'SUCCESS', keywordId: 'sp1' }]);
     createSBNegativeKeywords.mockResolvedValue([{ code: 'SUCCESS', keywordId: 'sb1' }]);
 
@@ -87,8 +87,10 @@ describe('createNegativeKeywords — SP and SB together', () => {
       marketplace_id: MKT, negative_keywords: [sp('x'), sb('y')],
     } as never);
 
-    const rows = repo.upsertNegatives.mock.calls[0]?.[3] as Array<{ amazon_id: string }>;
-    expect(rows.map(r => r.amazon_id)).toEqual(['sp1']);
+    const rows = repo.upsertNegatives.mock.calls[0]?.[3] as Array<{ amazon_id: string; advertising_type: string }>;
+    expect(rows.map(r => [r.amazon_id, r.advertising_type])).toEqual([
+      ['sp1', 'SPONSORED_PRODUCTS'], ['sb1', 'SPONSORED_BRANDS'],
+    ]);
   });
 
   it('calls only the SP endpoint when nothing is SB, as before', async () => {

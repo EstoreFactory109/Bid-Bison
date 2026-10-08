@@ -1058,7 +1058,11 @@ export interface AmazonNegativeRow {
   expression_type: string | null;
   expression_value: string | null;
   state: string | null;
+  /** Sponsored Brands negatives come from their own endpoint; absent means Sponsored Products. */
+  advertising_type?: NegativeAdType;
 }
+
+export type NegativeAdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS';
 
 /** Per-id result of a delete call. `ok` means Amazon no longer has the entity. */
 export interface NegativeDeleteOutcome {
@@ -1124,6 +1128,8 @@ export interface NegativeDeleteTarget {
   ad_group_id: string | null;
   match_type: string | null;
   profile_id: string | null;
+  /** Picks the Amazon endpoint the delete goes to. */
+  advertising_type: NegativeAdType;
 }
 
 export interface KeywordBidUpdateItem {
