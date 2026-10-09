@@ -31,6 +31,8 @@ export interface CellStats { clicks: number; cost: number; sales: number; orders
 export interface CampaignProfile {
   totals: CellStats & { acos: number | null };
   cells: CellStats[][];          // [dow][hour]
+  /** The stats each multiplier was actually computed from: `cells`, or the pooled bucket. */
+  usedCells: CellStats[][];
   pooled: boolean;
   /** Pre-preset, pre-clamp multipliers. All 1.0 when the campaign has no sales to measure against. */
   rawGrid: number[][];
@@ -89,24 +91,42 @@ export function buildCampaignProfile(points: HourlyPoint[], tz: string): Campaig
   const pooled = totals.clicks < POOL_BELOW_CLICKS;
 
   if (!measurable) {
-    return { totals: { ...totals, acos }, cells, pooled, rawGrid: grid7x24(() => 1), measurable };
+    return { totals: { ...totals, acos }, cells, usedCells: cells, pooled, rawGrid: grid7x24(() => 1), measurable };
   }
 
   const campaignRoas = totals.sales / totals.cost;
-  let rawGrid: number[][];
+  let usedCells = cells;
   if (pooled) {
     const weekday = Array.from({ length: 24 }, emptyCell);
     const weekend = Array.from({ length: 24 }, emptyCell);
     for (let dow = 0; dow < 7; dow++) {
       for (let h = 0; h < 24; h++) addInto((dow === 0 || dow === 6 ? weekend : weekday)[h]!, cells[dow]![h]!);
     }
-    const wd = weekday.map((c) => efficiencyMultiplier(c, campaignRoas));
-    const we = weekend.map((c) => efficiencyMultiplier(c, campaignRoas));
-    rawGrid = Array.from({ length: 7 }, (_, dow) => [...(dow === 0 || dow === 6 ? we : wd)]);
-  } else {
-    rawGrid = cells.map((row) => row.map((c) => efficiencyMultiplier(c, campaignRoas)));
+    usedCells = Array.from({ length: 7 }, (_, dow) => (dow === 0 || dow === 6 ? weekend : weekday));
   }
-  return { totals: { ...totals, acos }, cells, pooled, rawGrid, measurable };
+  const rawGrid = usedCells.map((row) => row.map((c) => efficiencyMultiplier(c, campaignRoas)));
+  return { totals: { ...totals, acos }, cells, usedCells, pooled, rawGrid, measurable };
+}
+
+/** Per-hour evidence stored on a plan: what each multiplier was computed from. */
+export interface PlanEvidence {
+  campaignRoas: number | null;
+  pooled: boolean;
+  /** [dow][hour] = [clicks, spend, sales] of the bucket the multiplier came from. */
+  cells: Array<Array<[number, number, number]>>;
+  /** [dow][hour] multiplier before strategy, limits, rounding and churn guard. */
+  raw: number[][];
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export function profileEvidence(profile: CampaignProfile): PlanEvidence {
+  return {
+    campaignRoas: profile.measurable ? r2(profile.totals.sales / profile.totals.cost) : null,
+    pooled: profile.pooled,
+    cells: profile.usedCells.map((row) => row.map((c) => [c.clicks, r2(c.cost), r2(c.sales)] as [number, number, number])),
+    raw: profile.rawGrid.map((row) => row.map(r2)),
+  };
 }
 
 export function applyPreset(grid: number[][], preset: DaypartingPresetKey): number[][] {

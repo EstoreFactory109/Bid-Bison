@@ -97,7 +97,7 @@ const DaypartingSettingsModal = ({
           <label className="fs-7 fw-bold mb-2 d-block">Lowest multiplier</label>
           <InputNumber className="w-100" size="large" min={0.1} max={1} step={0.05}
             value={minMult} onChange={(v) => setMinMult(v as number)} />
-          <div className="text-muted fs-8 mt-2">0.6 = the weakest hours bid at 60% of normal.</div>
+          <div className="text-muted fs-8 mt-2">0.6 = the weakest hours bid at 60% of normal, never below your bid floor.</div>
         </div>
         <div className="col-md-6">
           <label className="fs-7 fw-bold mb-2 d-block">Highest multiplier</label>
@@ -110,7 +110,7 @@ const DaypartingSettingsModal = ({
       {enabled && !hasCeiling && (
         <div className="alert alert-warning py-3 px-4 fs-8 mt-5 mb-0">
           Set your bid floor and ceiling under <strong>Bid strategies</strong> first — day parting
-          uses the ceiling as its upper limit.
+          never cuts a bid below the floor or raises one above the ceiling.
         </div>
       )}
     </Modal>

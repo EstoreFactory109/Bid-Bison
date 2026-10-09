@@ -27,7 +27,7 @@ import { isAmsAllowedForUser } from '../config/ams.config.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   applyPreset, buildCampaignProfile, clampAndRound, fallbackDaypartingPreset, gridToConfiguration,
-  hourOfDayEfficiency, isNeutral, limitChurn, type CampaignProfile, type HourlyPoint,
+  hourOfDayEfficiency, isNeutral, limitChurn, profileEvidence, type CampaignProfile, type HourlyPoint,
 } from '../utils/dayparting-profile.util.js';
 import {
   buildDaypartingMessages, validateDaypartingChoices, type DpRejection, type PresetChoice,
@@ -198,6 +198,7 @@ export const daypartingAutopilotService = {
         campaignId: ch.campaignId, campaignName: names.get(ch.campaignId) ?? ch.campaignId,
         preset: ch.preset, reason: ch.reason, grid, previousGrid: previous,
         stats: { clicks: p.totals.clicks, cost: p.totals.cost, sales: p.totals.sales, acos: p.totals.acos, pooled: p.pooled },
+        evidence: profileEvidence(p),
       });
     }
 
@@ -266,6 +267,7 @@ export const daypartingAutopilotService = {
           source: 'autopilot',
           autopilot_plan_id: planId,
           bid_ceiling: settings.bid_ceiling,
+          bid_floor: settings.bid_floor,
         });
         await advertisingRepository.toggleDaypartingStatus(dbName, id, '1');
         scheduleIds.push(id);

@@ -477,3 +477,28 @@ describe('getNextWindowChange', () => {
     ).not.toThrow();
   });
 });
+
+describe('applyScheduleBidLimits (Autopilot schedules)', async () => {
+  const { applyScheduleBidLimits } = await import('../../utils/dayparting.util.js');
+
+  it('stops a cut at the floor', () => {
+    expect(applyScheduleBidLimits(0.18, 0.30, 0.20, 2.5)).toEqual({ bid: 0.20, limitedBy: 'floor' });
+  });
+  it('stops a boost at the ceiling', () => {
+    expect(applyScheduleBidLimits(2.8, 2.0, 0.20, 2.5)).toEqual({ bid: 2.5, limitedBy: 'ceiling' });
+  });
+  it('leaves a bid inside the range alone', () => {
+    expect(applyScheduleBidLimits(0.42, 0.35, 0.20, 2.5)).toEqual({ bid: 0.42, limitedBy: null });
+  });
+  it('never raises a bid the seller set below the floor', () => {
+    // original 0.15 is below a 0.20 floor: a cut stops at 0.15, it is not lifted to 0.20
+    expect(applyScheduleBidLimits(0.09, 0.15, 0.20, 2.5)).toEqual({ bid: 0.15, limitedBy: 'floor' });
+    expect(applyScheduleBidLimits(0.15, 0.15, 0.20, 2.5)).toEqual({ bid: 0.15, limitedBy: null });
+  });
+  it('never cuts a bid the seller set above the ceiling', () => {
+    expect(applyScheduleBidLimits(3.6, 3.0, 0.20, 2.5)).toEqual({ bid: 3.0, limitedBy: 'ceiling' });
+  });
+  it('applies nothing when a schedule has no limits (manual schedules)', () => {
+    expect(applyScheduleBidLimits(0.05, 0.30, null, null)).toEqual({ bid: 0.05, limitedBy: null });
+  });
+});

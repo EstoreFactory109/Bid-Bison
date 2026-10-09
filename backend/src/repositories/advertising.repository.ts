@@ -129,8 +129,9 @@ async function syncAdvDaypartingRows(
     defaultMarketplaceId?: string;
     config: Array<{ day_name: string; time_value: string; cell_value: number }>;
     active: boolean;
-    // undefined = keep whatever the campaign's existing row had.
+    // Autopilot schedules only. undefined = keep whatever the campaign's existing row had.
     bidCeiling?: number | null;
+    bidFloor?: number | null;
   },
 ): Promise<void> {
   const status = opts.active ? 'ACTIVE' : 'PAUSED';
@@ -142,31 +143,30 @@ async function syncAdvDaypartingRows(
     const timezone = (mid && TIMEZONE_BY_MARKETPLACE[mid]) || 'UTC';
     const scheduleData = buildAdvDaypartingSchedule(opts.config, timezone);
     let bidCeiling = opts.bidCeiling;
-    if (bidCeiling === undefined) {
-      // SELECT * so a tenant the bid_ceiling backfill has not reached yet still works.
+    let bidFloor = opts.bidFloor;
+    if (bidCeiling === undefined || bidFloor === undefined) {
+      // SELECT * so a tenant the column backfill has not reached yet still works.
       const [prev] = await pool.query<RowDataPacket[]>(
         `SELECT * FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ? LIMIT 1`,
         [c.campaign_id, mid],
       ).catch(() => [[] as RowDataPacket[], null]);
-      const v = (prev as RowDataPacket[])[0]?.['bid_ceiling'];
-      bidCeiling = v != null ? Number(v) : null;
+      const row = (prev as RowDataPacket[])[0];
+      if (bidCeiling === undefined) bidCeiling = row?.['bid_ceiling'] != null ? Number(row['bid_ceiling']) : null;
+      if (bidFloor === undefined) bidFloor = row?.['bid_floor'] != null ? Number(row['bid_floor']) : null;
     }
     await pool.query(
       `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
       [c.campaign_id, mid],
     ).catch(() => null);
-    // bid_ceiling is named only when set, for the same reason.
+    // The limit columns are named only when set, for the same reason.
+    const cols = ['marketplace_id', 'campaign_id', 'campaign_name', 'timezone', 'status', 'schedule_data'];
+    const vals: unknown[] = [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData];
+    if (bidCeiling != null) { cols.push('bid_ceiling'); vals.push(bidCeiling); }
+    if (bidFloor != null)   { cols.push('bid_floor');   vals.push(bidFloor); }
     await pool.query(
-      bidCeiling != null
-        ? `INSERT INTO adv_day_parting
-             (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, bid_ceiling, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`
-        : `INSERT INTO adv_day_parting
-             (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      bidCeiling != null
-        ? [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData, bidCeiling]
-        : [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData],
+      `INSERT INTO adv_day_parting (${cols.join(', ')}, created_at, updated_at)
+       VALUES (${cols.map(() => '?').join(', ')}, NOW(), NOW())`,
+      vals,
     ).catch(() => null);
   }
 }
@@ -3315,6 +3315,7 @@ export const advertisingRepository = {
       source?: 'manual' | 'autopilot';
       autopilot_plan_id?: number | null;
       bid_ceiling?: number | null;
+      bid_floor?: number | null;
     },
   ): Promise<number> {
     const pool = getTenantPool(dbName);
@@ -3363,6 +3364,7 @@ export const advertisingRepository = {
       config: data.dayparting_configuration,
       active: false,
       bidCeiling: data.bid_ceiling ?? null,
+      bidFloor: data.bid_floor ?? null,
     });
 
     return dayPartingId;

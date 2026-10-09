@@ -96,6 +96,9 @@ router.post('/autopilot/plans/:id/revert', authMiddleware, (req, res) =>
 router.get('/autopilot/dayparting/status', authMiddleware, (req, res) =>
   autopilotController.daypartingStatus(req, res),
 );
+router.get('/autopilot/dayparting/monitor', authMiddleware, (req, res) =>
+  autopilotController.daypartingMonitor(req, res),
+);
 router.get('/autopilot/dayparting/plans', authMiddleware, (req, res) =>
   autopilotController.listDaypartingPlans(req, res),
 );

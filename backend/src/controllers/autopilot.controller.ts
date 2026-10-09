@@ -10,6 +10,8 @@
 import type { Request, Response } from 'express';
 import { autopilotService } from '../services/autopilot.service.js';
 import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
+import { daypartingMonitorService } from '../services/dayparting-monitor.service.js';
+import { isAmsAllowedForUser } from '../config/ams.config.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
@@ -264,6 +266,22 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
       fail(res, err, 'daypartingStatus', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/dayparting/monitor?marketplace_id=
+  // Pilot accounts only (AMS_ALLOWED_USER_IDS) — the same set that sees the day-parting UI.
+  async daypartingMonitor(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      if (!isAmsAllowedForUser(req.user!.id)) {
+        res.status(404).json({ success: false, message: 'Day-parting monitoring is not enabled for this account.' });
+        return;
+      }
+      const data = await daypartingMonitorService.monitor(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'daypartingMonitor', req.correlationId);
     }
   },
 
