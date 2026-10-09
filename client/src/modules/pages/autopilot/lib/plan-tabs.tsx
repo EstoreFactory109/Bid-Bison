@@ -1,7 +1,6 @@
+import type React from "react";
 import { Button, Empty, Popconfirm, Table, Tabs, Tag, Tooltip } from "antd";
-import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
-import { SHOW_DAYPARTING } from "./flags";
 
 /**
  * What Autopilot proposed, split the same four ways the History below it is.
@@ -104,6 +103,7 @@ const PlanTabs = ({
   onApply,
   applyingId,
   onAddStock,
+  dayparting,
 }: {
   /** Controlled by the page, so a card above can open its own feature's plans. */
   feature: string;
@@ -117,9 +117,9 @@ const PlanTabs = ({
   onApply: (id: number) => void;
   applyingId: number | null;
   onAddStock: () => void;
+  /** The day-parting plans panel. Absent for accounts without the hourly data feed. */
+  dayparting?: React.ReactNode;
 }) => {
-  const navigate = useNavigate();
-
   const staged = plans.filter((p) => p?.status === "staged");
 
   /** Review / Apply, shared by both real tabs so a plan can be acted on from either. */
@@ -305,18 +305,9 @@ const PlanTabs = ({
         onChange={onFeatureChange}
         items={[
           { key: "bid", label: "Bid strategies", children: table(bidColumns) },
-          // Hidden until Autopilot can actually plan a schedule — see lib/flags.ts.
-          ...(SHOW_DAYPARTING ? [{
-            key: "dayparting",
-            label: "Day parting",
-            children: (
-              <NothingPlanned
-                title="Autopilot does not plan day parting yet"
-                body="Raising and lowering bids by time of day needs several weeks of hourly data before a schedule can be worked out from it. We are collecting that now. Until then, you can set a schedule yourself."
-                action={{ label: "Set a schedule", onClick: () => navigate("/automation/day-parting") }}
-              />
-            ),
-          }] : []),
+          // Only for accounts on the hourly data feed (Amazon Marketing Stream) — the page
+          // decides, from the day-parting status, and passes the panel in.
+          ...(dayparting ? [{ key: "dayparting", label: "Day parting", children: dayparting }] : []),
           { key: "harvesting", label: "Keyword harvesting", children: table(harvestColumns) },
           {
             key: "stock",

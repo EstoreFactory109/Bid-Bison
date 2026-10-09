@@ -49,6 +49,9 @@ import { getBidLimits }                    from '../utils/bid-limits.util.js';
 import { currencySymbolFor }               from '../utils/marketplace.data.js';
 import { logger }                          from '../utils/logger.js';
 import { dataFetchGate }                   from '../services/data-fetch-gate.service.js';
+import {
+  daypartingRestoreService, pendingRestoreKeywordIds, writeDaypartingHistory, type HistoryEntry,
+} from '../services/dayparting-restore.service.js';
 import { subscriptionPauseGate }           from '../services/subscription-pause-gate.service.js';
 
 // Fallback floor only, for a marketplace whose currency we do not record. The real floor
@@ -278,47 +281,6 @@ async function saveBidState(
   }
 }
 
-async function writeHistory(
-  pool: Pool,
-  dayPartingId: number,
-  marketplaceId: string,
-  entries: Array<{
-    campaignId: string; campaignName: string;
-    adGroupId: string; adGroupName: string;
-    keywordId: string; keywordText: string; matchType: string;
-    oldBid: number; newBid: number;
-    remark: string;
-  }>,
-  // The schedule's own local date/hour. Previously stamped from UTC, which put an Action Log
-  // row an hour (or a day, near midnight) away from the window the user actually configured.
-  runDate: string,
-  runHour: string,
-): Promise<void> {
-  if (!entries.length) return;
-  const now = Math.floor(Date.now() / 1000);
-  const CHUNK = 500;
-
-  for (let i = 0; i < entries.length; i += CHUNK) {
-    const batch = entries.slice(i, i + CHUNK);
-    await pool.query(
-      `INSERT INTO day_parting_history_logs
-         (date, day_parting_id, campaign_id, campaign_name,
-          ad_group_id, ad_group_name, keyword_id, keyword_text, match_type,
-          old_bid, new_bid, remark, marketplace_id, time, status, created_at, updated_at)
-       VALUES ${batch.map(() => '(?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?, ?,?)').join(',')}`,
-      batch.flatMap(e => [
-        runDate, dayPartingId,
-        e.campaignId, e.campaignName,
-        e.adGroupId, e.adGroupName,
-        e.keywordId, e.keywordText, e.matchType,
-        e.oldBid, e.newBid, e.remark,
-        marketplaceId, runHour, 1,
-        now, now,
-      ]),
-    ).catch(err => logger.warn(`dayparting: history insert failed: ${err.message}`));
-  }
-}
-
 // ─── apply target bids ────────────────────────────────────────────────────────
 
 /**
@@ -341,6 +303,8 @@ async function applyTargetBids(
   multiplier: number,
   runDate: string,
   runHour: string,
+  bidCeiling: number | null = null,
+  remarkNote = '',
 ): Promise<{ changed: number; skipped: number }> {
   // Day-parting multiplies live bids every hour, so it is the single biggest writer of
   // bids in the product. Rounding in the wrong precision here would misstate more bids
@@ -351,7 +315,7 @@ async function applyTargetBids(
   const factor = 10 ** decimals;
 
   const updates: Array<{ keywordId: string; bid: number }> = [];
-  const histEntries: Parameters<typeof writeHistory>[3] = [];
+  const histEntries: HistoryEntry[] = [];
   const stateEntries: Parameters<typeof saveBidState>[5] = [];
   let skipped = 0;
 
@@ -362,7 +326,10 @@ async function applyTargetBids(
       ? prior.originalBid
       : kw.currentBid;
 
-    const targetBid = Math.max(Math.round(originalBid * multiplier * factor) / factor, floor);
+    let targetBid = Math.max(Math.round(originalBid * multiplier * factor) / factor, floor);
+    // Autopilot schedules carry a ceiling. It caps boosts only — never pulls a keyword below
+    // the bid the seller set, which may itself be above the ceiling.
+    if (bidCeiling && bidCeiling > 0) targetBid = Math.min(targetBid, Math.max(bidCeiling, originalBid));
 
     // Already where it should be. Still record the baseline on first touch so the next cycle
     // has something to multiply, otherwise a keyword whose window multiplier happens to leave
@@ -384,9 +351,9 @@ async function applyTargetBids(
       adGroupId: kw.adGroupId,  adGroupName: kw.adGroupName,
       keywordId: kw.keywordId,  keywordText: kw.keywordText, matchType: kw.matchType,
       oldBid: kw.currentBid, newBid: targetBid,
-      remark: multiplier === 1.0
+      remark: (multiplier === 1.0
         ? `window end — restored to original bid ${cur}${originalBid.toFixed(2)}`
-        : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`,
+        : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`) + remarkNote,
     });
     stateEntries.push({
       keywordId: kw.keywordId, campaignId: kw.campaignId,
@@ -419,7 +386,7 @@ async function applyTargetBids(
   const accepted = new Set(updates.map(u => u.keywordId).filter(id => !failedIds.has(id)));
   const appliedBids = new Map(updates.map(u => [u.keywordId, u.bid]));
 
-  await writeHistory(
+  await writeDaypartingHistory(
     pool, dayPartingId, marketplaceId,
     histEntries.filter(h => accepted.has(h.keywordId)),
     runDate, runHour,
@@ -455,6 +422,37 @@ async function applyTargetBids(
   return { changed: accepted.size, skipped };
 }
 
+// ─── budget pacing ────────────────────────────────────────────────────────────
+
+/**
+ * Once this share of a campaign's daily budget is gone, boosts stop for the rest of the day:
+ * a raised bid buys fewer clicks with what is left, and the campaign runs dry sooner. Pacing
+ * only ever holds a multiplier at 1.0 — it never pushes a bid below what the schedule says.
+ */
+export const PACING_HOLD_PCT = 80;
+
+/**
+ * Today's budget usage (percent) from Marketing Stream, or null when there is no reading from
+ * TODAY in the schedule's timezone — usage resets at local midnight, so yesterday's 95% must
+ * not hold this morning's boosts.
+ */
+async function todaysBudgetUsage(pool: Pool, campaignId: string, tz: string, runDate: string): Promise<number | null> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT budget_usage_percentage, DATE_FORMAT(usage_updated_at, '%Y-%m-%dT%H:%i:%sZ') AS at
+     FROM ams_budget_usage WHERE budget_scope_type = 'CAMPAIGN' AND budget_scope_id = ? LIMIT 1`,
+    [campaignId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const r = (rows as RowDataPacket[])[0];
+  if (!r) return null;
+  try {
+    const readingDate = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .format(new Date(String(r['at'])));
+    return readingDate === runDate ? Number(r['budget_usage_percentage'] ?? 0) : null;
+  } catch {
+    return null;
+  }
+}
+
 // ─── per-schedule execution ───────────────────────────────────────────────────
 
 async function processSchedule(
@@ -477,11 +475,22 @@ async function processSchedule(
   // A paused subscription runs at 1.0: the first run puts every keyword back on its
   // original bid, and later runs are no-ops — rather than freezing whatever boost or
   // cut happened to be live when the pause began.
-  const multiplier  = neutral ? 1.0 : getCurrentMultiplier(schedule);
+  let multiplier    = neutral ? 1.0 : getCurrentMultiplier(schedule);
 
   // Hour key is in the SCHEDULE's timezone, so the idempotency stamp lines up with the window
   // boundaries rather than with UTC midnight.
   const { date: runDate, hour: runHour } = localDateHour(timezone);
+
+  // Budget pacing — Autopilot schedules only (the ones carrying a bid ceiling).
+  let remarkNote = '';
+  const isAutopilot = dp['bid_ceiling'] != null;
+  if (isAutopilot && multiplier > 1) {
+    const usage = await todaysBudgetUsage(pool, campaignId, timezone, runDate);
+    if (usage != null && usage >= PACING_HOLD_PCT) {
+      multiplier = 1.0;
+      remarkNote = ` (budget pacing: ${usage.toFixed(0)}% of today's budget spent — boost held)`;
+    }
+  }
 
   const state = await getBidState(pool, dpId, data.marketplaceId);
 
@@ -501,7 +510,11 @@ async function processSchedule(
   const anythingAdjusted = [...state.values()].some(s => s.appliedMultiplier !== 1.0);
   if (multiplier === 1.0 && !anythingAdjusted) return;
 
-  const keywords = await scopedKeywordsForSchedule(pool, dpId, campaignId, data.marketplaceId);
+  // A keyword still held by a stopped schedule's state is mid-restore: its live bid is
+  // multiplied, so baselining it now would pin the wrong "original". Picked up next hour.
+  const pending = await pendingRestoreKeywordIds(pool, data.marketplaceId);
+  const keywords = (await scopedKeywordsForSchedule(pool, dpId, campaignId, data.marketplaceId))
+    .filter(k => state.has(k.keywordId) || !pending.has(k.keywordId));
   if (!keywords.length) {
     logger.debug(`dayparting: no enabled keywords in scope for campaign=${campaignId} dpId=${dpId}`);
     return;
@@ -510,6 +523,8 @@ async function processSchedule(
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   await applyTargetBids(
     pool, client, dpId, data.marketplaceId, keywords, state, multiplier, runDate, runHour,
+    dp['bid_ceiling'] != null ? Number(dp['bid_ceiling']) : null,
+    remarkNote,
   );
 }
 
@@ -518,8 +533,14 @@ async function processSchedule(
 async function runDaypartingExecution(data: DaypartingJobData, neutral: boolean): Promise<void> {
   const pool = getTenantPool(data.dbName);
 
+  // Restore bids held by schedules that are no longer running — before anything else, so an
+  // active schedule never baselines a keyword whose bid is still multiplied.
+  await daypartingRestoreService.restoreOrphanedBids(data.dbName, data.marketplaceId);
+
   const [dpRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, campaign_id, campaign_name, timezone, schedule_data
+    // SELECT * rather than naming bid_ceiling: a tenant the column backfill has not reached
+    // must keep executing, and this query's error handler would otherwise silently stop it.
+    `SELECT *
      FROM adv_day_parting
      WHERE marketplace_id = ? AND status = 'ACTIVE' AND deleted_at IS NULL`,
     [data.marketplaceId],

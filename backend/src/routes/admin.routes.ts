@@ -43,6 +43,11 @@ router.get('/admin/settings/autopilot',                          ...auth, (req, 
 router.post('/admin/settings/autopilot',                         ...auth, (req, res) => adminController.setAutopilotSetting(req, res));
 
 // ── User connection status ───────────────────────────────────────────────────
+// ── Amazon Marketing Stream ─────────────────────────────────────────────────────────
+router.get('/admin/ams/subscriptions',                           ...auth, (req, res) => adminController.getAmsSubscriptions(req, res));
+router.post('/admin/ams/subscribe',                              ...auth, (req, res) => adminController.subscribeAms(req, res));
+router.post('/admin/ams/reconcile',                              ...auth, (req, res) => adminController.reconcileAms(req, res));
+
 router.get('/admin/users/connection-status',                     ...auth, (req, res) => adminController.getUserConnectionStatus(req, res));
 router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
 

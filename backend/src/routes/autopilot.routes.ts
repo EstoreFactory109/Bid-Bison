@@ -46,6 +46,9 @@ const SettingsSchema = z.object({
   negation_min_clicks_no_sale: z.number().int().min(1).max(500).nullable().optional(),
   negation_match_type:         z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).nullable().optional(),
   negation_enabled:    z.boolean().optional(),
+  dayparting_enabled:  z.boolean().optional(),
+  dayparting_min_mult: z.number().min(0.1).max(1).optional(),
+  dayparting_max_mult: z.number().min(1).max(3).optional(),
 });
 
 const MarketplaceBodySchema = z.object({
@@ -87,6 +90,30 @@ router.post('/autopilot/plans/:id/discard', authMiddleware, (req, res) =>
 );
 router.post('/autopilot/plans/:id/revert', authMiddleware, (req, res) =>
   autopilotController.revertPlan(req, res),
+);
+
+// ── Day-parting autopilot (hourly data from Amazon Marketing Stream) ─────────────
+router.get('/autopilot/dayparting/status', authMiddleware, (req, res) =>
+  autopilotController.daypartingStatus(req, res),
+);
+router.get('/autopilot/dayparting/plans', authMiddleware, (req, res) =>
+  autopilotController.listDaypartingPlans(req, res),
+);
+router.post('/autopilot/dayparting/plans/generate', authMiddleware, validate({ body: MarketplaceBodySchema }), (req, res) =>
+  autopilotController.generateDaypartingPlan(req, res),
+);
+// Registered AFTER /generate so Express does not read "generate" as an :id.
+router.get('/autopilot/dayparting/plans/:id', authMiddleware, (req, res) =>
+  autopilotController.getDaypartingPlan(req, res),
+);
+router.post('/autopilot/dayparting/plans/:id/activate', authMiddleware, (req, res) =>
+  autopilotController.activateDaypartingPlan(req, res),
+);
+router.post('/autopilot/dayparting/plans/:id/discard', authMiddleware, (req, res) =>
+  autopilotController.discardDaypartingPlan(req, res),
+);
+router.post('/autopilot/dayparting/plans/:id/revert', authMiddleware, (req, res) =>
+  autopilotController.revertDaypartingPlan(req, res),
 );
 
 export default router;

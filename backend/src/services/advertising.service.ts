@@ -3488,6 +3488,12 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
+    // Autopilot owns its grids and replaces them weekly; a hand edit would be silently undone.
+    // Switching one off or deleting it stays allowed.
+    if (existing['source'] === 'autopilot'
+      && (body['dayparting_configuration'] !== undefined || body['campaign_list'] !== undefined)) {
+      throw new Error('This schedule is managed by Autopilot. Turn off day-parting in Autopilot settings to edit it by hand.');
+    }
 
     const updates: Parameters<typeof advertisingRepository.updateDayparting>[2] = {};
     if (body['profile_name'] !== undefined || body['name'] !== undefined)

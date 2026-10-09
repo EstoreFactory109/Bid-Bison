@@ -9,6 +9,7 @@ import type {
 } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
+import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
 
 // Tenant DBs whose sb_campaigns_list unique index has been ensured this process.
 const sbCampaignIndexEnsured = new Set<string>();
@@ -128,6 +129,8 @@ async function syncAdvDaypartingRows(
     defaultMarketplaceId?: string;
     config: Array<{ day_name: string; time_value: string; cell_value: number }>;
     active: boolean;
+    // undefined = keep whatever the campaign's existing row had.
+    bidCeiling?: number | null;
   },
 ): Promise<void> {
   const status = opts.active ? 'ACTIVE' : 'PAUSED';
@@ -138,15 +141,32 @@ async function syncAdvDaypartingRows(
     // schedule_data is built per campaign with the same zone so the two can't disagree.
     const timezone = (mid && TIMEZONE_BY_MARKETPLACE[mid]) || 'UTC';
     const scheduleData = buildAdvDaypartingSchedule(opts.config, timezone);
+    let bidCeiling = opts.bidCeiling;
+    if (bidCeiling === undefined) {
+      // SELECT * so a tenant the bid_ceiling backfill has not reached yet still works.
+      const [prev] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ? LIMIT 1`,
+        [c.campaign_id, mid],
+      ).catch(() => [[] as RowDataPacket[], null]);
+      const v = (prev as RowDataPacket[])[0]?.['bid_ceiling'];
+      bidCeiling = v != null ? Number(v) : null;
+    }
     await pool.query(
       `DELETE FROM adv_day_parting WHERE campaign_id = ? AND marketplace_id = ?`,
       [c.campaign_id, mid],
     ).catch(() => null);
+    // bid_ceiling is named only when set, for the same reason.
     await pool.query(
-      `INSERT INTO adv_day_parting
-         (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData],
+      bidCeiling != null
+        ? `INSERT INTO adv_day_parting
+             (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, bid_ceiling, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`
+        : `INSERT INTO adv_day_parting
+             (marketplace_id, campaign_id, campaign_name, timezone, status, schedule_data, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      bidCeiling != null
+        ? [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData, bidCeiling]
+        : [mid, c.campaign_id, c.campaign_name ?? null, timezone, status, scheduleData],
     ).catch(() => null);
   }
 }
@@ -3256,7 +3276,9 @@ export const advertisingRepository = {
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, name, campaign_type, marketplace_id, status FROM day_parting_data ${where} ORDER BY id DESC`,
+      // SELECT * so `source` / `autopilot_plan_id` come through on tenants that have them
+      // without failing (and emptying the list) on one the backfill has not reached yet.
+      `SELECT * FROM day_parting_data ${where} ORDER BY id DESC`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
 
@@ -3276,7 +3298,7 @@ export const advertisingRepository = {
   async getDaypartingById(dbName: string, id: number): Promise<RowDataPacket | null> {
     const pool = getTenantPool(dbName);
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, name, campaign_type, marketplace_id, status FROM day_parting_data WHERE id = ?`,
+      `SELECT * FROM day_parting_data WHERE id = ?`,
       [id],
     ).catch(() => [[] as RowDataPacket[], null]);
     return (rows as RowDataPacket[])[0] ?? null;
@@ -3289,15 +3311,27 @@ export const advertisingRepository = {
       days_data: string; timing_data: string;
       campaign_list: Array<{ campaign_id: string; campaign_name?: string; marketplace_id?: string; ad_group?: unknown[]; keyword_type?: unknown[]; keyword?: unknown[] }>;
       dayparting_configuration: Array<{ day_name: string; time_value: string; cell_value: number }>;
+      // Autopilot-owned schedules only.
+      source?: 'manual' | 'autopilot';
+      autopilot_plan_id?: number | null;
+      bid_ceiling?: number | null;
     },
   ): Promise<number> {
     const pool = getTenantPool(dbName);
     const now = Date.now();
 
+    // The autopilot columns are named only for autopilot rows, so a manual save never depends
+    // on the startup backfill having reached this tenant yet.
+    const isAutopilot = data.source === 'autopilot';
     const [result] = await pool.query<ResultSetHeader>(
-      `INSERT INTO day_parting_data (name, campaign_type, marketplace_id, days_data, timing_data, created_at, updated_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-      [data.name, data.campaign_type, data.marketplace_id, data.days_data, data.timing_data, now, now],
+      isAutopilot
+        ? `INSERT INTO day_parting_data (name, campaign_type, marketplace_id, days_data, timing_data, created_at, updated_at, status, source, autopilot_plan_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'autopilot', ?)`
+        : `INSERT INTO day_parting_data (name, campaign_type, marketplace_id, days_data, timing_data, created_at, updated_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+      isAutopilot
+        ? [data.name, data.campaign_type, data.marketplace_id, data.days_data, data.timing_data, now, now, data.autopilot_plan_id ?? null]
+        : [data.name, data.campaign_type, data.marketplace_id, data.days_data, data.timing_data, now, now],
     );
     const dayPartingId = result.insertId;
 
@@ -3328,6 +3362,7 @@ export const advertisingRepository = {
       defaultMarketplaceId: data.marketplace_id,
       config: data.dayparting_configuration,
       active: false,
+      bidCeiling: data.bid_ceiling ?? null,
     });
 
     return dayPartingId;
@@ -3363,6 +3398,11 @@ export const advertisingRepository = {
     // status-only PUT. Propagate to the bridge or the switch controls nothing that runs.
     if (data.status !== undefined) {
       await setAdvDaypartingStatus(pool, id, isActiveStatus(data.status));
+    }
+    // Switching off, or re-saving (which re-inserts the bridge rows), orphans the bids this
+    // schedule moved. Put them back now rather than at the next hourly sweep.
+    if ((data.status !== undefined && !isActiveStatus(data.status)) || data.dayparting_configuration !== undefined) {
+      void daypartingRestoreService.restoreOrphanedBids(dbName);
     }
 
     if (data.campaign_list !== undefined) {
@@ -3422,6 +3462,7 @@ export const advertisingRepository = {
     // cosmetic in BOTH directions: switching a schedule off left it running, and switching one
     // on did nothing (confirmed in production).
     await setAdvDaypartingStatus(pool, id, active);
+    if (!active) void daypartingRestoreService.restoreOrphanedBids(dbName);
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
@@ -3439,6 +3480,7 @@ export const advertisingRepository = {
     await pool.query(`DELETE FROM day_parting_configuration WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_data WHERE id = ?`, [id]).catch(() => null);
+    void daypartingRestoreService.restoreOrphanedBids(dbName);
   },
 
   // ── Wave 8: Portfolio campaign listing ────────────────────────────────────

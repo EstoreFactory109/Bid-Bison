@@ -19,6 +19,7 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { autopilotService } from '../services/autopilot.service.js';
+import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
@@ -73,11 +74,30 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
     return;
   }
 
-  const result = await autopilotService.generatePlan(userId, dbName, marketplaceId, trigger);
-  logger.info(
-    `autopilot: plan=${result.planId} status=${result.status} source=${result.source} ` +
-    `rejections=${result.rejections.length} userId=${userId} mkt=${marketplaceId}`,
-  );
+  // Strategy plan and day-parting plan are independent: one failing must not cost the other
+  // its weekly run. A strategy failure is still re-thrown afterwards so the job reports it.
+  let strategyError: unknown = null;
+  try {
+    const result = await autopilotService.generatePlan(userId, dbName, marketplaceId, trigger);
+    logger.info(
+      `autopilot: plan=${result.planId} status=${result.status} source=${result.source} ` +
+      `rejections=${result.rejections.length} userId=${userId} mkt=${marketplaceId}`,
+    );
+  } catch (err) {
+    strategyError = err;
+  }
+
+  if (settings!.dayparting_enabled && trigger === 'weekly') {
+    try {
+      const dp = await daypartingAutopilotService.generatePlan(userId, dbName, marketplaceId, 'weekly');
+      logger.info(`autopilot: day-parting plan=${dp.planId ?? '-'} status=${dp.status} campaigns=${dp.campaigns} userId=${userId} mkt=${marketplaceId}`);
+    } catch (err) {
+      // "Not enough hourly data yet" is the normal state for the first two weeks.
+      logger.info(`autopilot: day-parting plan skipped userId=${userId} mkt=${marketplaceId}: ${(err as Error).message}`);
+    }
+  }
+
+  if (strategyError) throw strategyError;
 }
 
 let lastError = '';

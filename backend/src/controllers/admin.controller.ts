@@ -7,6 +7,9 @@ import { userManagementRepository } from "../repositories/user-management.reposi
 import { stripeClient } from "../lib/stripe.client.js";
 import { logger } from "../utils/logger.js";
 import type { AdminSyncTriggerRequest } from "../types/advertising.types.js";
+import { amsSubscriptionRepository } from "../repositories/ams-subscription.repository.js";
+import { amsSubscriptionService } from "../services/ams-subscription.service.js";
+import { getAmsDestinations, isAmsAllowedForUser, isAmsEnabled } from "../config/ams.config.js";
 
 export class AdminController {
   // GET /api/v1/admin/queues
@@ -477,6 +480,59 @@ export class AdminController {
         req.correlationId,
       );
       res.status(500).json({ error: "Failed to retrieve agency clients" });
+    }
+  }
+
+  // ── Amazon Marketing Stream ────────────────────────────────────────────────
+
+  // GET /api/v1/admin/ams/subscriptions?user_id=
+  async getAmsSubscriptions(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = Number(req.query["user_id"]) || undefined;
+      const rows = await amsSubscriptionRepository.list(userId ? { userId } : {});
+      res.json({
+        data: {
+          enabled: isAmsEnabled(),
+          destinations_configured: Object.keys(getAmsDestinations()),
+          subscriptions: rows,
+        },
+      });
+    } catch (err) {
+      logger.error("admin: getAmsSubscriptions failed", { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: "Failed to list Marketing Stream subscriptions" });
+    }
+  }
+
+  // POST /api/v1/admin/ams/subscribe  { user_id }
+  async subscribeAms(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = Number((req.body as { user_id?: unknown }).user_id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: "user_id is required" });
+        return;
+      }
+      if (!isAmsAllowedForUser(userId)) {
+        res.status(409).json({ error: "Marketing Stream is disabled or this user is not on AMS_ALLOWED_USER_IDS" });
+        return;
+      }
+      const result = await amsSubscriptionService.subscribeUser(userId);
+      const subscriptions = await amsSubscriptionRepository.list({ userId });
+      res.json({ data: { ...result, subscriptions } });
+    } catch (err) {
+      logger.error("admin: subscribeAms failed", { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: "Failed to create Marketing Stream subscriptions" });
+    }
+  }
+
+  // POST /api/v1/admin/ams/reconcile  { user_id? }
+  async reconcileAms(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = Number((req.body as { user_id?: unknown }).user_id) || undefined;
+      const result = await amsSubscriptionService.reconcile(userId);
+      res.json({ data: result });
+    } catch (err) {
+      logger.error("admin: reconcileAms failed", { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: "Failed to reconcile Marketing Stream subscriptions" });
     }
   }
 }

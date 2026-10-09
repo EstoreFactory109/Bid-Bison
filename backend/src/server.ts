@@ -7,6 +7,7 @@ import { aiStrategyReportBackfillService, refreshWindowBackfillService } from '.
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import { startTenantPoolSweeper } from './lib/tenant-db.js';
+import { amsPollerService } from './services/ams-poller.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -26,6 +27,7 @@ import './workers/first-analysis-email.worker.js';
 import './workers/log-retention.worker.js';  // nightly trim of adv_applied_rule_logs
 import './workers/autopilot.worker.js';     // weekly AI planner; writes strategies, never bids
 import './workers/lifecycle-email.worker.js'; // lifecycle flow emails; all flows on unless LIFECYCLE_FLOWS says otherwise
+import './workers/ams-ingest.worker.js';      // Marketing Stream records → tenant hourly tables
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.
@@ -81,6 +83,8 @@ mainDbMigrationService.syncSchema()
       // process — and startup walks all of them to build the schedule, so that is
       // the entire fleet regardless of who is actually active.
       startTenantPoolSweeper();
+      // Marketing Stream SQS long-poll. No-op unless AMS_ENABLED=true.
+      amsPollerService.start();
       // Start scheduler after server is listening so DB is ready
       schedulerService.start().catch((err: Error) => {
         logger.error(`Scheduler failed to start: ${err.message}`);
@@ -188,6 +192,7 @@ mainDbMigrationService.syncSchema()
       // stop accepting new connections, let in-flight requests drain (up to 10 s).
       function gracefulShutdown(signal: string): void {
         logger.info(`${signal} received — gracefully shutting down...`);
+        void amsPollerService.stop();
         server.close((err) => {
           if (err) {
             logger.error(`Error during shutdown: ${err.message}`);

@@ -20,6 +20,8 @@ import PlanReviewModal from "./lib/plan-review-modal";
 import HarvestingSetupModal from "../keyword-management/keyword-targeting/lib/harvesting-setup-modal";
 import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
 import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
+import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
+import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -79,6 +81,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [bidOpen, setBidOpen] = useState(false);
   const [harvestOpen, setHarvestOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
+  const [dpOpen, setDpOpen] = useState(false);
+  // Day-parting status. Null for an account not on the hourly data feed (Amazon Marketing
+  // Stream) — every day-parting element on this page is hidden then.
+  const [dpStatus, setDpStatus] = useState<DaypartingStatus | null>(null);
 
   // Fetched only once the stock dialog is wanted. Two list endpoints on every visit, to show
   // a button, is not a trade worth making on an account with thousands of campaigns.
@@ -95,6 +101,12 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       DisplayNotification("error", "Error", (res as any)?.message);
     }
     setSettingsLoading(false);
+  };
+
+  const loadDaypartingStatus = async (marketplaceId: string) => {
+    const res = await httpClient.get<any>("autopilot/dayparting/status", { marketplace_id: marketplaceId }, true);
+    const data = res.status ? (res.data as any)?.data ?? null : null;
+    setDpStatus(data?.stream_enabled ? data : null);
   };
 
   const loadPlans = async (marketplaceId: string) => {
@@ -128,6 +140,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     // account with a year of plans it was the slowest call on a page that cannot render
     // until the settings arrive. Fetched when the tab is first shown instead.
     await loadSettings(preferred);
+    void loadDaypartingStatus(preferred);
   };
 
   useEffect(() => {
@@ -160,6 +173,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     if (want === "bid") setBidOpen(true);
     else if (want === "harvesting") setHarvestOpen(true);
     else if (want === "stock") setStockOpen(true);
+    else if (want === "dayparting") setDpOpen(true);
   }, [settingsLoading, selectedMarketplace]);
 
   const onMarketplaceChange = (mid: string) => {
@@ -167,6 +181,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setMarketplaceName(marketplaceList.find((m: any) => m?.marketplace_id === mid)?.marketplace || "");
     setCurrencySign(currencyList?.[mid] || "$");
     loadSettings(mid);
+    setDpStatus(null);
+    void loadDaypartingStatus(mid);
     // Whatever is on screen belongs to the previous marketplace. Cleared rather than left
     // stale, and re-fetched only if the Plans tab is actually open.
     setPlans([]);
@@ -178,6 +194,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setStatusKey((k) => k + 1);
     if (!selectedMarketplace) return;
     await loadSettings(selectedMarketplace);
+    void loadDaypartingStatus(selectedMarketplace);
     // Only if they are on screen; otherwise the next open fetches them fresh anyway.
     if (plansFetched) await loadPlans(selectedMarketplace);
   };
@@ -340,6 +357,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           onSetUpBid={() => setBidOpen(true)}
           onSetUpHarvest={() => setHarvestOpen(true)}
           onSetUpStock={() => setStockOpen(true)}
+          dayparting={dpStatus}
+          onSetUpDayparting={() => setDpOpen(true)}
           onViewPlans={(feature) => {
             setPlanFeature(feature);
             setActiveTab("plans");
@@ -380,6 +399,16 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                       onApply={applyPlan}
                       applyingId={applyingId}
                       onAddStock={() => setStockOpen(true)}
+                      dayparting={dpStatus ? (
+                        <DaypartingPanel
+                          marketplaceId={selectedMarketplace}
+                          currencySign={currencySign}
+                          status={dpStatus}
+                          canPlan={isOn && platformEnabled}
+                          onSetUp={() => setDpOpen(true)}
+                          onChanged={() => { if (selectedMarketplace) void loadDaypartingStatus(selectedMarketplace); }}
+                        />
+                      ) : undefined}
                     />
                   ),
                 },
@@ -421,6 +450,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           marketplaceName={marketplaceName}
         />
       )}
+
+      <DaypartingSettingsModal
+        open={dpOpen}
+        onClose={() => setDpOpen(false)}
+        onSaved={(next: any) => { setSettings(next); refreshAll(); }}
+        marketplaceId={selectedMarketplace}
+        settings={settings}
+      />
 
       <PlanReviewModal
         planId={reviewPlanId}

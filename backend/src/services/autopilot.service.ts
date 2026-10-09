@@ -33,6 +33,7 @@ import { getPresetByKey } from '../config/rule-presets.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
+import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -434,6 +435,12 @@ export const autopilotService = {
     const { dbName } = await requireDb(userId);
     const existing = await autopilotRepository.getSettings(dbName, marketplaceId);
 
+    const minMult = input.dayparting_min_mult ?? existing?.dayparting_min_mult ?? 0.6;
+    const maxMult = input.dayparting_max_mult ?? existing?.dayparting_max_mult ?? 1.4;
+    if (!(minMult >= 0.1 && minMult <= 1 && maxMult >= 1 && maxMult <= 3)) {
+      throw new Error('Day-parting multipliers must be valid: minimum between 0.1 and 1, maximum between 1 and 3.');
+    }
+
     const merged = {
       target_acos:     input.target_acos     ?? existing?.target_acos     ?? null,
       break_even_acos: input.break_even_acos ?? existing?.break_even_acos ?? null,
@@ -478,6 +485,9 @@ export const autopilotService = {
       ...(input.negation_min_clicks_no_sale !== undefined ? { negation_min_clicks_no_sale: input.negation_min_clicks_no_sale } : {}),
       ...(input.negation_match_type         !== undefined ? { negation_match_type: input.negation_match_type } : {}),
       ...(input.negation_enabled    !== undefined ? { negation_enabled: input.negation_enabled } : {}),
+      ...(input.dayparting_enabled  !== undefined ? { dayparting_enabled: input.dayparting_enabled } : {}),
+      ...(input.dayparting_min_mult !== undefined ? { dayparting_min_mult: input.dayparting_min_mult } : {}),
+      ...(input.dayparting_max_mult !== undefined ? { dayparting_max_mult: input.dayparting_max_mult } : {}),
     });
 
     // Switching OFF must actually stop the bid changes, not just stop new plans.
@@ -490,6 +500,17 @@ export const autopilotService = {
     if (turningOff) {
       const stopped = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
       logger.info(`autopilot: switched off userId=${userId} mkt=${marketplaceId} — deactivated ${stopped} strategy(ies)`);
+    }
+
+    // Day-parting autopilot: switching Autopilot off, or day-parting off, removes its schedules
+    // and restores the bids they moved. Switching it on plans straight away when data allows.
+    const wasDaypartingOn = (existing?.dayparting_enabled ?? false) && (existing?.mode ?? 'off') !== 'off';
+    const isDaypartingOn = (input.dayparting_enabled ?? existing?.dayparting_enabled ?? false) && nextMode !== 'off';
+    if (wasDaypartingOn && !isDaypartingOn) {
+      await daypartingAutopilotService.removeAll(dbName, marketplaceId);
+    } else if (!wasDaypartingOn && isDaypartingOn) {
+      void daypartingAutopilotService.generatePlan(userId, dbName, marketplaceId, 'enabled')
+        .catch((err: Error) => logger.info(`autopilot: day-parting first plan not made userId=${userId} mkt=${marketplaceId}: ${err.message}`));
     }
 
     const turningOn = nextMode !== 'off' && (existing?.mode ?? 'off') === 'off';
@@ -1278,6 +1299,7 @@ export const autopilotService = {
     await autopilotRepository.pauseAutopilot(dbName, marketplaceId, reason);
 
     const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
+    await daypartingAutopilotService.removeAll(dbName, marketplaceId);
     logger.info(`autopilot: paused userId=${userId} mkt=${marketplaceId} deactivated=${deactivated} — ${reason}`);
     return { deactivated };
   },

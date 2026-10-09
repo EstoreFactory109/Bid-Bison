@@ -45,6 +45,9 @@ export interface AutopilotSettings {
   negation_min_clicks_no_sale: number | null;
   negation_match_type:         string | null;
   dayparting_enabled:   boolean;
+  dayparting_min_mult:  number;
+  dayparting_max_mult:  number;
+  dayparting_last_planned_at: number | null;
   last_planned_at:      number | null;
   paused_at:            number | null;
   paused_reason:        string | null;

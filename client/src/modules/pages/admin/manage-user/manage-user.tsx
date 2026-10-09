@@ -22,6 +22,7 @@ import moment from "moment";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Input, Popconfirm, Switch, Tooltip, message } from "antd";
 import AddUser from "./lib/add-user";
+import AmsModal from "./lib/ams-modal";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { Wrapper } from "./style";
@@ -132,6 +133,7 @@ const ManageUser = () => {
 
   const [loading, setLoading] = useState(false);
   const [isOpenUserModal, setIsOpenUserModal] = useState(false);
+  const [isAmsOpen, setIsAmsOpen] = useState(false);
   const [user_list, set_user_list] = useState<any[]>([]);
   const [user_data, set_user_data] = useState<Record<string, unknown>>({});
   const [isSwitching, setIsSwitching] = useState(false);
@@ -1006,6 +1008,18 @@ const ManageUser = () => {
                     </div>
                   </Tooltip>
 
+                  <div className="d-flex justify-content-end mt-2">
+                    <Tooltip title="Hourly data feed for the day-parting autopilot: subscriptions, status and last data received.">
+                      <span
+                        className="fw-semibold fs-8 text-primary"
+                        style={{ cursor: "pointer" }}
+                        onClick={() => setIsAmsOpen(true)}
+                      >
+                        Marketing Stream subscriptions
+                      </span>
+                    </Tooltip>
+                  </div>
+
                   {/* Filter rows: All types (own row) / joining-date range (own row) / SP-API + Ads-API (own row) */}
                   <div className="manage-user-filter-row">
                     {/* Row 1 — All types */}
@@ -1677,6 +1691,8 @@ const ManageUser = () => {
           </div>
         </div>
       </Wrapper>
+
+      <AmsModal open={isAmsOpen} onClose={() => setIsAmsOpen(false)} />
 
       {isOpenUserModal && (
         <AddUser

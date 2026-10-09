@@ -9,7 +9,7 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
-import { Select, Switch } from "antd";
+import { Select, Switch, Tag, Tooltip } from "antd";
 import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
 import { GlobalContext } from "../../../commonContext";
@@ -169,7 +169,16 @@ const Dayparting = () => {
       title: "Profile Name",
       dataIndex: "name",
       key: "name",
-      render: (text) => <label className="fw-bold ">{text}</label>,
+      render: (text, record) => (
+        <div className="d-flex align-items-center gap-2">
+          <label className="fw-bold ">{text}</label>
+          {record?.source === "autopilot" && (
+            <Tooltip title="Created and kept up to date by Autopilot from your hourly performance data.">
+              <Tag color="purple">Autopilot</Tag>
+            </Tooltip>
+          )}
+        </div>
+      ),
     },
     {
       title: "Campaigns",
@@ -240,16 +249,24 @@ const Dayparting = () => {
       key: "action",
       render: (text, record) => (
         <div className="d-flex">
-          <span
-            className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
-            onClick={() => {
-              setUpdateData(record);
-              setFlag("update");
-              setIsOpenDaypartingConfig(true);
-            }}
-          >
-            <i className="ki-outline ki-pencil fs-2 text-success" />
-          </span>
+          {record?.source === "autopilot" ? (
+            <Tooltip title="Managed by Autopilot — turn off day-parting in Autopilot settings to edit it by hand.">
+              <span className="btn btn-icon bg-light btn-sm me-2 opacity-50" style={{ cursor: "not-allowed" }}>
+                <i className="ki-outline ki-pencil fs-2 text-muted" />
+              </span>
+            </Tooltip>
+          ) : (
+            <span
+              className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
+              onClick={() => {
+                setUpdateData(record);
+                setFlag("update");
+                setIsOpenDaypartingConfig(true);
+              }}
+            >
+              <i className="ki-outline ki-pencil fs-2 text-success" />
+            </span>
+          )}
           <span
             className="btn btn-icon bg-light btn-active-color-primary btn-sm me-2"
             onClick={() => {

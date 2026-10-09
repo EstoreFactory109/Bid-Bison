@@ -1,4 +1,4 @@
-import { bigint, datetime, index, int, mysqlTable, text, varchar } from 'drizzle-orm/mysql-core';
+import { datetime, float, index, int, mysqlTable, text, varchar } from 'drizzle-orm/mysql-core';
 
 export const advDayParting = mysqlTable(
   'adv_day_parting',
@@ -10,6 +10,8 @@ export const advDayParting = mysqlTable(
     timezone:       varchar('timezone',       { length: 100 }).notNull().default('UTC'),
     status:         varchar('status',         { length: 20  }).notNull().default('ACTIVE'),
     schedule_data:  text('schedule_data'),
+    // Max bid for boosted hours; set only on Autopilot-owned schedules. NULL = uncapped.
+    bid_ceiling:    float('bid_ceiling'),
     created_at:     datetime('created_at'),
     updated_at:     datetime('updated_at'),
     deleted_at:     datetime('deleted_at'),

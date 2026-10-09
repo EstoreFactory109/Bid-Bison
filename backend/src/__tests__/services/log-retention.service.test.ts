@@ -126,9 +126,9 @@ describe('purgeForTenant', () => {
 });
 
 describe('run — the nightly sweep', () => {
-  // The sweep now does TWO statements per tenant: the rule-log delete, then the Autopilot
-  // blob strip. These counts assert "every tenant got a full pass", not a magic number.
-  const STATEMENTS_PER_TENANT = 2;
+  // FOUR statements per tenant: the rule-log delete, the two Marketing Stream hourly deletes,
+  // then the Autopilot blob strip. These counts assert "every tenant got a full pass".
+  const STATEMENTS_PER_TENANT = 4;
 
   it('trims every tenant that has a database', async () => {
     repo.findActiveWithDb.mockResolvedValue([
@@ -159,16 +159,20 @@ describe('run — the nightly sweep', () => {
     ]);
     query
       .mockResolvedValueOnce(deleted(2))                            // A: rule logs
+      .mockResolvedValueOnce(deleted(0))                            // A: ams traffic
+      .mockResolvedValueOnce(deleted(0))                            // A: ams conversion
       .mockResolvedValueOnce(deleted(0))                            // A: autopilot blobs
       .mockRejectedValueOnce(new Error('Unknown database'))         // B: rule logs — throws
       .mockResolvedValueOnce(deleted(7))                            // C: rule logs
+      .mockResolvedValueOnce(deleted(0))                            // C: ams traffic
+      .mockResolvedValueOnce(deleted(0))                            // C: ams conversion
       .mockResolvedValueOnce(deleted(0));                           // C: autopilot blobs
 
     await expect(logRetentionService.run()).resolves.toBeUndefined();
 
-    // B aborted after its first statement, so its blob strip never ran — A and C still got
-    // their full pass, which is the property that matters.
-    expect(query).toHaveBeenCalledTimes(5);
+    // B aborted after its first statement, so the rest of its pass never ran — A and C still
+    // got their full pass, which is the property that matters.
+    expect(query).toHaveBeenCalledTimes(1 + 2 * STATEMENTS_PER_TENANT);
   });
 
   it('a missing autopilot_plans table does not cost the tenant its rule-log trim', async () => {
@@ -177,12 +181,28 @@ describe('run — the nightly sweep', () => {
     repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }, { db_name: 'esf_db_b' }]);
     query
       .mockResolvedValueOnce(deleted(3))
+      .mockResolvedValueOnce(deleted(0))
+      .mockResolvedValueOnce(deleted(0))
       .mockRejectedValueOnce(new Error("Table 'autopilot_plans' doesn't exist"))
       .mockResolvedValueOnce(deleted(3))
+      .mockResolvedValueOnce(deleted(0))
+      .mockResolvedValueOnce(deleted(0))
       .mockRejectedValueOnce(new Error("Table 'autopilot_plans' doesn't exist"));
 
     await expect(logRetentionService.run()).resolves.toBeUndefined();
-    expect(query).toHaveBeenCalledTimes(4);
+    expect(query).toHaveBeenCalledTimes(2 * STATEMENTS_PER_TENANT);
+  });
+
+  it('a tenant with no Marketing Stream tables still gets its full pass', async () => {
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }]);
+    query
+      .mockResolvedValueOnce(deleted(1))
+      .mockRejectedValueOnce(new Error("Table 'ams_sp_traffic_hourly' doesn't exist"))
+      .mockRejectedValueOnce(new Error("Table 'ams_sp_conversion_hourly' doesn't exist"))
+      .mockResolvedValueOnce(deleted(0));
+
+    await expect(logRetentionService.run()).resolves.toBeUndefined();
+    expect(query).toHaveBeenCalledTimes(STATEMENTS_PER_TENANT);
   });
 
   it('touches nothing when the tenant list cannot be read', async () => {

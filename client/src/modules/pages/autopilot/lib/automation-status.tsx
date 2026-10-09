@@ -2,11 +2,12 @@ import { Spin, Tag, Tooltip } from "antd";
 import { useEffect, useState } from "react";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../core/api/httpClient";
+import type { DaypartingStatus } from "./dayparting-panel";
 
 /**
  * What Autopilot is running, and what it was told to do.
  *
- * Three cards, side by side, each answering the same five things in the same order: what it
+ * Three cards (four with day parting), side by side, each answering the same five things in the same order: what it
  * is, whether it is live, what it was set to, what it has done, and where to go next. Stacked
  * rows read as a list of settings on one thing; side by side they read as what they are —
  * three independent automations, each of which can be on or off on its own.
@@ -48,6 +49,7 @@ const StateTag = ({ state }: { state: State }) => {
 
 const Card = ({
   title, hint, state, settingLine, result, onViewPlans, onSetUp, setUpLabel, disabled, disabledNote,
+  colClass = "col-12 col-lg-4",
 }: {
   title: string;
   hint: string;
@@ -60,8 +62,9 @@ const Card = ({
   setUpLabel: string;
   disabled?: boolean;
   disabledNote?: string;
+  colClass?: string;
 }) => (
-  <div className="col-12 col-lg-4">
+  <div className={colClass}>
     {/* h-100 on the card inside the column, so three different text lengths still line their
         buttons up along one bottom edge instead of floating at three heights. */}
     <div className="card border border-dashed h-100 shadow-none">
@@ -115,6 +118,8 @@ const AutomationStatus = ({
   onSetUpHarvest,
   onSetUpStock,
   onViewPlans,
+  dayparting,
+  onSetUpDayparting,
 }: {
   marketplaceId: string | null;
   settings: any;
@@ -127,7 +132,10 @@ const AutomationStatus = ({
   onSetUpHarvest: () => void;
   onSetUpStock: () => void;
   /** Switches the tabs below to Plans, on that feature's own sub-tab. */
-  onViewPlans: (feature: "bid" | "harvesting" | "stock") => void;
+  onViewPlans: (feature: "bid" | "harvesting" | "stock" | "dayparting") => void;
+  /** Present only for accounts on the hourly data feed; adds a fourth card. */
+  dayparting?: DaypartingStatus | null;
+  onSetUpDayparting?: () => void;
 }) => {
   const [data, setData] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -189,6 +197,28 @@ const AutomationStatus = ({
       (stock.resumeAtDays ? ` · back at ${stock.resumeAtDays}` : "")
     : null;
 
+  // ── Day parting ────────────────────────────────────────────────────────────
+  const dp = dayparting ?? null;
+  const dpPlan = dp?.latest_plan ?? null;
+  const dpCampaigns = dpPlan?.plan?.campaigns?.length ?? 0;
+  const dpState: State = !dp?.dayparting_enabled
+    ? "none"
+    : dpPlan?.status === "applied" ? "live" : dpPlan?.status === "staged" ? "staged" : "pending";
+  const dpResult = !dp?.dayparting_enabled
+    ? "—"
+    : dpState === "live"
+      ? `${dpCampaigns} campaign schedule${dpCampaigns === 1 ? "" : "s"} live`
+      : dpState === "staged"
+        ? "A plan is waiting for your approval"
+        : dp.ready
+          ? "First plan on the next weekly run"
+          : `Collecting hourly data: ${dp.data_days} of ${dp.required_days} days`;
+  const dpLine = dp?.dayparting_enabled
+    ? `Bids between ×${settings?.dayparting_min_mult ?? 0.6} and ×${settings?.dayparting_max_mult ?? 1.4} of normal, by hour`
+    : null;
+  // Four cards fit a wide screen in one row; on narrower ones they pair up.
+  const col = dp ? "col-12 col-md-6 col-xl-3" : "col-12 col-lg-4";
+
   return (
     <div className="card mb-5 mb-xl-8">
       <div className="card-header align-items-center">
@@ -214,6 +244,7 @@ const AutomationStatus = ({
             onViewPlans={() => onViewPlans("bid")}
             onSetUp={onSetUpBid}
             setUpLabel={bidConfigured ? "Change targets" : "Add a rule with our AI"}
+            colClass={col}
           />
 
           <Card
@@ -227,6 +258,7 @@ const AutomationStatus = ({
             setUpLabel={harvestConfigured ? "Change settings" : "Set it up"}
             disabled={!harvestOn}
             disabledNote="Switched off in your Autopilot settings."
+            colClass={col}
           />
 
           <Card
@@ -242,7 +274,22 @@ const AutomationStatus = ({
             onViewPlans={() => onViewPlans("stock")}
             onSetUp={onSetUpStock}
             setUpLabel={stock ? "Add another" : "Set it up"}
+            colClass={col}
           />
+
+          {dp && onSetUpDayparting && (
+            <Card
+              title="Day parting"
+              hint="Raises bids in the hours each campaign converts best and lowers them in the weak ones, learned from its own hourly data."
+              state={dpState}
+              settingLine={dpLine}
+              result={dpResult}
+              onViewPlans={() => onViewPlans("dayparting")}
+              onSetUp={onSetUpDayparting}
+              setUpLabel={dp.dayparting_enabled ? "Change settings" : "Set it up"}
+              colClass={col}
+            />
+          )}
         </div>
       </div>
     </div>

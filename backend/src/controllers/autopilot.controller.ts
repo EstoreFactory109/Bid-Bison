@@ -9,6 +9,7 @@
 
 import type { Request, Response } from 'express';
 import { autopilotService } from '../services/autopilot.service.js';
+import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
@@ -253,6 +254,88 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Autopilot paused.', data });
     } catch (err) {
       fail(res, err, 'pause', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/dayparting/status?marketplace_id=
+  async daypartingStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await daypartingAutopilotService.status(req.user!.id, requireMarketplace(req));
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'daypartingStatus', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/dayparting/plans?marketplace_id=&page=&limit=
+  async listDaypartingPlans(req: Request, res: Response): Promise<void> {
+    try {
+      const page  = Math.max(1, Number(req.query['page'] ?? 1));
+      const limit = Math.min(100, Math.max(1, Number(req.query['limit'] ?? 25)));
+      const marketplaceId = String(req.query['marketplace_id'] ?? '').trim() || null;
+      const data = await daypartingAutopilotService.listPlans(req.user!.id, marketplaceId, limit, (page - 1) * limit);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'listDaypartingPlans', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/dayparting/plans/:id
+  async getDaypartingPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await daypartingAutopilotService.getPlan(req.user!.id, Number(req.params['id']));
+      if (!data) { res.status(404).json({ success: false, message: 'Plan not found' }); return; }
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getDaypartingPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/dayparting/plans/generate
+  async generateDaypartingPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const { dbName } = await autopilotService.resolveDb(req.user!.id);
+      const data = await daypartingAutopilotService.generatePlan(req.user!.id, dbName, marketplaceId, 'manual');
+      res.status(201).json({ success: true, message: 'Day-parting plan generated.', data });
+    } catch (err) {
+      fail(res, err, 'generateDaypartingPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/dayparting/plans/:id/activate
+  async activateDaypartingPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await daypartingAutopilotService.activatePlan(req.user!.id, Number(req.params['id']));
+      if (data.schedules === 0) {
+        res.status(502).json({ success: false, message: 'No day-parting schedule could be created.', data });
+        return;
+      }
+      res.status(200).json({ success: true, message: 'Day-parting plan applied.', data });
+    } catch (err) {
+      fail(res, err, 'activateDaypartingPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/dayparting/plans/:id/discard
+  async discardDaypartingPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await daypartingAutopilotService.discardPlan(req.user!.id, Number(req.params['id']));
+      res.status(200).json({ success: true, message: 'Day-parting plan discarded.', data });
+    } catch (err) {
+      fail(res, err, 'discardDaypartingPlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/dayparting/plans/:id/revert
+  async revertDaypartingPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await daypartingAutopilotService.revertPlan(req.user!.id, Number(req.params['id']));
+      // Unlike a strategy revert, this one DOES restore bids: day-parting pins every keyword's
+      // original bid, and the restore sweep puts it back.
+      res.status(200).json({ success: true, message: 'Day-parting plan reverted. Bids are being restored to their original values.', data });
+    } catch (err) {
+      fail(res, err, 'revertDaypartingPlan', req.correlationId);
     }
   },
 

@@ -73,9 +73,13 @@ export const autopilotSettings = mysqlTable(
     harvest_max_acos_multiple:  float('harvest_max_acos_multiple'),
     negation_min_clicks_no_sale: int('negation_min_clicks_no_sale'),
     negation_match_type:        varchar('negation_match_type', { length: 32 }),
-    // Off until an hourly-metrics history exists to derive a schedule from — see
-    // workers/hourly-sampler.worker.ts. Amazon's day-granular reports cannot supply it.
+    // Day-parting autopilot. Needs Amazon Marketing Stream hourly data (ams_* tables) —
+    // Amazon's day-granular reports cannot supply an hourly pattern.
     dayparting_enabled:  tinyint('dayparting_enabled').default(0),
+    // Bounds on any multiplier the day-parting autopilot writes.
+    dayparting_min_mult: float('dayparting_min_mult').default(0.6),
+    dayparting_max_mult: float('dayparting_max_mult').default(1.4),
+    dayparting_last_planned_at: bigint('dayparting_last_planned_at', { mode: 'number' }),
     // Autopilot's OWN latch. Never share the first-analysis email's latch: the two features
     // must not be able to suppress each other.
     last_planned_at:     bigint('last_planned_at', { mode: 'number' }),

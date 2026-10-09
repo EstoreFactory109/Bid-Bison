@@ -7,7 +7,11 @@
  */
 
 /**
- * Day parting, on the History and Plans tabs.
+ * Day parting, on the History tab.
+ *
+ * The Plans tab's day-parting panel is NOT behind this flag: it appears for any account on
+ * the hourly data feed (Amazon Marketing Stream), because it only ever shows plans the
+ * day-parting autopilot itself produced.
  *
  * HIDDEN, so the rest of this work can go to main while it is still unfinished. Autopilot
  * does not generate day-parting schedules at all yet: that needs several weeks of hourly data
