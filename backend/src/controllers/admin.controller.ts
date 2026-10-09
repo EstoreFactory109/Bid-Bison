@@ -9,6 +9,7 @@ import { logger } from "../utils/logger.js";
 import type { AdminSyncTriggerRequest } from "../types/advertising.types.js";
 import { amsSubscriptionRepository } from "../repositories/ams-subscription.repository.js";
 import { amsSubscriptionService } from "../services/ams-subscription.service.js";
+import { daypartingMonitorService } from "../services/dayparting-monitor.service.js";
 import { getAmsDestinations, isAmsAllowedForUser, isAmsEnabled } from "../config/ams.config.js";
 
 export class AdminController {
@@ -500,6 +501,17 @@ export class AdminController {
     } catch (err) {
       logger.error("admin: getAmsSubscriptions failed", { error: String(err) }, req.correlationId);
       res.status(500).json({ error: "Failed to list Marketing Stream subscriptions" });
+    }
+  }
+
+  // GET /api/v1/admin/ams/overview — every subscribed account: feed, autopilot, latest plan
+  async getAmsOverview(req: Request, res: Response): Promise<void> {
+    try {
+      const accounts = await daypartingMonitorService.overview();
+      res.json({ data: { accounts } });
+    } catch (err) {
+      logger.error("admin: getAmsOverview failed", { error: String(err) }, req.correlationId);
+      res.status(500).json({ error: "Failed to load the Marketing Stream overview" });
     }
   }
 

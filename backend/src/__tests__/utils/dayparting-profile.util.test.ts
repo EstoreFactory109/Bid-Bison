@@ -97,7 +97,7 @@ describe('grid shaping', () => {
 describe('fallbackDaypartingPreset', () => {
   const profile = (acos: number | null, clicks = 500) => ({
     totals: { clicks, cost: 100, sales: acos ? 10000 / acos : 0, orders: 1, acos },
-    cells: [], pooled: false, rawGrid: [], measurable: acos != null,
+    cells: [], usedCells: [], pooled: false, rawGrid: [], measurable: acos != null,
   });
   it.each([
     [60, 30, 'trim_off_hours'],

@@ -12,6 +12,8 @@ export const advDayParting = mysqlTable(
     schedule_data:  text('schedule_data'),
     // Max bid for boosted hours; set only on Autopilot-owned schedules. NULL = uncapped.
     bid_ceiling:    float('bid_ceiling'),
+    // Lowest bid for cut hours; set only on Autopilot-owned schedules. NULL = Amazon's minimum.
+    bid_floor:      float('bid_floor'),
     created_at:     datetime('created_at'),
     updated_at:     datetime('updated_at'),
     deleted_at:     datetime('deleted_at'),

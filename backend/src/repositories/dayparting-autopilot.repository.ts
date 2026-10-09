@@ -1,5 +1,6 @@
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import type { PlanEvidence } from '../utils/dayparting-profile.util.js';
 
 export type DaypartingPlanStatus =
   'pending' | 'staged' | 'applied' | 'discarded' | 'reverted' | 'superseded' | 'failed';
@@ -12,6 +13,8 @@ export interface DaypartingPlanCampaign {
   grid: number[][];
   previousGrid: number[][] | null;
   stats: { clicks: number; cost: number; sales: number; acos: number | null; pooled: boolean };
+  /** Absent on plans made before evidence was recorded. */
+  evidence?: PlanEvidence;
 }
 
 export interface DaypartingPlanRow {
@@ -216,5 +219,96 @@ export const daypartingAutopilotRepository = {
       out.set(m.campaignId, list);
     }
     return out;
+  },
+
+  /** Every SP hour in this marketplace (all campaigns), for the data-health check. */
+  async amsHourlyForMarketplace(dbName: string, marketplaceId: string, days: number): Promise<Array<{
+    timeWindowStart: string; clicks: number; cost: number; sales: number; orders: number;
+  }>> {
+    const pool = getTenantPool(dbName);
+    const [traffic] = await pool.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(time_window_start, '%Y-%m-%d %H:00:00') AS h, SUM(clicks) AS clicks, SUM(cost) AS cost
+       FROM ams_sp_traffic_hourly
+       WHERE marketplace_id = ? AND time_window_start >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+       GROUP BY h`,
+      [marketplaceId, days],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const [conv] = await pool.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(time_window_start, '%Y-%m-%d %H:00:00') AS h,
+              SUM(attributed_sales_7d) AS sales, SUM(attributed_conversions_7d) AS orders
+       FROM ams_sp_conversion_hourly
+       WHERE marketplace_id = ? AND time_window_start >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+       GROUP BY h`,
+      [marketplaceId, days],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const byHour = new Map<string, { timeWindowStart: string; clicks: number; cost: number; sales: number; orders: number }>();
+    for (const r of traffic as RowDataPacket[]) {
+      byHour.set(String(r['h']), { timeWindowStart: String(r['h']), clicks: Number(r['clicks'] ?? 0), cost: Number(r['cost'] ?? 0), sales: 0, orders: 0 });
+    }
+    for (const r of conv as RowDataPacket[]) {
+      const h = String(r['h']);
+      const m = byHour.get(h) ?? { timeWindowStart: h, clicks: 0, cost: 0, sales: 0, orders: 0 };
+      m.sales += Number(r['sales'] ?? 0);
+      m.orders += Number(r['orders'] ?? 0);
+      byHour.set(h, m);
+    }
+    return [...byHour.values()];
+  },
+
+  /**
+   * Amazon's own daily SP totals for the same marketplace — the yardstick for the stream.
+   * Deduped per campaign and day first: a re-downloaded report must not count twice.
+   */
+  async spReportDaily(dbName: string, marketplaceId: string, days: number): Promise<Array<{ date: string; clicks: number; cost: number; sales: number }>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT d, SUM(clicks) AS clicks, SUM(cost) AS cost, SUM(sales) AS sales FROM (
+         SELECT DATE_FORMAT(report_date, '%Y-%m-%d') AS d, campaign_id,
+                MAX(clicks) AS clicks, MAX(cost) AS cost, MAX(sales7d) AS sales
+         FROM sp_campaigns_report
+         WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+         GROUP BY d, campaign_id
+       ) x GROUP BY d`,
+      [marketplaceId, days + 1],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map((r) => ({
+      date: String(r['d']), clicks: Number(r['clicks'] ?? 0), cost: Number(r['cost'] ?? 0), sales: Number(r['sales'] ?? 0),
+    }));
+  },
+
+  /** The most recent plan that actually went live (applied now, or applied then replaced/reverted). */
+  async latestAppliedPlan(dbName: string, marketplaceId: string): Promise<DaypartingPlanRow | null> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT * FROM dayparting_autopilot_plans
+       WHERE marketplace_id = ? AND applied_at IS NOT NULL ORDER BY applied_at DESC LIMIT 1`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const r = (rows as RowDataPacket[])[0];
+    return r ? toRow(r) : null;
+  },
+
+  /** Count of autopilot schedules currently switched on. */
+  async countLiveOwnedSchedules(dbName: string, marketplaceId: string): Promise<number> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS n FROM day_parting_data WHERE marketplace_id = ? AND source = 'autopilot' AND status = 1`,
+      [marketplaceId],
+    ).catch(() => [[{ n: 0 }] as RowDataPacket[], null]);
+    return Number((rows as RowDataPacket[])[0]?.['n'] ?? 0);
+  },
+
+  /** Hours of AMS data on hand for a whole marketplace, and when the newest hour is from. */
+  async amsCoverage(dbName: string, marketplaceId: string): Promise<{ days: number; latestHour: string | null; rows24h: number }> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT TIMESTAMPDIFF(HOUR, MIN(time_window_start), MAX(time_window_start)) AS hours,
+              DATE_FORMAT(MAX(time_window_start), '%Y-%m-%d %H:00:00') AS latest,
+              SUM(time_window_start >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)) AS rows24h
+       FROM ams_sp_traffic_hourly WHERE marketplace_id = ?`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null]);
+    const r = (rows as RowDataPacket[])[0];
+    return {
+      days: Math.floor(Number(r?.['hours'] ?? 0) / 24),
+      latestHour: r?.['latest'] ? String(r['latest']) : null,
+      rows24h: Number(r?.['rows24h'] ?? 0),
+    };
   },
 };

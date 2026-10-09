@@ -1,4 +1,4 @@
-import { Button, InputNumber, Modal, Table, Tag, Tooltip } from "antd";
+import { Button, InputNumber, Modal, Progress, Table, Tabs, Tag, Tooltip } from "antd";
 import React, { useEffect, useState } from "react";
 import { httpClient } from "../../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../../config";
@@ -21,6 +21,16 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
   const [loading, setLoading] = useState(false);
   const [userId, setUserId] = useState<number | null>(null);
   const [busy, setBusy] = useState<"" | "subscribe" | "reconcile">("");
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+
+  const loadAccounts = async () => {
+    setAccountsLoading(true);
+    const res = await httpClient.get<any>("admin/ams/overview", undefined, true);
+    const list = res.status ? (res.data as any)?.data?.accounts : [];
+    setAccounts(Array.isArray(list) ? list : []);
+    setAccountsLoading(false);
+  };
 
   const load = async () => {
     setLoading(true);
@@ -36,7 +46,7 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
   };
 
   useEffect(() => {
-    if (open) load();
+    if (open) { load(); loadAccounts(); }
   }, [open]);
 
   const subscribe = async () => {
@@ -46,7 +56,7 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
     if (res.status) {
       const profiles = (res.data as any)?.data?.profiles ?? 0;
       DisplayNotification("success", "Subscribed", `Requested subscriptions for ${profiles} ad profile(s).`);
-      await load();
+      await Promise.all([load(), loadAccounts()]);
     } else {
       DisplayNotification("error", "Error", (res as any)?.message);
     }
@@ -65,6 +75,72 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
     }
     setBusy("");
   };
+
+  const PLAN_COLOR: Record<string, string> = { applied: "success", staged: "processing", failed: "error" };
+  const accountColumns = [
+    {
+      title: "Account", width: 200,
+      render: (_: unknown, r: any) => (
+        <div>
+          <div className="fw-bold">{r.user_name ?? "—"} <span className="text-muted fs-8">#{r.user_id}</span></div>
+          <div className="text-muted fs-8">{r.user_email}</div>
+          {!r.allowed && <Tag color="warning" className="mt-1">not on AMS_ALLOWED_USER_IDS</Tag>}
+        </div>
+      ),
+    },
+    { title: "Marketplace", dataIndex: "marketplace", width: 120 },
+    {
+      title: "Feed", width: 170,
+      render: (_: unknown, r: any) => (
+        <div className="d-flex flex-column gap-1">
+          {(r.datasets ?? []).map((d: any) => (
+            <Tooltip key={d.dataset} title={d.last_error || (d.last_message_at ? `last data ${new Date(d.last_message_at * 1000).toLocaleString()}` : "no data yet")}>
+              <Tag className="m-0" color={STATUS_COLOR[d.status] ?? "default"}>{d.dataset} · {d.status}</Tag>
+            </Tooltip>
+          ))}
+        </div>
+      ),
+    },
+    {
+      title: "Hourly data", width: 170,
+      render: (_: unknown, r: any) => (
+        <div>
+          <Progress size="small" percent={Math.min(100, Math.round(((r.data_days ?? 0) / (r.required_days || 14)) * 100))}
+            format={() => `${r.data_days ?? 0}/${r.required_days ?? 14}d`} />
+          <div className="text-muted fs-8">
+            {r.rows_24h ?? 0} rows in 24h{r.latest_hour ? ` · newest ${r.latest_hour.slice(5, 16)} UTC` : ""}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: "Autopilot / day parting", width: 170,
+      render: (_: unknown, r: any) => (
+        <div className="d-flex flex-column gap-1">
+          <Tag className="m-0" color={r.autopilot_paused ? "warning" : r.autopilot_mode === "off" ? "default" : "blue"}>
+            Autopilot: {r.autopilot_paused ? "paused" : r.autopilot_mode}
+          </Tag>
+          <Tag className="m-0" color={r.dayparting_enabled ? "purple" : "default"}>
+            Day parting: {r.dayparting_enabled ? "on" : "off"}
+          </Tag>
+          {r.dayparting_enabled && r.bid_ceiling == null && <Tag className="m-0" color="error">no bid ceiling</Tag>}
+        </div>
+      ),
+    },
+    {
+      title: "Latest plan", width: 200,
+      render: (_: unknown, r: any) => r.latest_plan ? (
+        <Tooltip title={r.latest_plan.error || ""}>
+          <div>
+            <Tag color={PLAN_COLOR[r.latest_plan.status] ?? "default"}>{r.latest_plan.status}</Tag>
+            <span className="fs-8">{r.latest_plan.campaigns} campaign(s)</span>
+            <div className="text-muted fs-8">{r.latest_plan.created_at ? new Date(r.latest_plan.created_at * 1000).toLocaleString() : ""}</div>
+          </div>
+        </Tooltip>
+      ) : <span className="text-muted">none yet</span>,
+    },
+    { title: "Live schedules", dataIndex: "live_schedules", width: 110, render: (v: number) => v ?? 0 },
+  ];
 
   const columns = [
     { title: "User", dataIndex: "user_id", width: 70 },
@@ -90,7 +166,7 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
   ];
 
   return (
-    <Modal open={open} onCancel={onClose} footer={null} width={1000} title="Amazon Marketing Stream">
+    <Modal open={open} onCancel={onClose} footer={null} width={1200} title="Amazon Marketing Stream">
       {info.enabled === false && (
         <div className="alert alert-warning fs-7 mb-4">AMS_ENABLED is not true on this server — nothing will be subscribed or polled.</div>
       )}
@@ -105,7 +181,31 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
           Regions configured: {info.destinations_configured?.join(", ") || "none"}
         </span>
       </div>
-      <Table rowKey="id" size="small" loading={loading} dataSource={rows} columns={columns as any} pagination={{ pageSize: 20 }} scroll={{ x: "max-content" }} />
+      <Tabs
+        items={[
+          {
+            key: "accounts",
+            label: "Accounts",
+            children: (
+              <>
+                <div className="text-muted fs-8 mb-3">
+                  One row per subscribed account. For the per-hour reasons and before/after results, use
+                  Switch Account and open Autopilot → Plans → Day parting → Monitor.
+                </div>
+                <Table rowKey={(r: any) => `${r.user_id}-${r.marketplace_id}`} size="small" loading={accountsLoading}
+                  dataSource={accounts} columns={accountColumns as any} pagination={false} scroll={{ x: "max-content" }} />
+              </>
+            ),
+          },
+          {
+            key: "subscriptions",
+            label: "Subscriptions",
+            children: (
+              <Table rowKey="id" size="small" loading={loading} dataSource={rows} columns={columns as any} pagination={{ pageSize: 20 }} scroll={{ x: "max-content" }} />
+            ),
+          },
+        ]}
+      />
     </Modal>
   );
 };

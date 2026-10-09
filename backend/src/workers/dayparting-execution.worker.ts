@@ -43,7 +43,7 @@ import { redisConnection }                 from '../queues/redis.js';
 import { getTenantPool }                   from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient }         from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                     from '../lib/queue.js';
-import { normalizeSchedule, getCurrentMultiplier } from '../utils/dayparting.util.js';
+import { normalizeSchedule, getCurrentMultiplier, applyScheduleBidLimits } from '../utils/dayparting.util.js';
 import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
 import { getBidLimits }                    from '../utils/bid-limits.util.js';
 import { currencySymbolFor }               from '../utils/marketplace.data.js';
@@ -305,6 +305,7 @@ async function applyTargetBids(
   runHour: string,
   bidCeiling: number | null = null,
   remarkNote = '',
+  bidFloor: number | null = null,
 ): Promise<{ changed: number; skipped: number }> {
   // Day-parting multiplies live bids every hour, so it is the single biggest writer of
   // bids in the product. Rounding in the wrong precision here would misstate more bids
@@ -329,7 +330,14 @@ async function applyTargetBids(
     let targetBid = Math.max(Math.round(originalBid * multiplier * factor) / factor, floor);
     // Autopilot schedules carry a ceiling. It caps boosts only — never pulls a keyword below
     // the bid the seller set, which may itself be above the ceiling.
-    if (bidCeiling && bidCeiling > 0) targetBid = Math.min(targetBid, Math.max(bidCeiling, originalBid));
+    // Autopilot schedules also carry the floor: cuts stop there. See applyScheduleBidLimits.
+    const limited = applyScheduleBidLimits(targetBid, originalBid, bidFloor, bidCeiling);
+    targetBid = limited.bid;
+    const capNote = limited.limitedBy === 'ceiling'
+      ? ` (capped at bid ceiling ${cur}${targetBid.toFixed(decimals)})`
+      : limited.limitedBy === 'floor'
+        ? ` (held at bid floor ${cur}${targetBid.toFixed(decimals)})`
+        : '';
 
     // Already where it should be. Still record the baseline on first touch so the next cycle
     // has something to multiply, otherwise a keyword whose window multiplier happens to leave
@@ -353,7 +361,7 @@ async function applyTargetBids(
       oldBid: kw.currentBid, newBid: targetBid,
       remark: (multiplier === 1.0
         ? `window end — restored to original bid ${cur}${originalBid.toFixed(2)}`
-        : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`) + remarkNote,
+        : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`) + capNote + remarkNote,
     });
     stateEntries.push({
       keywordId: kw.keywordId, campaignId: kw.campaignId,
@@ -525,6 +533,7 @@ async function processSchedule(
     pool, client, dpId, data.marketplaceId, keywords, state, multiplier, runDate, runHour,
     dp['bid_ceiling'] != null ? Number(dp['bid_ceiling']) : null,
     remarkNote,
+    dp['bid_floor'] != null ? Number(dp['bid_floor']) : null,
   );
 }
 

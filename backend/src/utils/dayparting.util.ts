@@ -131,3 +131,31 @@ function toLocalTime(date: Date, tz: string): Date {
     return date;
   }
 }
+
+/**
+ * The seller's Autopilot bid limits, applied to a day-parting target. Autopilot schedules only.
+ *
+ * Each limit only ever stops day parting moving a bid PAST it — never moves the bid the other
+ * way. A keyword the seller bids above the ceiling is not boosted, but is not cut down to it
+ * either; one bid below the floor is not cut further, but is not raised to it.
+ */
+export function applyScheduleBidLimits(
+  target: number,
+  originalBid: number,
+  floor: number | null,
+  ceiling: number | null,
+): { bid: number; limitedBy: 'ceiling' | 'floor' | null } {
+  let bid = target;
+  let limitedBy: 'ceiling' | 'floor' | null = null;
+  if (ceiling != null && ceiling > 0) {
+    const capped = Math.min(bid, Math.max(ceiling, originalBid));
+    if (capped < bid) limitedBy = 'ceiling';
+    bid = capped;
+  }
+  if (floor != null && floor > 0) {
+    const held = Math.max(bid, Math.min(floor, originalBid));
+    if (held > bid) limitedBy = 'floor';
+    bid = held;
+  }
+  return { bid, limitedBy };
+}

@@ -1,9 +1,10 @@
-import { Button, Empty, Progress, Table, Tag, Tooltip } from "antd";
+import { Button, Empty, Progress, Segmented, Table, Tag, Tooltip } from "antd";
 import { useEffect, useState } from "react";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 import DaypartingPlanModal from "./dayparting-plan-modal";
+import DaypartingMonitor from "./dayparting-monitor";
 
 /**
  * Plans → Day parting. How close the account is to its first schedule, and every
@@ -56,6 +57,7 @@ const DaypartingPanel = ({
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [reviewId, setReviewId] = useState<number | null>(null);
+  const [view, setView] = useState<"plans" | "monitor">("plans");
 
   const load = async () => {
     if (!marketplaceId) return;
@@ -155,6 +157,16 @@ const DaypartingPanel = ({
         </div>
       </div>
 
+      <Segmented
+        className="mb-4"
+        value={view}
+        onChange={(v) => setView(v as "plans" | "monitor")}
+        options={[{ value: "plans", label: "Plans" }, { value: "monitor", label: "Monitor" }]}
+      />
+
+      {view === "monitor" ? (
+        <DaypartingMonitor marketplaceId={marketplaceId} currencySign={currencySign} />
+      ) : (
       <Table
         rowKey="id"
         size="small"
@@ -165,6 +177,7 @@ const DaypartingPanel = ({
         scroll={{ x: "max-content" }}
         locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No day-parting plans yet." /> }}
       />
+      )}
 
       <DaypartingPlanModal
         planId={reviewId}
