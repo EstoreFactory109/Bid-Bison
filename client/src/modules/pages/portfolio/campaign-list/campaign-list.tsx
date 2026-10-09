@@ -1,9 +1,11 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
 import { Input, Popover, Select, Tag } from "antd";
 import RangePickerESF from "../../../../component/range-picker";
+import AttributionToggle from "../../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import { GlobalContext } from "../../../../commonContext";
 import {
   ConvertParams,
@@ -86,6 +88,26 @@ const CampaignList = (props) => {
       GetMarketplace();
     }
   }, [contextValue?.data?.selected_sub_user]);
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters,
+  // page, sort and metric filters. The request interceptor adds the window itself.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!selected_marketplace) return;
+    setLoading(true);
+    GetCampaignList({
+      ...all_filters,
+      marketplace_id: selected_marketplace,
+      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
+      metric_filter: metrics_filter_obj || [],
+    });
+  }, [attributionWindow]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -467,6 +489,7 @@ const CampaignList = (props) => {
                 </div>
                 <div className="card-toolbar">
                   <div class="d-flex flex-stack flex-wrap gap-4">
+                    <AttributionToggle />
                     <div className="position-relative ">
                       <RangePickerESF
                         className="ant_common_input"

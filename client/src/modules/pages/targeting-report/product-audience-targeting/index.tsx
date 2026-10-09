@@ -1,5 +1,5 @@
 import { Input, Popover, Select, Table, Tag } from "antd";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import dayjs from "dayjs";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -7,6 +7,8 @@ import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import RangePickerESF from "../../../../component/range-picker";
+import AttributionToggle from "../../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import {
   ConvertParams,
   DateFormat,
@@ -111,6 +113,19 @@ const ProductAudienceTargeting = () => {
       }
     }
   }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters,
+  // page, sort and metric filters. The request interceptor adds the window itself.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!allowApi || !selected_marketplace) return;
+    GetTargetingList(toApiParams({ ...all_filters, marketplace_id: selected_marketplace }));
+  }, [attributionWindow]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -403,6 +418,7 @@ const ProductAudienceTargeting = () => {
                       }}
                     />
                   </div>
+                  <AttributionToggle />
                   <div className="position-relative">
                     <RangePickerESF
                       className="ant_common_input w-100 w-250px form-control d-flex"

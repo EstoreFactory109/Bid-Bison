@@ -32,6 +32,7 @@ import lifecycleActionRoutes from '../routes/lifecycle-action.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
+import { attributionWindowMiddleware } from '../middleware/attribution-window.middleware.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { agencyStatusMiddleware } from '../middleware/agency-status.middleware.js';
 import { subscriptionStatusMiddleware } from '../middleware/subscription-status.middleware.js';
@@ -127,6 +128,12 @@ app.use(correlationMiddleware);
 // Auth-sensitive endpoints have an additional stricter limiter in auth.routes.ts.
 // Export endpoints have an additional stricter limiter on their router below.
 app.use('/api/v1', apiLimiter);
+
+// ── Sponsored Products attribution window (7d / 14d, default 7d) ─────────
+// Parsed once here, before any route's validate() can strip the query key, and
+// scoped to the request (AsyncLocalStorage) so report repositories read it via
+// spCols(). Never rejects; an invalid value is the default.
+app.use('/api/v1', attributionWindowMiddleware);
 
 // ── Email preference — MUST be first after rate limiter ───────────────────
 // Several downstream routers (system-log, user-setting, support, onboarding…)

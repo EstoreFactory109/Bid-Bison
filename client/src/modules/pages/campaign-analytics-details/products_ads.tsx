@@ -14,6 +14,8 @@ import {
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import RangePickerESF from "../../../component/range-picker";
+import AttributionToggle from "../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import {
   Alert,
   Button,
@@ -139,6 +141,33 @@ const ProductAdsList = (props) => {
     const acc = safeJsonParse(contextValue?.data?.selected_account);
     return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
   };
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters,
+  // page, sort and metric filters. The request interceptor adds the window itself.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!allowApi || !selected_marketplace) return;
+    setLoading(true);
+    GetProductsAds({
+      ...all_filters,
+      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
+      marketplace_id: selected_marketplace,
+      profile_id: getProfileId(),
+      metric_filter:
+        metrics_filter_obj?.length > 0
+          ? JSON.stringify(metrics_filter_obj)
+          : [],
+      campaign_id: selctedCampaignData?.campaign_id,
+      order_key: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+    });
+  }, [attributionWindow]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -957,6 +986,7 @@ const ProductAdsList = (props) => {
                         }}
                       />
                     </div>
+                    <AttributionToggle />
                     <div className="position-relative ">
                       <RangePickerESF
                         className="ant_common_input form-control d-flex"

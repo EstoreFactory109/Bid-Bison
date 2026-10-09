@@ -1,5 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { spCols } from '../utils/attribution-window.util.js';
 
 /**
  * Product & Audience Targeting report.
@@ -21,11 +22,10 @@ import { getTenantPool } from '../lib/tenant-db.js';
  * joined in from there, falling back to the bid stamped on the latest SP report row.
  */
 
-// SP sales/orders use the 7-day attribution columns — the window the Amazon Ads console
-// reports Sponsored Products on (same choice as the other SP report queries; see
-// SP_HAVING_MAP in advertising-filter.util). SD has a single sales/purchases figure.
-const SP_SALES_COL = 'sales7d';
-const SP_ORDERS_COL = 'purchases7d';
+// SP sales/orders follow the request's attribution window via spCols() — 7-day by default,
+// the window the Amazon Ads console reports Sponsored Products on for sellers, or 14-day
+// when the seller picks it (see utils/attribution-window.util). SD has a single
+// sales/purchases figure and is unaffected.
 
 export type ProductAudienceTargetType = 'AUTO' | 'PRODUCT' | 'CATEGORY' | 'AUDIENCE';
 
@@ -60,6 +60,7 @@ export const targetingReportRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
     const pool = getTenantPool(dbName);
+    const { sales: SP_SALES_COL, orders: SP_ORDERS_COL } = spCols();
 
     // Conditions shared by both source tables (both carry these columns).
     const baseConds: string[] = ['report_date BETWEEN ? AND ?'];

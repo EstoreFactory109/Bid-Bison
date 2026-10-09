@@ -4,6 +4,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { targetingReportRepository } from '../repositories/targeting-report.repository.js';
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
 import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
 import { applyMetricFiltersInMemory, parseMetricFilters } from '../utils/advertising-filter.util.js';
@@ -559,7 +560,58 @@ function dayOf(v: unknown): string {
 }
 
 /** "NEGATIVE_EXACT" → "Negative exact"; "EXACT/PHRASE" → "Exact/Phrase". */
+/**
+ * Create keywords, routing ASIN-shaped terms to SP product targets (ASIN_SAME_AS) instead.
+ * Results come back in the REQUEST's order. A product target has no match type, so several
+ * items for the same ASIN in the same ad group (one per selected match type) are sent once
+ * and share that one result. Exported for tests.
+ */
+export async function createKeywordsOrAsinTargets(
+  client: Pick<AmazonAdvertisingClient, 'createKeywords' | 'createSpAsinTargets'>,
+  items: CreateKeywordsRequest['keywords'],
+): Promise<Array<AdApiUpdateResponse | undefined>> {
+  const kwIdx: number[] = [], asinIdx: number[] = [];
+  items.forEach((k, i) => (asinFromSearchTerm(k.keyword_text) ? asinIdx : kwIdx).push(i));
+  if (!asinIdx.length) return client.createKeywords(items);
+
+  const results: Array<AdApiUpdateResponse | undefined> = new Array(items.length);
+  const keyOf = (i: number): string => `${items[i]!.ad_group_id}|${asinFromSearchTerm(items[i]!.keyword_text)}`;
+  const sendSlot = new Map<string, number>();
+  const toSend: number[] = [];
+  for (const i of asinIdx) {
+    if (!sendSlot.has(keyOf(i))) { sendSlot.set(keyOf(i), toSend.length); toSend.push(i); }
+  }
+  const [kwRes, asinRes] = await Promise.all([
+    kwIdx.length ? client.createKeywords(kwIdx.map(i => items[i]!)) : Promise.resolve([] as AdApiUpdateResponse[]),
+    client.createSpAsinTargets(toSend.map(i => {
+      const k = items[i]!;
+      return {
+        campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+        asin: asinFromSearchTerm(k.keyword_text)!,
+        ...(k.bid !== undefined && { bid: k.bid }), state: k.state ?? 'ENABLED',
+      };
+    })),
+  ]);
+  kwIdx.forEach((orig, j) => { results[orig] = kwRes[j]; });
+  for (const i of asinIdx) results[i] = asinRes[sendSlot.get(keyOf(i))!];
+  return results;
+}
+
+/** One harvest-log row per ad group + ASIN — several match types collapse to one target. */
+function dedupeAsinLogRows<T extends { ad_group_id: string; keyword_text: string; match_type: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (r.match_type !== ASIN_SAME_AS) return true;
+    const key = `${r.ad_group_id}|${r.keyword_text}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function matchTypeLabel(v: unknown): string {
+  // A harvested ASIN is a product target, not a keyword match type.
+  if (String(v ?? '').toUpperCase() === ASIN_SAME_AS) return 'Product target (ASIN)';
   return String(v ?? '')
     .split('/')
     .map((t) => t.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()))
@@ -2683,6 +2735,9 @@ export const advertisingService = {
       // From the row now that the source holds both ad types.
       campaign_type: r['campaign_type'] ?? 'SPONSORED_PRODUCTS',
       source_targeting_type: targetingMap[String(r['campaign_id'] ?? '')] || null, // 'AUTO' | 'MANUAL' | null
+      // An ASIN search term: harvested as a product target, negated as a negative product
+      // target (the create endpoints route it), so the UI labels it and hides match types.
+      is_asin: asinFromSearchTerm(r['search_term']) !== null,
       already_harvested: harvested.has(String(r['search_term'] ?? '').toLowerCase()),
       // Which match types this term already exists as (so the UI only warns on a real collision
       // — an existing PHRASE keyword should not block harvesting it as EXACT).
@@ -2797,7 +2852,10 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const results = await client.createKeywords(body.keywords);
+        // An ASIN-shaped term ("b0…", from the Keyword Harvesting page) is a product, not a
+        // keyword: it becomes a manual product target (ASIN_SAME_AS) in the chosen ad group.
+        // Results are put back in the request's order so every per-item check below lines up.
+        const results = await createKeywordsOrAsinTargets(client, body.keywords);
         for (let i = 0; i < body.keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -2821,10 +2879,14 @@ export const advertisingService = {
           const c = results[i]?.code;
           return !c || String(c).toUpperCase() === 'SUCCESS';
         });
-        await advertisingRepository.logHarvestedKeywords(dbName, accepted.map(k => ({
-          marketplace_id: body.marketplace_id,
-          campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
-          keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'EXACT'), bid: k.bid,
+        await advertisingRepository.logHarvestedKeywords(dbName, dedupeAsinLogRows(accepted.map(k => {
+          const asin = asinFromSearchTerm(k.keyword_text);
+          return {
+            marketplace_id: body.marketplace_id,
+            campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+            keyword_text: asin ?? k.keyword_text,
+            match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'EXACT'), bid: k.bid,
+          };
         })));
       } catch (err) {
         for (const kw of body.keywords) {
@@ -2861,15 +2923,36 @@ export const advertisingService = {
         // endpoint for its own ad type, and the results are put back in the request's order
         // so every per-item check below still lines up with the item it describes.
         const isSb = (k: { advertising_type?: string }): boolean => k.advertising_type === 'SPONSORED_BRANDS';
-        const spIdx: number[] = [], sbIdx: number[] = [];
-        body.negative_keywords.forEach((k, i) => (isSb(k) ? sbIdx : spIdx).push(i));
-        const [spRes, sbRes] = await Promise.all([
+        // An ASIN term is blocked with a negative PRODUCT target — a negative keyword of the
+        // ten characters would not stop the ad showing on that product's page.
+        const isAsin = (k: { keyword_text: string }): boolean => asinFromSearchTerm(k.keyword_text) !== null;
+        const spIdx: number[] = [], sbIdx: number[] = [], asinIdx: number[] = [], refusedIdx: number[] = [];
+        body.negative_keywords.forEach((k, i) => {
+          if (isAsin(k)) (isSb(k) || !k.ad_group_id ? refusedIdx : asinIdx).push(i);
+          else (isSb(k) ? sbIdx : spIdx).push(i);
+        });
+        const [spRes, sbRes, asinRes] = await Promise.all([
           spIdx.length ? client.createNegativeKeywords(spIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
           sbIdx.length ? client.createSBNegativeKeywords(sbIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
+          asinIdx.length
+            ? client.createSpNegativeAsinTargets(asinIdx.map(i => {
+                const k = body.negative_keywords[i]!;
+                return { campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id), asin: asinFromSearchTerm(k.keyword_text)! };
+              }))
+            : Promise.resolve([]),
         ]);
         const results: Array<(typeof spRes)[number] | undefined> = new Array(body.negative_keywords.length);
         spIdx.forEach((orig, j) => { results[orig] = spRes[j]; });
         sbIdx.forEach((orig, j) => { results[orig] = sbRes[j]; });
+        asinIdx.forEach((orig, j) => { results[orig] = asinRes[j]; });
+        refusedIdx.forEach((orig) => {
+          results[orig] = {
+            code: 'UNSUPPORTED',
+            details: isSb(body.negative_keywords[orig]!)
+              ? 'An ASIN is blocked with a negative product target, which Bid Bison can only create in Sponsored Products.'
+              : 'An ASIN is blocked with a negative product target, which needs an ad group.',
+          };
+        });
         for (let i = 0; i < body.negative_keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -2891,13 +2974,17 @@ export const advertisingService = {
           const c = results[i]?.code;
           return !c || String(c).toUpperCase() === 'SUCCESS';
         });
-        await advertisingRepository.logHarvestedKeywords(dbName, accepted.map(k => ({
-          marketplace_id: body.marketplace_id,
-          campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
-          keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
-          is_negative: true,
-          advertising_type: k.advertising_type ?? 'SPONSORED_PRODUCTS',
-        })));
+        await advertisingRepository.logHarvestedKeywords(dbName, accepted.map(k => {
+          const asin = asinFromSearchTerm(k.keyword_text);
+          return {
+            marketplace_id: body.marketplace_id,
+            campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+            keyword_text: asin ?? k.keyword_text,
+            match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'NEGATIVE_EXACT'),
+            is_negative: true,
+            advertising_type: k.advertising_type ?? 'SPONSORED_PRODUCTS',
+          };
+        }));
 
         // Record the new negatives where Manage negatives reads them, immediately.
         //
@@ -2911,22 +2998,39 @@ export const advertisingService = {
         // Amazon id everywhere afterwards, and a row without one could never be deleted.
         //
         // SB rows are tagged as such: Manage negatives removes them through the SB endpoint.
+        const asinSet = new Set(asinIdx);
         const newRows = body.negative_keywords
-          .map((k, i) => ({ k, id: results[i]?.keywordId }))
-          .filter((x): x is { k: typeof body.negative_keywords[number]; id: string } => Boolean(x.id))
-          .map(({ k, id }) => ({
-            amazon_id: String(id),
-            level: 'AD_GROUP' as const,
-            entity: 'keyword' as const,
-            campaign_id: String(k.campaign_id),
-            ad_group_id: String(k.ad_group_id),
-            keyword_text: k.keyword_text,
-            match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
-            expression_type: null,
-            expression_value: null,
-            state: 'ENABLED',
-            advertising_type: isSb(k) ? 'SPONSORED_BRANDS' as const : 'SPONSORED_PRODUCTS' as const,
-          }));
+          // A negative product target's id comes back as targetId (see normalizeCreateResponse).
+          .map((k, i) => ({ k, i, id: asinSet.has(i) ? results[i]?.targetId : results[i]?.keywordId }))
+          .filter((x): x is { k: typeof body.negative_keywords[number]; i: number; id: string } =>
+            Boolean(x.id) && String(results[x.i]?.code ?? 'SUCCESS').toUpperCase() === 'SUCCESS')
+          .map(({ k, i, id }) => asinSet.has(i)
+            ? {
+                amazon_id: String(id),
+                level: 'AD_GROUP' as const,
+                entity: 'target' as const,
+                campaign_id: String(k.campaign_id),
+                ad_group_id: String(k.ad_group_id),
+                keyword_text: null,
+                match_type: null,
+                expression_type: ASIN_SAME_AS,
+                expression_value: asinFromSearchTerm(k.keyword_text),
+                state: 'ENABLED',
+                advertising_type: 'SPONSORED_PRODUCTS' as const,
+              }
+            : {
+                amazon_id: String(id),
+                level: 'AD_GROUP' as const,
+                entity: 'keyword' as const,
+                campaign_id: String(k.campaign_id),
+                ad_group_id: String(k.ad_group_id),
+                keyword_text: k.keyword_text,
+                match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
+                expression_type: null,
+                expression_value: null,
+                state: 'ENABLED',
+                advertising_type: isSb(k) ? 'SPONSORED_BRANDS' as const : 'SPONSORED_PRODUCTS' as const,
+              });
 
         if (newRows.length) {
           // Best-effort: the negative exists on Amazon either way, and the next sync would

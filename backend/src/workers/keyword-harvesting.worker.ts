@@ -11,10 +11,14 @@
  *      type, not archived — from the synced reports AND the full keyword list bid-sync
  *      mirrors), are negative keywords there, were harvested into it by Bid Bison
  *      recently, OR were already processed today (dedup guard). Text is compared
- *      case- and whitespace-insensitively. ASIN search terms are skipped: a product is
- *      targeted as a product, never created as a keyword (or negative keyword).
+ *      case- and whitespace-insensitively.
  *   4. Create the qualifying search terms as ENABLED keywords via Amazon
  *      Advertising API (default EXACT match; rule can override via filtered_by).
+ *      An ASIN search term ("b0…") is a product, never a keyword: it becomes a manual SP
+ *      PRODUCT target (ASIN_SAME_AS) in the same ad group, deduped against the campaign's
+ *      existing / negated product targets; when negated it becomes a negative product
+ *      target in each ad group of the exclusion campaigns. Each ASIN action is logged with
+ *      Amazon's own per-item outcome.
  *   5. Independently, if the rule has a separate negative_criteria AND
  *      move_to_negative_targeting_ids: evaluate each term against that criteria
  *      and add wasteful terms as NEGATIVE_EXACT/PHRASE keywords in those campaigns
@@ -42,8 +46,13 @@ import type { RuleEvaluationJobData }        from '../types/advertising.types.js
 import {
   keywordEntityRepository,
   normalizeKeywordText,
-  ASIN_TERM_RE,
 } from '../repositories/keyword-entity.repository.js';
+import {
+  productTargetEntityRepository,
+  asinFromSearchTerm,
+  ASIN_SAME_AS,
+} from '../repositories/product-target-entity.repository.js';
+import type { SpAsinTargetItem, SpNegativeAsinTargetItem } from '../lib/amazon-advertising.client.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -247,7 +256,47 @@ async function writeLog(
 
 // ─── harvest execution per sub-rule ──────────────────────────────────────────
 
-async function executeHarvestRule(
+/** One ASIN action waiting for Amazon's per-item answer before it is logged. */
+interface PendingAsinLog {
+  campaignId: string; campaignName: string; adGroupId: string; adGroupName: string;
+  asin: string; bid: number; displayText: string;
+  /** Indices into the create array this term produced (one per destination ad group). */
+  itemIdx: number[];
+  /** Set when the term was not sent at all (e.g. no destination ad group known). */
+  failReason?: string;
+}
+
+/** The campaign_id → AUTO/MANUAL map for a set of campaigns, from the campaign sync. */
+async function getTargetingTypes(pool: Pool, marketplaceId: string, campaignIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!campaignIds.length) return out;
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT campaign_id, MAX(targeting_settings) AS targeting_settings FROM all_campaign_list
+      WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+      GROUP BY campaign_id`,
+    [marketplaceId, ...campaignIds],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of (rows ?? []) as RowDataPacket[]) {
+    out.set(String(r['campaign_id']), String(r['targeting_settings'] ?? '').toUpperCase());
+  }
+  return out;
+}
+
+/** Collapse Amazon's per-item results for one term into a log status + remark. */
+function asinOutcome(
+  results: Array<{ code?: string; details?: string } | undefined>,
+  idx: number[],
+): { status: 'success' | 'failed'; remark?: string } {
+  const failures = idx
+    .map((i) => results[i])
+    .filter((r) => !r || String(r.code ?? '').toUpperCase() !== 'SUCCESS')
+    .map((r) => (r ? `${r.code}${r.details ? `: ${r.details}` : ''}` : 'NO_RESPONSE'));
+  if (!failures.length) return { status: 'success' };
+  const remark = `${failures.length}/${idx.length} rejected by Amazon — ${failures[0]}`.slice(0, 250);
+  return failures.length === idx.length ? { status: 'failed', remark } : { status: 'success', remark };
+}
+
+export async function executeHarvestRule(
   pool: Pool,
   data: RuleEvaluationJobData,
   masterId: number,
@@ -320,16 +369,44 @@ async function executeHarvestRule(
   if (!searchTerms.length) return;
 
   // ── Build existing-keyword lookup per campaign ──
+  // ASINs already product-targeted (or negated) in the campaign share the set: a lower-case
+  // ASIN is its own normalised text, and the harvest log rows (keyword_text = the ASIN) are
+  // already read by getExistingKeywords.
   const existingMap = new Map<string, Set<string>>();
   for (const cid of campaignIds) {
-    existingMap.set(cid, await getExistingKeywords(pool, cid, data.marketplaceId));
+    const [kw, asins] = await Promise.all([
+      getExistingKeywords(pool, cid, data.marketplaceId),
+      productTargetEntityRepository.listTargetedAsinsForCampaign(pool, data.marketplaceId, cid),
+    ]);
+    for (const a of asins) kw.add(a);
+    existingMap.set(cid, kw);
   }
+  // Manual product targets cannot go into an auto-targeting ad group.
+  const targetingTypes = await getTargetingTypes(pool, data.marketplaceId, campaignIds);
 
   const toCreate:   Array<{ campaign_id: string; ad_group_id: string; keyword_text: string; match_type: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number; state: 'ENABLED' }> = [];
   const toNegative: Array<{ campaign_id: string; ad_group_id?: string; keyword_text: string; match_type: string }> = [];
+  // ASIN search terms → product targets / negative product targets, logged after Amazon answers.
+  const toCreateAsin:   SpAsinTargetItem[] = [];
+  const toNegativeAsin: SpNegativeAsinTargetItem[] = [];
+  const asinHarvestLogs:  PendingAsinLog[] = [];
+  const asinNegativeLogs: PendingAsinLog[] = [];
+  const negatedAsinCache = new Map<string, { adGroups: string[]; negated: Set<string> }>();
+  const negatedAsinsFor = async (cid: string) => {
+    let hit = negatedAsinCache.get(cid);
+    if (!hit) {
+      const [adGroups, negated] = await Promise.all([
+        productTargetEntityRepository.listAdGroupIdsForCampaign(pool, data.marketplaceId, cid),
+        productTargetEntityRepository.listNegatedAsinsForCampaign(pool, data.marketplaceId, cid),
+      ]);
+      hit = { adGroups, negated };
+      negatedAsinCache.set(cid, hit);
+    }
+    return hit;
+  };
   const harvestedKeys = new Set<string>(); // terms promoted this run — never negate these
   const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
-  let evaluated = 0, matched = 0, negated = 0, skippedAsins = 0;
+  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0;
 
   for (const st of searchTerms) {
     evaluated++;
@@ -339,9 +416,9 @@ async function executeHarvestRule(
 
     if (!term) continue;
     if (harvestedToday.has(termKey)) continue; // already processed today (harvest or negative)
-    // An ASIN search term is a product: creating it as a keyword (or a negative keyword)
-    // targets the ten-character string, not the product.
-    if (ASIN_TERM_RE.test(term)) { skippedAsins++; continue; }
+    // An ASIN search term is a product: it is harvested as a product target and blocked as a
+    // negative product target — never as a keyword, which would target the ten characters.
+    const asin = asinFromSearchTerm(term);
 
     const adGroupId   = String(st['ad_group_id'] ?? '');
     const campaignName= String(st['campaign_name'] ?? '');
@@ -360,11 +437,12 @@ async function executeHarvestRule(
       cvr:         Number(st['cvr'] ?? 0),
     };
 
-    // ── Harvest: promote profitable terms to enabled keywords ──
+    // ── Harvest: promote profitable terms to enabled keywords (ASINs: product targets) ──
     const existing = existingMap.get(campaignId) ?? new Set();
+    // An ASIN from an auto-targeting campaign: its own ad group cannot hold a manual product
+    // target, so the rule has nowhere to put it — left for the seller (Keyword Harvesting page).
+    const asinFromAuto = !!asin && targetingTypes.get(campaignId) === 'AUTO';
     if (!existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
-      matched++;
-
       // Bid = average CPC from the search term data, floored and rounded in the
       // marketplace's own currency — a 0.02 floor is meaningless in yen, and rounding one
       // to 2 decimals produces a quantity that currency does not have.
@@ -372,31 +450,49 @@ async function executeHarvestRule(
       const suggestedBid = Math.max(Number(st['cpc'] ?? bidFloor), bidFloor);
       const bid          = Math.max(Math.round(suggestedBid * factor) / factor, bidFloor);
 
-      // One keyword per selected match type — a legacy single-select rule creates exactly
-      // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
-      for (const mt of resolvedMatchTypes) {
-        toCreate.push({
-          campaign_id:  campaignId,
-          ad_group_id:  adGroupId,
-          keyword_text: term,
-          match_type:   mt as 'EXACT' | 'PHRASE' | 'BROAD',
-          bid,
-          state:        'ENABLED' as const,
+      if (asinFromAuto) {
+        skippedAutoAsins++;
+      } else if (asin) {
+        matched++;
+        // One product target in the ad group where the ASIN converted, at the same bid a
+        // keyword would get. Match types do not apply to a product target.
+        asinHarvestLogs.push({
+          campaignId, campaignName, adGroupId, adGroupName, asin, bid,
+          displayText: `Harvest ASIN "${asin}" as product target @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+          itemIdx: [toCreateAsin.length],
         });
+        toCreateAsin.push({ campaign_id: campaignId, ad_group_id: adGroupId, asin, bid, state: 'ENABLED' });
+        harvestedKeys.add(termKey);
+        existing.add(termKey);
+      } else {
+        matched++;
+
+        // One keyword per selected match type — a legacy single-select rule creates exactly
+        // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
+        for (const mt of resolvedMatchTypes) {
+          toCreate.push({
+            campaign_id:  campaignId,
+            ad_group_id:  adGroupId,
+            keyword_text: term,
+            match_type:   mt as 'EXACT' | 'PHRASE' | 'BROAD',
+            bid,
+            state:        'ENABLED' as const,
+          });
+        }
+        harvestedKeys.add(termKey);
+
+        const matchTypeLabel = resolvedMatchTypes.join('/');
+        await writeLog(pool, {
+          ruleId, masterId, marketplaceId: data.marketplaceId,
+          campaignId, campaignName, adGroupId, adGroupName,
+          keywordText: term, matchType: matchTypeLabel, bid,
+          displayText: `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
+          status: logStatus,
+        });
+
+        // Add to existing set so we don't create duplicates within this batch
+        existing.add(termKey);
       }
-      harvestedKeys.add(termKey);
-
-      const matchTypeLabel = resolvedMatchTypes.join('/');
-      await writeLog(pool, {
-        ruleId, masterId, marketplaceId: data.marketplaceId,
-        campaignId, campaignName, adGroupId, adGroupName,
-        keywordText: term, matchType: matchTypeLabel, bid,
-        displayText: `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
-        status: logStatus,
-      });
-
-      // Add to existing set so we don't create duplicates within this batch
-      existing.add(termKey);
     }
 
     // ── Negatives: block wasteful terms (separate criteria, exclusion campaigns) ──
@@ -404,25 +500,56 @@ async function executeHarvestRule(
     if (negativesEnabled && !harvestedKeys.has(termKey)
         && evaluateRule({ criteria: negCriteria as never }, metrics).passed) {
       negated++;
-      // One negative keyword per (target campaign × selected negative match type) — a legacy
-      // single-select rule has exactly one type in resolvedNegTypes, unchanged from before.
-      for (const negCid of negTargetIds) {
-        for (const nt of resolvedNegTypes) {
-          toNegative.push({
-            campaign_id:  negCid,
-            keyword_text: term,
-            match_type:   nt,
+      if (asin) {
+        // A negative product target per ad group of each exclusion campaign (the SP v3
+        // negative-target resource is ad-group level), skipping ad groups — or whole
+        // campaigns — where the ASIN is already negated.
+        const idx: number[] = [];
+        let knownAdGroups = 0;
+        const asinKey = asin.toLowerCase();
+        for (const negCid of negTargetIds) {
+          const { adGroups, negated: already } = await negatedAsinsFor(negCid);
+          knownAdGroups += adGroups.length;
+          if (already.has(`*|${asinKey}`)) continue;
+          for (const ag of adGroups) {
+            if (already.has(`${ag}|${asinKey}`)) continue;
+            already.add(`${ag}|${asinKey}`);
+            idx.push(toNegativeAsin.length);
+            toNegativeAsin.push({ campaign_id: negCid, ad_group_id: ag, asin });
+          }
+        }
+        // Already negated everywhere: nothing to send and nothing to log.
+        if (idx.length || !knownAdGroups) {
+          asinNegativeLogs.push({
+            campaignId, campaignName, adGroupId, adGroupName, asin, bid: 0,
+            displayText: `Negate ASIN "${asin}" as negative product target (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
+            itemIdx: idx,
+            ...(knownAdGroups
+              ? {}
+              : { failReason: 'No ad group is known for the exclusion campaign(s); a negative product target is created per ad group.' }),
           });
         }
+      } else {
+        // One negative keyword per (target campaign × selected negative match type) — a legacy
+        // single-select rule has exactly one type in resolvedNegTypes, unchanged from before.
+        for (const negCid of negTargetIds) {
+          for (const nt of resolvedNegTypes) {
+            toNegative.push({
+              campaign_id:  negCid,
+              keyword_text: term,
+              match_type:   nt,
+            });
+          }
+        }
+        const negTypeLabel = resolvedNegTypes.join('/');
+        await writeLog(pool, {
+          ruleId, masterId, marketplaceId: data.marketplaceId,
+          campaignId, campaignName, adGroupId, adGroupName,
+          keywordText: term, matchType: negTypeLabel, bid: 0,
+          displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
+          status: logStatus,
+        });
       }
-      const negTypeLabel = resolvedNegTypes.join('/');
-      await writeLog(pool, {
-        ruleId, masterId, marketplaceId: data.marketplaceId,
-        campaignId, campaignName, adGroupId, adGroupName,
-        keywordText: term, matchType: negTypeLabel, bid: 0,
-        displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
-        status: logStatus,
-      });
     }
   }
 
@@ -449,9 +576,14 @@ async function executeHarvestRule(
     if (toNegative.length) {
       try {
         const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-        await client.createNegativeKeywords(toNegative as unknown as import('../types/advertising.types.js').CreateNegativeKeywordItem[]);
+        // No ad_group_id on these: the client sends them as CAMPAIGN negatives.
+        const results = await client.createNegativeKeywords(toNegative as unknown as import('../types/advertising.types.js').CreateNegativeKeywordItem[]);
+        const failed  = results.filter(r => r?.code !== 'SUCCESS').length;
+        if (failed > 0) {
+          logger.warn(`keyword-harvest: ${failed}/${toNegative.length} negative keyword creates failed ruleId=${ruleId}`);
+        }
         logger.info(
-          `keyword-harvest: added ${toNegative.length} negative keywords ruleId=${ruleId}`,
+          `keyword-harvest: added ${toNegative.length - failed} negative keywords ruleId=${ruleId}`,
         );
       } catch (err) {
         logger.warn(
@@ -461,10 +593,58 @@ async function executeHarvestRule(
     }
   }
 
+  // ── ASIN product targets / negative product targets ──
+  // Sent in their own calls (chunked, per-batch error isolation in the client) and logged per
+  // term with Amazon's own per-item outcome — a rejected target (e.g. an ad group Amazon will
+  // not put a product target in) is recorded as failed, never as harvested, and never fails
+  // the rest of the run.
+  type ItemResult = { code?: string; details?: string } | undefined;
+  const sendAsin = async <T>(
+    items: T[],
+    send: (c: AmazonAdvertisingClient, batch: T[]) => Promise<ItemResult[]>,
+    what: string,
+  ): Promise<ItemResult[]> => {
+    if (!items.length || data.mode !== 'live') return [];
+    try {
+      const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+      const results = await send(client, items);
+      const failed = items.filter((_, i) => String(results[i]?.code ?? '').toUpperCase() !== 'SUCCESS').length;
+      logger.info(`keyword-harvest: ${what} created=${items.length - failed} failed=${failed} ruleId=${ruleId} userId=${data.userId}`);
+      return results;
+    } catch (err) {
+      const details = err instanceof Error ? err.message : String(err);
+      logger.warn(`keyword-harvest: ${what} create failed ruleId=${ruleId}: ${details}`);
+      return items.map(() => ({ code: 'ERROR', details }));
+    }
+  };
+  const targetResults   = await sendAsin(toCreateAsin, (c, b) => c.createSpAsinTargets(b), 'ASIN product targets');
+  const negativeResults = await sendAsin(toNegativeAsin, (c, b) => c.createSpNegativeAsinTargets(b), 'ASIN negative product targets');
+
+  const writeAsinLogs = async (logs: PendingAsinLog[], results: ItemResult[]): Promise<void> => {
+    for (const l of logs) {
+      const outcome: { status: string; remark?: string } = l.failReason
+        ? { status: 'failed', remark: l.failReason }
+        : data.mode === 'live'
+          ? asinOutcome(results, l.itemIdx)
+          : { status: 'dry_run' };
+      await writeLog(pool, {
+        ruleId, masterId, marketplaceId: data.marketplaceId,
+        campaignId: l.campaignId, campaignName: l.campaignName,
+        adGroupId: l.adGroupId, adGroupName: l.adGroupName,
+        keywordText: l.asin, matchType: ASIN_SAME_AS, bid: l.bid,
+        displayText: l.displayText, remark: outcome.remark,
+        status: outcome.status,
+      });
+    }
+  };
+  await writeAsinLogs(asinHarvestLogs, targetResults);
+  await writeAsinLogs(asinNegativeLogs, negativeResults);
+
   logger.info(
     `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
-    `skipped_asins=${skippedAsins} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
+    `asin_targets=${toCreateAsin.length} asin_negatives=${toNegativeAsin.length} ` +
+    `skipped_auto_asins=${skippedAutoAsins} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
 }

@@ -413,3 +413,39 @@ describe('Sponsored Brands negative keywords', () => {
     expect(out.get('ok')?.ok).toBe(true);
   });
 });
+
+describe('createNegativeKeywords — ad-group vs campaign level', () => {
+  it('sends items without an ad group to /sp/campaignNegativeKeywords, never adGroupId "undefined"', async () => {
+    stubPost((body, path) => path === '/sp/campaignNegativeKeywords'
+      ? { campaignNegativeKeywords: { success: body.campaignNegativeKeywords.map((_: unknown, index: number) => ({ index, campaignNegativeKeywordId: `cn${index}` })), error: [] } }
+      : { negativeKeywords: { success: body.negativeKeywords.map((_: unknown, index: number) => ({ index, negativeKeywordId: `ag${index}` })), error: [] } });
+
+    const out = await client.createNegativeKeywords([
+      { campaign_id: 'c1', keyword_text: 'free', match_type: 'NEGATIVE_EXACT' },
+      { campaign_id: 'c1', ad_group_id: 'g1', keyword_text: 'cheap', match_type: 'NEGATIVE_PHRASE' },
+      { campaign_id: 'c2', keyword_text: 'used' },
+    ]);
+
+    const campaignCall = calls.find(c => c.path === '/sp/campaignNegativeKeywords')!;
+    const adGroupCall  = calls.find(c => c.path === '/sp/negativeKeywords')!;
+    expect(campaignCall.contentType).toBe('application/vnd.spCampaignNegativeKeyword.v3+json');
+    expect(campaignCall.body.campaignNegativeKeywords).toEqual([
+      { campaignId: 'c1', keywordText: 'free', matchType: 'NEGATIVE_EXACT', state: 'ENABLED' },
+      { campaignId: 'c2', keywordText: 'used', matchType: 'NEGATIVE_EXACT', state: 'ENABLED' },
+    ]);
+    expect(adGroupCall.body.negativeKeywords).toEqual([
+      { campaignId: 'c1', adGroupId: 'g1', keywordText: 'cheap', matchType: 'NEGATIVE_PHRASE', state: 'ENABLED' },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain('undefined');
+
+    // Results stay in request order across the two resources.
+    expect(out.map(r => r.keywordId)).toEqual(['cn0', 'ag0', 'cn1']);
+    expect(out.every(r => r.code === 'SUCCESS')).toBe(true);
+  });
+
+  it('makes no request for an empty list', async () => {
+    stubPost(() => ({}));
+    expect(await client.createNegativeKeywords([])).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+});

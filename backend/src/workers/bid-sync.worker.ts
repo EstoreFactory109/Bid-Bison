@@ -2,8 +2,11 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
-import { AmazonAdvertisingClient, type KeywordEntity } from '../lib/amazon-advertising.client.js';
+import {
+  AmazonAdvertisingClient, type KeywordEntity, type ProductTargetEntity,
+} from '../lib/amazon-advertising.client.js';
 import { keywordEntityRepository } from '../repositories/keyword-entity.repository.js';
+import { productTargetEntityRepository } from '../repositories/product-target-entity.repository.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 
@@ -49,6 +52,33 @@ async function applyBidUpdates(
   }
 
   return updated;
+}
+
+/**
+ * List every SP targeting clause and replace the tenant's mirror with it. Exported for tests.
+ * Never throws: a failed listing leaves the previous mirror untouched.
+ */
+export async function mirrorSpTargets(
+  client: Pick<AmazonAdvertisingClient, 'listAllSpTargets'>,
+  dbName: string,
+  marketplaceId: string,
+  userId: string,
+): Promise<boolean> {
+  let targets: ProductTargetEntity[];
+  try {
+    targets = await client.listAllSpTargets();
+  } catch (err) {
+    logger.warn(`bid-sync: SP target listing failed userId=${userId}: ${(err as Error).message}`);
+    return false;
+  }
+  try {
+    const n = await productTargetEntityRepository.replaceProductTargetEntities(dbName, marketplaceId, targets);
+    logger.info(`bid-sync: mirrored ${n} SP targeting clauses userId=${userId}`);
+    return true;
+  } catch (err) {
+    logger.warn(`bid-sync: SP target mirror failed userId=${userId}: ${(err as Error).message}`);
+    return false;
+  }
 }
 
 async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
@@ -106,6 +136,13 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
   }
   if (sbListed) await mirrorEntities('SPONSORED_BRANDS', sbEntities);
+
+  // ── SP targeting clauses (entity mirror only) ─────────────────────────────────
+  // Mirrored into advertising_product_targeting so "is this ASIN already a product target?"
+  // (Keyword Harvesting, ASIN search terms) sees targets that have not served recently.
+  // listAllSpTargets throws on a failed or truncated listing, and only a completed one
+  // replaces the stored copy.
+  await mirrorSpTargets(client, dbName, marketplaceId, userId);
 
   // ── SD targets ───────────────────────────────────────────────────────────────
   // The SD report carries no bid, so the SD rule engine's current bid comes from

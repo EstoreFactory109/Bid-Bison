@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import dayjs from "dayjs";
 import {
   ConvertParams,
@@ -20,6 +20,8 @@ import { GlobalContext } from "../../../../commonContext";
 import CreatePortfolio from "./lib/create-portfolio";
 import { metrics_filter } from "../../../../config";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import AttributionToggle from "../../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 const PortfolioList = (props) => {
   const {
     selectedPortfolioData,
@@ -171,6 +173,27 @@ const PortfolioList = (props) => {
       // DisplayNotification("error", "Error", response?.message);
     }
   };
+
+  // Attribution window changed: refetch the current page with the current filters.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!allowApi || !selected_marketplace) return;
+    GetPortfolioList({
+      ...all_filters,
+      marketplace_id: selected_marketplace,
+      profile_id: getProfileId(),
+      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
+      metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
+      order_column: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+    });
+  }, [attributionWindow]);
 
   const onPageNo = (e) => {
     set_all_filters({ ...all_filters, page: e });
@@ -614,6 +637,7 @@ const PortfolioList = (props) => {
                 </div>
                 <div className="card-toolbar">
                   <div class="d-flex flex-stack flex-wrap gap-4">
+                    <AttributionToggle />
                     <div className="position-relative me-1">
                       <RangePickerESF
                         className="ant_common_input w-100 form-control d-flex w-250px"

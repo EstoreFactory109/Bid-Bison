@@ -252,6 +252,49 @@ export interface KeywordEntity {
   bid: number | null;
 }
 
+/**
+ * One Sponsored Products targeting clause as Amazon lists it (POST /sp/targets/list):
+ * manual product / category targets and the auto-targeting groups alike. Only the first
+ * expression term is kept — every manual product target Bid Bison reads or creates has
+ * exactly one (`ASIN_SAME_AS` "B0…").
+ */
+export interface ProductTargetEntity {
+  targetId: string;
+  campaignId: string;
+  adGroupId: string;
+  /** e.g. ASIN_SAME_AS, ASIN_EXPANDED_FROM, ASIN_CATEGORY_SAME_AS, QUERY_HIGH_REL_MATCHES. */
+  expressionType: string;
+  expressionValue: string;
+  resolvedExpressionType: string;
+  resolvedExpressionValue: string;
+  /** MANUAL or AUTO. */
+  targetingType: string;
+  state: string;
+  bid: number | null;
+}
+
+/** A manual SP product target on one ASIN — what a harvested ASIN search term becomes. */
+export interface SpAsinTargetItem {
+  campaign_id: string;
+  ad_group_id: string;
+  asin: string;
+  bid?: number;
+  state?: 'ENABLED' | 'PAUSED';
+}
+
+/** An ad-group-level SP negative product target on one ASIN. */
+export interface SpNegativeAsinTargetItem {
+  campaign_id: string;
+  ad_group_id: string;
+  asin: string;
+}
+
+/** SP v3 media types for (negative) targeting clauses — Amazon 415s on any other. */
+const SP_TARGETING_CLAUSE_V3 = 'application/vnd.spTargetingClause.v3+json';
+const SP_NEGATIVE_TARGETING_CLAUSE_V3 = 'application/vnd.spNegativeTargetingClause.v3+json';
+const SP_TARGETS_PAGE_SIZE = 500;
+const SP_TARGETS_MAX_PAGES = 1000; // 500/page → up to 500,000 targeting clauses
+
 export function isAmazonReauthError(err: unknown): boolean {
   return (err as AmazonReauthError)?.code === AMAZON_REAUTH_CODE;
 }
@@ -922,6 +965,8 @@ export class AmazonAdvertisingClient {
           ?? s?.negativeTargetId ?? s?.campaignNegativeTargetingClauseId ?? s?.adGroupId,
         ...(s?.campaignId !== undefined && { campaignId: String(s.campaignId) }),
         ...(s?.adGroupId  !== undefined && { adGroupId:  String(s.adGroupId) }),
+        // (Negative) targeting-clause creates return the new id as `targetId`.
+        ...(s?.targetId   !== undefined && { targetId:   String(s.targetId) }),
         ...(s?.adId       !== undefined && { adId:       String(s.adId) }),
       } as AdApiUpdateResponse;
       if (i >= 0 && i < count) out[i] = entry; else out.push(entry);
@@ -959,19 +1004,63 @@ export class AmazonAdvertisingClient {
     return this.normalizeCreateResponse(raw, 'keywords', body.length);
   }
 
+  /**
+   * Create Sponsored Products negative keywords.
+   *
+   * An item WITH an ad_group_id is an ad-group negative (POST /sp/negativeKeywords); an item
+   * without one is a campaign negative (POST /sp/campaignNegativeKeywords). The rule worker
+   * negates per campaign and never has an ad group, and used to be sent to the ad-group
+   * resource with adGroupId "undefined" — which Amazon rejects, so every rule-driven negative
+   * keyword silently failed. Results come back in request order across both resources.
+   */
   async createNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
-    // SP v3 — replaces deprecated POST /v2/sp/negativeKeywords
-    const body = negKeywords.map(k => ({
-      campaignId:  String(k.campaign_id),
-      adGroupId:   String(k.ad_group_id),
-      keywordText: k.keyword_text,
-      matchType:   k.match_type ?? 'NEGATIVE_EXACT',
-      state:       'ENABLED',
-    }));
-    const raw = await this.post<unknown>(
-      '/sp/negativeKeywords', { negativeKeywords: body }, 'application/vnd.spNegativeKeyword.v3+json',
-    );
-    return this.normalizeCreateResponse(raw, 'negativeKeywords', body.length);
+    if (!negKeywords.length) return [];
+    const hasAdGroup = (k: CreateNegativeKeywordItem) =>
+      k.ad_group_id !== undefined && k.ad_group_id !== null && String(k.ad_group_id).trim() !== '';
+    const adGroupIdx  = negKeywords.map((k, i) => (hasAdGroup(k) ? i : -1)).filter(i => i >= 0);
+    const campaignIdx = negKeywords.map((k, i) => (hasAdGroup(k) ? -1 : i)).filter(i => i >= 0);
+
+    const results: AdApiUpdateResponse[] = new Array(negKeywords.length);
+
+    if (adGroupIdx.length) {
+      // SP v3 — replaces deprecated POST /v2/sp/negativeKeywords
+      const body = adGroupIdx.map(i => {
+        const k = negKeywords[i]!;
+        return {
+          campaignId:  String(k.campaign_id),
+          adGroupId:   String(k.ad_group_id),
+          keywordText: k.keyword_text,
+          matchType:   k.match_type ?? 'NEGATIVE_EXACT',
+          state:       'ENABLED',
+        };
+      });
+      const raw = await this.post<unknown>(
+        '/sp/negativeKeywords', { negativeKeywords: body }, 'application/vnd.spNegativeKeyword.v3+json',
+      );
+      this.normalizeCreateResponse(raw, 'negativeKeywords', body.length)
+        .forEach((r, j) => { results[adGroupIdx[j]!] = r; });
+    }
+
+    if (campaignIdx.length) {
+      const body = campaignIdx.map(i => {
+        const k = negKeywords[i]!;
+        return {
+          campaignId:  String(k.campaign_id),
+          keywordText: k.keyword_text,
+          matchType:   k.match_type ?? 'NEGATIVE_EXACT',
+          state:       'ENABLED',
+        };
+      });
+      const raw = await this.post<unknown>(
+        '/sp/campaignNegativeKeywords',
+        { campaignNegativeKeywords: body },
+        'application/vnd.spCampaignNegativeKeyword.v3+json',
+      );
+      this.normalizeCreateResponse(raw, 'campaignNegativeKeywords', body.length)
+        .forEach((r, j) => { results[campaignIdx[j]!] = r; });
+    }
+
+    return results;
   }
 
   /**
@@ -1433,6 +1522,105 @@ export class AmazonAdvertisingClient {
       expressionType: 'MANUAL',
     }));
     return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+  }
+
+  /**
+   * Create manual SP product targets on single ASINs (`asin="B0…"` in the console) — what a
+   * converting ASIN search term is harvested as. A product is targeted as a product; creating
+   * the ten characters as a keyword would match shoppers typing them, not the product page.
+   *
+   * SP v3: POST /sp/targets with a `targetingClauses` body and the spTargetingClause.v3 media
+   * type — the same resource and media type bulkUpdateSpTargetBids uses (verified live for
+   * updates). Chunked at BULK_UPDATE_CHUNK with per-batch error isolation, and each batch's
+   * results are index-aligned to the request, so the returned array lines up with `items`.
+   */
+  async createSpAsinTargets(items: SpAsinTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!items.length) return [];
+    return this.runChunkedUpdate(items, t => String(t.asin), async (batch) => {
+      const targetingClauses = batch.map(t => ({
+        campaignId:     String(t.campaign_id),
+        adGroupId:      String(t.ad_group_id),
+        expression:     [{ type: 'ASIN_SAME_AS', value: String(t.asin).trim().toUpperCase() }],
+        expressionType: 'MANUAL',
+        state:          t.state ?? 'ENABLED',
+        bid:            t.bid ?? this.defaultBid,
+      }));
+      const raw = await this.post<unknown>('/sp/targets', { targetingClauses }, SP_TARGETING_CLAUSE_V3);
+      return this.normalizeCreateResponse(raw, 'targetingClauses', batch.length);
+    });
+  }
+
+  /**
+   * Create ad-group-level SP negative product targets on single ASINs — what a wasteful ASIN
+   * search term is blocked with (a negative KEYWORD of the ASIN text would not stop the
+   * product placement). POST /sp/negativeTargets, `negativeTargetingClauses` body, the
+   * spNegativeTargetingClause.v3 media type (the one listNegatives already reads this
+   * resource with). Same chunking and alignment contract as createSpAsinTargets.
+   */
+  async createSpNegativeAsinTargets(items: SpNegativeAsinTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!items.length) return [];
+    return this.runChunkedUpdate(items, t => String(t.asin), async (batch) => {
+      const negativeTargetingClauses = batch.map(t => ({
+        campaignId: String(t.campaign_id),
+        adGroupId:  String(t.ad_group_id),
+        expression: [{ type: 'ASIN_SAME_AS', value: String(t.asin).trim().toUpperCase() }],
+        state:      'ENABLED',
+      }));
+      const raw = await this.post<unknown>(
+        '/sp/negativeTargets', { negativeTargetingClauses }, SP_NEGATIVE_TARGETING_CLAUSE_V3,
+      );
+      return this.normalizeCreateResponse(raw, 'negativeTargetingClauses', batch.length);
+    });
+  }
+
+  /**
+   * Every SP targeting clause in the profile (manual product/category targets and auto
+   * groups), paginated by nextToken. The report-derived all_targeting_list only knows targets
+   * that served recently, so this is what "is this ASIN already targeted?" reads (mirrored into
+   * advertising_product_targeting by bid-sync).
+   *
+   * No stateFilter is sent (see listNegatives for why); archived rows are dropped by readers.
+   * THROWS when the page cap is hit with a nextToken still pending: callers replace their
+   * stored copy with this list, and a truncated one would delete targets that still exist.
+   */
+  async listAllSpTargets(): Promise<ProductTargetEntity[]> {
+    const all: ProductTargetEntity[] = [];
+    let nextToken: string | undefined;
+    let page = 0;
+    const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v));
+
+    do {
+      const body: Record<string, unknown> = { maxResults: SP_TARGETS_PAGE_SIZE };
+      if (nextToken) body['nextToken'] = nextToken;
+      const resp = await this.post<Record<string, unknown>>('/sp/targets/list', body, SP_TARGETING_CLAUSE_V3);
+      const items = pickArray(resp, 'targetingClauses') as Record<string, unknown>[];
+      for (const t of items) {
+        if (!t || t['targetId'] === undefined || t['targetId'] === null) continue;
+        const expr = Array.isArray(t['expression']) ? (t['expression'] as Record<string, unknown>[])[0] : undefined;
+        const resolved = Array.isArray(t['resolvedExpression'])
+          ? (t['resolvedExpression'] as Record<string, unknown>[])[0] : undefined;
+        all.push({
+          targetId: str(t['targetId']),
+          campaignId: str(t['campaignId']),
+          adGroupId: str(t['adGroupId']),
+          expressionType: str(expr?.['type']).toUpperCase(),
+          expressionValue: str(expr?.['value']),
+          resolvedExpressionType: str(resolved?.['type']).toUpperCase(),
+          resolvedExpressionValue: str(resolved?.['value']),
+          targetingType: str(t['expressionType']).toUpperCase(),
+          state: str(t['state']).toUpperCase(),
+          bid: t['bid'] !== undefined && t['bid'] !== null ? Number(t['bid']) : null,
+        });
+      }
+      nextToken = typeof resp?.['nextToken'] === 'string' && resp['nextToken'] ? (resp['nextToken'] as string) : undefined;
+      page++;
+      if (items.length === 0) break;
+    } while (nextToken && page < SP_TARGETS_MAX_PAGES);
+
+    if (nextToken) {
+      throw new Error(`listAllSpTargets hit MAX_PAGES=${SP_TARGETS_MAX_PAGES} — list is truncated`);
+    }
+    return all;
   }
 
   // ── Placement ───────────────────────────────────────────────────────────────

@@ -9,12 +9,14 @@ import {
   Tag,
 } from "antd";
 import dayjs from "dayjs";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import RangePickerESF from "../../../../component/range-picker";
+import AttributionToggle from "../../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import {
   ConvertParams,
   DateFormat,
@@ -133,6 +135,32 @@ const KeywordSearchTermsReport = () => {
       }
     }
   }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters,
+  // page, sort and metric filters. The request interceptor adds the window itself.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!allowApi || !selected_marketplace) return;
+    setLoading(true);
+    GetKeywordSearchTerm({
+      ...all_filters,
+      marketplace_id: selected_marketplace,
+      profile_id: getProfileId(),
+      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
+      metric_filter:
+        metrics_filter_obj?.length > 0
+          ? JSON.stringify(metrics_filter_obj)
+          : [],
+      order_column: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+    });
+  }, [attributionWindow]);
 
   const GetMarketplace = async () => {
     const marketplace = await GetMarketplaceDropdown();
@@ -681,6 +709,7 @@ const KeywordSearchTermsReport = () => {
                         }}
                       />
                     </div>
+                    <AttributionToggle />
                     <div className="position-relative me-1">
                       <RangePickerESF
                         className="ant_common_input w-100 w-250px form-control d-flex"

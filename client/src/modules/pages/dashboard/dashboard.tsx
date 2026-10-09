@@ -20,6 +20,8 @@ import AdvDahboardCard from "./lib/adv-dahboard-card";
 import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import AttributionToggle from "../../../component/attribution-toggle";
+import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 const getSelectedProfileId = (contextValue: any): string | undefined => {
   try {
     const acc = JSON.parse(contextValue?.data?.selected_account ?? "null");
@@ -202,6 +204,38 @@ const Dashboard = () => {
       setDailyPerformanceTrendChartLoading(false);
     }
   };
+
+  // Attribution window changed: refetch every card on the current filters.
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    const userData = safeJsonParse(localStorage.getItem("user_data"));
+    if (!canLoadPageData(userData?.stripe_status)) return;
+    if (!selected_marketplace || (Array.isArray(selected_marketplace) && selected_marketplace.length === 0)) return;
+    const apiFilters = {
+      ...all_filter,
+      marketplace_id: selected_marketplace,
+      profile_id: getSelectedProfileId(contextValue),
+      start_date: dayjs(all_filter.start_date).format("YYYY-MM-DD"),
+      end_date: dayjs(all_filter.end_date).format("YYYY-MM-DD"),
+      prev_start_date: dayjs(all_filter.prev_start_date).format("YYYY-MM-DD"),
+      prev_end_date: dayjs(all_filter.prev_end_date).format("YYYY-MM-DD"),
+    };
+    setTargetingCardGraphLoading(true);
+    GetTargetingCardGraphData(apiFilters);
+    setPerformanceMetricsCardLoading(true);
+    GetPerformanceMetricsCardData(apiFilters);
+    setActiveCampaignCardLoading(true);
+    GetActiveCampaignCardData(apiFilters);
+    setTargetingCardLoading(true);
+    GetTargetingCardData(apiFilters);
+    setDailyPerformanceTrendChartLoading(true);
+    GetDailyPerformanceTrendGraph(apiFilters);
+  }, [attributionWindow]);
 
   const GetAdvFilters = async () => {
     const response = await MakeApiCall(
@@ -566,6 +600,9 @@ const Dashboard = () => {
                       GetDailyPerformanceTrendGraph(GraphCardpAiObj);
                     }}
                   />
+                </div>
+                <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
+                  <AttributionToggle />
                 </div>
                 <div className="position-relative">
                   {" "}

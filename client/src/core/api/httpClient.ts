@@ -5,6 +5,12 @@ import { clearSession } from "../auth/tokenStorage";
 import { SUBSCRIPTION_REQUIRED_EVENT } from "../auth/subscriptionAccess";
 import { normalizeError } from "../errors/normalizeError";
 import { demoIntercept } from "../demo/demo-mode";
+import {
+  ATTRIBUTION_PARAM,
+  getAttributionWindow,
+  shouldSendAttribution,
+  urlHasAttributionParam,
+} from "../attribution/attributionWindow";
 
 export interface ApiSuccess<T = unknown> {
   status: true;
@@ -37,6 +43,14 @@ type AuthAwareConfig = AxiosRequestConfig & { skipAuth?: boolean };
 const axiosInstance = axios.create({ baseURL: API_BASE_URL });
 
 axiosInstance.interceptors.request.use((config) => {
+  // Report and dashboard reads carry the seller's Sponsored Products attribution window
+  // (7d / 14d). Done here, once, rather than in ~15 page-level URL builders; the path
+  // allow-list lives in core/attribution/attributionWindow. A URL that already names a
+  // window keeps it.
+  if (shouldSendAttribution(config.url) && !urlHasAttributionParam(config.url)) {
+    config.params = { ...(config.params ?? {}), [ATTRIBUTION_PARAM]: getAttributionWindow() };
+  }
+
   if ((config as AuthAwareConfig).skipAuth) return config;
 
   const { token } = getAuthToken();

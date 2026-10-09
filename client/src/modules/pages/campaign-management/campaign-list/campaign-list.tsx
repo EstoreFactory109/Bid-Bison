@@ -42,6 +42,8 @@ import CampaignEdit from "./lib/campaign-edit";
 import CampaignFilters from "./lib/campaign-filters";
 import UpdateBulkCampaign from "./lib/update_bulk_campaign";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
+import AttributionToggle from "../../../../component/attribution-toggle";
 const { useToken } = theme;
 
 // Module-level sorters so useMemo deps stay stable
@@ -429,6 +431,35 @@ const CampaignList = (props) => {
     }, 450);
     return () => clearTimeout(timer);
   }, [all_filters?.campaign_name]);
+
+  // Attribution window changed: refetch on the current filters, sort and metric filters
+  // (pagination is client-side, so the current page is kept).
+  const [attributionWindow] = useAttributionWindow();
+  const attributionFirstRun = useRef(true);
+  useEffect(() => {
+    if (attributionFirstRun.current) {
+      attributionFirstRun.current = false;
+      return;
+    }
+    if (!allowApi || !selected_marketplace) return;
+    const activeMetrics = metrics_filter_obj.filter(
+      (item) =>
+        item.attribute !== null &&
+        item.operator !== null &&
+        item.value !== ""
+    );
+    setLoading(true);
+    GetCampaignList({
+      ...all_filters,
+      marketplace_id: selected_marketplace,
+      profile_id: selected_profile_id,
+      order_column: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+      start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
+      end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
+      metric_filter: activeMetrics.length ? JSON.stringify(activeMetrics) : [],
+    });
+  }, [attributionWindow]);
 
   const GetPortfolioList = async (marketplace_id) => {
     const response = await MakeApiCall(
@@ -1691,6 +1722,7 @@ const CampaignList = (props) => {
               {(() => {
                 const toolbarActions = (
                   <>
+                <AttributionToggle className="me-3" />
                 <div className="position-relative me-2">
                   <Dropdown
                     disabled={list?.length === 0 || loading || columnConfigLoading}

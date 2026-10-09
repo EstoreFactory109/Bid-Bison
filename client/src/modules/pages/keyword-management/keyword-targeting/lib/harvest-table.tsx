@@ -198,9 +198,15 @@ const HarvestTable = (props) => {
     // and an SB negative needs both ids — so the row is locked to where the term came from.
     const sbLocked = isNegative && isSbSourced;
     const needsTarget = isAutoSourced || (isSbSourced && !isNegative);
+    // An ASIN search term is a product: the server creates it as a product target (harvest)
+    // or a negative product target (negative), never as a keyword — so match types don't apply.
+    const isAsin = !!rec?.is_asin;
     return {
       uid: `${rec?.campaign_id}::${rec?.ad_group_id}::${rec?.search_term}`,
       search_term: rec?.search_term,
+      is_asin: isAsin,
+      // Negative product targets are Sponsored Products only; an SB ASIN can't be blocked here.
+      asin_unsupported: isAsin && sbLocked,
       source_campaign_id: rec?.campaign_id,
       source_campaign_name: rec?.campaign_name,
       source_ad_group_id: rec?.ad_group_id,
@@ -395,15 +401,17 @@ const HarvestTable = (props) => {
   };
 
   const rowReady = (r) =>
+    !r?.asin_unsupported &&
     r?.target_campaign_id && r?.target_ad_group_id && r?.match_type &&
     (isNegative || (r?.bid != null && r?.bid !== "" && Number(r?.bid) > 0));
 
   // True duplicate = the term already exists in the SAME campaign with the SAME match type.
   // Scoped to the campaign this row will actually be written to, so an existing EXACT keyword
-  // in campaign A never blocks harvesting the term into campaign B.
+  // in campaign A never blocks harvesting the term into campaign B. An ASIN is a duplicate
+  // when it is already a product target (ASIN_SAME_AS) in that campaign.
   const isDuplicateMatch = (r) => {
     const campaignId = r?.target_campaign_id;
-    const matchType = String(r?.match_type || "").toUpperCase();
+    const matchType = r?.is_asin ? "ASIN_SAME_AS" : String(r?.match_type || "").toUpperCase();
     if (!campaignId || !matchType) return false;
     return (r?.existing_placements || []).some(
       (p) => String(p?.campaignId) === String(campaignId) && String(p?.matchType).toUpperCase() === matchType,
@@ -567,7 +575,16 @@ const HarvestTable = (props) => {
       fixed: "left",
       render: (t, r) => (
         <div>
-          <div className="fw-bold text-gray-800 fs-6">{t}</div>
+          <div className="fw-bold text-gray-800 fs-6">
+            {t}
+            {r.is_asin ? (
+              <Tooltip title={isNegative
+                ? "A product (ASIN) search term — it is blocked with a negative product target, not a negative keyword."
+                : "A product (ASIN) search term — it is harvested as a product target (asin=\"…\"), not a keyword."}>
+                <Tag color="cyan" className="ms-2">ASIN · product target</Tag>
+              </Tooltip>
+            ) : null}
+          </div>
           <div className="mt-1"><Tag color={campaignTypeColor(r.campaign_type)}>
             {/* Two ad types in one list now — say which one a term came from. */}
             <span className="fw-bold me-1">{r.campaign_type === "SPONSORED_BRANDS" ? "SB" : "SP"}</span>
@@ -603,7 +620,11 @@ const HarvestTable = (props) => {
               GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
             }}
           />
-          {r.sb_locked ? (
+          {r.asin_unsupported ? (
+            <div className="fs-9 text-warning mt-1">
+              Sponsored Brands ASIN — negative product targets can only be added to Sponsored Products here
+            </div>
+          ) : r.sb_locked ? (
             <div className="fs-9 text-muted mt-1">
               Sponsored Brands — blocked in its own campaign
             </div>
@@ -642,13 +663,34 @@ const HarvestTable = (props) => {
       width: 130,
       render: (_, r) => (
         <div>
-          <Select
-            size="small" style={{ width: "100%" }} disabled={isDone(r)}
-            status={isDuplicateMatch(r) ? "warning" : undefined}
-            value={r.match_type} options={MATCH_OPTIONS}
-            onChange={(val) => updateRow(r.uid, { match_type: val })}
-          />
-          {(r.existing_match_types || []).length > 0 ? (
+          {r.is_asin ? (
+            // A product target has no match type — show what will be created instead.
+            <Tag color={isDuplicateMatch(r) ? "warning" : "cyan"}>
+              {isNegative ? "Negative product target" : "Product target"}
+            </Tag>
+          ) : (
+            <Select
+              size="small" style={{ width: "100%" }} disabled={isDone(r)}
+              status={isDuplicateMatch(r) ? "warning" : undefined}
+              value={r.match_type} options={MATCH_OPTIONS}
+              onChange={(val) => updateRow(r.uid, { match_type: val })}
+            />
+          )}
+          {r.is_asin && (r.existing_match_types || []).length > 0 ? (
+            <Tooltip
+              title={
+                "Already a product target" +
+                (r.existing_campaign_name ? ` in "${r.existing_campaign_name}"` : "") +
+                (isDuplicateMatch(r)
+                  ? " — targeting it again in the same campaign would be a duplicate."
+                  : " — targeting it in a different campaign is fine.")
+              }
+            >
+              <div className={`fs-9 mt-1 ${isDuplicateMatch(r) ? "text-warning" : "text-muted"}`}>
+                Already targeted
+              </div>
+            </Tooltip>
+          ) : !r.is_asin && (r.existing_match_types || []).length > 0 ? (
             <Tooltip
               title={
                 `Already exists as ${(r.existing_match_types || []).join(", ")}` +
@@ -813,8 +855,8 @@ const HarvestTable = (props) => {
                 />
                 <span className="fw-semibold text-gray-800 fs-7">Show already-added terms</span>
                 <span className="text-muted fs-8">
-                  Search terms that are already a keyword in one of your manual campaigns are
-                  hidden, so this list only shows what is new.
+                  Search terms that are already a keyword in one of your manual campaigns (or,
+                  for ASINs, already a product target) are hidden, so this list only shows what is new.
                 </span>
               </div>
             )}

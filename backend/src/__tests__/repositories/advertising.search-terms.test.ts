@@ -127,3 +127,41 @@ describe('listSearchTerms — the Auto/Manual filter', () => {
     expect(sqlOf(1)).toContain("(s.campaign_type <> 'SPONSORED_PRODUCTS' OR s.campaign_id IN (SELECT campaign_id FROM all_campaign_list");
   });
 });
+
+describe('listSearchTerms — ASIN search terms', () => {
+  it('lists ASIN terms (they are harvested as product targets) instead of filtering them out', async () => {
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { includeSb: true, hideExisting: true });
+    expect(sqlOf(1)).not.toMatch(/NOT \(LOWER\(TRIM\(search_term\)\) REGEXP/);
+  });
+
+  it('hides ASINs that are already a product target or a negative product target', async () => {
+    await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { hideExisting: true });
+    const sql = sqlOf(1);
+    expect(sql).toContain("REGEXP '^asin=\"b0[a-z0-9]{8}\"$'");
+    expect(sql).toContain('FROM advertising_product_targeting');
+    expect(sql).toContain('FROM advertising_negative_product_targeting');
+    expect(sql).toContain("UPPER(targeting_expression_type) = 'ASIN_SAME_AS'");
+  });
+});
+
+describe('getHarvestedTermsInfo — ASIN terms', () => {
+  it('reports existing product targets as ASIN_SAME_AS placements, per campaign', async () => {
+    query.mockReset();
+    query
+      .mockResolvedValueOnce([[], []])
+      .mockResolvedValueOnce([[{ kw: 'b0abcdef12', campaign_id: 'c9', match_type: 'ASIN_SAME_AS', campaign_name: 'PT' }], []]);
+    const { existing } = await advertisingRepository.getHarvestedTermsInfo(DB, Q.marketplace_id, ['B0ABCDEF12', 'dog bed']);
+    const sql = sqlOf(1);
+    const params = query.mock.calls[1]?.[1] as unknown[];
+    expect(sql).toContain('FROM advertising_product_targeting');
+    expect((String(query.mock.calls[1]?.[0]).match(/\?/g) ?? []).length).toBe(params.length);
+    expect(existing.get('b0abcdef12')?.placements).toEqual([{ campaignId: 'c9', matchType: 'ASIN_SAME_AS' }]);
+  });
+
+  it('adds no product-target lookup when no term is an ASIN', async () => {
+    query.mockReset();
+    query.mockResolvedValue([[], []]);
+    await advertisingRepository.getHarvestedTermsInfo(DB, Q.marketplace_id, ['dog bed']);
+    expect(sqlOf(1)).not.toContain('advertising_product_targeting');
+  });
+});
