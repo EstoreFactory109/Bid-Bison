@@ -77,8 +77,8 @@ const CampaignFilters = (props) => {
                 ad_type: null,
                 campaign_name: "",
                 state: null,
-                start_date: dayjs().add(-30, "d"),
-                end_date: dayjs(),
+                start_date: dayjs().subtract(30, "d"),
+                end_date: dayjs().subtract(1, "d"),
               };
               set_all_filters(apiObj);
               set_metrics_filter_obj({
@@ -103,7 +103,10 @@ const CampaignFilters = (props) => {
           allowClear={false}
           format={DateFormat}
           value={[all_filters?.start_date, all_filters?.end_date]}
-          getPopupContainer={(triggerNode) => triggerNode.parentNode}
+          // Render in <body> anchored to the right: the two-month panel is wider
+          // than the drawer and was clipped by the drawer body when nested in it.
+          getPopupContainer={() => document.body}
+          placement="bottomRight"
           onChange={(e) => {
             const filters_ = all_filters;
             filters_.start_date = e?.[0];
@@ -222,7 +225,7 @@ const CampaignFilters = (props) => {
         <label className="fw-bold">Metrics</label>
         {metrics_filter_obj?.map((d, index) => {
           return (
-            <div className="mt-2">
+            <div className="mt-2 d-flex flex-wrap align-items-center gap-1">
               <Select
                 size="large"
                 placeholder="Select Metrics"

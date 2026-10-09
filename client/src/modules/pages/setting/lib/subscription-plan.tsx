@@ -29,6 +29,7 @@ const SubscriptionPlan = () => {
   const [loading, setLoading] = useState(true);
   const [plans, setPlans] = useState([]);
   const [invoices, setInvoices] = useState([]);
+  const [invoicesLoading, setInvoicesLoading] = useState(true);
   const [selectingPlan, setSelectingPlan] = useState(false);
   const [checkoutPlanKey, setCheckoutPlanKey] = useState(null);
   const [addingCard, setAddingCard] = useState(false);
@@ -110,9 +111,13 @@ const SubscriptionPlan = () => {
     capturePlanFromUrl();
     // The plan catalogue is needed for the cards, not just the change-plan
     // modal, so load it alongside the subscription details.
+    // All four requests start together. Payment history is fetched in parallel
+    // rather than after the details call (which used to hold the whole page on
+    // its spinner until a second Stripe round trip finished).
     GetSubscriptionPlans();
     GetMarketplaceAllowance();
-    CheckCurrentSubscription();
+    GetInvoices();
+    CheckCurrentSubscription({ withInvoices: false });
   }, []);
 
   /**
@@ -212,6 +217,7 @@ const SubscriptionPlan = () => {
   };
 
   const GetInvoices = async () => {
+    setInvoicesLoading(true);
     try {
       const response = await MakeApiCall(
         "subscription/invoices",
@@ -230,6 +236,8 @@ const SubscriptionPlan = () => {
       }
     } catch (error) {
       console.error("Error fetching invoices:", error);
+    } finally {
+      setInvoicesLoading(false);
     }
   };
 
@@ -338,7 +346,10 @@ const SubscriptionPlan = () => {
     setAddingCard(false);
   };
 
-  const CheckCurrentSubscription = async () => {
+  // `withInvoices: false` on mount only — the mount effect already fetches
+  // payment history in parallel. After a plan change / pause / cancel the
+  // history is refreshed too, but never awaited: it renders when it lands.
+  const CheckCurrentSubscription = async ({ withInvoices = true } = {}) => {
     try {
       setLoading(true);
       const response = await MakeApiCall(
@@ -364,7 +375,7 @@ const SubscriptionPlan = () => {
         setHasActivePlan(true);
         setActivePlanDetails(data);
         mergeUserData(data?.user_data);
-        await GetInvoices();
+        if (withInvoices) GetInvoices();
       } else {
         DisplayNotification(
           "error",
@@ -942,7 +953,15 @@ const SubscriptionPlan = () => {
             <section className="billing-section">
               <h2 className="billing-section-title">Payment History</h2>
               <div className="billing-history-card">
-                {invoices?.length > 0 ? (
+                {invoicesLoading && !(invoices?.length > 0) ? (
+                  <div className="billing-empty py-6 text-center">
+                    <span
+                      className="spinner-border spinner-border-sm text-primary me-2"
+                      role="status"
+                    />
+                    <span>Loading payment history…</span>
+                  </div>
+                ) : invoices?.length > 0 ? (
                   invoices.map((invoice, idx) => (
                     <div className="billing-history-row" key={invoice?.id || idx}>
                       <div className="billing-history-icon">

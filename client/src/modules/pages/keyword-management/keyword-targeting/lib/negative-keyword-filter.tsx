@@ -62,7 +62,10 @@ const NegativeKeywordSearchtermFilter = (props) => {
             search_term_filters?.start_date,
             search_term_filters?.end_date,
           ]}
-          getPopupContainer={(triggerNode) => triggerNode.parentNode}
+          // Render in <body> anchored to the right: the two-month panel is wider
+          // than the filter drawer and was clipped by the drawer body when nested in it.
+          getPopupContainer={() => document.body}
+          placement="bottomRight"
           onChange={(e) => {
             const filters_ = search_term_filters;
             filters_.start_date = e?.[0];

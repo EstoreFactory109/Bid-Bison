@@ -258,7 +258,7 @@ export const authController = {
         RoAS_per:            'RoAS %',
         unit_ordered:        'Orderes',
         SPC:                 'SPC',
-        sales14d:            'Attributed Sales (14 Day)',
+        sales14d:            'Attributed Sales',
         ad_sales_percentage: 'Ad Sales Percentage',
         CVR:                 'Conversion Rate',
       },

@@ -2,16 +2,18 @@ import mysql from 'mysql2/promise';
 import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
-  getUsersWithPendingReports, resetStuckEvents, hasInProgressEvent,
+  getUsersWithPendingReports, resetStuckEvents,
   getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData,
-  bumpRetryKeepPending,
+  bumpRetryKeepPending, failPendingReportType,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
 import { createAdvReport, buildAdvReportBody } from '../api/advApi';
-import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
+import { evictLwaToken } from '../api/lwaAuth';
+import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails, SpCredentials } from '../types';
 import { logger } from '../utils/logger';
 import { sleep, withWorkers } from '../utils/retry';
+import { extractDuplicateReportId, spReportForbiddenMessage } from '../utils/amazonErrors';
 
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
@@ -45,12 +47,22 @@ async function processUserRequester(
     let totalRequested = 0;
 
     for (const eventType of eventTypes) {
-      if (await hasInProgressEvent(conn, eventType)) {
-        logger.debug('Skipping event type — already IN_PROGRESS', { userId, eventType });
-        continue;
-      }
+      // There used to be a hasInProgressEvent() gate here that skipped the whole
+      // event type whenever ANY row of it was IN_PROGRESS. Only the downloader sets
+      // IN_PROGRESS (for the seconds-to-minutes it spends on one report), it fires
+      // on the same minute as this cron (*/5 vs */10) and walks users in the same
+      // order — so for a busy account the requester found a row IN_PROGRESS on
+      // almost every tick and requested nothing, and freshly seeded dates sat
+      // PENDING for half a day. The two crons never touch the same rows (phase 1 =
+      // no report_id, phase 2 = has one), so there is nothing to guard against.
 
       const limit = eventType === SP_REPORT ? MAX_SP_PER_USER : MAX_PER_USER;
+      // Profiles Amazon throttled (429) this cycle — skipped for the rest of it
+      // without stopping every OTHER profile's requests the way a `break` did.
+      const throttledProfiles = new Set<string>();
+      // SP report types Amazon refused (401/403) this cycle, as event_name|marketplace.
+      // Their siblings are failed in one UPDATE, but are still in `events` below.
+      const refusedSpReports = new Set<string>();
 
       let events: Awaited<ReturnType<typeof getPhase1Events>>;
       if (eventType === ADVERTISING_REPORT) {
@@ -62,9 +74,15 @@ async function processUserRequester(
       if (!events.length) continue;
 
       for (const event of events) {
+        const profileKey = event.profile_id ? String(event.profile_id) : '';
+        if (profileKey && throttledProfiles.has(profileKey)) continue;
+        if (refusedSpReports.has(`${event.event_name}|${event.marketplace_id}`)) continue;
+
         let details: ParsedEventDetails;
         try { details = JSON.parse(event.event_details || '{}'); }
         catch { await setEventFailed(conn, event.id, 'Malformed event_details JSON'); continue; }
+
+        let spCreds: SpCredentials | null = null;
 
         try {
           if (eventType === SP_REPORT) {
@@ -75,6 +93,7 @@ async function processUserRequester(
             }
 
             const creds = await getSpCredentials(conn, event.marketplace_id);
+            spCreds = creds;
             if (!creds) {
               logger.warn('SP credentials not found', { userId, eventId: event.id, marketplaceId: event.marketplace_id });
               await setEventFailed(conn, event.id, 'SP credentials not found');
@@ -153,13 +172,73 @@ async function processUserRequester(
           const status = (err as { response?: { status?: number } })?.response?.status;
           const body   = (err as { response?: { data?: unknown } })?.response?.data;
 
-          // 429 — rate limit exhausted: stop processing this event type entirely,
-          // don't hammer Amazon with remaining events in the loop
+          // 429 — rate limit exhausted. SP-API's quota is per seller, so stop SP for
+          // this cycle. Ads quotas are per profile: stop only the throttled profile.
           if (status === 429) {
+            if (eventType === ADVERTISING_REPORT && profileKey) {
+              throttledProfiles.add(profileKey);
+              logger.warn('Rate limit hit — skipping this profile for the rest of this cycle', {
+                userId, eventId: event.id, eventType, profileId: profileKey,
+              });
+              continue;
+            }
             logger.warn('Rate limit hit — stopping this event type for this cycle', {
               userId, eventId: event.id, eventType,
             });
             break;
+          }
+
+          // 425 — Amazon Ads v3 says an identical report (same configuration and
+          // date range) is already being built, and names it. That report is the
+          // one we asked for: adopt its id so the downloader collects it. Retrying
+          // could never succeed until the original finished, and after three
+          // retries the event was marked FAILED with the data never fetched.
+          //
+          // Where the twin comes from: 'SP Product Ads' and 'SP Advertised ASINs'
+          // are two scheduler rows that build the SAME spAdvertisedProduct request
+          // (same columns, same table) for every date; the second of each pair is
+          // requested a few seconds after the first, while Amazon is still on it.
+          // A retry after a request that timed out on our side but reached Amazon
+          // lands here too.
+          if (status === 425 && eventType === ADVERTISING_REPORT) {
+            const existingId = extractDuplicateReportId(body);
+            if (existingId) {
+              details.report_id = existingId;
+              await saveReportId(conn, event.id, details);
+              totalRequested++;
+              logger.info('ADV report request is a duplicate — adopting the in-flight report', {
+                userId, eventId: event.id, action: 'adv_request_duplicate',
+                profileId: event.profile_id,
+                campaignType: details.campaign_type, recordType: details.record_type,
+                reportId: existingId,
+              });
+              continue;
+            }
+            // No id in the body: fall through to the bounded, backed-off retry below.
+          }
+
+          // SP-API 401/403 — Amazon refuses this report TYPE for this seller (see
+          // spReportForbiddenMessage). Every sibling event of the same report and
+          // marketplace would get the same answer, so fail them together with an
+          // actionable note instead of one by one.
+          if (eventType === SP_REPORT && (status === 401 || status === 403)) {
+            refusedSpReports.add(`${event.event_name}|${event.marketplace_id}`);
+            // Drop the cached LWA token so the next attempt (tomorrow's re-seed)
+            // cannot be refused over a stale token rather than the role.
+            if (spCreds) evictLwaToken(spCreds.client_id, spCreds.refresh_token);
+            const reportType = (details.report_name ?? event.event_name ?? '').toUpperCase();
+            const advice  = spReportForbiddenMessage(reportType, status);
+            const amazon  = JSON.stringify(body ?? msg).substring(0, 300);
+            const note    = `${advice} | Amazon: ${amazon}`;
+            const failed  = await failPendingReportType(conn, SP_REPORT, event.event_name, event.marketplace_id, note)
+              .catch(async () => { await setEventFailed(conn!, event.id, note); return 1; });
+            logger.error('SP-API refused report type — failing its pending events', {
+              userId, eventId: event.id, status, reportType,
+              marketplaceId: event.marketplace_id, eventsFailed: failed,
+              advice, amazonResponse: amazon,
+            });
+            try { await logError(conn, event.id, event.event_name, note); } catch { /* ignore */ }
+            continue;
           }
 
           const bodyStr = JSON.stringify(body ?? '').toLowerCase();

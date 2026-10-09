@@ -31,6 +31,7 @@ import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { formatTargetingText } from "../../../../utils/targeting-text";
 
 const ProductTargetSearchterm = () => {
   const contextValue = useContext(GlobalContext);
@@ -94,8 +95,8 @@ const ProductTargetSearchterm = () => {
     page: 1,
     "per-page": DefaultPerPage,
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
     campaign_type: null,
     campaign_name: null,
     campaign_status: null,
@@ -323,6 +324,8 @@ const ProductTargetSearchterm = () => {
       key: "keyword",
       width: 150,
       sortOn: true,
+      // Product targets arrive as raw expressions (asin="B0…", category="…").
+      render: (text) => <span title={text}>{formatTargetingText(text)}</span>,
     },
     {
       title: "Keyword Type", // Updated title

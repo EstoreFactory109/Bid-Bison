@@ -35,8 +35,8 @@ const KeywordList = (props) => {
     page: 1,
     "per-page": DefaultPerPage,
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   // Metrics Filter Start
@@ -333,7 +333,7 @@ const KeywordList = (props) => {
     },
 
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 180,

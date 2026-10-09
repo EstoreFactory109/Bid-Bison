@@ -1,6 +1,7 @@
 import { userRepository } from '../repositories/user.repository.js';
 import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, negativeSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { targetingReportRepository } from '../repositories/targeting-report.repository.js';
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -61,7 +62,7 @@ import type {
   TargetingCategoriesRequest, UpdateCampaignFilterRequest,
   CreatePortfolioRequest, UpdatePortfolioRequest,
   ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
-  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
+  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery, TargetingProductAudienceQuery,
   BudgetRecommendedEventsRequest,
   AdApiUpdateResponse,
   CampaignUpdatePayload,
@@ -502,6 +503,39 @@ function buildAdGroupSummary(rows: Record<string, unknown>[]) {
 }
 
 /**
+ * Total row for the targeting / search-term tables, shaped like every other `sum_of_column_data`
+ * (clicks, cost/spend, sales, impressions, orders + ratios) so the client's summary cells can read
+ * the same keys as the row columns. The repository returns raw `total_*` sums; the ratios are
+ * recomputed here from those sums — never averaged from per-row ratios.
+ */
+function buildTargetingTotals(sum: Record<string, unknown> | null | undefined) {
+  const impressions = Number(sum?.['total_impressions'] ?? 0) || 0;
+  const clicks      = Number(sum?.['total_clicks'] ?? 0) || 0;
+  const cost        = Number(sum?.['total_cost'] ?? 0) || 0;
+  const sales       = Number(sum?.['total_sales'] ?? 0) || 0;
+  const orders      = Number(sum?.['total_orders'] ?? 0) || 0;
+  return {
+    // Raw keys kept for any caller that already read them.
+    ...(sum ?? {}),
+    impressions,
+    clicks,
+    cost,
+    spend: cost,
+    sales,
+    orders,
+    ACoS: calcAcos(cost, sales),
+    RoAS: calcRoas(sales, cost),
+    RoAS_per: calcRoasPer(sales, cost),
+    CPC: calcCpc(cost, clicks),
+    CTR: calcCtr(clicks, impressions),
+    CPM: calcCpm(cost, impressions),
+    SPM: calcSpm(sales, impressions),
+    SPC: calcSpc(sales, clicks),
+    CVR: clicks > 0 ? Math.round((orders / clicks) * 10000) / 100 : 0,
+  };
+}
+
+/**
  * A text cell that Excel and Sheets will show as text.
  *
  * Search terms are typed by Amazon shoppers, and a cell beginning with = + - or @ is run as a
@@ -698,6 +732,11 @@ export const advertisingService = {
     // costs one pass over rows already in memory instead of another index lookup each.
     // Assigned in place (not via .map) to avoid allocating a second array of row objects.
     for (const r of allRows) {
+      // Sponsored Display's API reports states in lowercase ("enabled"); SP/SB use uppercase.
+      // Rows synced before the sync normalised casing (or written by the SD create path) can
+      // still hold the lowercase form, so normalise here too — one casing for the UI to match.
+      if (typeof r['ad_status'] === 'string') r['ad_status'] = r['ad_status'].toUpperCase();
+      if (typeof r['campaign_status'] === 'string') r['campaign_status'] = r['campaign_status'].toUpperCase();
       r['activeDefaultBid'] = r['ad_status'] === 'ENABLED' ? r['defaultBid'] : null;
     }
 
@@ -2498,7 +2537,7 @@ export const advertisingService = {
     const { start_date, end_date } = normalizeDateRange(q['start_date'] as string, q['end_date'] as string);
     const perPage = (q['per-page'] ?? q['pageSize'] ?? 20) as number | string;
     const { limit, offset, page } = buildPagination(q['page'] as number | string, perPage);
-    const { rows, total } = await advertisingRepository.listPlacementReport(
+    const { rows, total, sumData } = await advertisingRepository.listPlacementReport(
       dbName,
       {
         marketplace_id:   (q['marketplace_id'] ?? '') as string,
@@ -2514,7 +2553,11 @@ export const advertisingService = {
       },
       limit, offset,
     );
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    return {
+      records: rows,
+      pagination: buildPaginationMeta(page, limit, total),
+      sum_of_column_data: sumData ?? {},
+    };
   },
 
   async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
@@ -3993,7 +4036,7 @@ export const advertisingService = {
     const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
     const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total, sumData } = await advertisingRepository.listAllTargetingKeywords(dbName, q, limit, offset);
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: buildTargetingTotals(sumData) };
   },
 
   async getTargetingSearchTermList(userId: string, q: TargetingSearchTermQuery) {
@@ -4001,7 +4044,9 @@ export const advertisingService = {
     const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
     const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total, sumData } = await advertisingRepository.listAllSearchTerms(dbName, q, limit, offset);
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
+    // The Search Terms page reads clicks/cost/CPC/…/sales; the repository only returned
+    // total_* keys, so every Total cell rendered empty ("$ $ $ % %").
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: buildTargetingTotals(sumData) };
   },
 
   async getTargetingProductSearchTermList(userId: string, q: TargetingProductSearchTermQuery) {
@@ -4010,6 +4055,34 @@ export const advertisingService = {
     const { limit, offset, page } = buildPagination(q.page, perPage);
     const { rows, total, sumData } = await advertisingRepository.listProductSearchTermsFromAllSearchTerms(dbName, q, limit, offset);
     return { records: rows, pagination: buildPaginationMeta(page, limit, total), search_term_sum_data: sumData };
+  },
+
+  // Product & Audience Targeting page: non-keyword targets (SP product/category/auto, SD
+  // product/audience) with performance over the selected date range.
+  async getTargetingProductAudienceList(userId: string, q: TargetingProductAudienceQuery) {
+    const { dbName } = await requireDb(userId);
+    const perPage = (q as any)['per-page'] ?? q.pageSize ?? 20;
+    const { limit, offset, page } = buildPagination(q.page, perPage);
+    const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
+    const { rows, total, sumData } = await targetingReportRepository.listProductAudienceTargets(
+      dbName,
+      {
+        marketplace_id: q.marketplace_id || undefined,
+        profile_id: q.profile_id || undefined,
+        start_date,
+        end_date,
+        campaign_type: q.campaign_type || undefined,
+        campaign_name: q.campaign_name || undefined,
+        target_type: q.target_type || undefined,
+        state: q.state || undefined,
+        search: q.search || undefined,
+        order_column: q.order_column || undefined,
+        order_value: q.order_value || undefined,
+      },
+      limit,
+      offset,
+    );
+    return { records: rows, pagination: buildPaginationMeta(page, limit, total), sum_of_column_data: sumData };
   },
 
   // ── Wave 9: Day-Parting Legacy ────────────────────────────────────────────

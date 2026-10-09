@@ -224,8 +224,8 @@ const CampaignList = (props) => {
       ad_type: null,
       campaign_name: "",
       state: null,
-      start_date: dayjs().add(-30, "d"),
-      end_date: dayjs(),
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
       no_pagination: true,
       portfolio_id: null,
     };
@@ -2179,7 +2179,7 @@ const CampaignList = (props) => {
         }}
         maskClosable={false}
         open={isOpenFilterDrawer}
-        width={"450px"}
+        width={"min(520px, 100vw)"}
         footer={
           <div className="d-flex justify-content-evenly">
             <button

@@ -90,8 +90,8 @@ const PortfolioList = (props) => {
     search: null,
     campaign_status: null,
     campaign_type: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   useEffect(() => {
@@ -522,7 +522,7 @@ const PortfolioList = (props) => {
     },
 
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       sortOn: true,
@@ -1082,6 +1082,11 @@ const PortfolioList = (props) => {
               <div className="separator separator-dashed my-2"></div>
               {/*begin::Body*/}
               <div className="card-body py-2">
+                <div className="d-flex align-items-center text-muted fs-7 mb-2">
+                  <i className="ki-outline ki-information-5 fs-6 me-1" />
+                  Totals include only campaigns assigned to a portfolio, so
+                  they can be lower than the Dashboard.
+                </div>
                 {/*begin::Table container*/}
                 <div className="table-responsive">
                   <EsfTable

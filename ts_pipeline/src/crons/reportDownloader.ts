@@ -15,7 +15,10 @@ import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
 import { sleep, withWorkers } from '../utils/retry';
 
-const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_DOWNLOADER) || 10;
+// Per profile (ADV) / per seller (SP) per tick. Each one is a cheap status GET
+// unless the report is ready. At 10 the nightly attribution re-sync alone (22
+// reports × 15 dates per profile) needed ~3 hours of ticks to drain; 25 → ~1h.
+const MAX_PER_USER  = Number(process.env.MAX_EVENTS_PER_USER_DOWNLOADER) || 25;
 const WORKER_COUNT  = Number(process.env.DOWNLOADER_WORKERS)             || 10;
 
 // ─── SP Report Download ───────────────────────────────────────────────────────

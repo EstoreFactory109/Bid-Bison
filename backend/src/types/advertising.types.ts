@@ -1730,6 +1730,21 @@ export interface TargetingProductSearchTermQuery extends PaginationQuery {
   order_value?: string;
 }
 
+/** GET /targeting/product-audience-list — SP product/auto targets + SD product/audience targets. */
+export interface TargetingProductAudienceQuery extends PaginationQuery {
+  marketplace_id?: string;
+  profile_id?: string;
+  start_date?: string;
+  end_date?: string;
+  campaign_type?: string;
+  campaign_name?: string;
+  target_type?: string;
+  state?: string;
+  search?: string;
+  order_column?: string;
+  order_value?: string;
+}
+
 // ── Wave 9: Budget recommended events ────────────────────────────────────────
 
 export interface BudgetRecommendedEventsRequest {

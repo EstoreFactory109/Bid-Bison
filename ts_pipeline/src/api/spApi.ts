@@ -27,6 +27,14 @@ const MARKETPLACE_REGION: Record<string, { spRegion: 'na' | 'eu' | 'fe'; awsRegi
   A33AVAJ2PDY3EV: { spRegion: 'eu', awsRegion: 'eu-west-1' },
   A2VIGQ35RCS4UG: { spRegion: 'eu', awsRegion: 'eu-west-1' },
   A21TJRUUN4KGV:  { spRegion: 'eu', awsRegion: 'eu-west-1' },
+  // These five were missing, so their sellers fell through to the NA endpoint
+  // below — which answers an EU-authorized seller with 403 Unauthorized on every
+  // call, indistinguishable from a missing role.
+  AMEN7PMS3EDWL:  { spRegion: 'eu', awsRegion: 'eu-west-1' }, // Belgium
+  A28R8C7NBKEWEA: { spRegion: 'eu', awsRegion: 'eu-west-1' }, // Ireland
+  A17E79C6D8DWNP: { spRegion: 'eu', awsRegion: 'eu-west-1' }, // Saudi Arabia
+  ARBP9OOSHTCHU:  { spRegion: 'eu', awsRegion: 'eu-west-1' }, // Egypt
+  AE08WJ6YKNBMC:  { spRegion: 'eu', awsRegion: 'eu-west-1' }, // South Africa
   A19VAU5U5O7RUS: { spRegion: 'fe', awsRegion: 'us-west-2' },
   A1VC38T7YXB528: { spRegion: 'fe', awsRegion: 'us-west-2' },
   A39IBJ37TRP1C6: { spRegion: 'fe', awsRegion: 'us-west-2' },
@@ -94,7 +102,13 @@ async function spRequest<T>(
   creds: SpCredentials,
   body?: object,
 ): Promise<T> {
-  const regionInfo = MARKETPLACE_REGION[marketplaceId] ?? MARKETPLACE_REGION['ATVPDKIKX0DER'];
+  let regionInfo = MARKETPLACE_REGION[marketplaceId];
+  if (!regionInfo) {
+    logger.warn('SP-API: marketplace has no region mapping — defaulting to NA (expect 403 if the seller is EU/FE)', {
+      action: 'sp_region', marketplaceId,
+    });
+    regionInfo = MARKETPLACE_REGION['ATVPDKIKX0DER'];
+  }
   const host = SP_API_HOST[regionInfo.spRegion];
 
   const lwaToken  = await getLwaToken(creds.client_id, creds.client_secret, creds.refresh_token);

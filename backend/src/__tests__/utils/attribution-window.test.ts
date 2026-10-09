@@ -1,101 +1,114 @@
 /**
- * Guards the attribution window the product reports on.
+ * Guards the attribution window the product REPORTS Sponsored Products on.
  *
- * WHAT THIS PROTECTS. Amazon attributes a conversion to a click for 14 days, and
- * the 14-day columns are what its own console shows by default. The 7-day
- * columns are a strictly smaller subset, so reading them understated ad sales,
- * overstated ACoS and understated ROAS across the dashboard, every report table,
- * the filter/HAVING clauses and the rule engine's KPI aggregates.
+ * WHAT THIS PROTECTS. The Amazon Ads console shows Sponsored Products sales and
+ * orders for sellers on a 7-day click-attribution window (sales7d / purchases7d).
+ * A QA pass against the console (Sep 2026) found SP spend matching to the cent
+ * while SP sales read 10.6% high — the product was summing sales14d, which adds
+ * every conversion Amazon attributed on days 8-14. Sponsored Brands / Display
+ * carry a single `sales` / `purchases` figure that already matches the console.
+ * See the ATTRIBUTION note on SP_HAVING_MAP in advertising-filter.util.
  *
- * WHY A SOURCE-LEVEL TEST. The switch is ~117 separate SQL fragments spread over
- * seven files, and SQL is not typechecked: one `SUM(sales7d)` left behind is a
- * column that exists, a query that runs, and a number that is quietly wrong. A
- * unit test cannot see into a template literal, but a scan can — the same
- * reasoning as the assertSafeDbName drift test in lib/tenant-db.
+ * WHY A SOURCE-LEVEL TEST. The window is chosen in ~120 separate SQL fragments,
+ * and SQL is not typechecked: one `SUM(sales14d)` left behind is a column that
+ * exists, a query that runs, and a number that is quietly ~10% wrong. A unit test
+ * cannot see into a template literal, but a scan can — the same reasoning as the
+ * assertSafeDbName drift test in lib/tenant-db.
  *
- * It also hid itself for a long time: while the seeder stopped refreshing each
- * report date 7 days after the fact, sales7d and sales14d were IDENTICAL in our
- * data, because Amazon had never had more than 7 days of attribution to report
- * into either column. Both halves have to hold for the figures to be right — see
- * ATTRIBUTION_WINDOW_DAYS in event-seeder.service.ts.
+ * SCOPE. Only the files that build figures a user READS (the dashboard, every
+ * report table, filters, the weekly report and email). The automation workers —
+ * rule-evaluation, keyword-harvesting, report-sync — still evaluate on 14-day
+ * columns with their own queries; moving those changes which entities rules act
+ * on and is a separate decision, so they are deliberately not listed here.
  */
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-/** Every file that builds SQL over the Sponsored Products report tables. */
-const SQL_FILES = [
+/** Every file that builds user-facing SQL over the Sponsored Products report tables. */
+const DISPLAY_SQL_FILES = [
   'src/repositories/advertising.repository.ts',
-  'src/workers/rule-evaluation.worker.ts',
   'src/utils/advertising-filter.util.ts',
-  'src/workers/targeting-sync.worker.ts',
-  'src/workers/keyword-harvesting.worker.ts',
   'src/services/weekly-report-pdf.service.ts',
-  'src/workers/report-sync.worker.ts',
+  'src/workers/email-sequence.worker.ts',
 ] as const;
 
 const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
 
-/** SUM(sales7d), SUM(t.sales7d) — an alias never appears inside an aggregate. */
-const SUM_7D = /SUM\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:sales|purchases)7d\s*\)/g;
+/** SUM(sales14d), SUM(t.sales14d), SUM(IFNULL(sales14d,0)) — an alias never appears inside an aggregate. */
+const SUM_14D = /SUM\(\s*(?:IFNULL\(\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:sales|purchases)14d\b/g;
 
-describe('attribution window — no 7-day column is ever aggregated', () => {
-  for (const file of SQL_FILES) {
-    it(`${file} sums only 14-day columns`, () => {
-      const hits = read(file).match(SUM_7D) ?? [];
+describe('attribution window — displayed SP figures never aggregate a 14-day column', () => {
+  for (const file of DISPLAY_SQL_FILES) {
+    it(`${file} sums no 14-day column`, () => {
+      const hits = read(file).match(SUM_14D) ?? [];
       expect(hits).toEqual([]);
     });
   }
 
-  it('the aggregates that exist are 14-day ones, so nothing was simply deleted', () => {
+  it('the aggregates that exist are 7-day ones, so nothing was simply deleted', () => {
     // Guards against a "fix" that removes the sums instead of repointing them.
     const repo = read('src/repositories/advertising.repository.ts');
-    expect(repo.match(/SUM\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?sales14d\s*\)/g)?.length ?? 0)
+    expect(repo.match(/SUM\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?sales7d\s*\)/g)?.length ?? 0)
       .toBeGreaterThan(20);
-    expect(repo.match(/SUM\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?purchases14d\s*\)/g)?.length ?? 0)
+    expect(repo.match(/SUM\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?purchases7d\s*\)/g)?.length ?? 0)
       .toBeGreaterThan(5);
   });
 });
 
-describe('attribution window — the wire contract keeps its 7d names', () => {
+describe('attribution window — the wire contract keeps its names', () => {
   /**
-   * The client sends `sales7d` as a filter and sort key and renders
-   * `dataIndex: "sales7d"` on the keywords page. Renaming the alias is a client
-   * change, not a data change, so the alias stays while the value behind it
-   * becomes the complete one.
+   * The client renders `dataIndex: "sales14d"` on most report tables and sends
+   * `sales7d` / `sales14d` as filter and sort keys. Those are keys, not sources:
+   * the value behind each is the console-window figure for its ad type.
    */
-  it('still exposes sales7d and purchases7d as SELECT aliases', () => {
-    const repo = read('src/repositories/advertising.repository.ts');
-    expect(repo).toMatch(/as\s+sales7d/i);
-    expect(repo).toMatch(/as\s+purchases7d/i);
+  it('still exposes sales14d as a SELECT alias', () => {
+    expect(read('src/repositories/advertising.repository.ts')).toMatch(/as\s+sales14d/i);
   });
 
-  it('still accepts sales7d as a filter key', () => {
-    expect(read('src/utils/advertising-filter.util.ts')).toMatch(/\bsales7d:/);
+  it('maps both filter keys onto the 7-day column for Sponsored Products', () => {
+    const util = read('src/utils/advertising-filter.util.ts');
+    expect(util).toMatch(/sales7d:\s*'ROUND\(SUM\(sales7d\),2\)'/);
+    expect(util).toMatch(/sales14d:\s*'ROUND\(SUM\(sales7d\),2\)'/);
   });
 
-  it('maps that filter key onto the 14-day column', () => {
-    expect(read('src/utils/advertising-filter.util.ts'))
-      .toMatch(/sales7d:\s*'ROUND\(SUM\(sales14d\),2\)'/);
+  it('maps them onto the single sales column for Sponsored Brands / Display', () => {
+    const util = read('src/utils/advertising-filter.util.ts');
+    expect(util).toMatch(/sales7d:\s*'ROUND\(SUM\(sales\),2\)'/);
+    expect(util).toMatch(/sales14d:\s*'ROUND\(SUM\(sales\),2\)'/);
   });
 });
 
-describe('attribution window — the raw 7d columns are still stored', () => {
+describe('attribution window — mixed-ad-type snapshot tables pick the window per row', () => {
+  it('all_targeting_list / all_search_term_list reads go through SNAPSHOT_SALES', () => {
+    const repo = read('src/repositories/advertising.repository.ts');
+    expect(repo).toMatch(
+      /SNAPSHOT_SALES = `\(CASE WHEN campaign_type = 'SPONSORED_PRODUCTS' THEN sales7d ELSE sales14d END\)`/,
+    );
+    expect(repo.match(/\$\{SNAPSHOT_SALES\}/g)?.length ?? 0).toBeGreaterThan(10);
+  });
+});
+
+describe('attribution window — the raw 7d and 14d columns are stored as themselves', () => {
   /**
    * all_targeting_list and all_search_term_list copy each Amazon column into its
-   * own column. Repointing those upserts would write the 14-day value into the
-   * 7-day column and destroy the distinction the tables exist to preserve —
-   * and with it any way to check this decision again later.
+   * own column. Filling both from one window (as targeting-sync once did, writing
+   * the 14-day sums into the 7-day columns) would make SNAPSHOT_SALES read the
+   * wrong window and destroy any way to check this decision again later.
    */
   const sync = read('src/workers/targeting-sync.worker.ts');
 
-  it('keeps writing sales7d and sales14d as separate columns', () => {
-    expect(sync).toMatch(/sales7d\s*=\s*VALUES\(sales7d\)/);
-    expect(sync).toMatch(/sales14d\s*=\s*VALUES\(sales14d\)/);
+  it('fills sales7d / purchases7d from the 7-day report columns', () => {
+    expect(sync).toMatch(/SUM\(purchases7d\), SUM\(purchases14d\)/);
+    expect(sync).toMatch(/ROUND\(SUM\(sales7d\), 2\), ROUND\(SUM\(sales14d\), 2\)/);
+    expect(sync).not.toMatch(/SUM\(purchases14d\), SUM\(purchases14d\)/);
+    expect(sync).not.toMatch(/ROUND\(SUM\(sales14d\), 2\), ROUND\(SUM\(sales14d\), 2\)/);
   });
 
-  it('keeps writing purchases7d and purchases14d as separate columns', () => {
+  it('keeps writing each window to its own column on update', () => {
+    expect(sync).toMatch(/sales7d\s*=\s*VALUES\(sales7d\)/);
+    expect(sync).toMatch(/sales14d\s*=\s*VALUES\(sales14d\)/);
     expect(sync).toMatch(/purchases7d\s*=\s*VALUES\(purchases7d\)/);
     expect(sync).toMatch(/purchases14d\s*=\s*VALUES\(purchases14d\)/);
   });

@@ -78,8 +78,8 @@ const PortfolioList = (props) => {
     search: null,
     campaign_status: null,
     campaign_type: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   useEffect(() => {
@@ -500,7 +500,7 @@ const PortfolioList = (props) => {
     },
 
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       sortOn: true,

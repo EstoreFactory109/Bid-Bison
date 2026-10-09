@@ -31,6 +31,7 @@ import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { formatTargetingText } from "../../../../utils/targeting-text";
 
 const KeywordSearchTermsReport = () => {
   const contextValue = useContext(GlobalContext);
@@ -46,7 +47,7 @@ const KeywordSearchTermsReport = () => {
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [sum_of_all_data, set_sum_of_all_data] = useState({});
+  const [sum_of_all_data, set_sum_of_all_data] = useState<Record<string, any>>({});
   // Metrics Filter Start
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
   const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
@@ -96,8 +97,8 @@ const KeywordSearchTermsReport = () => {
     page: 1,
     "per-page": DefaultPerPage,
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
     campaign_type: null,
     campaign_name: null,
     campaign_status: null,
@@ -339,6 +340,7 @@ const KeywordSearchTermsReport = () => {
       key: "keyword",
       width: 180,
       sortOn: true,
+      render: (text) => <span title={text}>{formatTargetingText(text)}</span>,
     },
     {
       title: "Match Type",
@@ -1342,44 +1344,66 @@ const KeywordSearchTermsReport = () => {
                             index={1}
                             colSpan={7}
                           ></Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.clicks}
+                          {/* Totals come from the backend as sums over the whole filtered
+                              range, with every ratio recomputed from those sums. */}
+                          <Table.Summary.Cell index={10}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.clicks ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.cost}
+                          <Table.Summary.Cell index={11}>
+                            <label className="fw-bold">
+                              {selected_currency_sign}
+                              {NumberWithCommas(sum_of_all_data?.cost ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPC}
+                          <Table.Summary.Cell index={12}>
+                            <label className="fw-bold">
+                              {selected_currency_sign}
+                              {NumberWithCommas(sum_of_all_data?.CPC ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CPM}
+                          <Table.Summary.Cell index={13}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.CPM ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {selected_currency_sign}
-                            {sum_of_all_data?.CTR}
+                          <Table.Summary.Cell index={14}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.CTR ?? 0)}%
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.ACoS} %
+                          <Table.Summary.Cell index={15}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.ACoS ?? 0)}%
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {/* {selected_currency_sign}  */}
-                            {sum_of_all_data?.RoAS}
+                          <Table.Summary.Cell index={16}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.RoAS ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.RoAS_per} %
+                          <Table.Summary.Cell index={17}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.RoAS_per ?? 0)}%
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.SPC}
+                          <Table.Summary.Cell index={18}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.SPC ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {sum_of_all_data?.SPM}
+                          <Table.Summary.Cell index={19}>
+                            <label className="fw-bold">
+                              {NumberWithCommas(sum_of_all_data?.SPM ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2}>
-                            {selected_currency_sign} {sum_of_all_data?.sales}
+                          <Table.Summary.Cell index={20}>
+                            <label className="fw-bold">
+                              {selected_currency_sign}
+                              {NumberWithCommas(sum_of_all_data?.sales ?? 0)}
+                            </label>
                           </Table.Summary.Cell>
-                          <Table.Summary.Cell index={14}></Table.Summary.Cell>
                         </Table.Summary.Row>
                       </Table.Summary>
                     )}

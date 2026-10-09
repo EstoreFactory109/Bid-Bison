@@ -160,7 +160,8 @@ function chg(
 // ── SQL helpers ───────────────────────────────────────────────────────────────
 // Mirrors dashboard logic: totalSales = order_report_data.item_price (which already
 // includes the ad-attributed orders — order sales = ad sales + organic sales)
-// Orders = SP purchases14d + SB units_sold + SD purchases
+// Orders = SP purchases7d + SB purchases + SD purchases — SP on the 7-day window the Amazon
+// Ads console reports it on (see SP_HAVING_MAP in advertising-filter.util), orders not units.
 async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): Promise<WeeklyOverall> {
   const [orderRows] = await pool.query<RowDataPacket[]>(`
     SELECT ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
@@ -183,13 +184,13 @@ async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): 
       COALESCE(SUM(attr_sales),     0) AS attr_sales,
       COALESCE(SUM(unit_ordered),   0) AS unit_ordered
     FROM (
-      SELECT sales14d   AS attr_sales, purchases14d AS unit_ordered
+      SELECT sales7d    AS attr_sales, purchases7d AS unit_ordered
         FROM sp_campaigns_report
        WHERE marketplace_id = ?
          AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
          AND report_date <  DATE_SUB(CURDATE(), INTERVAL ? DAY)
       UNION ALL
-      SELECT sales AS attr_sales, units_sold AS unit_ordered
+      SELECT sales AS attr_sales, purchases AS unit_ordered
         FROM sb_campaigns_report
        WHERE marketplace_id = ?
          AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
@@ -228,7 +229,7 @@ async function qAdvertising(pool: Pool, mid: string, dStart: number, dEnd: numbe
       COALESCE(SUM(clicks),          0) AS clicks,
       COALESCE(SUM(impressions),     0) AS impr
     FROM (
-      SELECT cost, sales14d AS attributed_sales, clicks, impressions
+      SELECT cost, sales7d AS attributed_sales, clicks, impressions
         FROM sp_campaigns_report
        WHERE marketplace_id = ?
          AND report_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
@@ -269,14 +270,14 @@ async function qCombinedHistory(pool: Pool, mid: string): Promise<WeeklyCombined
       SUM(impressions)    AS impr
     FROM (
       SELECT YEARWEEK(report_date,1) AS yw, MIN(report_date) AS ws, MAX(report_date) AS we,
-             SUM(cost) AS cost, SUM(sales14d) AS attr_sales, SUM(purchases14d) AS unit_ordered,
+             SUM(cost) AS cost, SUM(sales7d) AS attr_sales, SUM(purchases7d) AS unit_ordered,
              SUM(clicks) AS clicks, SUM(impressions) AS impressions
         FROM sp_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
       UNION ALL
       SELECT YEARWEEK(report_date,1), MIN(report_date), MAX(report_date),
-             SUM(cost), SUM(sales), SUM(units_sold), SUM(clicks), SUM(impressions)
+             SUM(cost), SUM(sales), SUM(purchases), SUM(clicks), SUM(impressions)
         FROM sb_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
        GROUP BY YEARWEEK(report_date,1)
@@ -344,7 +345,7 @@ async function qAdvertisingHistory(
       SUM(impressions)      AS impr
     FROM (
       SELECT YEARWEEK(report_date,1) AS yw, MIN(report_date) AS ws, MAX(report_date) AS we,
-             SUM(cost) AS cost, SUM(sales14d) AS attributed_sales,
+             SUM(cost) AS cost, SUM(sales7d) AS attributed_sales,
              SUM(clicks) AS clicks, SUM(impressions) AS impressions
         FROM sp_campaigns_report
        WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 35 DAY)
@@ -397,7 +398,7 @@ async function qCampaignType(pool: Pool, mid: string): Promise<{ sp: number; sb:
     } catch { return 0; }
   };
   const [sp, sb, sd] = await Promise.all([
-    run('sp_campaigns_report', 'sales14d'),
+    run('sp_campaigns_report', 'sales7d'),
     run('sb_campaigns_report', 'sales'),
     run('sd_campaigns_report', 'sales'),
   ]);
@@ -407,7 +408,7 @@ async function qCampaignType(pool: Pool, mid: string): Promise<{ sp: number; sb:
 async function qMatchType(pool: Pool, mid: string): Promise<Record<string, number>> {
   try {
     const [rows] = await pool.query<RowDataPacket[]>(`
-      SELECT UPPER(TRIM(match_type)) AS mt, SUM(sales14d) AS sales
+      SELECT UPPER(TRIM(match_type)) AS mt, SUM(sales7d) AS sales
         FROM sp_keywords_report
        WHERE marketplace_id=? AND report_date>=DATE_SUB(CURDATE(),INTERVAL 7 DAY)
          AND report_date<CURDATE() AND match_type IS NOT NULL AND match_type!=''

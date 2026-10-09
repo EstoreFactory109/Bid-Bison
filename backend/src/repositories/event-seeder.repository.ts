@@ -151,6 +151,14 @@ export const eventSeederRepository = {
    *   ones are added, and the requester's 30-minute watchdog frees anything stuck
    *   IN_PROGRESS.
    *
+   * `reseedAfter` (Unix seconds, optional): additionally treat ANY row created at
+   *   or after this instant as covering its date. The rules above say which rows
+   *   may be re-seeded; this says how often — at most once per boundary. It is
+   *   what lets the seeder run hourly: without it every run would re-seed every
+   *   DONE advertising date in the window (and every terminal orders date), i.e.
+   *   re-request the whole window from Amazon 24 times a day. Omitted, the SQL is
+   *   exactly the rule alone.
+   *
    * Returns a Set<string> of 'YYYY-MM-DD' strings.
    */
   async getExistingEventDates(
@@ -158,6 +166,7 @@ export const eventSeederRepository = {
     schedulerConfigId: number,
     dates: string[],
     mode: EventDateSkipMode = 'strict',
+    reseedAfter?: number,
   ): Promise<Set<string>> {
     if (!dates.length) return new Set();
     const pool = getTenantPool(dbName);
@@ -166,12 +175,22 @@ export const eventSeederRepository = {
     // NO_DATA is blocked for ADV: Amazon marks unsupported ad types (e.g. SD on
     // SP-only profiles) as NO_DATA in Phase 1. Without this, those dates would be
     // re-seeded every night and loop forever.
-    const statusFilter =
+    const blocking =
       mode === 'attribution'
-        ? `AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3))`
+        ? `event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3)`
         : mode === 'refresh'
-          ? `AND event_status IN ('PENDING','IN_PROGRESS')`
-          : `AND NOT (event_status = 'FAILED' AND retry_count >= 3)`;
+          ? `event_status IN ('PENDING','IN_PROGRESS')`
+          : `NOT (event_status = 'FAILED' AND retry_count >= 3)`;
+
+    const hasBoundary = typeof reseedAfter === 'number' && Number.isFinite(reseedAfter);
+    const statusFilter = hasBoundary
+      ? `AND (${blocking} OR created_at >= ?)`
+      : mode === 'attribution'
+        ? `AND (${blocking})`
+        : `AND ${blocking}`;
+
+    const params: unknown[] = [schedulerConfigId, ...dates];
+    if (hasBoundary) params.push(Math.floor(reseedAfter!));
 
     const [rows] = await pool
       .query<RowDataPacket[]>(
@@ -180,7 +199,7 @@ export const eventSeederRepository = {
          WHERE  user_data_scheduler_id = ?
            AND  event_date IN (${ph})
            ${statusFilter}`,
-        [schedulerConfigId, ...dates],
+        params,
       )
       .catch(() => [[] as RowDataPacket[], null]);
 

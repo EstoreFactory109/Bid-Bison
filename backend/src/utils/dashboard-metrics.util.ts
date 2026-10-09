@@ -17,7 +17,9 @@ function sumCol(rows: Record<string, unknown>[], key: string): number {
 
 // Build performance metrics KPI delta pairs from aggregated current/prev rows.
 // currentRows and prevRows are pre-grouped-by-date arrays (one row per date per ad-type),
-// each row already having spend, sales, unit_ordered, clicks + pre-computed CVR/CPC/SPC/CTR.
+// each row already having spend, sales, unit_ordered, clicks, impressions. Rows also
+// carry per-row CVR/CPC/SPC/CTR, but those are ignored here: ratios are recomputed
+// from the period totals.
 export function buildPerformanceMetrics(
   currentRows: Record<string, unknown>[],
   prevRows: Record<string, unknown>[],
@@ -56,15 +58,25 @@ export function buildPerformanceMetrics(
   const tacos     = totalSales > 0     ? r2((spends / totalSales) * 100)         : 0;
   const prevTacos = prevTotalSales > 0 ? r2((prevSpends / prevTotalSales) * 100) : 0;
 
-  // PHP sums pre-computed per-date-row metric values (matching legacy behavior)
-  const cvr     = r2(sumCol(currentRows, 'CVR'));
-  const cpc     = r2(sumCol(currentRows, 'CPC'));
-  const spc     = r2(sumCol(currentRows, 'SPC'));
-  const ctr     = r2(sumCol(currentRows, 'CTR'));
-  const prevCvr = r2(sumCol(prevRows, 'CVR'));
-  const prevCpc = r2(sumCol(prevRows, 'CPC'));
-  const prevSpc = r2(sumCol(prevRows, 'SPC'));
-  const prevCtr = r2(sumCol(prevRows, 'CTR'));
+  // Ratios are computed from period totals (sum numerator / sum denominator).
+  // The legacy PHP port summed the per-date-row CVR/CPC/SPC/CTR columns, which
+  // grows with the number of days × ad types in the range (e.g. a 30-day CPC of
+  // $27 when the real CPC is $0.43). Never sum or average per-row ratios.
+  const impressions     = sumCol(currentRows, 'impressions');
+  const prevImpressions = sumCol(prevRows, 'impressions');
+  const rawSpend        = sumCol(currentRows, 'spend');
+  const rawSales        = sumCol(currentRows, 'sales');
+  const prevRawSpend    = sumCol(prevRows, 'spend');
+  const prevRawSales    = sumCol(prevRows, 'sales');
+
+  const cvr     = clicks > 0          ? r2((orders / clicks) * 100)              : 0;
+  const cpc     = clicks > 0          ? r2(rawSpend / clicks)                    : 0;
+  const spc     = clicks > 0          ? r2(rawSales / clicks)                    : 0;
+  const ctr     = impressions > 0     ? r2((clicks / impressions) * 100)         : 0;
+  const prevCvr = prevClicks > 0      ? r2((prevOrders / prevClicks) * 100)      : 0;
+  const prevCpc = prevClicks > 0      ? r2(prevRawSpend / prevClicks)            : 0;
+  const prevSpc = prevClicks > 0      ? r2(prevRawSales / prevClicks)            : 0;
+  const prevCtr = prevImpressions > 0 ? r2((prevClicks / prevImpressions) * 100) : 0;
 
   return {
     spend:       kpiDelta(spends,     prevSpends),

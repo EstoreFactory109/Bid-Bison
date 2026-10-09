@@ -2,7 +2,8 @@ import { Worker } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
-import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import { AmazonAdvertisingClient, type KeywordEntity } from '../lib/amazon-advertising.client.js';
+import { keywordEntityRepository } from '../repositories/keyword-entity.repository.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 
@@ -55,9 +56,29 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   const client = new AmazonAdvertisingClient(dbName, marketplaceId);
   const pool = getTenantPool(dbName);
 
+  // The same listing calls also yield every keyword's text/match type/state, mirrored into
+  // advertising_keyword_targeting — the complete keyword list the harvesting duplicate
+  // checks read (the report-derived all_targeting_list misses keywords with no recent
+  // activity). Mirrored only after a listing that completed: a failed fetch must not
+  // wipe the previous copy.
+  const mirrorEntities = async (
+    adType: 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS',
+    entities: KeywordEntity[],
+  ): Promise<void> => {
+    try {
+      const n = await keywordEntityRepository.replaceKeywordEntities(dbName, marketplaceId, adType, entities);
+      logger.info(`bid-sync: mirrored ${n} ${adType} keyword entities userId=${userId}`);
+    } catch (err) {
+      logger.warn(`bid-sync: ${adType} keyword entity mirror failed userId=${userId}: ${(err as Error).message}`);
+    }
+  };
+
   // ── SP keywords ────────────────────────────────────────────────────────────
   logger.info(`bid-sync: fetching SP keyword bids userId=${userId} marketplace=${marketplaceId}`);
-  const spKeywords = await client.listAllSpKeywords().catch((err: Error) => {
+  const spEntities: KeywordEntity[] = [];
+  let spListed = true;
+  const spKeywords = await client.listAllSpKeywords(spEntities).catch((err: Error) => {
+    spListed = false;
     logger.warn(`bid-sync: SP keyword fetch failed userId=${userId}: ${err.message}`);
     return [] as { keywordId: string; bid: number }[];
   });
@@ -67,10 +88,14 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, spKeywords, marketplaceId, 'sp_targeting_report');
     logger.info(`bid-sync: SP updated ${updated} rows userId=${userId}`);
   }
+  if (spListed) await mirrorEntities('SPONSORED_PRODUCTS', spEntities);
 
   // ── SB keywords ────────────────────────────────────────────────────────────
   logger.info(`bid-sync: fetching SB keyword bids userId=${userId} marketplace=${marketplaceId}`);
-  const sbKeywords = await client.listAllSbKeywords().catch((err: Error) => {
+  const sbEntities: KeywordEntity[] = [];
+  let sbListed = true;
+  const sbKeywords = await client.listAllSbKeywords(sbEntities).catch((err: Error) => {
+    sbListed = false;
     logger.warn(`bid-sync: SB keyword fetch failed userId=${userId}: ${err.message}`);
     return [] as { keywordId: string; bid: number }[];
   });
@@ -80,6 +105,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, sbKeywords, marketplaceId, 'sb_targeting_report');
     logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
   }
+  if (sbListed) await mirrorEntities('SPONSORED_BRANDS', sbEntities);
 
   // ── SD targets ───────────────────────────────────────────────────────────────
   // The SD report carries no bid, so the SD rule engine's current bid comes from

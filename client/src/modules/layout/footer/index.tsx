@@ -11,7 +11,7 @@ const Footer = () => {
           <span className="text-primary fw-bolder text-hover-primary mx-1">
             Bid Bison
           </span>
-          <span className="fw-semibold me-1"> 2025. All rights reserved.</span>
+          <span className="fw-semibold me-1"> {new Date().getFullYear()}. All rights reserved.</span>
         </div>
         {/*end::Copyright*/}
         {/*begin::Menu*/}

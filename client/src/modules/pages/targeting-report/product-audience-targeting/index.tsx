@@ -1,12 +1,15 @@
-import { Input, Select, Tag } from "antd";
+import { Input, Popover, Select, Table, Tag } from "antd";
 import React, { useContext, useEffect, useState } from "react";
+import dayjs from "dayjs";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
+import RangePickerESF from "../../../../component/range-picker";
 import {
   ConvertParams,
+  DateFormat,
   DefaultPerPage,
   DisplayNotification,
   GetMarketplaceDropdown,
@@ -16,6 +19,32 @@ import {
   safeJsonParse,
 } from "../../../../config";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { getCached, setCached } from "../../../../utils/api-cache";
+import { formatTargetingText } from "../../../../utils/targeting-text";
+
+// Product & Audience Targeting: every non-keyword target with its performance over the
+// selected range — Sponsored Products product/category targets and auto-targeting groups
+// (close-match, loose-match, substitutes, complements), plus Sponsored Display product and
+// audience targets (views=, purchases=, audience=). Keywords live on the Keyword Report.
+// Until this page was rebuilt it called `report/product-list` and showed the seller's
+// listing catalogue (a carry-over from the legacy app), not targeting data.
+
+const TARGET_TYPE_LABEL = {
+  AUTO: "Auto",
+  PRODUCT: "Product",
+  CATEGORY: "Category",
+  AUDIENCE: "Audience",
+};
+const TARGET_TYPE_COLOR = {
+  AUTO: "blue",
+  PRODUCT: "gold",
+  CATEGORY: "cyan",
+  AUDIENCE: "magenta",
+};
+const MATCH_TYPE_LABEL = {
+  TARGETING_EXPRESSION_PREDEFINED: "Auto targeting",
+  TARGETING_EXPRESSION: "Manual targeting",
+};
 
 const ProductAudienceTargeting = () => {
   const contextValue = useContext(GlobalContext);
@@ -26,19 +55,35 @@ const ProductAudienceTargeting = () => {
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
+  const [sum_data, set_sum_data] = useState<any>({});
   const [selected_marketplace, set_selected_marketplace] = useState(null);
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [allowApi, setAllowApi] = useState(false);
+  const [sortFilters, setSortFilters] = useState("");
+  const [sortOrderColumns, setSortOrderColumns] = useState("");
 
-  const [all_filters, set_all_filters] = useState({
+  const [all_filters, set_all_filters] = useState<any>({
     page: 1,
     "per-page": DefaultPerPage,
     search: "",
     marketplace_id: null,
-    status: null,
-    fulfillment_channel: null,
+    campaign_type: null,
+    target_type: null,
+    state: null,
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
+  });
+
+  // Filter state → query params (dates formatted, current sort and account applied).
+  const toApiParams = (filters, sort = sortFilters, sortCol = sortOrderColumns) => ({
+    ...filters,
+    profile_id: getProfileId(),
+    start_date: dayjs(filters?.start_date).format("YYYY-MM-DD"),
+    end_date: dayjs(filters?.end_date).format("YYYY-MM-DD"),
+    order_column: sort ? sortCol : "",
+    order_value: sort?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
   });
 
   useEffect(() => {
@@ -74,128 +119,258 @@ const ProductAudienceTargeting = () => {
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(preferredId);
       set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[preferredId]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: preferredId,
-      });
-      GetProductList({
-        ...all_filters,
-        marketplace_id: preferredId,
-        profile_id: getProfileId(),
-      });
+      set_selected_currency_sign(marketplace?.currency_list[preferredId]);
+      const next = { ...all_filters, marketplace_id: preferredId };
+      set_all_filters(next);
+      GetTargetingList(toApiParams(next));
     } else {
       setLoading(false);
     }
   };
 
-  const GetProductList = async (filters) => {
+  const GetTargetingList = async (params) => {
     setLoading(true);
+    const cacheKey = `product-audience-list:${JSON.stringify(params)}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      set_list(cached?.records || []);
+      setTotalPage(cached?.pagination?.totalCount);
+      set_sum_data(cached?.sum_of_column_data || {});
+      setLoading(false);
+      return;
+    }
     const response = await MakeApiCall(
-      `report/product-list${ConvertParams(filters)}`,
+      `targeting/product-audience-list${ConvertParams(params)}`,
       `get`,
       null,
       true
     );
     if (response?.status) {
-      setLoading(false);
-      set_list((response?.data as any)?.records);
+      setCached(cacheKey, response?.data);
+      set_list((response?.data as any)?.records || []);
       setTotalPage((response?.data as any)?.pagination?.totalCount);
+      set_sum_data((response?.data as any)?.sum_of_column_data || {});
+      setLoading(false);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
   };
+
+  // Apply a filter change: back to page 1, then reload.
+  const applyFilters = (patch) => {
+    const next = { ...all_filters, page: 1, "per-page": all_filters?.["per-page"], ...patch };
+    set_all_filters(next);
+    GetTargetingList(toApiParams(next));
+  };
+
   const onPageNo = (e) => {
     window.scrollTo({ top: 0, behavior: "smooth" });
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-    };
-    GetProductList(apiObj);
+    const next = { ...all_filters, page: e };
+    set_all_filters(next);
+    GetTargetingList(toApiParams(next));
   };
 
   const onPerPage = (e) => {
     window.scrollTo({ top: 0, behavior: "smooth" });
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-    };
-    GetProductList(apiObj);
+    const next = { ...all_filters, page: 1, "per-page": e };
+    set_all_filters(next);
+    GetTargetingList(toApiParams(next));
   };
+
+  const money = (val) => (
+    <span>
+      {selected_currency_sign}
+      {NumberWithCommas(val || 0)}
+    </span>
+  );
 
   const columns = [
     {
       title: "#",
       width: 60,
-      render: (_: unknown, __: unknown, i: number) => i + 1,
+      fixed: "left",
+      render: (_: unknown, __: unknown, i: number) =>
+        (all_filters?.page - 1) * all_filters?.["per-page"] + i + 1,
     },
     {
-      title: "Product Name",
-      dataIndex: "item_name",
-      key: "item_name",
-      width: 220,
-    },
-    {
-      title: "ASIN",
-      dataIndex: "asin1",
-      key: "asin1",
-      width: 130,
-    },
-    {
-      title: "SKU",
-      dataIndex: "seller_sku",
-      key: "seller_sku",
-      width: 130,
-    },
-    {
-      title: "Status",
-      dataIndex: "status",
-      key: "status",
-      width: 100,
-    },
-    {
-      title: "Price",
-      dataIndex: "price",
-      key: "price",
-      width: 100,
-      render: (val: number) => (
-        <span>
-          {selected_currency_sign}
-          {NumberWithCommas(val || 0)}
-        </span>
+      title: "Targeting",
+      dataIndex: "targeting",
+      key: "targeting",
+      width: 260,
+      sortOn: true,
+      render: (text) => (
+        <Popover content={<div style={{ maxWidth: 400 }}>{text}</div>} placement="bottom">
+          <span className="fw-bold popoverActionIconSingleLine">{formatTargetingText(text) || "-"}</span>
+        </Popover>
       ),
     },
     {
-      title: "Stock",
-      dataIndex: "stock_quantity",
-      key: "stock_quantity",
-      width: 90,
-      render: (val: number) => NumberWithCommas(val || 0),
+      title: "Target Type",
+      dataIndex: "target_type",
+      key: "target_type",
+      width: 130,
+      sortOn: true,
+      render: (text) =>
+        text ? (
+          <Tag className="fw-bold" color={TARGET_TYPE_COLOR[text] || "default"}>
+            {TARGET_TYPE_LABEL[text] || text}
+          </Tag>
+        ) : (
+          "-"
+        ),
     },
     {
-      title: "Fulfillment",
-      dataIndex: "fulfillment_channel",
-      key: "fulfillment_channel",
+      title: "Match Type",
+      dataIndex: "match_type",
+      key: "match_type",
+      width: 160,
+      sortOn: true,
+      render: (text) => MATCH_TYPE_LABEL[text] || text || "-",
+    },
+    {
+      title: "Campaign",
+      dataIndex: "campaign_name",
+      key: "campaign_name",
+      width: 260,
+      sortOn: true,
+      render: (text) => (
+        <Popover content={<div style={{ maxWidth: 400 }}>{text}</div>} placement="bottom">
+          <span className="popoverActionIconSingleLine">{text || "-"}</span>
+        </Popover>
+      ),
+    },
+    {
+      title: "Campaign Type",
+      dataIndex: "campaign_type",
+      key: "campaign_type",
+      width: 170,
+      sortOn: true,
+      render: (text) => (
+        <Tag className="fw-bold" color={text === "SPONSORED_PRODUCTS" ? "gold" : "green"}>
+          {text}
+        </Tag>
+      ),
+    },
+    {
+      title: "Ad Group",
+      dataIndex: "ad_group_name",
+      key: "ad_group_name",
+      width: 200,
+      sortOn: true,
+      render: (text) => text || "-",
+    },
+    {
+      title: "State",
+      dataIndex: "state",
+      key: "state",
+      width: 110,
+      sortOn: true,
+      render: (text) => text || "-",
+    },
+    {
+      title: "Bid",
+      dataIndex: "bid",
+      key: "bid",
+      width: 100,
+      sortOn: true,
+      render: (val) => (val != null ? money(val) : "-"),
+    },
+    {
+      title: "Impressions",
+      dataIndex: "impressions",
+      key: "impressions",
+      width: 130,
+      sortOn: true,
+      render: (val) => NumberWithCommas(val || 0),
+    },
+    {
+      title: "Clicks",
+      dataIndex: "clicks",
+      key: "clicks",
+      width: 100,
+      sortOn: true,
+      render: (val) => NumberWithCommas(val || 0),
+    },
+    {
+      title: "CTR",
+      dataIndex: "CTR",
+      key: "CTR",
+      width: 100,
+      sortOn: true,
+      render: (val) => `${NumberWithCommas(val || 0)}%`,
+    },
+    {
+      title: "Spend",
+      dataIndex: "spend",
+      key: "spend",
       width: 120,
-      render: (text) => {
-        if (!text) return null;
-        return (
-          <Tag className="fw-bold" color={text === "DEFAULT" ? "#f50" : "#531dab"}>
-            {text === "DEFAULT" ? "FBM" : text === "AMAZON_NA" ? "FBA" : text}
-          </Tag>
-        );
-      },
+      sortOn: true,
+      render: money,
+    },
+    {
+      title: "CPC",
+      dataIndex: "CPC",
+      key: "CPC",
+      width: 100,
+      sortOn: true,
+      render: money,
+    },
+    {
+      title: "Sales",
+      dataIndex: "sales",
+      key: "sales",
+      width: 120,
+      sortOn: true,
+      render: money,
+    },
+    {
+      title: "Orders",
+      dataIndex: "orders",
+      key: "orders",
+      width: 100,
+      sortOn: true,
+      render: (val) => NumberWithCommas(val || 0),
+    },
+    {
+      title: "ACoS",
+      dataIndex: "ACoS",
+      key: "ACoS",
+      width: 100,
+      sortOn: true,
+      render: (val) => `${NumberWithCommas(val || 0)}%`,
+    },
+    {
+      title: "ROAS",
+      dataIndex: "RoAS",
+      key: "RoAS",
+      width: 100,
+      sortOn: true,
+      render: (val) => NumberWithCommas(val || 0),
     },
   ];
+
+  // Totals row: one cell per column, in column order. Ratios come pre-computed from the
+  // summed metrics on the server (never a sum of per-row ratios).
+  const summaryCells = [
+    <label className="fw-bold">Total ({NumberWithCommas(totalPage || 0)})</label>,
+    null, null, null, null, null, null, null, null,
+    NumberWithCommas(sum_data?.total_impressions || 0),
+    NumberWithCommas(sum_data?.total_clicks || 0),
+    `${NumberWithCommas(sum_data?.total_CTR || 0)}%`,
+    money(sum_data?.total_spend),
+    money(sum_data?.total_CPC),
+    money(sum_data?.total_sales),
+    NumberWithCommas(sum_data?.total_orders || 0),
+    `${NumberWithCommas(sum_data?.total_ACoS || 0)}%`,
+    NumberWithCommas(sum_data?.total_RoAS || 0),
+  ];
+
+  const reloadWithSort = (sort, order_column) => {
+    const next = { ...all_filters, page: 1 };
+    set_all_filters(next);
+    GetTargetingList(toApiParams(next, sort, order_column));
+  };
 
   return (
     <>
@@ -214,7 +389,7 @@ const ProductAudienceTargeting = () => {
                       prefix={
                         <i className="ki-outline ki-magnifier text-gray-800 fs-1"></i>
                       }
-                      placeholder="Search by ASIN or SKU"
+                      placeholder="Search by ASIN, category or audience"
                       size="large"
                       value={all_filters?.search}
                       onChange={(e) => {
@@ -224,64 +399,67 @@ const ProductAudienceTargeting = () => {
                         });
                       }}
                       onPressEnter={(e) => {
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          search: (e.target as HTMLInputElement).value,
-                        };
-                        setLoading(true);
-                        GetProductList(apiObj);
+                        applyFilters({ search: (e.target as HTMLInputElement).value });
                       }}
+                    />
+                  </div>
+                  <div className="position-relative">
+                    <RangePickerESF
+                      className="ant_common_input w-100 w-250px form-control d-flex"
+                      id="pat_date_picker"
+                      width={250}
+                      size="large"
+                      allowClear={false}
+                      format={DateFormat}
+                      value={[all_filters?.start_date, all_filters?.end_date]}
+                      getPopupContainer={(triggerNode) => triggerNode.parentNode}
+                      onChange={(e) => {
+                        if (!e?.[0] || !e?.[1]) return;
+                        applyFilters({ start_date: e[0], end_date: e[1] });
+                      }}
+                    />
+                  </div>
+                  <div className="position-relative">
+                    <Select
+                      className="w-175px"
+                      size="large"
+                      placeholder="Campaign Type"
+                      allowClear
+                      options={[
+                        { label: "Sponsored Products", value: "SPONSORED_PRODUCTS" },
+                        { label: "Sponsored Display", value: "SPONSORED_DISPLAY" },
+                      ]}
+                      value={all_filters?.campaign_type}
+                      onChange={(e) => applyFilters({ campaign_type: e ?? null })}
                     />
                   </div>
                   <div className="position-relative">
                     <Select
                       className="w-150px"
                       size="large"
-                      placeholder="Status"
+                      placeholder="Target Type"
                       allowClear
-                      options={[
-                        { label: "Active", value: "Active" },
-                        { label: "Inactive", value: "Inactive" },
-                        { label: "Incomplete", value: "Incomplete" },
-                      ]}
-                      value={all_filters?.status}
-                      onChange={(e) => {
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          status: e ?? null,
-                        };
-                        set_all_filters(apiObj);
-                        setLoading(true);
-                        GetProductList(apiObj);
-                      }}
+                      options={Object.entries(TARGET_TYPE_LABEL).map(([value, label]) => ({
+                        label,
+                        value,
+                      }))}
+                      value={all_filters?.target_type}
+                      onChange={(e) => applyFilters({ target_type: e ?? null })}
                     />
                   </div>
                   <div className="position-relative">
                     <Select
                       className="w-150px"
                       size="large"
-                      placeholder="Fulfillment"
+                      placeholder="State"
                       allowClear
                       options={[
-                        { label: "FBA", value: "AMAZON_NA" },
-                        { label: "FBM", value: "DEFAULT" },
+                        { label: "Enabled", value: "ENABLED" },
+                        { label: "Paused", value: "PAUSED" },
+                        { label: "Archived", value: "ARCHIVED" },
                       ]}
-                      value={all_filters?.fulfillment_channel}
-                      onChange={(e) => {
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          fulfillment_channel: e ?? null,
-                        };
-                        set_all_filters(apiObj);
-                        setLoading(true);
-                        GetProductList(apiObj);
-                      }}
+                      value={all_filters?.state}
+                      onChange={(e) => applyFilters({ state: e ?? null })}
                     />
                   </div>
                 </div>
@@ -297,15 +475,7 @@ const ProductAudienceTargeting = () => {
                         onChange={(e) => {
                           set_selected_marketplace(e);
                           set_selected_currency_sign(currency_list[e]);
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetProductList(apiObj);
+                          applyFilters({ marketplace_id: e });
                         }}
                       />
                     </div>
@@ -317,14 +487,11 @@ const ProductAudienceTargeting = () => {
               <div className="card-body py-2">
                 {/*begin::Table container*/}
                 <div className="table-responsive">
-                  {loading ? (
+                  {loading && list?.length === 0 ? (
                     <NoDataTable columns={columns} type="loading" />
                   ) : list?.length > 0 ? (
                     <EsfTable
-                      columns={columns?.map((d) => ({
-                        ...d,
-                        // width: d?.title?.length * 13,
-                      }))}
+                      columns={columns}
                       sticky={{
                         offsetHeader: "10px",
                       }}
@@ -337,6 +504,23 @@ const ProductAudienceTargeting = () => {
                       rowKey="key"
                       loading={loading}
                       pagination={false}
+                      setSortFilters={setSortFilters}
+                      sortFilters={sortFilters}
+                      setSortOrderColumns={setSortOrderColumns}
+                      onSortChange={(sort, _page, _size, order_column) =>
+                        reloadWithSort(sort, order_column)
+                      }
+                      summary={() => (
+                        <Table.Summary fixed>
+                          <Table.Summary.Row>
+                            {summaryCells.map((cell, i) => (
+                              <Table.Summary.Cell index={i} key={i}>
+                                {cell}
+                              </Table.Summary.Cell>
+                            ))}
+                          </Table.Summary.Row>
+                        </Table.Summary>
+                      )}
                     />
                   ) : (
                     <>

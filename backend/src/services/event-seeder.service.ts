@@ -20,7 +20,7 @@
  *
  * Public API
  * ──────────
- * • seedAll()            – daily 01:00 AM cron via BullMQ
+ * • seedAll()            – hourly cron via BullMQ (idempotent within a seeding day)
  * • seedForUser(id, db)  – called at onboarding (registerForUser)
  *
  * event_details format (consumed by Lambda functions)
@@ -42,6 +42,7 @@ import { campaignSyncQueue } from '../lib/queue.js';
 import { pool } from '../config/db.js';
 import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
+import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   dataFetchGate,
   isFetchAllowedRow,
@@ -376,11 +377,101 @@ function buildEventDetails(cfg: SchedulerConfig, date: string): string {
   return JSON.stringify(details);
 }
 
-/** Returns 'YYYY-MM-DD' for a date `daysAgo` days before today (UTC). */
-function isoDateDaysAgo(daysAgo: number): string {
-  const d = new Date();
+/** Today's date in UTC, 'YYYY-MM-DD' — the reference day for SP-API reports. */
+function utcToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** 'YYYY-MM-DD' for the date `daysAgo` days before `today` ('YYYY-MM-DD'). */
+function isoDateDaysAgo(daysAgo: number, today: string = utcToday()): string {
+  const d = new Date(`${today}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - daysAgo);
   return d.toISOString().slice(0, 10);
+}
+
+// ── Seeding clock: which day is "yesterday", and when a date may be re-fetched ──
+
+/**
+ * Hours after a marketplace's local midnight before its new "yesterday" is
+ * fetched, and the hour of the local day at which the advertising window is
+ * re-fetched.
+ *
+ * WHY. Amazon Ads buckets report dates in the PROFILE's timezone, but the seeder
+ * used to pick "yesterday" in UTC at 01:00 UTC. For a US profile that is 18:00
+ * Pacific on the day being fetched: the report came back with the day six hours
+ * short, and stayed short until the next night's run. Measured on a live
+ * account: Oct 1–6 matched Amazon exactly while Oct 7 read 54 clicks against
+ * Amazon's 68. The few hours of margin let Amazon finish posting the day before
+ * the first fetch; the attribution re-sync corrects whatever lands later.
+ */
+const ADV_SETTLE_HOURS = Math.min(
+  23,
+  Math.max(0, Number.parseInt(process.env['ADV_REPORT_SETTLE_HOURS'] ?? '', 10) || 3),
+);
+
+/** Calendar date of `ms` in `tz`, 'YYYY-MM-DD'. Falls back to UTC on an unknown zone. */
+function ymdInZone(ms: number, tz: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date(ms));
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+/** `tz`'s offset from UTC at instant `ms`, in milliseconds (local − UTC). */
+function zoneOffsetMs(ms: number, tz: string): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date(ms));
+    const n = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const asUtc = Date.UTC(n('year'), n('month') - 1, n('day'), n('hour') % 24, n('minute'), n('second'));
+    return asUtc - Math.floor(ms / 1000) * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+/** The UTC instant (ms) of local midnight starting `ymd` in `tz`. */
+function zoneMidnightMs(ymd: string, tz: string): number {
+  const guess = Date.parse(`${ymd}T00:00:00Z`);
+  const first = guess - zoneOffsetMs(guess, tz);
+  // Second pass settles a DST change between the guess and the real instant.
+  return guess - zoneOffsetMs(first, tz);
+}
+
+/**
+ * When and from which day a config row seeds.
+ *
+ *  • `today` — the reference "today": every date strictly before it is complete
+ *    and may be seeded. For advertising reports it is the profile-local date
+ *    ADV_SETTLE_HOURS ago (so yesterday only appears once it has ended locally
+ *    and settled); for SP-API reports it is the UTC date, because the pipeline
+ *    sends SP-API date ranges as UTC days.
+ *  • `boundary` — Unix seconds of the start of the current seeding day (local
+ *    midnight + settle for ADV, UTC midnight for SP-API). A re-seedable row
+ *    created after it already covers its date, so each date is re-fetched at
+ *    most once per seeding day however often the seeder runs.
+ *
+ * Exported for tests; not part of the service's public API.
+ */
+export function seedClock(
+  cfg: Pick<SchedulerConfig, 'event_type' | 'marketplace_id'>,
+  nowMs: number = Date.now(),
+): { today: string; boundary: number } {
+  const isAdv = (cfg.event_type ?? '').trim() === ADV_REPORT;
+  const tz = isAdv ? (TIMEZONE_BY_MARKETPLACE[cfg.marketplace_id ?? ''] ?? 'UTC') : 'UTC';
+  const settleMs = isAdv ? ADV_SETTLE_HOURS * 3_600_000 : 0;
+
+  const today = ymdInZone(nowMs - settleMs, tz);
+  const boundaryMs = zoneMidnightMs(today, tz) + settleMs;
+  return { today, boundary: Math.floor(boundaryMs / 1000) };
 }
 
 /**
@@ -397,7 +488,7 @@ function isoDateDaysAgo(daysAgo: number): string {
  * If neither feature is active the seeder still seeds yesterday so
  * there is always at least one event row for the scheduler to drain.
  */
-function buildDateRange(cfg: SchedulerConfig): string[] {
+function buildDateRange(cfg: SchedulerConfig, today: string = utcToday()): string[] {
   const dates = new Set<string>();
 
   const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';
@@ -405,16 +496,16 @@ function buildDateRange(cfg: SchedulerConfig): string[] {
 
   if (prevActive && cfg.previous_days > 0) {
     const cap = Math.min(cfg.previous_days, 90);
-    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i));
+    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i, today));
   }
 
   if (dailyActive && cfg.update_daily_days > 0) {
     const cap = Math.min(cfg.update_daily_days, 30);
-    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i));
+    for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i, today));
   }
 
   // Always include at least yesterday
-  if (dates.size === 0) dates.add(isoDateDaysAgo(1));
+  if (dates.size === 0) dates.add(isoDateDaysAgo(1, today));
 
   return [...dates].sort();
 }
@@ -433,7 +524,7 @@ function buildDateRange(cfg: SchedulerConfig): string[] {
  *
  * Exported for tests; not part of the service's public API.
  */
-export function refreshableDates(cfg: SchedulerConfig): Set<string> {
+export function refreshableDates(cfg: SchedulerConfig, today: string = utcToday()): Set<string> {
   const out = new Set<string>();
 
   if ((cfg.event_type ?? '').trim() !== SP_REPORT) return out;
@@ -443,7 +534,7 @@ export function refreshableDates(cfg: SchedulerConfig): Set<string> {
   const cap  = dailyActive ? Math.min(cfg.update_daily_days || 0, REFRESH_WINDOW_DAYS) : 0;
   const days = Math.max(cap, 1);
 
-  for (let i = 1; i <= days; i++) out.add(isoDateDaysAgo(i));
+  for (let i = 1; i <= days; i++) out.add(isoDateDaysAgo(i, today));
   return out;
 }
 
@@ -549,7 +640,8 @@ export const eventSeederService = {
   /**
    * Seed `system_event_processes` rows for ALL active provisioned users.
    *
-   * Runs at 01:00 AM daily via the BullMQ event-seeder repeat job.
+   * Runs hourly via the BullMQ event-seeder repeat job (EVENT_SEEDER_CRON); each
+   * date is seeded or re-fetched at most once per seeding day — see seedClock.
    * Safe to call multiple times — completely idempotent.
    *
    * @returns Total new event rows created across all users.
@@ -652,7 +744,11 @@ export const eventSeederService = {
         }
       }
 
-      const dates = buildDateRange(cfg);
+      // Reference day + re-fetch boundary for this row (see seedClock): ADV dates
+      // follow the profile's own calendar, and any date is re-fetched at most once
+      // per seeding day — which is what makes running this hourly safe.
+      const clock = seedClock(cfg);
+      const dates = buildDateRange(cfg, clock.today);
 
       // Which dates may be re-downloaded after they already have an event.
       //
@@ -668,14 +764,14 @@ export const eventSeederService = {
       const [reopened, reopenMode]: [Set<string>, EventDateSkipMode] =
         cfg.event_type === ADV_REPORT
           ? [new Set(dates), 'attribution']
-          : [refreshableDates(cfg), 'refresh'];
+          : [refreshableDates(cfg, clock.today), 'refresh'];
 
       const reopenable = dates.filter((d) => reopened.has(d));
       const settled    = dates.filter((d) => !reopened.has(d));
 
       const [reopenableExisting, settledExisting] = await Promise.all([
-        eventSeederRepository.getExistingEventDates(dbName, cfg.id, reopenable, reopenMode),
-        eventSeederRepository.getExistingEventDates(dbName, cfg.id, settled,    'strict'),
+        eventSeederRepository.getExistingEventDates(dbName, cfg.id, reopenable, reopenMode, clock.boundary),
+        eventSeederRepository.getExistingEventDates(dbName, cfg.id, settled,    'strict',   clock.boundary),
       ]);
 
       const missing = [

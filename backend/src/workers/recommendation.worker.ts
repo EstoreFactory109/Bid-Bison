@@ -157,19 +157,64 @@ const PRODUCT_COLS = `
 // with no status at all (e.g. catalog-only placeholder rows with no merchant
 // listing data yet) are excluded from all three — same convention as `ineligible_ads`,
 // which already treats a missing status as "unknown, don't classify".
+//
+// Counted per LISTING (seller SKU) from the LATEST merchant-listings snapshot only —
+// the same unit Seller Central's Manage Inventory counts. product_report_data has no
+// unique key: every GET_MERCHANT_LISTINGS_ALL_DATA fetch appends a full new copy of the
+// catalogue (tagged with its system_event_process_id) and nothing ever removes the old
+// copies. The previous "MAX(id) per ASIN across all rows" picked each ASIN's newest row
+// from ANY snapshot, so a listing that was closed or deleted in Seller Central (absent
+// from every report since) kept being reported on the strength of its last stale row,
+// and an ASIN with several SKUs was represented by whichever SKU happened to be inserted
+// last rather than by each listing. That over-counted Out of Stock against Seller
+// Central (102 vs 89 on a live account).
+//
+// The latest snapshot is the one whose rows were saved last (highest row id among rows
+// that came from a report, i.e. have an event id and a listing status) — event ids are
+// assigned when an event is seeded, not when its report lands, so MAX(event id) could
+// pick an older download. stock_quantity is the MFN `quantity`, or for FBA SKUs the
+// fulfillable units overlaid from the FBA inventory report (NULL when unknown, which is
+// never treated as zero).
+const LATEST_LISTING_SNAPSHOT_JOIN = `
+  INNER JOIN (
+    SELECT seller_sku, MAX(id) AS max_id
+    FROM product_report_data
+    WHERE marketplace_id = ?
+      AND seller_sku IS NOT NULL AND seller_sku <> ''
+      AND system_event_process_id = (
+        SELECT s.system_event_process_id
+        FROM product_report_data s
+        WHERE s.marketplace_id = ?
+          AND s.system_event_process_id IS NOT NULL
+          AND s.status IS NOT NULL AND s.status <> ''
+        ORDER BY s.id DESC
+        LIMIT 1
+      )
+    GROUP BY seller_sku
+  ) _snap ON p.id = _snap.max_id
+`;
+
 async function runZeroStockStatusAlert(
   pool: ReturnType<typeof getTenantPool>,
   marketplaceId: string,
   alertType: string,
   status: string,
 ): Promise<void> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT ${PRODUCT_COLS}
-     FROM product_report_data p
-     ${LATEST_PRODUCT_JOIN}
-     WHERE p.marketplace_id = ? AND p.stock_quantity = 0 AND LOWER(p.status) = ?`,
-    [marketplaceId, marketplaceId, status],
-  ).catch(() => [[] as RowDataPacket[], null]);
+  let rows: RowDataPacket[];
+  try {
+    [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT ${PRODUCT_COLS}
+       FROM product_report_data p
+       ${LATEST_LISTING_SNAPSHOT_JOIN}
+       WHERE p.marketplace_id = ? AND p.stock_quantity = 0 AND LOWER(TRIM(p.status)) = ?`,
+      [marketplaceId, marketplaceId, marketplaceId, status],
+    );
+  } catch (err) {
+    // A failed read must not wipe the existing alerts — clearAlerts below would
+    // otherwise replace a good list with an empty one.
+    logger.warn(`recommendation-product: ${alertType} query failed marketplace=${marketplaceId}: ${(err as Error).message}`);
+    return;
+  }
   await clearAlerts(pool, marketplaceId, alertType);
   await insertAlerts(pool, marketplaceId, alertType, rows as Record<string, unknown>[]);
   logger.info(`recommendation-product: ${alertType}=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);

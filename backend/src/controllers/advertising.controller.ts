@@ -24,7 +24,7 @@ import type {
   TargetingCategoriesRequest, UpdateCampaignFilterRequest,
   CreatePortfolioRequest, UpdatePortfolioRequest,
   ProductReportQuery, DaypartingKeywordQuery, DaypartingActionLogsQuery,
-  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery,
+  TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery, TargetingProductAudienceQuery,
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 
@@ -1529,6 +1529,16 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as TargetingProductSearchTermQuery;
       const data = await advertisingService.getTargetingProductSearchTermList(req.user!.id, q);
+      res.status(200).json({ success: true, message: 'Data Found.', ...data });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  async getTargetingProductAudienceList(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query as unknown as TargetingProductAudienceQuery;
+      const data = await advertisingService.getTargetingProductAudienceList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });

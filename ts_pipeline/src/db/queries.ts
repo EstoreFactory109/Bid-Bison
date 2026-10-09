@@ -101,6 +101,15 @@ export async function getDistinctPendingProfiles(
   return rows.map(r => String(r.profile_id));
 }
 
+/**
+ * Seconds a transiently-failed event (5xx, timeout, unparseable 425) waits per
+ * attempt before the requester picks it up again: attempt 1 waits 1×, attempt 2
+ * waits 2×. Without it a failing event sat at the head of the queue and was
+ * re-sent on the very next tick, three times in 20 minutes, against an API that
+ * was telling us to wait.
+ */
+export const RETRY_BACKOFF_SECONDS = Math.max(0, Number(process.env.RETRY_BACKOFF_SECONDS ?? 900) || 0);
+
 export async function getPhase1Events(
   conn: mysql.Connection,
   eventType: string,
@@ -111,6 +120,12 @@ export async function getPhase1Events(
   // LIMIT interpolated directly — mysql2 execute() can fail with LIMIT ? on some MySQL versions
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
+  // NEWEST DATE FIRST. This used to be `id ASC`, i.e. oldest-seeded first: every
+  // nightly pass re-seeds the whole attribution window (22 reports × 15 dates per
+  // profile) and a resume/onboarding backfill adds 30–60 dates on top, so
+  // yesterday — the one date nobody has yet — queued behind hundreds of
+  // re-fetches of days we already hold and sat PENDING for most of a day.
+  // Retried events are held back by RETRY_BACKOFF_SECONDS × attempts.
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
            retry_count, marketplace, marketplace_id, profile_id, status
@@ -119,6 +134,7 @@ export async function getPhase1Events(
       AND event_type   = ?
       AND status       = 1
       AND retry_count  < 3
+      AND (retry_count = 0 OR updated_at <= UNIX_TIMESTAMP() - retry_count * ${RETRY_BACKOFF_SECONDS})
       AND (
         event_details IS NULL
         OR event_details = ''
@@ -126,7 +142,7 @@ export async function getPhase1Events(
         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
       )${profCond}
-    ORDER BY priority ASC, id ASC
+    ORDER BY priority ASC, event_date DESC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
   return rows as EventRow[];
@@ -141,6 +157,11 @@ export async function getPhase2Events(
   // Phase 2: PENDING events that already have a report_id saved
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
+  // LEAST-RECENTLY-CHECKED FIRST. Every status check that finds the report still
+  // processing puts the row back to PENDING and bumps updated_at, so ordering on
+  // it rotates through the backlog. Under `id ASC` the same LIMIT oldest reports
+  // were polled every tick while Amazon was still building them, and every report
+  // requested after them — however long since COMPLETED — was never looked at.
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
            retry_count, marketplace, marketplace_id, profile_id, status
@@ -154,7 +175,7 @@ export async function getPhase2Events(
       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL
       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != ''
       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'${profCond}
-    ORDER BY priority ASC, id ASC
+    ORDER BY priority ASC, updated_at ASC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
   return rows as EventRow[];
@@ -236,6 +257,49 @@ export async function bumpRetryKeepPending(
      WHERE id = ?`,
     [note ?? null, eventId],
   );
+}
+
+/**
+ * Fail every not-yet-requested PENDING event of one report type in one
+ * marketplace — used when Amazon refuses the report type itself (SP-API 403:
+ * the app or the seller's authorization lacks the role). Every sibling would get
+ * the same 403, so sending them one by one only burns quota (2s apart, 10 per
+ * tick) and floods the log.
+ *
+ * retry_count is raised to 3 — "permanently failed" — on purpose: the seeder's
+ * strict skip rule re-seeds exactly those rows at its next daily boundary, so
+ * once the seller re-authorizes with the role the window back-fills by itself
+ * at the cost of one refused request per day until then.
+ *
+ * Returns the number of rows failed (including the one that hit the 403).
+ */
+export async function failPendingReportType(
+  conn: mysql.Connection,
+  eventType: string,
+  eventName: string,
+  marketplaceId: string,
+  note: string,
+): Promise<number> {
+  const [result] = await conn.execute<mysql.ResultSetHeader>(
+    `UPDATE system_event_processes
+     SET event_status = 'FAILED',
+         retry_count  = GREATEST(retry_count, 3),
+         note         = ?,
+         updated_at   = UNIX_TIMESTAMP()
+     WHERE event_status = 'PENDING'
+       AND event_type     = ?
+       AND event_name     = ?
+       AND marketplace_id = ?
+       AND (
+         event_details IS NULL
+         OR event_details = ''
+         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
+         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
+         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
+       )`,
+    [note.substring(0, 1000), eventType, eventName, marketplaceId],
+  );
+  return result.affectedRows;
 }
 
 export async function getPendingCount(conn: mysql.Connection): Promise<number> {

@@ -84,7 +84,7 @@ async function fetchDataArrivedMetrics(dbName: string): Promise<DataArrivedMetri
         COALESCE(SUM(clicks),      0) AS clicks,
         COALESCE(SUM(impressions), 0) AS impressions
       FROM (
-        SELECT cost, sales14d AS attr_sales, clicks, impressions
+        SELECT cost, sales7d AS attr_sales, clicks, impressions
           FROM sp_campaigns_report
          WHERE report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
         UNION ALL

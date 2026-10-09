@@ -59,7 +59,7 @@ export const orderSyncQueue          = makeQueue<{ userId: string; dbName: strin
 export const daypartingExecutionQueue  = makeQueue<{ userId: string; dbName: string; marketplaceId: string }>(QUEUE_NAMES.DAYPARTING_EXECUTION, 2, 15_000);
 export const keywordHarvestingQueue    = makeQueue<{ userId: string; dbName: string; marketplaceId: string; mode: string; masterRuleId?: number }>(QUEUE_NAMES.KEYWORD_HARVESTING, 2, 30_000);
 export const campaignExecutionQueue = makeQueue<CampaignExecutionJobData>(QUEUE_NAMES.CAMPAIGN_EXECUTION, 2, 60_000, 'fixed');
-// Seeder queue: daily 01:00 AM job that populates system_event_processes
+// Seeder queue: hourly job that populates system_event_processes
 // from user_data_scheduler config — replacing the PHP scheduler seeder.
 // Concurrency 1, generous timeout (5 min) for large user bases.
 export const seederQueue            = makeQueue<Record<string, never>>(QUEUE_NAMES.EVENT_SEEDER, 2, 60_000, 'fixed');

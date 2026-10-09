@@ -308,6 +308,10 @@ async function syncAdGroups(
           raw = await client.post<unknown>(src.path, body, src.acceptType);
         } else {
           raw = await client.get<unknown>(src.path, {
+            // Explicit, lowercase (SD v2 rejects uppercase) and including archived — same filter
+            // the SD campaign fetch uses — so every SD ad group that appears in a report gets a
+            // state row, not just the ones Amazon's default filter happens to return.
+            stateFilter: 'enabled,paused,archived',
             count: String(PAGE_SIZE),
             startIndex: String(startIndex),
           }, src.acceptType);

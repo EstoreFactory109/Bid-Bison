@@ -129,3 +129,31 @@ describe('kpiDelta', () => {
     expect(Number.isFinite(d.change_percentage)).toBe(true);
   });
 });
+
+describe('buildPerformanceMetrics — ratios come from period totals', () => {
+  // Two days of rows carrying (wrong-to-sum) per-row ratios. The builder must
+  // ignore those and divide the totals instead.
+  const days = [
+    row({ spend: 10, sales: 40, clicks: 20, unit_ordered: 2, impressions: 1000, CVR: 10, CPC: 0.5, SPC: 2, CTR: 2 }),
+    row({ spend: 30, sales: 60, clicks: 80, unit_ordered: 6, impressions: 3000, CVR: 7.5, CPC: 0.38, SPC: 0.75, CTR: 2.67 }),
+  ];
+
+  it('computes CVR, CPC, SPC and CTR as total numerator over total denominator', () => {
+    const m = buildPerformanceMetrics(days, days, 0, 0);
+
+    expect(m.cvr.current).toBe(8);     // 8 orders / 100 clicks
+    expect(m.cpc.current).toBe(0.4);   // $40 / 100 clicks
+    expect(m.spc.current).toBe(1);     // $100 / 100 clicks
+    expect(m.ctr.current).toBe(2.5);   // 100 clicks / 4000 impressions
+    expect(m.cvr.prev).toBe(8);
+  });
+
+  it('returns zero instead of dividing by zero', () => {
+    const m = buildPerformanceMetrics([row({ spend: 5 })], [], 0, 0);
+
+    expect(m.cvr.current).toBe(0);
+    expect(m.cpc.current).toBe(0);
+    expect(m.spc.current).toBe(0);
+    expect(m.ctr.current).toBe(0);
+  });
+});

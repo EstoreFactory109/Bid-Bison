@@ -201,14 +201,17 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/out-of-stock.png" style={{ width: "30px" }} />
       ),
       color: "#8d2ce1",
-      what: "This product currently has zero units in stock, or its listing isn't fully active.",
-      why: "Covers every zero-stock product, split by listing status: Active, Incomplete, or Inactive.",
+      what: "This listing currently has zero units available to sell.",
+      why: "Counts listings (SKUs) in your latest Amazon listings report with zero available stock, as Seller Central does. Incomplete listings with zero stock have their own tab but are not counted as out of stock.",
       action: "Open the list and switch between the Active / Incomplete / Inactive tabs to see and resolve each category.",
       // Sub-tabs shown inside the product-list modal — all three read from the
       // same zero-stock dataset, just filtered by listing status server-side.
+      // The badge counts Active + Inactive only: an out-of-stock listing shows as
+      // "Inactive (Out of Stock)" in Seller Central, while an Incomplete listing is a
+      // setup problem, not a stockout — adding it inflated the count vs Seller Central.
       subTabs: [
         { key: "out_of_stock", label: "Active Products" },
-        { key: "incomplete_products", label: "Incomplete Products" },
+        { key: "incomplete_products", label: "Incomplete Products", inBadge: false },
         { key: "inactive_products", label: "Inactive Products" },
       ],
     },
@@ -600,22 +603,26 @@ const RecommendationAndAlerts = () => {
                       })
                     : data?.map((d) => {
                         // Rows with sub-tabs (e.g. Out of Stock → Active/Incomplete/Inactive)
-                        // show the combined count on the badge; opening the modal starts
-                        // on the first sub-tab.
+                        // show the combined count of the badge-counted sub-tabs (those
+                        // without inBadge: false). The row stays clickable while ANY
+                        // sub-tab has rows, and the modal opens on the first one that does.
+                        const tabCount = (t) => alert_list?.[t.key] || 0;
                         const rowCount = d?.subTabs
-                          ? d.subTabs.reduce(
-                              (sum, t) => sum + (alert_list?.[t.key] || 0),
-                              0
-                            )
+                          ? d.subTabs
+                              .filter((t) => t?.inBadge !== false)
+                              .reduce((sum, t) => sum + tabCount(t), 0)
                           : alert_list?.[d?.key_name] || 0;
+                        const openableCount = d?.subTabs
+                          ? d.subTabs.reduce((sum, t) => sum + tabCount(t), 0)
+                          : rowCount;
                         return (
                           <>
                             <div
                               className="row cursor-pointer"
                               onClick={() => {
-                                if (rowCount > 0) {
+                                if (openableCount > 0) {
                                   const initialType = d?.subTabs
-                                    ? d.subTabs[0].key
+                                    ? (d.subTabs.find((t) => tabCount(t) > 0) || d.subTabs[0]).key
                                     : d?.key_name;
                                   const apiObj = {
                                     ...product_list_filter,

@@ -3,7 +3,8 @@
  *
  * BullMQ worker that processes seed-events jobs from the event-seeder queue.
  *
- * A single daily 01:00 AM repeat job is registered in scheduler.service.ts.
+ * A single hourly repeat job (EVENT_SEEDER_CRON, default :05 past the hour) is
+ * registered in scheduler.service.ts.
  * Concurrency is set to 1 — only one seeding run executes at a time so we
  * don't create race conditions across multiple Node instances.
  *

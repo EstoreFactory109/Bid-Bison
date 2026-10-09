@@ -395,7 +395,7 @@ export const metrics_filter = {
     CPM: "CPM",
     SPM: "SPM",
     CTR: "CTR",
-    sales14d: "Attributed Sales (14 Day)",
+    sales14d: "Attributed Sales",
     ad_sales_percentage: "Ad Sales Percentage",
   },
   operators_dd_data: {

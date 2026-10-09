@@ -7,66 +7,51 @@ import { Wrapper } from "./style";
 const { RangePicker } = DatePicker;
 
 // Data is always one day behind — cap all ranges at yesterday.
-const latestDate = dayjs().subtract(1, "d");
+// Computed on every read (not once at module load) so a tab left open past
+// midnight doesn't keep serving the previous day's ranges.
+export const getLatestDate = () => dayjs().subtract(1, "d").startOf("day");
 
-export const rangePresets = [
-  {
-    label: "Today",
-    value: [latestDate, latestDate],
-    filterKey: "today",
-  },
-  {
-    label: "Yesterday",
-    value: [latestDate.subtract(1, "d"), latestDate.subtract(1, "d")],
-    filterKey: "yesterday",
-  },
-  {
-    label: "Last 7 days",
-    value: [latestDate.subtract(6, "d"), latestDate],
-    filterKey: "last_7_days",
-  },
-  {
-    label: "This week",
-    value: [dayjs().startOf("week"), latestDate],
-    filterKey: "this_week",
-  },
+type PresetRange = [dayjs.Dayjs, dayjs.Dayjs];
+
+// Every preset is anchored on the latest day with data (yesterday). There is
+// no "Today" preset: today's data has not landed yet, and the old "Today"
+// preset actually showed yesterday while "Yesterday" showed the day before.
+// Calendar periods ("This week", "This month", ...) are the period containing
+// the latest day, so on the 1st "This month" never yields an end-before-start
+// range.
+const presetDefs: { label: string; filterKey: string; range: (l: dayjs.Dayjs) => PresetRange }[] = [
+  { label: "Yesterday", filterKey: "yesterday", range: (l) => [l, l] },
+  { label: "Last 7 days", filterKey: "last_7_days", range: (l) => [l.subtract(6, "d"), l] },
+  { label: "This week", filterKey: "this_week", range: (l) => [l.startOf("week"), l] },
   {
     label: "Last week",
-    value: [
-      dayjs().subtract(1, "week").startOf("week"),
-      dayjs().subtract(1, "week").endOf("week"),
-    ],
     filterKey: "last_week",
+    range: (l) => [
+      l.subtract(1, "week").startOf("week"),
+      l.subtract(1, "week").endOf("week"),
+    ],
   },
-  {
-    label: "Last 30 days",
-    value: [latestDate.subtract(29, "d"), latestDate],
-    filterKey: "last_30_days",
-  },
-  {
-    label: "This month",
-    value: [dayjs().startOf("month"), latestDate],
-    filterKey: "this_month",
-  },
+  { label: "Last 30 days", filterKey: "last_30_days", range: (l) => [l.subtract(29, "d"), l] },
+  { label: "This month", filterKey: "this_month", range: (l) => [l.startOf("month"), l] },
   {
     label: "Last month",
-    value: [
-      dayjs().subtract(1, "month").startOf("month"),
-      dayjs().subtract(1, "month").endOf("month"),
-    ],
     filterKey: "last_month",
+    range: (l) => [
+      l.subtract(1, "month").startOf("month"),
+      l.subtract(1, "month").endOf("month"),
+    ],
   },
-  {
-    label: "Year to date",
-    value: [dayjs().startOf("year"), latestDate],
-    filterKey: "year_to_date",
-  },
-  {
-    label: "Life Time",
-    value: [dayjs("2020-01-01"), latestDate],
-    filterKey: "life_time",
-  },
+  { label: "Year to date", filterKey: "year_to_date", range: (l) => [l.startOf("year"), l] },
+  { label: "Life Time", filterKey: "life_time", range: (l) => [dayjs("2020-01-01"), l] },
 ];
+
+export const rangePresets = presetDefs.map(({ label, filterKey, range }) => ({
+  label,
+  filterKey,
+  get value(): PresetRange {
+    return range(getLatestDate());
+  },
+}));
 
 const RangePickerESF = (props) => {
   const { presets, id, value, onPresetSelect, ...rest } = props;
@@ -121,7 +106,7 @@ const RangePickerESF = (props) => {
         classNames={{ popup: { root: id } }}
         onOpenChange={() => setIsOpen(!isOpen)}
         size="large"
-        disabledDate={(current) => current && current > latestDate.endOf("day")}
+        disabledDate={(current) => current && current > getLatestDate().endOf("day")}
         {...rest}
       />
     </Wrapper>

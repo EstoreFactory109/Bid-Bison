@@ -37,8 +37,8 @@ const CampaignList = (props) => {
 
   const [all_filters, set_all_filters] = useState({
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
     portfolioId: "",
   });
 
@@ -377,7 +377,7 @@ const CampaignList = (props) => {
       render: (text) => <span className="">{NumberWithCommas(text)}</span>,
     },
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 180,

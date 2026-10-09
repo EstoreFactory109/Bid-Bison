@@ -19,6 +19,12 @@ router.get('/targeting/product-search-term', authMiddleware, (req, res) =>
   advertisingController.getTargetingProductSearchTermList(req, res),
 );
 
+// GET /api/v1/targeting/product-audience-list
+// SP product/category/auto targets + SD product/audience targets (no keywords).
+router.get('/targeting/product-audience-list', authMiddleware, (req, res) =>
+  advertisingController.getTargetingProductAudienceList(req, res),
+);
+
 // POST /api/v1/targeting/sync
 router.post('/targeting/sync', authMiddleware, (req, res) =>
   advertisingController.triggerTargetingSync(req, res),

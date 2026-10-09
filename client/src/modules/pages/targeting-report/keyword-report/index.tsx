@@ -33,6 +33,7 @@ import ReportBulkAction from "./lib/report-bulk-action";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { formatTargetingText } from "../../../../utils/targeting-text";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
@@ -76,8 +77,8 @@ const Keyword = () => {
     keyword: null,
     campaign_status: null,
     campaign_type: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   // console.log("metrics_filter_obj", metrics_filter_obj)
@@ -370,7 +371,15 @@ const Keyword = () => {
       key: "keyword",
       width: 250,
       sortOn: true,
-      render: (text) => <span className="fw-bold">{text}</span>,
+      // Product/auto targets arrive as raw expressions (asin-expanded="B0…", close-match).
+      render: (text, record) => {
+        const label = formatTargetingText(text || record?.targeting);
+        return label ? (
+          <span className="fw-bold" title={text || record?.targeting}>{label}</span>
+        ) : (
+          <span className="text-muted">—</span>
+        );
+      },
     },
     {
       title: "Keyword Match Type",
@@ -724,7 +733,7 @@ const Keyword = () => {
       render: (text) => <span className="">{NumberWithCommas(text)}</span>,
     },
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 200,

@@ -523,11 +523,16 @@ async function scheduleWeeklyEmails(
 }
 
 /**
- * Register a daily 05:00 AM job that seeds `system_event_processes` rows
- * from each user's `user_data_scheduler` config.
+ * Register the recurring job that seeds `system_event_processes` rows from each
+ * user's `user_data_scheduler` config.
  *
- * This replaces the PHP scheduler-seeder layer:
- *   user_data_scheduler config → PENDING events → Python scheduler → Lambda
+ * HOURLY, not once a day at 01:00 UTC. A single UTC run cannot suit every
+ * marketplace: 01:00 UTC is 18:00 Pacific, so a US profile's "yesterday" was
+ * fetched six hours before it ended and the dashboard's latest day read short
+ * for a whole day. The seeder now picks each profile's day by its own clock
+ * (seedClock in event-seeder.service.ts) and is idempotent within a seeding
+ * day, so running it every hour simply lets each marketplace's new day be
+ * seeded soon after it settles. Override with EVENT_SEEDER_CRON.
  *
  * Stale repeat entries are purged first so an old schedule never fires
  * alongside the new one after a server restart.
@@ -541,7 +546,7 @@ async function scheduleEventSeeding(): Promise<void> {
       {},
       {
         jobId:  'daily-event-seeder',
-        repeat: { pattern: '0 1 * * *' }, // 01:00 AM daily
+        repeat: { pattern: process.env['EVENT_SEEDER_CRON'] || '5 * * * *' }, // hourly at :05
       },
     )
     .catch((err: Error) =>

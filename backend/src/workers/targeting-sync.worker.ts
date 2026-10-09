@@ -37,8 +37,11 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),
       ROUND((SUM(clicks)/NULLIF(SUM(impressions),0))*100, 2),
       ROUND(SUM(cost), 2),
-      SUM(purchases14d), SUM(purchases14d),
-      ROUND(SUM(sales14d), 2), ROUND(SUM(sales14d), 2),
+      -- Each Amazon window into its own column. Both used to be filled from the 14-day
+      -- columns, which left sales7d holding 14-day numbers; reads show SP on 7 days
+      -- (the Amazon console's SP window), so the 7d column must hold the 7-day value.
+      SUM(purchases7d), SUM(purchases14d),
+      ROUND(SUM(sales7d), 2), ROUND(SUM(sales14d), 2),
       MAX(portfolio_id), MAX(keyword_bid),
       MAX(ad_group_name), MAX(ad_group_id),
       MAX(keyword_type), MAX(match_type), MAX(targeting),
@@ -131,7 +134,10 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
        ad_group_name, ad_group_id, targeting_type, marketplace_id, profile_id, report_date,
        created_at, updated_at)
     SELECT
-      MAX(targeting_id), MAX(targeting_text), MAX(ad_keyword_status),
+      -- The pipeline requests targetingExpression (not targetingText) for sdTargeting, so
+      -- targeting_text is normally empty: fall back to the expression or every SD target is
+      -- stored with no text and lists blank on the Keyword Report.
+      MAX(targeting_id), MAX(COALESCE(NULLIF(targeting_text, ''), NULLIF(targeting_expression, ''))), MAX(ad_keyword_status),
       MAX(campaign_name), campaign_id, 'SPONSORED_DISPLAY',
       SUM(impressions), SUM(clicks),
       ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),
@@ -174,8 +180,9 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       MAX(campaign_name), campaign_id, 'SPONSORED_PRODUCTS', MAX(campaign_status),
       MAX(ad_group_name), MAX(ad_group_id), MAX(portfolio_id),
       SUM(impressions), SUM(clicks), ROUND(SUM(cost), 2),
-      SUM(purchases14d), SUM(purchases14d),
-      ROUND(SUM(sales14d), 2), ROUND(SUM(sales14d), 2),
+      -- Each window into its own column (see the SP targeting insert above).
+      SUM(purchases7d), SUM(purchases14d),
+      ROUND(SUM(sales7d), 2), ROUND(SUM(sales14d), 2),
       marketplace_id, MAX(profile_id), MAX(report_date),
       ?, ?
     FROM sp_search_term_report

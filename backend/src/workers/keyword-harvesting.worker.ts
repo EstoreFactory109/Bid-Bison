@@ -7,8 +7,12 @@
  *   1. Fetch 30-day aggregate metrics for every search term in the
  *      configured campaigns (from sp_search_term_report).
  *   2. Evaluate the rule's criteria (ACoS, ROAS, sales, clicks, etc.).
- *   3. Skip search terms that already exist as keywords in the campaign
- *      OR were already harvested today (dedup guard).
+ *   3. Skip search terms that already exist as keywords in the campaign (any match
+ *      type, not archived — from the synced reports AND the full keyword list bid-sync
+ *      mirrors), are negative keywords there, were harvested into it by Bid Bison
+ *      recently, OR were already processed today (dedup guard). Text is compared
+ *      case- and whitespace-insensitively. ASIN search terms are skipped: a product is
+ *      targeted as a product, never created as a keyword (or negative keyword).
  *   4. Create the qualifying search terms as ENABLED keywords via Amazon
  *      Advertising API (default EXACT match; rule can override via filtered_by).
  *   5. Independently, if the rule has a separate negative_criteria AND
@@ -35,6 +39,11 @@ import { logger }                           from '../utils/logger.js';
 import { dataFetchGate }                    from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }            from '../services/subscription-pause-gate.service.js';
 import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
+import {
+  keywordEntityRepository,
+  normalizeKeywordText,
+  ASIN_TERM_RE,
+} from '../repositories/keyword-entity.repository.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -153,7 +162,7 @@ async function alreadyHarvestedToday(
        AND rule_type = 'search_term'`,
     [ruleId, marketplaceId, today()],
   ).catch(() => [[] as RowDataPacket[], null]);
-  return new Set((rows as RowDataPacket[]).map(r => String(r['keyword_text'] ?? '').toLowerCase()));
+  return new Set((rows as RowDataPacket[]).map(r => normalizeKeywordText(r['keyword_text'])));
 }
 
 // ─── existing keyword check ───────────────────────────────────────────────────
@@ -166,14 +175,40 @@ async function getExistingKeywords(
   // The keyword text is stored in `targeting` on synced rows; the legacy `keyword` column is
   // NULL on real tenants. Without COALESCE this guard matched nothing and the worker would
   // re-attempt keywords that already exist (Amazon then rejects them as duplicates).
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw FROM all_targeting_list
-     WHERE campaign_id = ? AND marketplace_id = ?
-       AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
-       AND match_type IN ('EXACT', 'PHRASE', 'BROAD')`,
-    [campaignId, marketplaceId],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  return new Set((rows as RowDataPacket[]).map(r => String(r['kw'] ?? '')));
+  //
+  // Archived keywords do not count (Amazon allows a fresh keyword where one was archived);
+  // paused ones do — the keyword is still there, and a second copy would be rejected.
+  //
+  // all_targeting_list only knows keywords that served in the last 30 days, so three more
+  // sources are added: the full keyword list bid-sync mirrors from Amazon, the campaign's
+  // negative keywords (a positive keyword next to a negative of the same text never serves),
+  // and what Bid Bison itself harvested into the campaign that no sync has picked up yet.
+  const [[rows], blocked, [logRows]] = await Promise.all([
+    pool.query<RowDataPacket[]>(
+      `SELECT COALESCE(NULLIF(keyword, ''), targeting) AS kw FROM all_targeting_list
+       WHERE campaign_id = ? AND marketplace_id = ?
+         AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+         AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
+         AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'`,
+      [campaignId, marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const),
+    keywordEntityRepository.listBlockedTermsForCampaign(pool, marketplaceId, campaignId),
+    pool.query<RowDataPacket[]>(
+      `SELECT keyword_text AS kw FROM adv_applied_rule_logs
+       WHERE campaign_id = ? AND marketplace_id = ? AND rule_type = 'search_term'
+         AND status = 'success'
+         AND COALESCE(display_change_text, '') NOT LIKE 'Negate %'
+         AND COALESCE(display_change_text, '') NOT LIKE 'Manual: negate %'
+         AND created_at >= NOW() - INTERVAL 30 DAY`,
+      [campaignId, marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const),
+  ]);
+  const out = new Set<string>(blocked);
+  for (const r of [...(rows as RowDataPacket[]), ...(logRows as RowDataPacket[])]) {
+    const k = normalizeKeywordText(r['kw']);
+    if (k) out.add(k);
+  }
+  return out;
 }
 
 // ─── log helper ───────────────────────────────────────────────────────────────
@@ -294,16 +329,19 @@ async function executeHarvestRule(
   const toNegative: Array<{ campaign_id: string; ad_group_id?: string; keyword_text: string; match_type: string }> = [];
   const harvestedKeys = new Set<string>(); // terms promoted this run — never negate these
   const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
-  let evaluated = 0, matched = 0, negated = 0;
+  let evaluated = 0, matched = 0, negated = 0, skippedAsins = 0;
 
   for (const st of searchTerms) {
     evaluated++;
-    const term       = String(st['search_term'] ?? '').trim();
+    const term       = String(st['search_term'] ?? '').trim().replace(/\s+/g, ' ');
     const campaignId = String(st['campaign_id'] ?? '');
-    const termKey    = term.toLowerCase();
+    const termKey    = normalizeKeywordText(term);
 
     if (!term) continue;
     if (harvestedToday.has(termKey)) continue; // already processed today (harvest or negative)
+    // An ASIN search term is a product: creating it as a keyword (or a negative keyword)
+    // targets the ten-character string, not the product.
+    if (ASIN_TERM_RE.test(term)) { skippedAsins++; continue; }
 
     const adGroupId   = String(st['ad_group_id'] ?? '');
     const campaignName= String(st['campaign_name'] ?? '');
@@ -425,6 +463,7 @@ async function executeHarvestRule(
 
   logger.info(
     `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
+    `skipped_asins=${skippedAsins} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );

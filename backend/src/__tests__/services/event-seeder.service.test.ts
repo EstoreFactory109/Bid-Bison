@@ -22,7 +22,7 @@
  * night is a different bug from the one being fixed.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -50,7 +50,7 @@ vi.mock('../../lib/queue.js', () => ({
   campaignSyncQueue: { add: vi.fn().mockResolvedValue({ id: 'job-mock' }) },
 }));
 
-import { eventSeederService, refreshableDates } from '../../services/event-seeder.service.js';
+import { eventSeederService, refreshableDates, seedClock } from '../../services/event-seeder.service.js';
 import { campaignSyncQueue } from '../../lib/queue.js';
 import {
   eventSeederRepository,
@@ -307,6 +307,12 @@ describe('seedForUser — how the two lookups are split', () => {
   };
 
   it('puts EVERY advertising date on the loose filter, as before', async () => {
+    // Pinned to mid-morning Pacific, when the profile-local day (seedClock) and
+    // the UTC day this test's daysAgo() uses agree.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-08T15:00:00Z'));
+    onTestFinished(() => { vi.useRealTimers(); });
+
     const { reopened, settled } = await lookups({
       event_type: 'Advertising Report',
       event_name: 'SP Campaigns',
@@ -494,5 +500,100 @@ describe('refreshWindowBackfillService — one shared connection, not a pool per
 
   it('keeps a failed tenant from aborting the sweep', () => {
     expect(backfill).toMatch(/catch\s*\([\s\S]*tenantsFailed \+= 1/);
+  });
+});
+
+describe('seedClock — which day is "yesterday", per marketplace', () => {
+  /**
+   * THE BUG THIS PINS. The seeder ran once at 01:00 UTC and called the UTC date
+   * before that "yesterday". Amazon Ads buckets report dates in the PROFILE's
+   * timezone, and 01:00 UTC is 18:00 Pacific on that very day — so a US
+   * profile's latest day was fetched six hours before it ended. Measured on a
+   * live account: Oct 1–6 matched Amazon exactly, Oct 7 read 54 clicks against
+   * Amazon's 68, and stayed short until the next night.
+   */
+  const at = (iso: string) => Date.parse(iso);
+  const sec = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+  const adv = (marketplace_id: string) => ({ event_type: 'Advertising Report', marketplace_id });
+  const sp  = { event_type: 'SP API Report', marketplace_id: 'ATVPDKIKX0DER' };
+
+  it('does not offer a US profile its current day at 01:00 UTC (18:00 Pacific)', () => {
+    // Oct 7 has not ended in Los Angeles: it must not be seedable yet.
+    expect(seedClock(adv('ATVPDKIKX0DER'), at('2026-10-08T01:00:00Z')).today).toBe('2026-10-07');
+  });
+
+  it('offers it once the day has ended locally and settled', () => {
+    expect(seedClock(adv('ATVPDKIKX0DER'), at('2026-10-08T09:30:00Z')).today).toBe('2026-10-07'); // 02:30 PDT
+    const c = seedClock(adv('ATVPDKIKX0DER'), at('2026-10-08T10:30:00Z'));                          // 03:30 PDT
+    expect(c.today).toBe('2026-10-08');
+    expect(c.boundary).toBe(sec('2026-10-08T10:00:00Z')); // local midnight + 3h
+  });
+
+  it('follows the profile clock east of UTC too', () => {
+    const jp = seedClock(adv('A1VC38T7YXB528'), at('2026-10-07T18:30:00Z')); // 03:30 JST Oct 8
+    expect(jp.today).toBe('2026-10-08');
+    expect(jp.boundary).toBe(sec('2026-10-07T18:00:00Z'));
+
+    const uk = seedClock(adv('A1F83G8C2ARO7P'), at('2026-10-08T02:30:00Z')); // 03:30 BST
+    expect(uk.today).toBe('2026-10-08');
+    expect(uk.boundary).toBe(sec('2026-10-08T02:00:00Z'));
+  });
+
+  it('handles the standard-time offset after DST ends', () => {
+    const c = seedClock(adv('ATVPDKIKX0DER'), at('2026-11-02T12:00:00Z')); // 04:00 PST
+    expect(c.today).toBe('2026-11-02');
+    expect(c.boundary).toBe(sec('2026-11-02T11:00:00Z'));
+  });
+
+  it('keeps SP-API reports on UTC days with no settle delay', () => {
+    const c = seedClock(sp, at('2026-10-08T00:30:00Z'));
+    expect(c.today).toBe('2026-10-08');
+    expect(c.boundary).toBe(sec('2026-10-08T00:00:00Z'));
+  });
+
+  it('falls back to UTC for a marketplace it does not know', () => {
+    expect(seedClock(adv('UNKNOWN'), at('2026-10-08T04:00:00Z')).today).toBe('2026-10-08');
+  });
+});
+
+describe('seedForUser — profile-local dates and the once-per-day re-fetch', () => {
+  const advCfg = (): SchedulerConfig => cfg({
+    event_type: 'Advertising Report',
+    event_name: 'SP Campaigns',
+    update_daily_days: 15,
+  });
+
+  it('seeds the ADV window from the profile-local yesterday, not the UTC one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-08T01:00:00Z')); // 18:00 PDT Oct 7
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg()]);
+    await eventSeederService.seedForUser('187', 'esf_db_clock_test');
+
+    const call = vi.mocked(eventSeederRepository).getExistingEventDates.mock.calls
+      .find(c => c[3] === 'attribution')!;
+    const dates = call[2] as string[];
+    expect(dates).not.toContain('2026-10-07');
+    expect(dates).toContain('2026-10-06');
+    expect(dates).toHaveLength(15);
+  });
+
+  it('passes the seeding-day boundary to BOTH lookups, so an hourly run re-fetches nothing twice', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-08T15:00:00Z'));
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg(), cfg()]);
+    await eventSeederService.seedForUser('187', 'esf_db_clock_test');
+
+    const calls = vi.mocked(eventSeederRepository).getExistingEventDates.mock.calls;
+    expect(calls.length).toBe(4);
+    for (const c of calls) expect(typeof c[4]).toBe('number');
+
+    const advBoundary = calls.filter(c => c[3] === 'attribution').map(c => c[4]);
+    expect(advBoundary).toEqual([Math.floor(Date.parse('2026-10-08T10:00:00Z') / 1000)]);
+    const spBoundary = calls.filter(c => c[3] === 'refresh').map(c => c[4]);
+    expect(spBoundary).toEqual([Math.floor(Date.parse('2026-10-08T00:00:00Z') / 1000)]);
   });
 });

@@ -42,7 +42,7 @@ const PlacementReport = () => {
   // Metrics Filter Start
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
   const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
-  const [sum_of_all_data, set_sum_of_all_data] = useState({});
+  const [sum_of_all_data, set_sum_of_all_data] = useState<Record<string, any>>({});
   const [budgetAmount, setBudgetAmount] = useState("");
   const [allowApi, setAllowApi] = useState(false);
 
@@ -85,8 +85,8 @@ const PlacementReport = () => {
     // ad_keyword_status: null,
     campaign_state: null,
     advertising_type: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   useEffect(() => {
@@ -487,7 +487,7 @@ const PlacementReport = () => {
       render: (text) => <span className="">{NumberWithCommas(text)}</span>,
     },
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 200,
@@ -499,7 +499,36 @@ const PlacementReport = () => {
         </span>
       ),
     },
+    {
+      title: "Orders",
+      dataIndex: "orders",
+      key: "orders",
+      width: 120,
+      render: (text) => <span className="">{NumberWithCommas(text)}</span>,
+    },
+    {
+      title: "Conversion Rate (CVR)",
+      key: "CVR",
+      width: 200,
+      // Not returned per row; orders / clicks, the same definition the Total row uses.
+      render: (_text, record) => {
+        const clicks = Number(record?.clicks) || 0;
+        const orders = Number(record?.orders) || 0;
+        return <span>{NumberWithCommas(clicks > 0 ? (orders / clicks) * 100 : 0)}%</span>;
+      },
+    },
   ];
+
+  // Total row: sums and ratios computed server-side over the whole filtered range.
+  const sumCell = (index, value, opts: { prefix?: string; suffix?: string } = {}) => (
+    <Table.Summary.Cell index={index}>
+      <label className="fw-bold">
+        {opts.prefix}
+        {NumberWithCommas(value ?? 0)}
+        {opts.suffix}
+      </label>
+    </Table.Summary.Cell>
+  );
 
   return (
     <>
@@ -986,6 +1015,21 @@ const PlacementReport = () => {
                                 Total {totalPage} Placement
                               </label>
                             </Table.Summary.Cell>
+                            <Table.Summary.Cell index={2} colSpan={4}></Table.Summary.Cell>
+                            {sumCell(6, sum_of_all_data?.clicks)}
+                            {sumCell(7, sum_of_all_data?.spend, { prefix: selected_currency_sign })}
+                            {sumCell(8, sum_of_all_data?.ACoS, { suffix: "%" })}
+                            {sumCell(9, sum_of_all_data?.CPC, { prefix: selected_currency_sign })}
+                            {sumCell(10, sum_of_all_data?.CPM)}
+                            {sumCell(11, sum_of_all_data?.CTR, { suffix: "%" })}
+                            {sumCell(12, sum_of_all_data?.RoAS)}
+                            {sumCell(13, sum_of_all_data?.RoAS_per, { suffix: "%" })}
+                            {sumCell(14, sum_of_all_data?.SPC)}
+                            {sumCell(15, sum_of_all_data?.SPM)}
+                            {sumCell(16, sum_of_all_data?.impressions)}
+                            {sumCell(17, sum_of_all_data?.sales14d ?? sum_of_all_data?.sales, { prefix: selected_currency_sign })}
+                            {sumCell(18, sum_of_all_data?.orders)}
+                            {sumCell(19, sum_of_all_data?.CVR, { suffix: "%" })}
                           </Table.Summary.Row>
                         </Table.Summary>
                       )}

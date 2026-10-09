@@ -159,7 +159,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 | `ai-optimization.service.ts` | Campaign health scoring, recommendations, anomaly detection, simulation. |
 | `user-management.service.ts` | Admin user management (list, create, update, soft-delete, agency↔seller mappings, country stats). |
 | `user-setting.service.ts` | Amazon credential management (SP-API OAuth exchange, Advertising-API OAuth, profile selection, storage in tenant DB). |
-| `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and daily via `seederQueue`. |
+| `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and hourly via `seederQueue`. |
 | `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. Also closes the integration-complete latch for accounts that owe no follow-up. |
 | `integration-complete-email.service.ts` | Sweep (rides the first-analysis sweep): sends the "we have finished integrating everything" email once a large account's onboarding backlog drains. Owns the one-time rollout backfill of the latch. |
 | `email-log.service.ts` | Admin Email Logs: `record()` (called by `mail.service` `send()` for every email given a `logAs` name — set on user emails only), `list()`, `purgeExpired()` (30 days). |
@@ -270,7 +270,7 @@ Each is a BullMQ `Worker`, registered by side-effect import in `server.ts`:
 | `dayparting-execution.worker.ts` | `dayparting-execution` | Enables/pauses campaigns based on time-of-day day-parting config |
 | `keyword-harvesting.worker.ts` | `keyword-harvesting` | Harvests new keywords from search term reports, adds to campaigns |
 | `campaign-execution.worker.ts` | `campaign-execution` | Executes campaign creation/modification queued from the UI |
-| `event-seeder.worker.ts` | `event-seeder` | Daily 01:00 AM job: seeds `system_event_processes` from `user_data_scheduler` |
+| `event-seeder.worker.ts` | `event-seeder` | Hourly job (`EVENT_SEEDER_CRON`, default `5 * * * *`): seeds `system_event_processes` from `user_data_scheduler`. ADV dates follow the profile's local day + `ADV_REPORT_SETTLE_HOURS` (default 3); each date is (re)fetched at most once per seeding day (`seedClock`) |
 | `email-sequence.worker.ts` | `email-sequence` | All lifecycle and alert email dispatch (emails 1-6, data-arrived, integration-complete, reconnect, weekly, alerts) plus the team notifications (`card-not-connected`, `ops-daily-digest`) |
 | `first-analysis-email.worker.ts` | `first-analysis-email` | Periodic sweep (every 15 min): sends "first analysis ready" once new user's data settles, then runs the integration-complete sweep in the same tick |
 | `user-db-migration.worker.ts` | `user-db-migration` | Runs full tenant DB schema migration for newly provisioned databases |
@@ -620,7 +620,7 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
 | `dayparting-execution` | 2 | 15s exp | Hourly |
 | `keyword-harvesting` | 2 | 30s exp | Daily |
 | `campaign-execution` | 2 | 60s fixed | On demand |
-| `event-seeder` | 2 | 60s fixed | Daily 01:00 |
+| `event-seeder` | 2 | 60s fixed | Hourly at :05 |
 | `bid-sync` | 2 | 30s exp | Daily |
 | `first-analysis-email` | 2 | 60s fixed | Periodic sweep |
 | `email-sequence` | 3 | 60s exp | Event-driven |
@@ -677,7 +677,7 @@ The digest lists, in two sections, every signup from the last `OPS_DIGEST_LOOKBA
 
 **Report pipeline (`ts_pipeline`):**
 1. `user_data_scheduler` (tenant DB) defines which reports to fetch
-2. `event-seeder.worker.ts` creates `system_event_processes` rows daily
+2. `event-seeder.worker.ts` creates `system_event_processes` rows (hourly sweep, once per seeding day per date)
 3. `ts_pipeline reportRequester` polls pending events, calls Amazon to create report request, saves `report_id`
 4. `ts_pipeline reportDownloader` polls IN_PROGRESS events, downloads completed reports, saves parsed data to tenant DB tables
 5. Data is now available for rule evaluation, dashboard, and analytics

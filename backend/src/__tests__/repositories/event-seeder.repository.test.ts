@@ -230,6 +230,32 @@ describe('getExistingEventDates — the three skip rules', () => {
     expect(flat(sql)).toContain("DATE_FORMAT(event_date, '%Y-%m-%d')");
   });
 
+  it('with a re-seed boundary, a row created since it covers its date in every mode', async () => {
+    // What makes an hourly seeder re-fetch each date at most once per seeding
+    // day instead of 24 times.
+    for (const mode of ['strict', 'attribution', 'refresh'] as const) {
+      await eventSeederRepository.getExistingEventDates(freshDb(), 7, ['2026-09-01'], mode, 1_790_000_000);
+      const { sql, params } = lastQuery();
+      expect(flat(sql)).toContain('OR created_at >= ?)');
+      expect(params).toEqual([7, '2026-09-01', 1_790_000_000]);
+    }
+  });
+
+  it('keeps each rule intact inside the boundary clause', async () => {
+    await eventSeederRepository.getExistingEventDates(freshDb(), 1, ['2026-09-01'], 'strict', 1);
+    expect(flat(lastQuery().sql))
+      .toContain("AND (NOT (event_status = 'FAILED' AND retry_count >= 3) OR created_at >= ?)");
+
+    await eventSeederRepository.getExistingEventDates(freshDb(), 1, ['2026-09-01'], 'attribution', 1);
+    expect(flat(lastQuery().sql)).toContain(
+      "AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3) OR created_at >= ?)",
+    );
+
+    await eventSeederRepository.getExistingEventDates(freshDb(), 1, ['2026-09-01'], 'refresh', 1);
+    expect(flat(lastQuery().sql))
+      .toContain("AND (event_status IN ('PENDING','IN_PROGRESS') OR created_at >= ?)");
+  });
+
   it('touches no SQL for an empty date list, whatever the mode', async () => {
     for (const mode of ['strict', 'attribution', 'refresh'] as const) {
       // `event_date IN ()` is a syntax error.

@@ -41,8 +41,8 @@ const ProductAnalytics = (props) => {
     page: 1,
     "per-page": DefaultPerPage,
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   // Metrics Filter Start

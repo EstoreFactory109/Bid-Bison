@@ -6,6 +6,7 @@ import {
   isEnvPlanPrice,
   getFormattedPlans,
   ensureDbPlans,
+  ensureDbPlansForDisplay,
   resolvePlanKeyByPriceId,
   effectiveTrialDays,
   NO_CARD_TRIAL_DAYS,
@@ -217,14 +218,15 @@ async function getPublicUserData(userId: string | number): Promise<Record<string
 
 async function getPlans(): Promise<FormattedPlan[]> {
   // Mirror the four env-defined packages into the DB (idempotent), then serve
-  // them with live Stripe pricing.
-  await ensureDbPlans();
-  const plans = await getFormattedPlans();
-
-  // Overlay the trial length the user would actually get. The registry carries
-  // the card-collected length; with the toggle OFF the no-card length applies
-  // instead, and every surface that quotes "N-day free trial" reads this field.
-  const collectCard = await appSettingsRepository.getStripeCollectCard();
+  // them with live Stripe pricing. The card-collection setting is read alongside
+  // rather than after — the three used to run one after another.
+  const [plans, collectCard] = await Promise.all([
+    ensureDbPlansForDisplay().then(() => getFormattedPlans()),
+    // Overlay the trial length the user would actually get. The registry carries
+    // the card-collected length; with the toggle OFF the no-card length applies
+    // instead, and every surface that quotes "N-day free trial" reads this field.
+    appSettingsRepository.getStripeCollectCard(),
+  ]);
   if (collectCard) return plans;
 
   // New objects — `plans` may be the module-level cache in stripe-plans.ts.
@@ -1627,8 +1629,10 @@ async function getSubscriptionDetails(
     }
   }
 
+  // Read once — the not-live self-heal and the card check below both need it.
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+
   if (!isLive(sub)) {
-    const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
     if (stripeInfo?.stripe_id) {
       try {
         const stripeSubs = await stripeClient.listSubscriptions(stripeInfo.stripe_id);
@@ -1649,17 +1653,21 @@ async function getSubscriptionDetails(
     }
   }
 
-  // Fetched after the Stripe sync so user_data carries the fresh stripe_status
-  const userData = await getPublicUserData(userId);
-
-  // Drives the "add your card" prompts — during a no-card trial the
-  // subscription is live but has nothing Stripe could charge at trial end.
-  const stripeInfoForCard = await subscriptionRepository.getUserStripeInfo(userId);
-  const hasPaymentMethod = stripeInfoForCard?.stripe_id
-    ? await stripeClient.hasDefaultPaymentMethod(stripeInfoForCard.stripe_id)
-    : false;
-
-  const pause = await loadPauseState(userId, sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub : null);
+  // The remaining reads are independent of each other, so they run together;
+  // one after another they added a Stripe round trip (or two) plus three DB
+  // queries to every billing-page load. All of them start after the Stripe sync
+  // above, so user_data still carries the fresh stripe_status.
+  const liveSub = sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub : null;
+  const [userData, hasPaymentMethod, pause, livePlan] = await Promise.all([
+    getPublicUserData(userId),
+    // Drives the "add your card" prompts — during a no-card trial the
+    // subscription is live but has nothing Stripe could charge at trial end.
+    stripeInfo?.stripe_id
+      ? stripeClient.hasDefaultPaymentMethod(stripeInfo.stripe_id)
+      : Promise.resolve(false),
+    loadPauseState(userId, liveSub),
+    liveSub ? subscriptionRepository.getPlanById(liveSub.plan_id) : Promise.resolve(null),
+  ]);
 
   const emptyResult: SubscriptionDetailsResult = {
     has_active_plan: false,
@@ -1689,7 +1697,7 @@ async function getSubscriptionDetails(
     return emptyResult;
   }
 
-  const plan = await subscriptionRepository.getPlanById(sub.plan_id);
+  const plan = livePlan;
 
   // Tenant rows store the amount in cents (Stripe unit_amount)
   const amount = sub.amount !== null && sub.amount !== undefined ? Number(sub.amount) / 100 : null;

@@ -42,7 +42,7 @@ const AdGroupList = (props) => {
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [totalPage, setTotalPage] = useState(1);
-  const [column_data_sum, set_column_data_sum] = useState({});
+  const [column_data_sum, set_column_data_sum] = useState<Record<string, any>>({});
   const [adGroupState, setAdGroupState] = useState(null);
 
   const [selectedAdGroup, setSelectedAdGroup] = useState([]);
@@ -56,8 +56,8 @@ const AdGroupList = (props) => {
     search: "",
     campaign_name: "",
     marketplace_id: null,
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   // Metrics Filter Start
@@ -368,21 +368,28 @@ const AdGroupList = (props) => {
       dataIndex: "ad_status",
       key: "ad_status",
       width: 150,
-      render: (text, record) => {
+      render: (rawText, record) => {
+        // SD reports states in lowercase ("enabled"); normalise so the colour match works and
+        // show a dash rather than an empty red tag when no state has been synced yet.
+        const text = rawText ? String(rawText).toUpperCase() : "";
         return (
           <div className="d-flex align-items-center">
-            <Tag
-              className="fw-bolder"
-              color={
-                text === "ENABLED"
-                  ? "green"
-                  : text === "PAUSED"
-                  ? "orange"
-                  : "error"
-              }
-            >
-              {text}
-            </Tag>{" "}
+            {text ? (
+              <Tag
+                className="fw-bolder"
+                color={
+                  text === "ENABLED"
+                    ? "green"
+                    : text === "PAUSED"
+                    ? "orange"
+                    : "error"
+                }
+              >
+                {text}
+              </Tag>
+            ) : (
+              <span className="text-muted me-2">—</span>
+            )}{" "}
             <Popover
               title="Update State"
               onOpenChange={() => {
@@ -629,7 +636,7 @@ const AdGroupList = (props) => {
       render: (text) => <span className="">{NumberWithCommas(text)}</span>,
     },
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 220,
@@ -1232,7 +1239,15 @@ const AdGroupList = (props) => {
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={13}>
                             <label className="fw-bold fs-5">
-                              {selected_currency_sign} {column_data_sum?.sales}
+                              {/* The summary carries the same key as the column (sales14d);
+                                  reading `sales` left this cell blank. */}
+                              {selected_currency_sign}{" "}
+                              {NumberWithCommas(
+                                column_data_sum?.sales14d ??
+                                  column_data_sum?.sales7d ??
+                                  column_data_sum?.sales ??
+                                  0
+                              )}
                             </label>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell

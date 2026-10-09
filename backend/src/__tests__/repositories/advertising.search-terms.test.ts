@@ -44,8 +44,8 @@ describe('listSearchTerms — the harvest tab', () => {
     const sql = sqlOf(1);
     expect(sql).toContain('UNION ALL');
     expect(sql).toContain('FROM sb_search_term_report');
-    expect(sql).toContain('sales AS sales14d');
-    expect(sql).toContain('purchases AS purchases14d');
+    expect(sql).toContain('sales AS sales7d');
+    expect(sql).toContain('purchases AS purchases7d');
     expect(sql).toMatch(/'SPONSORED_BRANDS' AS campaign_type/);
   });
 

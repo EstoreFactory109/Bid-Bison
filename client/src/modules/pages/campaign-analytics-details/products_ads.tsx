@@ -58,8 +58,8 @@ const ProductAdsList = (props) => {
     // start_date: dayjs().add(-16, "d"),
     // end_date: dayjs().add(-10, "d"),
 
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
 
   // Metrics Filter Start
@@ -770,7 +770,7 @@ const ProductAdsList = (props) => {
       render: (text) => <span className="">{NumberWithCommas(text)}</span>,
     },
     {
-      title: "Attributed Sales (14 Day)",
+      title: "Attributed Sales",
       dataIndex: "sales14d",
       key: "sales14d",
       width: 230,

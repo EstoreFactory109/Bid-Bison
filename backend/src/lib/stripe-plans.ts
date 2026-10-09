@@ -167,6 +167,36 @@ export function getMaxMarketplaces(plan: PlanName): number {
 const PLAN_CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedPlans: FormattedPlan[] | null = null;
 let cachedAt = 0;
+// Single-flight: concurrent cache misses (the billing page, the onboarding step
+// and the pricing page can all ask at once) share one Stripe round instead of
+// each starting their own.
+let plansInFlight: Promise<FormattedPlan[]> | null = null;
+
+/**
+ * Stripe Price/Product reads for the catalogue, memoised for the plan-cache TTL.
+ *
+ * ensureDbPlans and getFormattedPlans both need the same objects for every
+ * registry entry; without the memo a cold start fetched each one twice, one
+ * plan at a time. Only successful reads are kept — a failed read is retried on
+ * the next call.
+ */
+const stripeObjectCache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+function memoStripe<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const hit = stripeObjectCache.get(key);
+  if (hit && Date.now() - hit.at < PLAN_CACHE_TTL_MS) return hit.value as Promise<T>;
+  const value = load();
+  stripeObjectCache.set(key, { at: Date.now(), value });
+  value.catch(() => {
+    if (stripeObjectCache.get(key)?.value === value) stripeObjectCache.delete(key);
+  });
+  return value;
+}
+
+const getPriceCached = (priceId: string) =>
+  memoStripe(`price:${priceId}`, () => stripeClient.getPrice(priceId));
+const getProductCached = (productId: string) =>
+  memoStripe(`product:${productId}`, () => stripeClient.getProduct(productId));
 
 /**
  * Drop the formatted-plan cache and the ensureDbPlans latch so the next call
@@ -177,6 +207,8 @@ export function invalidatePlanCache(): void {
   cachedPlans = null;
   cachedAt = 0;
   dbPlansSeeded = false;
+  dbPlansLastAttemptAt = 0;
+  stripeObjectCache.clear();
 }
 
 function billingIntervalDescription(interval: string): string {
@@ -210,17 +242,48 @@ function extractFeatures(product: {
  * Results are cached for 10 minutes. Falls back to DB rows if Stripe is down.
  */
 export async function getFormattedPlans(): Promise<FormattedPlan[]> {
+  if (cachedPlans && Date.now() - cachedAt < PLAN_CACHE_TTL_MS) return cachedPlans;
+  if (plansInFlight) return plansInFlight;
+  plansInFlight = loadFormattedPlans().finally(() => {
+    plansInFlight = null;
+  });
+  return plansInFlight;
+}
+
+/**
+ * Every registry entry is loaded concurrently. This used to walk the (up to
+ * eight) entries one at a time — two Stripe calls plus a DB read each — so a
+ * cold cache alone cost several seconds of Settings → Subscription Plan load.
+ */
+async function loadFormattedPlans(): Promise<FormattedPlan[]> {
   const now = Date.now();
-  if (cachedPlans && now - cachedAt < PLAN_CACHE_TTL_MS) return cachedPlans;
-
   const envPlans = getEnvPlans();
-  const plans: FormattedPlan[] = [];
 
-  for (const envPlan of envPlans) {
+  const loaded = await Promise.all(envPlans.map((envPlan) => loadFormattedPlan(envPlan)));
+  const plans = loaded.filter((p): p is FormattedPlan => p !== null);
+
+  plans.sort(
+    (a, b) =>
+      (a.billing_interval === b.billing_interval ? 0 : a.billing_interval === 'month' ? -1 : 1) ||
+      a.price - b.price,
+  );
+
+  // Only cache a complete list — a partial result (some tiers failed to load
+  // from Stripe and had no DB row to fall back on) would otherwise be served as
+  // the whole catalogue for the next 10 minutes.
+  if (plans.length === envPlans.length && plans.length > 0) {
+    cachedPlans = plans;
+    cachedAt = now;
+  }
+  return plans;
+}
+
+/** One registry entry with live Stripe pricing, or its mirrored DB row as a fallback. */
+async function loadFormattedPlan(envPlan: EnvPlan): Promise<FormattedPlan | null> {
     try {
       const [price, product] = await Promise.all([
-        stripeClient.getPrice(envPlan.priceId),
-        stripeClient.getProduct(envPlan.productId),
+        getPriceCached(envPlan.priceId),
+        getProductCached(envPlan.productId),
       ]);
 
       // The registry's interval decides which toggle a price appears under, so a
@@ -237,7 +300,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
       const currency = (price.currency ?? 'usd').toUpperCase();
       const dbPlan = await subscriptionRepository.getPlanByStripePrice(envPlan.priceId);
 
-      plans.push({
+      return {
         id: dbPlan?.id ?? 0,
         key: envPlan.key,
         name: product.name || envPlan.name,
@@ -251,7 +314,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
         has_trial: envPlan.trialPeriodDays > 0,
         max_marketplaces: envPlan.maxMarketplaces,
         features: extractFeatures(product),
-      });
+      };
     } catch (err) {
       logger.error(`stripe-plans: failed to load "${envPlan.name}" from Stripe: ${String(err)}`);
       // Fallback: serve from the mirrored DB row so the page still renders
@@ -261,7 +324,7 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
         const amount = Number(
           (interval === 'year' ? dbPlan.price_yearly : dbPlan.price_monthly) ?? 0,
         );
-        plans.push({
+        return {
           id: dbPlan.id,
           key: envPlan.key,
           name: dbPlan.name,
@@ -275,25 +338,10 @@ export async function getFormattedPlans(): Promise<FormattedPlan[]> {
           has_trial: envPlan.trialPeriodDays > 0,
           max_marketplaces: envPlan.maxMarketplaces,
           features: extractFeatures({ metadata: { features: dbPlan.features ?? '' } }),
-        });
+        };
       }
+      return null;
     }
-  }
-
-  plans.sort(
-    (a, b) =>
-      (a.billing_interval === b.billing_interval ? 0 : a.billing_interval === 'month' ? -1 : 1) ||
-      a.price - b.price,
-  );
-
-  // Only cache a complete list — a partial result (some tiers failed to load
-  // from Stripe and had no DB row to fall back on) would otherwise be served as
-  // the whole catalogue for the next 10 minutes.
-  if (plans.length === envPlans.length && plans.length > 0) {
-    cachedPlans = plans;
-    cachedAt = now;
-  }
-  return plans;
 }
 
 // ── DB mirroring ──────────────────────────────────────────────────────────────
@@ -317,6 +365,11 @@ function describeDbError(err: unknown): string {
 }
 
 let dbPlansSeeded = false;
+// Concurrent callers share one mirroring pass instead of each running their own.
+let dbPlansInFlight: Promise<void> | null = null;
+// When the last pass started; only consulted by the display path (below).
+let dbPlansLastAttemptAt = 0;
+const DB_PLANS_DISPLAY_RETRY_MS = 60 * 1000;
 
 /**
  * Mirror the env-defined plans into `subscription_plans` (keyed by
@@ -326,7 +379,31 @@ let dbPlansSeeded = false;
  */
 export async function ensureDbPlans(): Promise<void> {
   if (dbPlansSeeded) return;
+  if (dbPlansInFlight) return dbPlansInFlight;
+  dbPlansLastAttemptAt = Date.now();
+  dbPlansInFlight = mirrorDbPlans().finally(() => {
+    dbPlansInFlight = null;
+  });
+  return dbPlansInFlight;
+}
 
+/**
+ * ensureDbPlans for the plan-catalogue READ path (GET /subscription/plans).
+ *
+ * When the mirror cannot complete (one tier's row keeps failing), the latch never
+ * sets and every call re-runs the whole pass — Stripe reads for every tier plus a
+ * DB upsert each — which put that cost on every billing-page load. Here a failed
+ * pass is retried at most once a minute. Billing paths (checkout, webhooks, trial
+ * start) keep calling ensureDbPlans directly, so their retry behaviour is unchanged.
+ */
+export async function ensureDbPlansForDisplay(): Promise<void> {
+  if (dbPlansSeeded) return;
+  if (dbPlansInFlight) return dbPlansInFlight;
+  if (dbPlansLastAttemptAt && Date.now() - dbPlansLastAttemptAt < DB_PLANS_DISPLAY_RETRY_MS) return;
+  return ensureDbPlans();
+}
+
+async function mirrorDbPlans(): Promise<void> {
   const envPlans = getEnvPlans();
   if (envPlans.length === 0) return;
 
@@ -358,7 +435,9 @@ export async function ensureDbPlans(): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
-    for (const envPlan of envPlans) {
+    // Tiers are mirrored concurrently (each upserts its own stripe_price_id row);
+    // one at a time, a cold start spent several seconds here.
+    await Promise.all(envPlans.map(async (envPlan) => {
       let interval = 'month';
       let amount = 0;
       let currency = 'USD';
@@ -366,8 +445,8 @@ export async function ensureDbPlans(): Promise<void> {
       let features: string | null = null;
       try {
         const [price, product] = await Promise.all([
-          stripeClient.getPrice(envPlan.priceId),
-          stripeClient.getProduct(envPlan.productId),
+          getPriceCached(envPlan.priceId),
+          getProductCached(envPlan.productId),
         ]);
         interval = price.recurring?.interval ?? 'month';
         amount = (price.unit_amount ?? 0) / 100;
@@ -415,7 +494,7 @@ export async function ensureDbPlans(): Promise<void> {
           `stripe-plans: could not mirror "${envPlan.name}" (${envPlan.priceId}): ${describeDbError(err)}`,
         );
       }
-    }
+    }));
 
     // Mirror the RETIRED prices too, marked inactive.
     //
@@ -425,19 +504,19 @@ export async function ensureDbPlans(): Promise<void> {
     // silently hiding the "move to a current plan" prompt from exactly the
     // customers it exists for. Inactive keeps them out of the purchasable
     // catalogue while still resolving.
-    for (const priceId of getLegacyPriceIds()) {
+    await Promise.all(getLegacyPriceIds().map(async (priceId) => {
       let name = 'Legacy plan';
       let amount = 0;
       let interval = 'month';
       let currency = 'USD';
       let productId = '';
       try {
-        const price = await stripeClient.getPrice(priceId);
+        const price = await getPriceCached(priceId);
         interval = price.recurring?.interval ?? 'month';
         amount = (price.unit_amount ?? 0) / 100;
         currency = (price.currency ?? 'usd').toUpperCase();
         productId = typeof price.product === 'string' ? price.product : (price.product?.id ?? '');
-        if (productId) name = (await stripeClient.getProduct(productId)).name || name;
+        if (productId) name = (await getProductCached(productId)).name || name;
       } catch (err) {
         logger.warn(`stripe-plans: legacy price ${priceId} not readable from Stripe: ${String(err)}`);
       }
@@ -458,7 +537,7 @@ export async function ensureDbPlans(): Promise<void> {
       } catch (err) {
         logger.error(`stripe-plans: could not mirror legacy price ${priceId}: ${describeDbError(err)}`);
       }
-    }
+    }));
 
     // Retire any plan row that is no longer in the registry (the old Pro /
     // Management packages). Grandfathered subscribers keep their subscription —

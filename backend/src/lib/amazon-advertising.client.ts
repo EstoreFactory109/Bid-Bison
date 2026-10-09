@@ -237,6 +237,21 @@ export const AMAZON_REAUTH_CODE = 'AMAZON_REAUTH_REQUIRED';
 
 export interface AmazonReauthError extends Error { code?: string; status?: number }
 
+/**
+ * One keyword entity as Amazon lists it — every keyword, whether or not it has ever
+ * served. The report-derived all_targeting_list only knows keywords that had activity
+ * in its 30-day window, so this is what "does this keyword already exist?" reads.
+ */
+export interface KeywordEntity {
+  keywordId: string;
+  campaignId: string;
+  adGroupId: string;
+  keywordText: string;
+  matchType: string;
+  state: string;
+  bid: number | null;
+}
+
 export function isAmazonReauthError(err: unknown): boolean {
   return (err as AmazonReauthError)?.code === AMAZON_REAUTH_CODE;
 }
@@ -1644,7 +1659,11 @@ export class AmazonAdvertisingClient {
     return this.get<unknown>(`/v2/sp/campaigns/${campaignId}/budget/recommendations/events`);
   }
 
-  async listAllSpKeywords(): Promise<{ keywordId: string; bid: number }[]> {
+  /**
+   * @param entities Optional collector: when given, EVERY listed keyword (bid or not) is
+   *   pushed onto it with its text, match type, state and placement. Same API calls.
+   */
+  async listAllSpKeywords(entities?: KeywordEntity[]): Promise<{ keywordId: string; bid: number }[]> {
     const all: { keywordId: string; bid: number }[] = [];
     let nextToken: string | undefined;
     let page = 0;
@@ -1655,13 +1674,27 @@ export class AmazonAdvertisingClient {
 
       const resp = await this.post<{
         nextToken?: string;
-        keywords?: Array<{ keywordId: string; bid?: number }>;
+        keywords?: Array<{
+          keywordId: string; bid?: number; campaignId?: string; adGroupId?: string;
+          keywordText?: string; matchType?: string; state?: string;
+        }>;
       }>('/sp/keywords/list', body, 'application/vnd.spKeyword.v3+json');
 
       const keywords = resp.keywords ?? [];
       for (const kw of keywords) {
         if (kw.keywordId && kw.bid != null) {
           all.push({ keywordId: kw.keywordId, bid: kw.bid });
+        }
+        if (entities && kw.keywordId && kw.keywordText) {
+          entities.push({
+            keywordId: String(kw.keywordId),
+            campaignId: String(kw.campaignId ?? ''),
+            adGroupId: String(kw.adGroupId ?? ''),
+            keywordText: String(kw.keywordText),
+            matchType: String(kw.matchType ?? '').toUpperCase(),
+            state: String(kw.state ?? '').toUpperCase(),
+            bid: kw.bid != null ? Number(kw.bid) : null,
+          });
         }
       }
       nextToken = resp.nextToken;
@@ -1678,7 +1711,8 @@ export class AmazonAdvertisingClient {
     return all;
   }
 
-  async listAllSbKeywords(): Promise<{ keywordId: string; bid: number }[]> {
+  /** @param entities Optional collector — see listAllSpKeywords. */
+  async listAllSbKeywords(entities?: KeywordEntity[]): Promise<{ keywordId: string; bid: number }[]> {
     const all: { keywordId: string; bid: number }[] = [];
     const PAGE = 100;
     let startIndex = 0;
@@ -1687,7 +1721,10 @@ export class AmazonAdvertisingClient {
     while (pageNum < SB_KEYWORDS_MAX_PAGES) {
       // SB moved off the /v2 namespace: the correct endpoint is GET /sb/keywords with the
       // sbkeyword.v3 vendor media type. (/v2/sb/keywords returns 404; plain Accept returns 406.)
-      const resp = await this.get<Array<{ keywordId?: string; bid?: number; state?: string }>>(
+      const resp = await this.get<Array<{
+        keywordId?: string; bid?: number; state?: string; campaignId?: string | number;
+        adGroupId?: string | number; keywordText?: string; matchType?: string;
+      }>>(
         `/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
         undefined,
         'application/vnd.sbkeyword.v3+json',
@@ -1696,6 +1733,17 @@ export class AmazonAdvertisingClient {
       for (const kw of page) {
         if (kw.keywordId && kw.bid != null) {
           all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
+        }
+        if (entities && kw.keywordId && kw.keywordText) {
+          entities.push({
+            keywordId: String(kw.keywordId),
+            campaignId: String(kw.campaignId ?? ''),
+            adGroupId: String(kw.adGroupId ?? ''),
+            keywordText: String(kw.keywordText),
+            matchType: String(kw.matchType ?? '').toUpperCase(),
+            state: String(kw.state ?? '').toUpperCase(),
+            bid: kw.bid != null ? Number(kw.bid) : null,
+          });
         }
       }
       pageNum++;

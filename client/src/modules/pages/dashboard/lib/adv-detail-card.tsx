@@ -1433,6 +1433,7 @@ export default function (props) {
                               {NumberWithCommas(
                                 performanceMetricsCardData?.cvr?.current || 0
                               )}
+                              %
                             </label>
                           </div>
                         </div>
@@ -1467,7 +1468,8 @@ export default function (props) {
                         <span className="text-muted fs-6">
                           {NumberWithCommas(
                             performanceMetricsCardData?.cvr?.prev || 0
-                          )}{" "}
+                          )}
+                          %{" "}
                         </span>
                         {performanceMetricsCardData?.cvr?.change_percentage >
                         0 ? (
@@ -1859,10 +1861,10 @@ export default function (props) {
                           </div>
                           <div>
                             <label className="fw-bold fs-2">
-                              {currency_sign}
                               {NumberWithCommas(
                                 performanceMetricsCardData?.ctr?.current || 0
                               )}
+                              %
                             </label>
                           </div>
                         </div>
@@ -1893,10 +1895,10 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
-                          {currency_sign}{" "}
                           {NumberWithCommas(
                             performanceMetricsCardData?.ctr?.prev || 0
-                          )}{" "}
+                          )}
+                          %{" "}
                         </span>
                         {performanceMetricsCardData?.ctr?.change_percentage >
                         0 ? (

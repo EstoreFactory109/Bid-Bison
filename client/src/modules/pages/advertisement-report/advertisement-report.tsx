@@ -18,6 +18,57 @@ import {
 } from "../../../config";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 
+// Display labels for the report identifiers returned by
+// GET /advertisement-report-type (Amazon Ads API report type ids). The raw id
+// is still what is sent back to the export endpoint.
+const REPORT_TYPE_LABELS: Record<string, string> = {
+  spCampaigns: "Sponsored Products – Campaigns",
+  spAdvertisedProduct: "Sponsored Products – Advertised Products",
+  adGroups: "Sponsored Products – Ad Groups",
+  keywords: "Sponsored Products – Keywords",
+  spSearchTerm: "Sponsored Products – Search Terms",
+  spTargeting: "Sponsored Products – Targeting",
+  campaignPlacement: "Sponsored Products – Campaign Placements",
+  spPurchasedProduct: "Sponsored Products – Purchased Products",
+  sbCampaigns: "Sponsored Brands – Campaigns",
+  sbAdGroup: "Sponsored Brands – Ad Groups",
+  sbKeywords: "Sponsored Brands – Keywords",
+  sbPurchasedProduct: "Sponsored Brands – Purchased Products",
+  sdCampaigns: "Sponsored Display – Campaigns",
+  sdAdGroup: "Sponsored Display – Ad Groups",
+  sdTargeting: "Sponsored Display – Targeting",
+  sdAdvertisedProduct: "Sponsored Display – Advertised Products",
+  stCampaigns: "Sponsored TV – Campaigns",
+  stTargeting: "Sponsored TV – Targeting",
+  GET_MERCHANT_LISTINGS_ALL_DATA: "Product Report",
+};
+
+const AD_TYPE_PREFIXES: Record<string, string> = {
+  sp: "Sponsored Products",
+  sb: "Sponsored Brands",
+  sd: "Sponsored Display",
+  st: "Sponsored TV",
+};
+
+// Fallback for ids not in the map: "sbSearchTerm" -> "Sponsored Brands – Search
+// Term", "GET_FOO_REPORT" -> "Get Foo Report".
+const getReportTypeLabel = (name: string): string => {
+  if (!name) return "";
+  if (REPORT_TYPE_LABELS[name]) return REPORT_TYPE_LABELS[name];
+  const titleCase = (s: string) =>
+    s
+      .replace(/_/g, " ")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .trim();
+  const prefix = /^(sp|sb|sd|st)(?=[A-Z])/.exec(name)?.[1];
+  if (prefix) {
+    return `${AD_TYPE_PREFIXES[prefix]} – ${titleCase(name.slice(prefix.length))}`;
+  }
+  return titleCase(name);
+};
+
 const AdvertisementReport = () => {
   const contextValue = useContext(GlobalContext);
   const getProfileId = () => {
@@ -48,8 +99,8 @@ const AdvertisementReport = () => {
   // ]);
 
   const [dateRange, setDateRange] = useState({
-    start_date: dayjs().add(-30, "d"),
-    end_date: dayjs(),
+    start_date: dayjs().subtract(30, "d"),
+    end_date: dayjs().subtract(1, "d"),
   });
   const [isFileDownload, setIsFileDownload] = useState(false);
   const [selectedReport, setSelectedReport] = useState(null);
@@ -446,11 +497,7 @@ const AdvertisementReport = () => {
                               options={d[1]?.event_names?.map((en) => {
                                 return {
                                   label: (
-                                    <span>
-                                      {en === "GET_MERCHANT_LISTINGS_ALL_DATA"
-                                        ? "Product Report"
-                                        : en?.replace(/_/g, " ")}
-                                    </span>
+                                    <span>{getReportTypeLabel(en)}</span>
                                   ),
                                   value: en,
                                 };
