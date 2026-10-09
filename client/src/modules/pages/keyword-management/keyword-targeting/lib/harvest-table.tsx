@@ -10,6 +10,8 @@ import NoDataTable from "../../../../../component/no-data-table";
 import {
   DefaultPerPage,
   DisplayNotification,
+  DownloadCsvUsingApi,
+  ENDPOINT,
   NumberWithCommas,
 } from "../../../../../config";
 import KeywordSearchtermFilter from "./keyword-searchterm-filter";
@@ -83,7 +85,8 @@ const HarvestTable = (props) => {
   const applyDest = (list: any[]) => {
     if (!destEnabled || !destCampaignId || !destAdGroupId) return list;
     return list.map((r) =>
-      savedKeys.has(r.uid) || r.already_harvested
+      // An SB negative stays in its own campaign — see sb_locked in toRow.
+      savedKeys.has(r.uid) || r.already_harvested || r.sb_locked
         ? r
         : {
             ...r,
@@ -108,6 +111,9 @@ const HarvestTable = (props) => {
   const [activeMetricFilter, setActiveMetricFilter] = useState<any[]>([]);
   const [sortColumn, setSortColumn] = useState("spend");
   const [sortDir, setSortDir] = useState<"SORT_ASC" | "SORT_DESC">("SORT_DESC");
+  // Harvest tab only. Off by default: the list is for finding NEW keywords, so terms that are
+  // already a keyword in a manual campaign (any match type) are left out by the server.
+  const [showExisting, setShowExisting] = useState(false);
 
   const [campaign_filters] = useState({ campaign_type: "", state: "", targeting_type: "MANUAL" });
   const [search_term_filters, set_search_term_filters] = useState<any>({
@@ -181,6 +187,17 @@ const HarvestTable = (props) => {
     // target to the source; the user must pick a manual campaign/ad group. Manual-sourced
     // terms default to their own campaign/ad group (valid, one-click).
     const isAutoSourced = String(rec?.source_targeting_type ?? "").toUpperCase() === "AUTO";
+    // A Sponsored Brands term cannot go back into its own campaign either: keywords are
+    // created through the Sponsored Products endpoint, and the destination list holds SP
+    // manual campaigns only. Defaulting an SB row to its source would send an SB campaign id
+    // to the SP endpoint, which Amazon rejects — so, like an auto-sourced term, the seller
+    // picks an SP manual campaign for it.
+    const isSbSourced = String(rec?.campaign_type ?? "") === "SPONSORED_BRANDS";
+    // On the NEGATIVE tab it is the other way round. An SB term is blocked inside its own SB
+    // campaign and ad group — an SP negative would not stop it serving in Sponsored Brands,
+    // and an SB negative needs both ids — so the row is locked to where the term came from.
+    const sbLocked = isNegative && isSbSourced;
+    const needsTarget = isAutoSourced || (isSbSourced && !isNegative);
     return {
       uid: `${rec?.campaign_id}::${rec?.ad_group_id}::${rec?.search_term}`,
       search_term: rec?.search_term,
@@ -190,6 +207,10 @@ const HarvestTable = (props) => {
       source_ad_group_name: rec?.ad_group_name,
       source_targeting_type: rec?.source_targeting_type || null,
       is_auto_sourced: isAutoSourced,
+      is_sb_sourced: isSbSourced,
+      sb_locked: sbLocked,
+      // Has no valid default destination and must be given one before it can be harvested.
+      needs_target: needsTarget,
       // Persisted state from the backend so a refresh doesn't lose the "Harvested" mark.
       already_harvested: !!rec?.already_harvested,
       // Match types this term already exists as, e.g. ['PHRASE']. Only a collision with the
@@ -207,8 +228,8 @@ const HarvestTable = (props) => {
       acos: Number(rec?.ACoS ?? 0),
       cpc,
       ctr: Number(rec?.CTR ?? 0),
-      target_campaign_id: isAutoSourced ? undefined : rec?.campaign_id,
-      target_ad_group_id: isAutoSourced ? undefined : rec?.ad_group_id,
+      target_campaign_id: needsTarget ? undefined : rec?.campaign_id,
+      target_ad_group_id: needsTarget ? undefined : rec?.ad_group_id,
       match_type: DEFAULT_MATCH,
       bid: Math.max(Math.round(cpc * 100) / 100, 0.02),
     };
@@ -217,6 +238,7 @@ const HarvestTable = (props) => {
   const buildBody = (overrides: any = {}) => ({
     marketplace_id: selected_marketplace,
     is_negative: isNegative ? 1 : 0,
+    include_existing: overrides.include_existing ?? showExisting,
     campaign_type: search_term_filters.campaign_type,
     targeting_type: search_term_filters.targeting_type,
     // Newly wired server-side (were previously collected in the UI but silently dropped).
@@ -316,7 +338,7 @@ const HarvestTable = (props) => {
     for (const c of autoCampaignList || [])
       if (c?.campaign_id) map.set(String(c.campaign_id), { label: c.campaign_name, value: c.campaign_id });
     for (const r of rows)
-      if (r?.source_campaign_id && !r.is_auto_sourced && !map.has(String(r.source_campaign_id)))
+      if (r?.source_campaign_id && !r.needs_target && !r.is_sb_sourced && !map.has(String(r.source_campaign_id)))
         map.set(String(r.source_campaign_id), { label: r.source_campaign_name, value: r.source_campaign_id });
     return Array.from(map.values());
   }, [autoCampaignList, rows]);
@@ -325,9 +347,15 @@ const HarvestTable = (props) => {
     const opts = (adGroupList || [])
       .filter((ag) => String(ag?.campaign_id) === String(campaignId))
       .map((ag) => ({ label: ag?.ad_group_name ?? ag?.name, value: ag?.ad_group_id }));
-    // Ensure the row's own source ad group is always an option (label from the record) even
-    // before the ad-group fetch resolves.
-    if (row?.source_ad_group_id && !opts.some((o) => String(o.value) === String(row.source_ad_group_id)))
+    // The row's own source ad group is an option before the ad-group fetch resolves — but only
+    // when the chosen campaign IS the source campaign. Offering it under any other campaign
+    // put an ad group from a different campaign (for an auto or Sponsored Brands term, one
+    // that cannot hold the keyword at all) into the list, and Amazon rejects that pairing.
+    if (
+      row?.source_ad_group_id &&
+      String(campaignId) === String(row?.source_campaign_id) &&
+      !opts.some((o) => String(o.value) === String(row.source_ad_group_id))
+    )
       opts.unshift({ label: row.source_ad_group_name || row.source_ad_group_id, value: row.source_ad_group_id });
     return opts;
   };
@@ -350,7 +378,9 @@ const HarvestTable = (props) => {
     match_type: override.match_type ?? row.match_type,
     state: "ENABLED",
     marketplace_id: selected_marketplace,
-    advertising_type: row.campaign_type || "SPONSORED_PRODUCTS",
+    // The DESTINATION's ad type, not the source's. Keywords always go to Sponsored Products
+    // manual campaigns; a negative goes to SB only when it is an SB term blocked in place.
+    advertising_type: row.sb_locked ? "SPONSORED_BRANDS" : "SPONSORED_PRODUCTS",
     ...(isNegative ? {} : { bid: Number(override.bid ?? row.bid) }),
   });
 
@@ -538,7 +568,11 @@ const HarvestTable = (props) => {
       render: (t, r) => (
         <div>
           <div className="fw-bold text-gray-800 fs-6">{t}</div>
-          <div className="mt-1"><Tag color={campaignTypeColor(r.campaign_type)}>{r.source_campaign_name}</Tag></div>
+          <div className="mt-1"><Tag color={campaignTypeColor(r.campaign_type)}>
+            {/* Two ad types in one list now — say which one a term came from. */}
+            <span className="fw-bold me-1">{r.campaign_type === "SPONSORED_BRANDS" ? "SB" : "SP"}</span>
+            {r.source_campaign_name}
+          </Tag></div>
           <div className="fs-8 mt-1">
             {metric("Clicks", NumberWithCommas(r.clicks))}
             {metric("Spend", `${currency}${NumberWithCommas(r.spend)}`)}
@@ -557,18 +591,29 @@ const HarvestTable = (props) => {
         <div>
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder="Select manual campaign"
-            disabled={isDone(r)}
-            status={r.is_auto_sourced && !r.target_campaign_id ? "warning" : undefined}
+            disabled={isDone(r) || r.sb_locked}
+            status={r.needs_target && !r.target_campaign_id ? "warning" : undefined}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
-            value={r.target_campaign_id} options={campaignOptions}
+            value={r.target_campaign_id}
+            options={r.sb_locked
+              ? [{ label: r.source_campaign_name || r.source_campaign_id, value: r.source_campaign_id }]
+              : campaignOptions}
             onChange={(val) => {
               updateRow(r.uid, { target_campaign_id: val, target_ad_group_id: undefined });
               GetAdGroupList([{ campaign_id: val, campaign_type: "SPONSORED_PRODUCTS" }]);
             }}
           />
-          {r.is_auto_sourced && !r.target_campaign_id ? (
+          {r.sb_locked ? (
+            <div className="fs-9 text-muted mt-1">
+              Sponsored Brands — blocked in its own campaign
+            </div>
+          ) : null}
+          {r.needs_target && !r.target_campaign_id ? (
             <div className="fs-9 text-warning mt-1">
-              Auto-sourced — pick a campaign, or use "Apply one campaign to all" above
+              {r.is_sb_sourced
+                ? "From Sponsored Brands — pick a Sponsored Products manual campaign"
+                : "Auto-sourced — pick a manual campaign"}
+              , or use "Apply one campaign to all" above
             </div>
           ) : null}
         </div>
@@ -583,7 +628,7 @@ const HarvestTable = (props) => {
         return (
           <Select
             size="small" style={{ width: "100%" }} showSearch placeholder={opts.length ? "Ad group" : "No ad groups"}
-            disabled={isDone(r)}
+            disabled={isDone(r) || r.sb_locked}
             filterOption={(input, option: any) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
             value={r.target_ad_group_id} options={opts}
             onChange={(val) => updateRow(r.uid, { target_ad_group_id: val })}
@@ -734,12 +779,45 @@ const HarvestTable = (props) => {
                     Clear filter <i className="ki-outline ki-cross fs-5 ms-1" />
                   </button>
                 ) : null}
+                {/* Everything Bid Bison added (or blocked) here — automatic and by hand from
+                    this page — as a CSV. Independent of the table's filters: it is the record
+                    of what was done, not a copy of what is on screen. */}
+                <Tooltip title={isNegative
+                  ? "Every search term Bid Bison blocked in the last 60 days, automatic and manual."
+                  : "Every keyword Bid Bison added in the last 60 days, automatic and manual."}>
+                  <button
+                    className="btn btn-light btn-sm"
+                    disabled={!selected_marketplace}
+                    onClick={() => DownloadCsvUsingApi(
+                      `${ENDPOINT}advertising/keyword-targeting/harvested/export?marketplace_id=${encodeURIComponent(String(selected_marketplace))}&kind=${isNegative ? "negative" : "keyword"}`,
+                      `${isNegative ? "bid-bison-blocked-search-terms" : "bid-bison-harvested-keywords"}-${dayjs().format("YYYY-MM-DD")}`,
+                    )}
+                  >
+                    <i className="ki-outline ki-file-down fs-4 me-1" />
+                    {isNegative ? "Download blocked terms" : "Download added keywords"}
+                  </button>
+                </Tooltip>
               </div>
               {/* Always-visible explanation of what the recommended preset does */}
               <div className="text-muted fs-8 px-2 pb-2">
                 <span className="fw-semibold">{PRESET_LABEL}</span> = {PRESET_DESC} — {PRESET_WHY}
               </div>
             </div>
+
+            {!isNegative && (
+              <div className="d-flex align-items-center flex-wrap gap-3 mx-9 mb-3 px-1">
+                <Switch
+                  size="small"
+                  checked={showExisting}
+                  onChange={(v) => { setShowExisting(v); fetchList({ page: 1, include_existing: v }); }}
+                />
+                <span className="fw-semibold text-gray-800 fs-7">Show already-added terms</span>
+                <span className="text-muted fs-8">
+                  Search terms that are already a keyword in one of your manual campaigns are
+                  hidden, so this list only shows what is new.
+                </span>
+              </div>
+            )}
 
             {/* Single-destination mode — send every term to one campaign at one bid */}
             <div className="border border-gray-300 border-dashed rounded mx-9 mb-3 px-6 py-3">

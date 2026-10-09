@@ -15,7 +15,8 @@ import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-gr
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
-import { getMarketplaceById } from '../utils/marketplace.data.js';
+import { getMarketplaceById, currencySymbolFor } from '../utils/marketplace.data.js';
+import type { RowDataPacket } from 'mysql2/promise';
 import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
 import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
 import { generateRecommendations, prioritizeRecommendations } from '../utils/recommendation.util.js';
@@ -498,6 +499,37 @@ function buildAdGroupSummary(rows: Record<string, unknown>[]) {
     SPC: calcSpc(sales14d, clicks),
     CVR: calcCvr(purchases, clicks),
   };
+}
+
+/**
+ * A text cell that Excel and Sheets will show as text.
+ *
+ * Search terms are typed by Amazon shoppers, and a cell beginning with = + - or @ is run as a
+ * formula when the file is opened — a shopper who typed "=HYPERLINK(...)" would put a working
+ * link in the seller's spreadsheet. A leading apostrophe keeps it inert and is not displayed.
+ * Applied only to free-text columns: numbers and dates are ours, and a negative number must
+ * stay a number.
+ */
+/** Characters that make a spreadsheet treat a cell as a formula (tab and CR included). */
+const FORMULA_LEADS = new Set(['=', '+', '-', '@', String.fromCharCode(9), String.fromCharCode(13)]);
+
+function csvText(v: unknown): string {
+  const s = String(v ?? '');
+  return FORMULA_LEADS.has(s.charAt(0)) ? `'${s}` : s;
+}
+
+/** A DATE column comes back as a Date or a string depending on the driver; both become YYYY-MM-DD. */
+function dayOf(v: unknown): string {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  return String(v ?? '').slice(0, 10);
+}
+
+/** "NEGATIVE_EXACT" → "Negative exact"; "EXACT/PHRASE" → "Exact/Phrase". */
+function matchTypeLabel(v: unknown): string {
+  return String(v ?? '')
+    .split('/')
+    .map((t) => t.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()))
+    .join('/');
 }
 
 export const advertisingService = {
@@ -2571,8 +2603,15 @@ export const advertisingService = {
     // Server-side pagination + performance-threshold filtering so the UI can narrow tens of
     // thousands of terms to the qualifying set instead of eyeballing them.
     const { limit, offset, page } = buildPagination(q.page, q['per-page'] ?? q.pageSize);
+    // Both tabs read SP and SB terms. Only the harvest tab hides terms that are already a
+    // keyword — on the negative tab a term that is a keyword somewhere can still be wasting
+    // money elsewhere, so it stays listed.
+    const isNegative = String(q.is_negative ?? '0') === '1';
+    const includeExisting =
+      q.include_existing === true || String(q.include_existing) === 'true' || String(q.include_existing) === '1';
     const { rows, total } = await advertisingRepository.listSearchTerms(
       dbName, { ...q, start_date, end_date, metric_filter }, limit, offset,
+      { includeSb: true, hideExisting: !isNegative && !includeExisting },
     );
 
     // Look up each source campaign's targeting type (AUTO/MANUAL) so the UI can require a
@@ -2598,7 +2637,8 @@ export const advertisingService = {
       match_type: r['match_type'],
       campaign_id: r['campaign_id'],
       campaign_name: r['campaign_name'],
-      campaign_type: 'SPONSORED_PRODUCTS',
+      // From the row now that the source holds both ad types.
+      campaign_type: r['campaign_type'] ?? 'SPONSORED_PRODUCTS',
       source_targeting_type: targetingMap[String(r['campaign_id'] ?? '')] || null, // 'AUTO' | 'MANUAL' | null
       already_harvested: harvested.has(String(r['search_term'] ?? '').toLowerCase()),
       // Which match types this term already exists as (so the UI only warns on a real collision
@@ -2620,6 +2660,84 @@ export const advertisingService = {
       ACoS: r['ACoS'],
     }));
     return { records, pagination: buildPaginationMeta(page, limit, total) };
+  },
+
+  /**
+   * The CSV behind "Download" on the Keyword Harvesting page: everything Bid Bison added (or
+   * blocked) in this marketplace, automatic and manual, newest first.
+   *
+   * Returns null when there is nothing, so the controller can say so in words — an empty
+   * file with only a header row reads like a broken download.
+   */
+  async exportHarvestedKeywords(
+    userId: string,
+    q: { marketplace_id: string; kind?: string },
+  ): Promise<{ csv: string; filename: string } | null> {
+    const { dbName } = await requireDb(userId);
+    const kind: 'keyword' | 'negative' = q.kind === 'negative' ? 'negative' : 'keyword';
+
+    // The log keeps sixty days, so that is everything there is; asking for more would only
+    // suggest there could be.
+    const end = new Date();
+    const start = new Date(end.getTime() - 60 * 86_400_000);
+    const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+
+    const rows = await advertisingRepository.listHarvestedForExport(
+      dbName, q.marketplace_id, kind, ymd(start), ymd(end),
+    );
+    if (!rows.length) return null;
+
+    const currency = currencySymbolFor(q.marketplace_id);
+    const isManual = (r: RowDataPacket): boolean => String(r['remark'] ?? '') === 'manual';
+
+    const out = rows.map((r) => {
+      const manual = isManual(r);
+      const base: Record<string, unknown> = {
+        date: dayOf(r['date']),
+        source: manual ? 'Manual' : 'Automatic',
+        rule: manual ? '' : csvText(r['rule_name'] ?? ''),
+        campaign: csvText(r['campaign_name'] ?? r['campaign_id'] ?? ''),
+      };
+      if (kind === 'negative') {
+        return {
+          ...base,
+          // The two writers record different campaigns, and the file has to say which. The
+          // automatic harvester logs the campaign where the term was wasting money; the
+          // negative itself goes into the rule's exclusion campaigns. A manual negate logs
+          // the campaign it was added to.
+          campaign_role: manual ? 'Where it was blocked' : 'Where the term was found',
+          term: csvText(r['keyword_text'] ?? ''),
+          match_type: matchTypeLabel(r['match_type']),
+          status: r['status'] === 'reverted' ? 'Removed later' : 'Blocked',
+        };
+      }
+      return {
+        ...base,
+        ad_group: csvText(r['ad_group_name'] ?? r['ad_group_id'] ?? ''),
+        keyword: csvText(r['keyword_text'] ?? ''),
+        match_type: matchTypeLabel(r['match_type']),
+        bid: r['new_bid'] == null ? '' : Number(r['new_bid']).toFixed(2),
+        status: r['status'] === 'reverted' ? 'Removed later' : 'Added',
+      };
+    });
+
+    const labels: Record<string, string> = kind === 'negative'
+      ? {
+          date: 'Date', source: 'Source', rule: 'Rule', campaign: 'Campaign',
+          campaign_role: 'Campaign is', term: 'Search term', match_type: 'Match type', status: 'Status',
+        }
+      : {
+          date: 'Date', source: 'Source', rule: 'Rule', campaign: 'Campaign', ad_group: 'Ad group',
+          keyword: 'Keyword', match_type: 'Match type', bid: `Bid (${currency})`, status: 'Status',
+        };
+
+    const today = ymd(end);
+    return {
+      csv: rowsToCsv(out, Object.keys(labels), labels),
+      filename: kind === 'negative'
+        ? `bid-bison-blocked-search-terms-${today}.csv`
+        : `bid-bison-harvested-keywords-${today}.csv`,
+    };
   },
 
   async createKeywords(userId: string, body: CreateKeywordsRequest): Promise<MutationResult> {
@@ -2696,7 +2814,19 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        const results = await client.createNegativeKeywords(body.negative_keywords);
+        // Sponsored Brands negatives are a different Amazon resource; each item goes to the
+        // endpoint for its own ad type, and the results are put back in the request's order
+        // so every per-item check below still lines up with the item it describes.
+        const isSb = (k: { advertising_type?: string }): boolean => k.advertising_type === 'SPONSORED_BRANDS';
+        const spIdx: number[] = [], sbIdx: number[] = [];
+        body.negative_keywords.forEach((k, i) => (isSb(k) ? sbIdx : spIdx).push(i));
+        const [spRes, sbRes] = await Promise.all([
+          spIdx.length ? client.createNegativeKeywords(spIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
+          sbIdx.length ? client.createSBNegativeKeywords(sbIdx.map(i => body.negative_keywords[i]!)) : Promise.resolve([]),
+        ]);
+        const results: Array<(typeof spRes)[number] | undefined> = new Array(body.negative_keywords.length);
+        spIdx.forEach((orig, j) => { results[orig] = spRes[j]; });
+        sbIdx.forEach((orig, j) => { results[orig] = sbRes[j]; });
         for (let i = 0; i < body.negative_keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -2723,6 +2853,7 @@ export const advertisingService = {
           campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
           keyword_text: k.keyword_text, match_type: String(k.match_type ?? 'NEGATIVE_EXACT'),
           is_negative: true,
+          advertising_type: k.advertising_type ?? 'SPONSORED_PRODUCTS',
         })));
 
         // Record the new negatives where Manage negatives reads them, immediately.
@@ -2735,6 +2866,8 @@ export const advertisingService = {
         //
         // Only ids Amazon actually returned are written: the row is addressed by its
         // Amazon id everywhere afterwards, and a row without one could never be deleted.
+        //
+        // SB rows are tagged as such: Manage negatives removes them through the SB endpoint.
         const newRows = body.negative_keywords
           .map((k, i) => ({ k, id: results[i]?.keywordId }))
           .filter((x): x is { k: typeof body.negative_keywords[number]; id: string } => Boolean(x.id))
@@ -2749,6 +2882,7 @@ export const advertisingService = {
             expression_type: null,
             expression_value: null,
             state: 'ENABLED',
+            advertising_type: isSb(k) ? 'SPONSORED_BRANDS' as const : 'SPONSORED_PRODUCTS' as const,
           }));
 
         if (newRows.length) {
@@ -2970,9 +3104,13 @@ export const advertisingService = {
     // the client reads as "already gone", so the row would be soft-deleted here while the
     // negative stayed live on Amazon. Rows synced before profile_id was recorded fall back
     // to the marketplace's default credential, which is the old behaviour.
-    const groups = new Map<string, { resource: NegativeResourceKey; profileId?: string; items: NegativeDeleteTarget[] }>();
+    //
+    // Sponsored Brands keywords have their own endpoint, so they get their own group ('SB').
+    const groups = new Map<string, { resource: NegativeResourceKey | 'SB'; profileId?: string; items: NegativeDeleteTarget[] }>();
     for (const f of found) {
-      const resource = RESOURCE_OF[`${f.entity}|${f.level}`];
+      const resource = f.advertising_type === 'SPONSORED_BRANDS'
+        ? (f.entity === 'keyword' ? 'SB' as const : undefined)
+        : RESOURCE_OF[`${f.entity}|${f.level}`];
       if (!resource) continue;
       const key = `${f.profile_id ?? ''}|${resource}`;
       const group = groups.get(key)
@@ -2987,7 +3125,9 @@ export const advertisingService = {
       const client = new AmazonAdvertisingClient(dbName, body.marketplace_id, profileId);
       let outcomes: Map<string, NegativeDeleteOutcome>;
       try {
-        outcomes = await client.deleteNegatives(resource, items.map(i => i.amazon_id));
+        outcomes = resource === 'SB'
+          ? await client.deleteSbNegativeKeywords(items.map(i => i.amazon_id))
+          : await client.deleteNegatives(resource, items.map(i => i.amazon_id));
       } catch (err) {
         // deleteNegatives isolates per batch, so reaching here means the call could not be
         // made at all (no credential, token refresh failed). Fail every id in the group.

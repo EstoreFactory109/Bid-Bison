@@ -81,14 +81,8 @@ const KeywordSearchtermFilter = (props) => {
               value: "SPONSORED_PRODUCTS",
             },
             { label: "SPONSORED BRANDS", value: "SPONSORED_BRANDS" },
-            // SPONSORED_DISPLAY is listed here for when harvesting supports it — the
-            // underlying search-term report is Sponsored-Products-only today, so selecting
-            // anything but Sponsored Products currently returns no rows (not filtered
-            // server-side; kept available for future use, not wired up yet).
-            {
-              label: "SPONSORED DISPLAY",
-              value: "SPONSORED_DISPLAY",
-            },
+            // No Sponsored Display: SD has no search-term report, so the option could only
+            // ever return an empty list.
           ]}
           value={search_term_filters?.campaign_type}
           onChange={(e) => {

@@ -72,7 +72,14 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
     logger.warn(`targeting-sync: SP targeting insert failed userId=${data.userId}: ${err.message}`),
   );
 
-  // SB keywords — uses keyword_text (not keyword), sales/purchases (no 7d/14d split)
+  // SB keywords — sales/purchases (no 7d/14d split).
+  //
+  // The keyword's TEXT is read from targeting_expression, with keyword_text as a fallback.
+  // Amazon's SB targeting report puts a keyword's text in targeting_expression and leaves
+  // keyword_text empty: on a live account 3,856 of 3,856 rows had the text there and none in
+  // keyword_text. Reading keyword_text alone stored every SB keyword with no text at all,
+  // which made each one invisible to anything matching by text — the Keyword Harvesting
+  // page's "already a keyword" check offered every SB keyword back to the seller.
   await pool.query(`
     INSERT INTO all_targeting_list
       (keyword_id, keyword, ad_keyword_status, campaign_name, campaign_id, campaign_type,
@@ -80,7 +87,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
        sales14d, keyword_bid, ad_group_name, ad_group_id, keyword_type, match_type,
        marketplace_id, profile_id, report_date, created_at, updated_at)
     SELECT
-      keyword_id, MAX(keyword_text), MAX(ad_keyword_status),
+      keyword_id, MAX(COALESCE(NULLIF(keyword_text, ''), NULLIF(targeting_expression, ''))), MAX(ad_keyword_status),
       MAX(campaign_name), campaign_id, 'SPONSORED_BRANDS', MAX(campaign_status),
       SUM(impressions), SUM(clicks),
       ROUND(SUM(cost)/NULLIF(SUM(clicks),0), 2),

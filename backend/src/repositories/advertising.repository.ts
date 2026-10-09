@@ -5,7 +5,7 @@ import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filt
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import type {
   CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter,
-  AmazonNegativeRow, NegativeDeleteTarget, NegativeEntity,
+  AmazonNegativeRow, NegativeAdType, NegativeDeleteTarget, NegativeEntity,
 } from '../types/advertising.types.js';
 import { userRepository } from './user.repository.js';
 import { logger } from '../utils/logger.js';
@@ -204,6 +204,97 @@ function isActiveStatus(status: unknown): boolean {
   if (typeof status === 'number') return status === 1;
   const s = String(status ?? '').trim().toUpperCase();
   return s === '1' || s === 'ACTIVE';
+}
+
+/**
+ * The search-term rows the Keyword Harvesting tab reads from, as one derived table `s`.
+ *
+ * Sponsored Products and Sponsored Brands keep search terms in two tables with different
+ * names for the same things — SP's `sales14d`/`purchases14d`, SB's plain `sales`/`purchases`.
+ * The SB branch is renamed to the SP names so every expression above it (the SELECT, the
+ * metric filters, the sort) serves both without a second set of formulas.
+ *
+ * Marketplace and date range are applied INSIDE each branch, where the report tables'
+ * indexes can serve them; MySQL does not reliably push an outer WHERE down through a UNION.
+ *
+ * With `hideExisting`, an anti-join against keywords already in place: any EXACT, PHRASE or
+ * BROAD keyword in the marketplace that is not archived. Those three match types exist only
+ * in manual targeting — an auto campaign targets with predefined expressions, never keywords —
+ * so the match type alone is the manual-campaign test. Joining all_campaign_list for
+ * `targeting_settings = 'MANUAL'` instead would miss Sponsored Brands, whose campaigns carry
+ * no targeting setting. Any match type counts, by the seller's choice: a term that is
+ * already a Broad keyword is not offered again as an Exact one.
+ */
+function searchTermSource(
+  q: { marketplace_id: string; start_date?: string; end_date?: string },
+  withSb: boolean,
+  hideExisting: boolean,
+): { from: string; fromParams: unknown[] } {
+  const branchConds = ['marketplace_id = ?', 'search_term IS NOT NULL', "search_term <> ''"];
+  const branchParams: unknown[] = [q.marketplace_id];
+  if (q.start_date && q.end_date) {
+    branchConds.push('report_date BETWEEN ? AND ?');
+    branchParams.push(q.start_date, q.end_date);
+  }
+  const bw = branchConds.join(' AND ');
+  const cols =
+    'search_term, keyword, match_type, campaign_id, campaign_name, ad_group_id, ad_group_name, ' +
+    'campaign_status, ad_keyword_status, report_date, impressions, clicks, cost, marketplace_id';
+
+  const sp = `SELECT ${cols}, sales14d, purchases14d, 'SPONSORED_PRODUCTS' AS campaign_type
+                FROM sp_search_term_report WHERE ${bw}`;
+  const sb = `SELECT ${cols}, sales AS sales14d, purchases AS purchases14d, 'SPONSORED_BRANDS' AS campaign_type
+                FROM sb_search_term_report WHERE ${bw}`;
+
+  let from = withSb ? `(${sp} UNION ALL ${sb}) s` : `(${sp}) s`;
+  const fromParams: unknown[] = withSb ? [...branchParams, ...branchParams] : [...branchParams];
+
+  if (hideExisting) {
+    // Three sources for "already a keyword", because no single one is complete:
+    //
+    //  1. all_targeting_list — the synced keywords. Holds the text for Sponsored Products.
+    //  2. Sponsored Brands keywords. The sync stores their ids but NOT their text (both
+    //     `keyword` and `targeting` come back null), so on their own they match nothing. The
+    //     SB search-term report carries the triggering keyword's text against its id, which
+    //     recovers every SB keyword that has ever served — measured 39 of 62 on a live account;
+    //     the rest have no impressions to recover a text from.
+    //  3. What Bid Bison itself harvested and has not yet seen synced. targeting-sync runs
+    //     daily, so without this a keyword added this morning is offered again this afternoon.
+    const kw = `match_type IN ('EXACT', 'PHRASE', 'BROAD')
+                AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'`;
+    const sbRecovered = withSb
+      ? `UNION
+         SELECT LOWER(st.keyword) AS kw
+           FROM all_targeting_list a
+           JOIN sb_search_term_report st
+             ON st.keyword_id = a.keyword_id AND st.marketplace_id = a.marketplace_id
+          WHERE a.marketplace_id = ? AND a.campaign_type = 'SPONSORED_BRANDS'
+            AND a.match_type IN ('EXACT', 'PHRASE', 'BROAD')
+            AND COALESCE(UPPER(a.ad_keyword_status), '') <> 'ARCHIVED'
+            AND NULLIF(st.keyword, '') IS NOT NULL`
+      : '';
+    from += ` LEFT JOIN (
+        SELECT DISTINCT kw FROM (
+          SELECT LOWER(COALESCE(NULLIF(keyword, ''), targeting)) AS kw
+            FROM all_targeting_list
+           WHERE marketplace_id = ? AND ${kw}
+             AND COALESCE(NULLIF(keyword, ''), targeting) IS NOT NULL
+          ${sbRecovered}
+          UNION
+          SELECT LOWER(keyword_text) AS kw
+            FROM adv_applied_rule_logs
+           WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
+             AND COALESCE(display_change_text, '') NOT LIKE 'Negate %'
+             AND COALESCE(display_change_text, '') NOT LIKE 'Manual: negate %'
+             AND NULLIF(keyword_text, '') IS NOT NULL
+        ) known WHERE kw IS NOT NULL
+      ) ex ON ex.kw = LOWER(s.search_term)`;
+    fromParams.push(q.marketplace_id);
+    if (withSb) fromParams.push(q.marketplace_id);
+    fromParams.push(q.marketplace_id);
+  }
+
+  return { from, fromParams };
 }
 
 export const advertisingRepository = {
@@ -2086,14 +2177,35 @@ export const advertisingRepository = {
       metric_filter?: MetricFilter[];
       campaign_state?: string | string[]; match_type?: string | string[];
       keyword_state?: string | string[]; targeting_type?: string | string[];
+      campaign_type?: string | string[];
     },
     limit: number,
     offset: number,
+    opts: {
+      /**
+       * Read Sponsored Brands search terms alongside Sponsored Products.
+       *
+       * On for the harvest tab, off for the negative tab: there is no Amazon route here for
+       * SB negative keywords, so listing SB terms there would offer an action that cannot be
+       * carried out.
+       */
+      includeSb?: boolean;
+      /**
+       * Hide terms that already exist as a keyword in a manual campaign.
+       *
+       * Done HERE, in the query, rather than after the page comes back — filtering a fetched
+       * page would leave it with three rows where ten were asked for, and a total that counts
+       * rows the seller can never see.
+       */
+      hideExisting?: boolean;
+    } = {},
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
     const SAFE_COLS = new Set(['search_term', 'clicks', 'spend', 'sales', 'orders', 'ACoS', 'CTR']);
-    const conds: string[] = ['marketplace_id = ?'];
-    const params: unknown[] = [q.marketplace_id];
+    // The marketplace is applied inside each UNION branch (see searchTermSource); the outer
+    // WHERE starts from a tautology so the optional filters below can all be ANDed on.
+    const conds: string[] = ['1 = 1'];
+    const params: unknown[] = [];
 
     // Accepts either a single value or an array (multi-select) — normalizes both to an IN(...)
     // list. No-ops (adds nothing) for undefined/null/empty, exactly like the plain `if` checks
@@ -2106,16 +2218,17 @@ export const advertisingRepository = {
       params.push(...values);
     };
 
-    if (q.campaign_id)  { conds.push('campaign_id = ?');   params.push(q.campaign_id); }
-    if (q.keyword)      { conds.push('keyword LIKE ?');     params.push(`%${q.keyword}%`); }
-    if (q.search_term)  { conds.push('search_term LIKE ?'); params.push(`%${q.search_term}%`); }
-    if (q.start_date && q.end_date) {
-      conds.push('report_date BETWEEN ? AND ?');
-      params.push(q.start_date, q.end_date);
-    }
-    addInClause('campaign_status', q.campaign_state);
-    addInClause('match_type', q.match_type);
-    addInClause('ad_keyword_status', q.keyword_state);
+    if (q.campaign_id)  { conds.push('s.campaign_id = ?');   params.push(q.campaign_id); }
+    if (q.keyword)      { conds.push('s.keyword LIKE ?');     params.push(`%${q.keyword}%`); }
+    if (q.search_term)  { conds.push('s.search_term LIKE ?'); params.push(`%${q.search_term}%`); }
+    // The date range is applied inside each UNION branch, where the report tables' own indexes
+    // can serve it — see searchTermSource.
+    addInClause('s.campaign_status', q.campaign_state);
+    addInClause('s.match_type', q.match_type);
+    addInClause('s.ad_keyword_status', q.keyword_state);
+    // Ad type, now that the source holds more than one. Previously accepted and ignored,
+    // because the only table read was Sponsored-Products-only.
+    addInClause('s.campaign_type', q.campaign_type);
     // targeting_type isn't a column on sp_search_term_report — AUTO/MANUAL lives on
     // all_campaign_list, scoped by marketplace + campaign_id (same source the response's
     // own source_targeting_type already resolves from — see getCampaignTargetingMap above).
@@ -2124,51 +2237,74 @@ export const advertisingRepository = {
         ? []
         : (Array.isArray(q.targeting_type) ? q.targeting_type : [q.targeting_type]).filter((v) => v !== '' && v != null);
       if (targetingValues.length) {
+        // Auto/Manual is a Sponsored Products idea — SB campaigns carry no targeting setting
+        // at all. Applied to every row, the negative tab's default "Manual" filter would drop
+        // every SB term; so it narrows SP rows only and lets SB rows through.
         conds.push(
-          `campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
-          `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')}))`,
+          `(s.campaign_type <> 'SPONSORED_PRODUCTS' OR s.campaign_id IN (SELECT campaign_id FROM all_campaign_list ` +
+          `WHERE marketplace_id = ? AND targeting_settings IN (${targetingValues.map(() => '?').join(',')})))`,
         );
         params.push(q.marketplace_id, ...targetingValues);
       }
     }
 
-    const where = `WHERE ${conds.join(' AND ')}`;
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
     // Server-side performance-threshold filter (e.g. orders >= 2 AND ACoS <= 30) so the DB
     // returns only qualifying terms instead of the caller having to review thousands.
+    // The 'sp' map serves both ad types: the SB branch renames its columns to the SP names.
     const { clause: having, params: havingParams } = buildHavingClause(q.metric_filter ?? [], 'sp');
     // One row per term PER source campaign/ad group — harvesting promotes a term into the
     // campaign/ad group where it actually performed.
-    const groupBy = 'GROUP BY search_term, campaign_id, ad_group_id';
+    const groupBy = 'GROUP BY s.search_term, s.campaign_id, s.ad_group_id, s.campaign_type';
 
-    // Count must reflect the WHERE + HAVING, over the same grouping.
-    const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM (
-         SELECT 1 FROM sp_search_term_report ${where} ${groupBy} ${having}
-       ) t`,
-      [...params, ...havingParams],
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    const run = async (withSb: boolean): Promise<{ rows: RowDataPacket[]; total: number }> => {
+      const { from, fromParams } = searchTermSource(q, withSb, opts.hideExisting === true);
+      const allConds = opts.hideExisting ? [...conds, 'ex.kw IS NULL'] : conds;
+      const where = `WHERE ${allConds.join(' AND ')}`;
 
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT search_term, campaign_id, ad_group_id,
-              MAX(keyword) AS keyword, MAX(match_type) AS match_type,
-              MAX(campaign_name) AS campaign_name, MAX(ad_group_name) AS ad_group_name,
-              IFNULL(SUM(impressions),0) AS impressions,
-              IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sales14d),0),2) AS sales,
-              IFNULL(SUM(purchases14d),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales14d),0))*100,0),2) AS ACoS
-       FROM sp_search_term_report ${where}
-       ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [...params, ...havingParams, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+      // Count must reflect the WHERE + HAVING, over the same grouping.
+      const [countRows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM (
+           SELECT 1 FROM ${from} ${where} ${groupBy} ${having}
+         ) t`,
+        [...fromParams, ...params, ...havingParams],
+      );
+      const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
-    return { rows: rows as RowDataPacket[], total };
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT s.search_term, s.campaign_id, s.ad_group_id, s.campaign_type,
+                MAX(s.keyword) AS keyword, MAX(s.match_type) AS match_type,
+                MAX(s.campaign_name) AS campaign_name, MAX(s.ad_group_name) AS ad_group_name,
+                IFNULL(SUM(s.impressions),0) AS impressions,
+                IFNULL(SUM(s.clicks),0) AS clicks,
+                ROUND(IFNULL(SUM(s.cost),0),2) AS spend,
+                ROUND(IFNULL(SUM(s.sales14d),0),2) AS sales,
+                IFNULL(SUM(s.purchases14d),0) AS orders,
+                ROUND(IFNULL(SUM(s.cost)/NULLIF(SUM(s.clicks),0),0),2) AS CPC,
+                ROUND(IFNULL((SUM(s.clicks)/NULLIF(SUM(s.impressions),0))*100,0),2) AS CTR,
+                ROUND(IFNULL((SUM(s.cost)/NULLIF(SUM(s.sales14d),0))*100,0),2) AS ACoS
+         FROM ${from} ${where}
+         ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
+        [...fromParams, ...params, ...havingParams, limit, offset],
+      );
+      return { rows: rows as RowDataPacket[], total };
+    };
+
+    const includeSb = opts.includeSb === true;
+    try {
+      return await run(includeSb);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // A tenant missing the SB report table must still get its SP terms. Anything else is a
+      // real failure and is logged rather than swallowed: an empty list on this page reads as
+      // "you have no search terms", which is a much worse thing to be told wrongly.
+      if (includeSb && /sb_search_term_report|doesn't exist|ER_NO_SUCH_TABLE/i.test(msg)) {
+        try { return await run(false); } catch { /* fall through to the log below */ }
+      }
+      logger.warn(`listSearchTerms failed for ${dbName}: ${msg}`);
+      return { rows: [], total: 0 };
+    }
   },
 
   /**
@@ -2182,6 +2318,7 @@ export const advertisingRepository = {
     rows: Array<{
       marketplace_id: string; campaign_id: string; ad_group_id: string;
       keyword_text: string; match_type: string; bid?: number; is_negative?: boolean;
+      advertising_type?: string;
     }>,
   ): Promise<void> {
     if (!rows.length) return;
@@ -2189,12 +2326,13 @@ export const advertisingRepository = {
     await ensureAppliedRuleLogSchema(pool);
     const today = new Date().toISOString().slice(0, 10);
     const values = rows.map(() =>
-      `(?, 'search_term', 0, 0, 'SPONSORED_PRODUCTS', ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
+      `(?, 'search_term', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
     ).join(',');
     const params: unknown[] = [];
     for (const r of rows) {
       params.push(
-        today, r.campaign_id, r.ad_group_id, r.keyword_text, r.match_type,
+        today, r.advertising_type ?? 'SPONSORED_PRODUCTS',
+        r.campaign_id, r.ad_group_id, r.keyword_text, r.match_type,
         r.bid ?? 0,
         r.is_negative ? `Manual: negate "${r.keyword_text}"` : `Manual: harvest "${r.keyword_text}"`,
         'manual',
@@ -2211,6 +2349,65 @@ export const advertisingRepository = {
        VALUES ${values}`,
       params,
     ).catch(() => null); // logging must never fail the user's create
+  },
+
+  /**
+   * Every keyword Bid Bison added — or every search term it blocked — for one marketplace,
+   * for the download on the Keyword Harvesting page.
+   *
+   * Both routes count: the automatic harvester (Autopilot or a rule) and the seller pressing
+   * Harvest / Negate on the page itself. Both are written to adv_applied_rule_logs with
+   * rule_type 'search_term'; a manual row carries remark = 'manual'.
+   *
+   * Keywords and negatives are told apart by the sentence each writer records — automatic
+   * negations begin "Negate ", manual ones "Manual: negate ". Kept to this one predicate so
+   * the two files cannot both claim, or both miss, the same row.
+   *
+   * `reverted` rows are included and labelled: a negative the seller later removed was still
+   * something Bid Bison did, and dropping it would make the file disagree with the log.
+   *
+   * Bounded by the log itself, which keeps sixty days.
+   */
+  async listHarvestedForExport(
+    dbName: string,
+    marketplaceId: string,
+    kind: 'keyword' | 'negative',
+    startDate: string,
+    endDate: string,
+  ): Promise<RowDataPacket[]> {
+    const pool = getTenantPool(dbName);
+    const isNegate = `(COALESCE(l.display_change_text, '') LIKE 'Negate %'
+                       OR COALESCE(l.display_change_text, '') LIKE 'Manual: negate %')`;
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT l.date, l.created_at, l.remark, l.status,
+              m.name AS rule_name,
+              l.campaign_id,
+              COALESCE(NULLIF(l.campaign_name, ''), c.campaign_name) AS campaign_name,
+              l.ad_group_id,
+              COALESCE(NULLIF(l.ad_group_name, ''), g.ad_group_name) AS ad_group_name,
+              l.keyword_text, l.match_type, l.new_bid
+         FROM adv_applied_rule_logs l
+         LEFT JOIN master_rule_data m ON m.id = l.master_rule_id AND l.master_rule_id > 0
+         -- Manual rows are written without campaign or ad group names; the synced lists
+         -- supply them, so the file names things the way the seller's console does.
+         LEFT JOIN (
+           SELECT campaign_id, MAX(campaign_name) AS campaign_name
+             FROM all_campaign_list WHERE marketplace_id = ? GROUP BY campaign_id
+         ) c ON c.campaign_id = l.campaign_id
+         LEFT JOIN (
+           SELECT ad_group_id, MAX(ad_group_name) AS ad_group_name
+             FROM all_targeting_list WHERE marketplace_id = ? GROUP BY ad_group_id
+         ) g ON g.ad_group_id = l.ad_group_id
+        WHERE l.marketplace_id = ?
+          AND l.rule_type = 'search_term'
+          AND l.status IN ('success', 'reverted')
+          AND l.date BETWEEN ? AND ?
+          AND ${kind === 'negative' ? isNegate : `NOT ${isNegate}`}
+        ORDER BY l.date DESC, l.id DESC
+        LIMIT 50000`,
+      [marketplaceId, marketplaceId, marketplaceId, startDate, endDate],
+    );
+    return rows as RowDataPacket[];
   },
 
   /**
@@ -2339,7 +2536,7 @@ export const advertisingRepository = {
       const batch = keywords.slice(i, i + BATCH);
       const values = batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',');
       const params = batch.flatMap(r => [
-        'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
+        r.advertising_type ?? 'SPONSORED_PRODUCTS', r.level, r.campaign_id, r.ad_group_id, r.amazon_id,
         r.keyword_text, r.match_type, r.state, marketplaceId, profileId,
         syncedAt, syncedAt, syncedAt,
       ]);
@@ -2350,6 +2547,7 @@ export const advertisingRepository = {
             last_synced_at, created_at, updated_at)
          VALUES ${values}
          ON DUPLICATE KEY UPDATE
+           advertising_type=VALUES(advertising_type),
            level=VALUES(level), campaign_id=VALUES(campaign_id), ad_group_id=VALUES(ad_group_id),
            keyword_text=VALUES(keyword_text), match_type=VALUES(match_type), state=VALUES(state),
            profile_id=VALUES(profile_id), last_synced_at=VALUES(last_synced_at),
@@ -2398,12 +2596,16 @@ export const advertisingRepository = {
    *
    * Only ever called after a resource listed cleanly end to end. A partially-failed listing
    * would look identical to "everything was removed", and would wipe the user's whole list.
+   *
+   * Scoped to one ad type: SP and SB are listed by different endpoints, so a clean SP pass
+   * says nothing about the SB rows (rows from before the column was filled count as SP).
    */
   async softDeleteNegativesMissingFromSync(
     dbName: string,
     marketplaceId: string,
     entity: NegativeEntity,
     syncedAt: number,
+    advertisingType: NegativeAdType = 'SPONSORED_PRODUCTS',
   ): Promise<number> {
     const pool = getTenantPool(dbName);
     const table = entity === 'keyword'
@@ -2413,9 +2615,10 @@ export const advertisingRepository = {
       `UPDATE ${table}
        SET deleted_at = ?, updated_at = ?
        WHERE marketplace_id = ?
+         AND COALESCE(advertising_type, 'SPONSORED_PRODUCTS') = ?
          AND deleted_at IS NULL
          AND (last_synced_at IS NULL OR last_synced_at < ?)`,
-      [syncedAt, syncedAt, marketplaceId, syncedAt],
+      [syncedAt, syncedAt, marketplaceId, advertisingType, syncedAt],
     ).catch((err: Error) => {
       logger.warn(`softDeleteNegativesMissingFromSync(${entity}) failed for ${dbName}: ${err.message}`);
       return [null];
@@ -2453,7 +2656,8 @@ export const advertisingRepository = {
              nk.keyword_id AS amazon_id, nk.keyword_text AS value,
              nk.match_type AS match_type, NULL AS expression_type,
              nk.state AS state, nk.campaign_id AS campaign_id, nk.ad_group_id AS ad_group_id,
-             nk.created_at AS created_at, nk.last_synced_at AS last_synced_at
+             nk.created_at AS created_at, nk.last_synced_at AS last_synced_at,
+             COALESCE(nk.advertising_type, 'SPONSORED_PRODUCTS') AS advertising_type
       FROM advertising_negative_keywords nk
       WHERE nk.marketplace_id = ? AND nk.deleted_at IS NULL`;
 
@@ -2463,7 +2667,8 @@ export const advertisingRepository = {
              COALESCE(nt.resolved_expression_value, nt.expression_value) AS value,
              NULL AS match_type, nt.expression_type AS expression_type,
              nt.state AS state, nt.campaign_id AS campaign_id, nt.ad_group_id AS ad_group_id,
-             nt.created_at AS created_at, nt.last_synced_at AS last_synced_at
+             nt.created_at AS created_at, nt.last_synced_at AS last_synced_at,
+             'SPONSORED_PRODUCTS' AS advertising_type
       FROM advertising_negative_product_targeting nt
       WHERE nt.marketplace_id = ? AND nt.deleted_at IS NULL`;
 
@@ -2580,7 +2785,8 @@ export const advertisingRepository = {
 
     if (keywordIds.length) {
       const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT id, level, keyword_id, keyword_text, campaign_id, ad_group_id, match_type, profile_id
+        `SELECT id, level, keyword_id, keyword_text, campaign_id, ad_group_id, match_type, profile_id,
+                advertising_type
          FROM advertising_negative_keywords
          WHERE marketplace_id = ? AND deleted_at IS NULL AND id IN (${keywordIds.map(() => '?').join(',')})`,
         [marketplaceId, ...keywordIds],
@@ -2593,6 +2799,7 @@ export const advertisingRepository = {
           campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
           match_type: (r['match_type'] as string) ?? null,
           profile_id: (r['profile_id'] as string) ?? null,
+          advertising_type: r['advertising_type'] === 'SPONSORED_BRANDS' ? 'SPONSORED_BRANDS' : 'SPONSORED_PRODUCTS',
         });
       }
     }
@@ -2613,6 +2820,7 @@ export const advertisingRepository = {
           campaign_id: (r['campaign_id'] as string) ?? null, ad_group_id: (r['ad_group_id'] as string) ?? null,
           match_type: null,
           profile_id: (r['profile_id'] as string) ?? null,
+          advertising_type: 'SPONSORED_PRODUCTS',
         });
       }
     }

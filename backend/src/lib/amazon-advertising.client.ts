@@ -502,6 +502,26 @@ export class AmazonAdvertisingClient {
     return resp.json() as Promise<T>;
   }
 
+  async del<T = unknown>(path: string, acceptType?: string): Promise<T> {
+    const cred = await this.getCredential();
+    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
+    const hdrs = await this.headers(cred);
+    if (acceptType) hdrs['Accept'] = acceptType;
+    let resp = await fetch(url.toString(), { method: 'DELETE', headers: hdrs });
+
+    // Same 403 force-refresh retry as get()
+    if (resp.status === 403) {
+      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
+      resp = await fetch(url.toString(), { method: 'DELETE', headers: { ...hdrs, Authorization: `Bearer ${freshToken}` } });
+    }
+
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
   // ── Mutation helpers ────────────────────────────────────────────────────────
 
   // ── Shared response normalizer ──────────────────────────────────────────────
@@ -939,6 +959,30 @@ export class AmazonAdvertisingClient {
     return this.normalizeCreateResponse(raw, 'negativeKeywords', body.length);
   }
 
+  /**
+   * Create Sponsored Brands negative keywords.
+   *
+   * A different resource from SP negatives: POST /sb/negativeKeywords, a flat array body,
+   * camelCase match types (negativeExact / negativePhrase) and both campaignId AND adGroupId
+   * required. Uses the same paired media types as createSBKeywords above (application/json
+   * in, sbkeywordresponse.v3 out), which is the combination Amazon documents for this path
+   * and the one already verified on /sb/keywords. At most 100 per request, which
+   * runChunkedUpdate enforces.
+   */
+  async createSBNegativeKeywords(negKeywords: CreateNegativeKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!negKeywords.length) return [];
+    return this.runChunkedUpdate(negKeywords, k => String(k.keyword_text), async (batch) => {
+      const body = batch.map(k => ({
+        campaignId:  String(k.campaign_id),
+        adGroupId:   String(k.ad_group_id),
+        keywordText: k.keyword_text,
+        matchType:   k.match_type === 'NEGATIVE_PHRASE' ? 'negativePhrase' : 'negativeExact',
+      }));
+      return this.normalizeUpdateResponse(
+        await this.post('/sb/negativeKeywords', body, 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT));
+    });
+  }
+
   // ── Negative keywords / targets: list & delete ──────────────────────────────
 
   /**
@@ -1020,6 +1064,88 @@ export class AmazonAdvertisingClient {
           `(${batch.length} ids) failed: ${reason}`,
         );
         for (const id of batch) out.set(id, { ok: false, code: 'ERROR', details: reason });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * List the live Sponsored Brands negative keywords.
+   *
+   * SB has one negative resource (ad-group level, keywords only) and it is NOT the SP v3
+   * shape: a paged GET by startIndex/count that returns a bare array, like listAllSbKeywords.
+   * Only `enabled` is asked for — an archived SB negative is permanent and inert, so there is
+   * nothing a seller could do with it.
+   */
+  async listSbNegativeKeywords(): Promise<AmazonNegativeRow[]> {
+    const all: AmazonNegativeRow[] = [];
+    const PAGE = 100;
+    let startIndex = 0;
+    let pageNum = 0;
+
+    while (pageNum < SB_KEYWORDS_MAX_PAGES) {
+      const resp = await this.get<Array<Record<string, unknown>>>(
+        `/sb/negativeKeywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled`,
+        undefined,
+        'application/vnd.sbnegativekeyword.v3.2+json',
+      );
+      const page = Array.isArray(resp) ? resp : [];
+      for (const kw of page) {
+        const id = kw['keywordId'];
+        if (id === undefined || id === null || String(id) === '') continue;
+        const mt = String(kw['matchType'] ?? '').toLowerCase();
+        all.push({
+          amazon_id: String(id),
+          level: 'AD_GROUP',
+          entity: 'keyword',
+          campaign_id: kw['campaignId'] != null ? String(kw['campaignId']) : null,
+          ad_group_id: kw['adGroupId'] != null ? String(kw['adGroupId']) : null,
+          keyword_text: kw['keywordText'] != null ? String(kw['keywordText']) : null,
+          // negativeExact / negativePhrase → the names the SP rows and the UI use
+          match_type: mt.includes('phrase') ? 'NEGATIVE_PHRASE' : 'NEGATIVE_EXACT',
+          expression_type: null,
+          expression_value: null,
+          state: kw['state'] != null ? String(kw['state']).toUpperCase() : null,
+          advertising_type: 'SPONSORED_BRANDS',
+        });
+      }
+      pageNum++;
+      if (page.length < PAGE) break;
+      startIndex += PAGE;
+    }
+
+    if (pageNum >= SB_KEYWORDS_MAX_PAGES) {
+      // A truncated list must not reconcile — the caller treats a throw as "listing failed".
+      throw new Error(`listSbNegativeKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES} — list is truncated`);
+    }
+    return all;
+  }
+
+  /**
+   * Archive Sponsored Brands negative keywords — Amazon's only way to remove one, and permanent.
+   *
+   * One DELETE per id (SB has no bulk delete). Same contract as deleteNegatives: one outcome
+   * per id, NOT_FOUND counts as gone, and a failed call fails only its own id.
+   */
+  async deleteSbNegativeKeywords(ids: string[]): Promise<Map<string, NegativeDeleteOutcome>> {
+    const out = new Map<string, NegativeDeleteOutcome>();
+    for (const id of ids) {
+      try {
+        const raw = await this.del<Record<string, unknown>>(
+          `/sb/negativeKeywords/${encodeURIComponent(id)}`,
+          AmazonAdvertisingClient.SB_KW_ACCEPT,
+        );
+        const code = String(raw?.['code'] ?? 'SUCCESS');
+        if (code === 'SUCCESS' || NOT_FOUND_RE.test(code)) out.set(id, { ok: true, code });
+        else out.set(id, { ok: false, code, details: String(raw?.['description'] ?? raw?.['details'] ?? '') });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (/Amazon Ads API 404\b/.test(reason) || NOT_FOUND_RE.test(reason)) {
+          out.set(id, { ok: true, code: 'NOT_FOUND' });
+          continue;
+        }
+        logger.warn(`ad-client: deleteSbNegativeKeywords id=${id} failed: ${reason}`);
+        out.set(id, { ok: false, code: 'ERROR', details: reason });
       }
     }
     return out;

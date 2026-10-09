@@ -1016,6 +1016,11 @@ export interface CreateNegativeKeywordItem {
   ad_group_id?: string;
   keyword_text: string;
   match_type?: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
+  /**
+   * Which Amazon resource the negative is created on. Absent means Sponsored Products, which
+   * is what every caller sent before Sponsored Brands negatives existed.
+   */
+  advertising_type?: 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS';
 }
 
 export interface CreateNegativeKeywordsRequest {
@@ -1053,7 +1058,11 @@ export interface AmazonNegativeRow {
   expression_type: string | null;
   expression_value: string | null;
   state: string | null;
+  /** Sponsored Brands negatives come from their own endpoint; absent means Sponsored Products. */
+  advertising_type?: NegativeAdType;
 }
+
+export type NegativeAdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS';
 
 /** Per-id result of a delete call. `ok` means Amazon no longer has the entity. */
 export interface NegativeDeleteOutcome {
@@ -1119,6 +1128,8 @@ export interface NegativeDeleteTarget {
   ad_group_id: string | null;
   match_type: string | null;
   profile_id: string | null;
+  /** Picks the Amazon endpoint the delete goes to. */
+  advertising_type: NegativeAdType;
 }
 
 export interface KeywordBidUpdateItem {
@@ -1169,10 +1180,12 @@ export interface SearchTermQuery extends DateRangeQuery {
   page?: number | string;
   'per-page'?: number | string;
   pageSize?: number | string;
-  // campaign_type is accepted but intentionally NOT filtered on — sp_search_term_report only
-  // ever holds Sponsored Products data, so filtering by ad type here would be a no-op at best
-  // (SP) or always-empty at worst (SB/SD). Kept only so the field round-trips without error.
+  // Ad type of the source search term — SPONSORED_PRODUCTS and/or SPONSORED_BRANDS. Filtered
+  // on since the harvest tab began reading sb_search_term_report alongside the SP report.
   campaign_type?: string | string[];
+  // Harvest tab only: also list terms that already exist as a keyword in a manual campaign.
+  // Off by default — the list is for finding NEW keywords.
+  include_existing?: boolean | string;
   // campaign_status column on sp_search_term_report — ENABLED/PAUSED/ARCHIVED.
   campaign_state?: string | string[];
   // match_type column on sp_search_term_report — EXACT/PHRASE/BROAD.

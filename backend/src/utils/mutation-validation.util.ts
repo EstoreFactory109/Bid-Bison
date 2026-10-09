@@ -98,6 +98,11 @@ export function validateNegativeKeywordMutation(payload: Record<string, unknown>
 
   if (!payload['campaign_id']) errors.push('campaign_id is required');
   if (!payload['keyword_text']) errors.push('keyword_text is required');
+  // Sponsored Brands negatives require the ad group as well as the campaign. Caught here so
+  // the seller is told which field is missing, rather than seeing Amazon's generic rejection.
+  if (payload['advertising_type'] === 'SPONSORED_BRANDS' && !payload['ad_group_id']) {
+    errors.push('ad_group_id is required for a Sponsored Brands negative keyword');
+  }
 
   if (payload['match_type'] && !VALID_NEG_MATCH_TYPES.has(String(payload['match_type']))) {
     errors.push(`match_type must be NEGATIVE_EXACT or NEGATIVE_PHRASE`);

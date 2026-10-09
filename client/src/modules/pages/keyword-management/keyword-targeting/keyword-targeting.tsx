@@ -154,15 +154,19 @@ const KeywordTargeting = (props) => {
         </div>
       )}
       <div className="row mb-8 px-0 mx-0">
+        {/* One row, never wrapped. Four tabs at the old padding did not fit beside the
+            marketplace picker, so Automation dropped onto a line of its own and read as
+            something separate. Tighter padding fits them; on a narrow screen the row scrolls
+            sideways instead of breaking. */}
         <div
-          className="col-12 col-md-8 px-0 mx-0"
-          style={{ borderBottom: "1px solid #E5484D" }}
+          className="col-12 col-md-9 px-0 mx-0 d-flex flex-nowrap align-items-end"
+          style={{ borderBottom: "1px solid #E5484D", overflowX: "auto", overflowY: "hidden" }}
         >
           {TABS.map(({ key, label, beta }) => (
             <button
               key={key}
-              className="btn btn-sm mx-2 px-7 fs-6"
-              style={tabStyle(mode === key)}
+              className="btn btn-sm mx-1 px-5 fs-6 flex-shrink-0"
+              style={{ ...tabStyle(mode === key), whiteSpace: "nowrap" }}
               onClick={() => setMode(key)}
             >
               {label}
@@ -170,7 +174,7 @@ const KeywordTargeting = (props) => {
             </button>
           ))}
         </div>
-        <div className="col-12 col-md-4 d-flex justify-content-end">
+        <div className="col-12 col-md-3 d-flex justify-content-end">
           <div className="position-relative me-2">
             <Select
               className="w-200px"
