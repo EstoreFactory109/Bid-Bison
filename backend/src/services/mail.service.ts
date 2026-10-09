@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
+import { emailLogService, lifecycleEmailName } from './email-log.service.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -69,6 +70,11 @@ function htmlToText(html: string): string {
 interface MailOptions extends nodemailer.SendMailOptions {
   /** When set, adds List-Unsubscribe + List-Unsubscribe-Post headers. */
   listUnsubUrl?: string;
+  /**
+   * The email's name on the admin Email Logs page. Set on every email sent to a
+   * user; team notifications leave it out and are not logged.
+   */
+  logAs?: string;
 }
 
 /**
@@ -79,7 +85,7 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
-  const { listUnsubUrl, ...base } = opts;
+  const { listUnsubUrl, logAs, ...base } = opts;
 
   if (base.html && !base.text) {
     base.text = htmlToText(String(base.html));
@@ -93,7 +99,17 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
     };
   }
 
-  return transporter.sendMail(base);
+  if (!logAs) return transporter.sendMail(base);
+
+  // Admin Email Logs: one row per user email, sent or failed.
+  try {
+    const info = await transporter.sendMail(base);
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true });
+    return info;
+  } catch (err) {
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err });
+    throw err;
+  }
 }
 
 // Comma-separated list of emails that receive new-user notifications
@@ -156,6 +172,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   const info = await send({
     from:         `"${mail.fromName}" <${fromEmail}>`,
     to:           mail.to,
+    logAs:        lifecycleEmailName(mail.emailKey),
     subject:      mail.subject,
     html:         mail.html,
     replyTo:      mail.replyTo,
@@ -173,6 +190,7 @@ export async function sendOtpEmail(email: string, otp: string): Promise<void> {
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
+      logAs: 'OTP verification',
       subject: 'Your BidBison verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
     });
@@ -371,6 +389,7 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
+      logAs: 'Welcome',
       subject: `Welcome to Bid Bison, ${firstName}!`,
       html: welcomeEmailHtml(name),
     });
@@ -551,6 +570,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
     const info = await send({
       from:    `"Bid Bison Support" <${fromEmail}>`,
       to:      fromUserEmail,
+      logAs:   'Support request received',
       subject: `We received your message: ${subject}`,
       html:    confirmHtml,
     });
@@ -779,6 +799,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Welcome (connected)',
       subject:      `Welcome, ${firstName} — your Amazon accounts are connected!`,
       html:         sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -818,6 +839,7 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Welcome (not connected)',
       subject:      `${firstName}, one step left — connect your Amazon accounts`,
       html:         sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -862,6 +884,7 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   `Follow-up #${num}`,
       subject:      copy.subject,
       html:         sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -902,6 +925,7 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Email 1 · Connect nudge',
       subject: `You're in. One step left to see BidBison actually work`,
       html:    sequenceBase('Connect Your Amazon Account', body),
     });
@@ -946,6 +970,7 @@ export async function sendTrustObjectionEmail(
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 2 · Trust objection',
       subject:      `Quick question about connecting your account`,
       html:         sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -971,6 +996,7 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 3 · Live call offer',
       subject:      `Want to walk through it live instead?`,
       html:         sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -997,6 +1023,7 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 4 · Final nudge',
       subject:      `Still want in? (closing this loop)`,
       html:         sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -1044,6 +1071,7 @@ export async function sendConnectedInsightEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Email 5 · Connected insight',
       subject: `Your account is connected. Here's what we found already`,
       html:    sequenceBase('Your Account Is Connected', body),
     });
@@ -1067,6 +1095,7 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
     const info = await send({
       from:         `"Bid Bison" <${fromEmail}>`,
       to:           email,
+      logAs:        'Email 6 · Inactive login',
       subject:      `Did the numbers make sense?`,
       html:         sequenceBase('Checking In', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -1110,6 +1139,7 @@ export async function sendTrialEndingEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Trial ending',
       subject: hasPaymentMethod
         ? `Your Bid Bison trial ends ${dayLabel}`
         : `Action needed: your Bid Bison trial ends ${dayLabel}`,
@@ -1208,6 +1238,7 @@ export async function sendDataArrivedEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Data arrived',
       subject:      `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
       html:         sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1249,6 +1280,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Reconnect required',
       subject:      `${firstName}, reconnect your Amazon account`,
       html:         sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1353,6 +1385,7 @@ export async function sendWeeklyPerformanceEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Weekly performance',
       subject:      `Your weekly Amazon advertising report — ${range}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1464,6 +1497,7 @@ export async function sendWeeklyReportEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Weekly report',
       subject:      `${brandName ? brandName + ' — ' : ''}${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1577,6 +1611,7 @@ export async function sendRecommendationAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Recommendation alert',
       subject:      `${subjectParts.join(' & ')} in your account`,
       html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1616,6 +1651,7 @@ export async function sendAlertEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Alert',
       subject:      `${alertType} — review needed in your account`,
       html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1658,6 +1694,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'OTP reminder',
       subject:      `${firstName}, complete your Bid Bison signup`,
       html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1893,6 +1930,111 @@ function cancellationEmailHtml(
   </table>
 </body>
 </html>`;
+}
+
+// ─── Subscription paused (team notification) ─────────────────────────────────
+
+export interface SubscriptionPauseNotice {
+  name: string;
+  email: string;
+  userId: string | number;
+  plan: string;
+  durationDays: number;
+  /** Unix seconds billing resumes automatically. */
+  resumesAt: number;
+  /** Cancel reason the customer had picked before choosing to pause instead. */
+  reason?: string | null;
+  /** 1-based count of pauses in the last 365 days, including this one. */
+  pauseNumber: number;
+}
+
+/** A customer chose a pause over cancelling — a save, but one worth following up. */
+export async function sendSubscriptionPausedNotification(notice: SubscriptionPauseNotice): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const fmt = (d: Date) => d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
+  const reason = notice.reason?.trim() || 'Not provided';
+
+  const rows: Array<[string, string]> = [
+    ['Name',            escHtml(notice.name)],
+    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['User ID',         escHtml(String(notice.userId))],
+    ['Plan',            escHtml(notice.plan)],
+    ['Paused for',      `${notice.durationDays} days`],
+    ['Billing resumes', escHtml(fmt(new Date(notice.resumesAt * 1000)))],
+    ['Pauses this year', `${notice.pauseNumber} of 3`],
+  ];
+  const rowHtml = rows
+    .map(
+      ([label, value], i, all) => `
+              <tr>
+                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                </td>
+              </tr>`,
+    )
+    .join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Subscription Paused — Bid Bison</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+    <tr><td align="center">
+      <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr>
+          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
+            <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
+              <tr><td style="background-color:#FEF3C7;color:#92400E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                &#10074;&#10074; Subscription Paused
+              </td></tr>
+            </table>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A customer paused instead of cancelling</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">Billing and automations are paused; reports keep syncing. Billing resumes on its own on the date below.</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;margin-bottom:28px;">
+              <tr>
+                <td style="padding:18px 24px;">
+                  <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason they were cancelling</div>
+                  <div style="font-size:17px;font-weight:700;color:#0F1923;line-height:1.5;">${escHtml(reason)}</div>
+                </td>
+              </tr>
+            </table>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 40px;text-align:center;">
+            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+
+  const info = await send({
+    from:    `"Bid Bison" <${fromEmail}>`,
+    to:      NOTIFY_EMAILS,
+    subject: `Subscription paused ${notice.durationDays} days — ${notice.name} (${notice.email}) — ${reason}`,
+    html,
+  });
+  console.log(`[mail] Pause notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
 }
 
 // ─── Next-step admin notification ────────────────────────────────────────────
@@ -2363,6 +2505,7 @@ export async function sendIntegrationCompleteEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
+      logAs:   'Integration complete',
       subject:      `${firstName}, we have finished integrating your Amazon data`,
       html:         sequenceBase('Integration Complete', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
@@ -2509,4 +2652,201 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
     console.error(`[mail] Failed to send account-at-risk notification:`, err);
     throw err;
   }
+}
+
+// ─── Weekly AI summary (accounts the automation is actually running) ─────────
+
+/**
+ * The second weekly email for a seller who has handed bid management over.
+ *
+ * It accompanies the ordinary weekly report rather than replacing it, because the two answer
+ * different questions and both are wanted. That one is the account's own Amazon numbers —
+ * what is there, whatever caused it. This one is what the automation did about them. Drop the
+ * first and a seller loses figures they still check; send only the first and the thing they
+ * are paying for stays invisible.
+ *
+ * The subjects are deliberately unalike — one names a date range, this one names a count of
+ * changes — so two emails arriving together read as two reports rather than a duplicate
+ * send.
+ *
+ * WHAT IT WILL NOT CLAIM:
+ *
+ *  - Sales growth appears only when sales grew, and says plainly that it is the account's own
+ *    total against the previous week rather than the automation's doing. There is no "sales
+ *    fell" line: this reports what the automation DID, and a market that moved against the
+ *    seller is not something it did. Claiming the good weeks while staying silent on the bad
+ *    ones would be the dishonest version, so the figure is labelled rather than dropped.
+ *  - Blocked spend is measured BACKWARDS — what those exact terms already took with nothing
+ *    to show for it — never projected forwards as "this will save you X a month". The
+ *    projection is a guess dressed as a fact, and the first seller whose blocked term would
+ *    have converted next week is owed better than that.
+ *
+ * One email per marketplace, like the report it replaces: the figures are per-marketplace and
+ * in that marketplace's own currency, and adding dollars to yen to save an email would be
+ * arithmetic nobody asked for.
+ */
+export async function sendAiWeeklySummaryEmail(
+  email: string,
+  name: string,
+  digest: {
+    marketplace_name: string;
+    currency: string;
+    week_start: string;
+    week_end: string;
+    bid_changes: number;
+    bids_raised: number;
+    bids_lowered: number;
+    campaigns_touched: number;
+    strategies_running: number;
+    keywords_added: number;
+    keywords_negated: number;
+    wasted_spend_blocked: number;
+    blocked_terms: Array<{ term: string; spend: number; clicks: number }>;
+    products_paused: number;
+    products_resumed: number;
+    sales_growth: { this_week: number; last_week: number; pct: number } | null;
+    acos: { this_week: number | null; last_week: number | null } | null;
+  },
+  userId?: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const money = (n: number): string =>
+    `${digest.currency}${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const num = (n: number): string => n.toLocaleString('en-US');
+  const fmtDay = (d: string): string =>
+    new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  const range = `${fmtDay(digest.week_start)} &ndash; ${fmtDay(digest.week_end)} ${digest.week_end.slice(0, 4)}`;
+
+  /** One line of the summary, rendered only when it has something to say. */
+  const line = (icon: string, text: string): string =>
+    `<tr><td style="padding:9px 0;border-bottom:1px solid #EEF2F6;font-size:14px;color:#334155;line-height:1.6;">
+       <span style="display:inline-block;width:22px;">${icon}</span>${text}
+     </td></tr>`;
+
+  const lines: string[] = [];
+
+  if (digest.bid_changes > 0) {
+    lines.push(line('&#128201;',
+      `<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
+      ` &mdash; ${num(digest.bids_raised)} raised, ${num(digest.bids_lowered)} lowered.`));
+  }
+  if (digest.keywords_added > 0) {
+    lines.push(line('&#10133;',
+      `<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
+      ` promoted from search terms that were already converting.`));
+  }
+  if (digest.keywords_negated > 0) {
+    lines.push(line('&#128683;',
+      `<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
+      ` for taking clicks without a sale.`));
+  }
+  if (digest.products_paused > 0 || digest.products_resumed > 0) {
+    const bits: string[] = [];
+    if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
+    if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
+    lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+  }
+
+  // The headline figure, and the one most worth getting right. Shown only when there is a
+  // real sum behind it — a "0.00 saved" badge would be worse than no badge.
+  const termRows = digest.blocked_terms
+    .map((t) =>
+      `<tr>
+         <td style="padding:5px 0;font-size:13px;color:#166534;">&ldquo;${escapeHtml(t.term)}&rdquo;</td>
+         <td style="padding:5px 0;font-size:13px;color:#15803D;text-align:right;white-space:nowrap;">${money(t.spend)} &middot; ${num(t.clicks)} clicks</td>
+       </tr>`)
+    .join('');
+
+  const wasteBlock = digest.wasted_spend_blocked > 0
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;margin:24px 0;">
+         <tr><td style="padding:20px 24px;">
+           <div style="font-size:11px;font-weight:700;color:#15803D;text-transform:uppercase;letter-spacing:1px;">Spend stopped</div>
+           <div style="font-size:30px;font-weight:700;color:#166534;margin:8px 0 6px;">${money(digest.wasted_spend_blocked)}</div>
+           <p style="margin:0;font-size:13px;color:#15803D;line-height:1.6;">
+             That is what the ${num(digest.keywords_negated)} term${digest.keywords_negated === 1 ? '' : 's'} blocked this week
+             had already spent over the previous 30 days, without a single sale between them.
+           </p>
+           ${termRows ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;">${termRows}</table>` : ''}
+         </td></tr>
+       </table>`
+    : '';
+
+  const growthBlock = digest.sales_growth
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFB;border:1px solid #E2E8F0;border-radius:10px;margin:0 0 24px;">
+         <tr><td style="padding:18px 24px;">
+           <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;">Sales, week on week</div>
+           <div style="font-size:24px;font-weight:700;color:#12B76A;margin:8px 0 4px;">
+             ${money(digest.sales_growth.this_week)}
+             <span style="font-size:15px;color:#15803D;">&#9650; ${digest.sales_growth.pct}%</span>
+           </div>
+           <p style="margin:0;font-size:12px;color:#64748B;line-height:1.6;">
+             Against ${money(digest.sales_growth.last_week)} the week before. This is your account&rsquo;s
+             total across every campaign &mdash; season, stock and pricing move it too.
+           </p>
+         </td></tr>
+       </table>`
+    : '';
+
+  const acosLine = digest.acos?.this_week != null && digest.acos.last_week != null
+    ? `<p style="margin:0 0 24px;font-size:13px;color:#64748B;line-height:1.7;">
+         ACoS this week was <strong style="color:#334155;">${digest.acos.this_week}%</strong>,
+         against ${digest.acos.last_week}% the week before.
+       </p>`
+    : '';
+
+  const totalChanges = digest.bid_changes + digest.keywords_added + digest.keywords_negated;
+
+  const body = `
+    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0F1923;">What your automation did this week</h1>
+    <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${range} &middot; ${escapeHtml(digest.marketplace_name)}</p>
+    <p style="margin:16px 0 22px;font-size:15px;color:#64748B;line-height:1.7;">
+      Hi ${escapeHtml(firstName)}, here is everything Bid Bison changed on your account this week${
+        digest.strategies_running > 0
+          ? `, across ${num(digest.strategies_running)} running ${digest.strategies_running === 1 ? 'strategy' : 'strategies'}`
+          : ''
+      }.
+    </p>
+
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+      ${lines.join('')}
+    </table>
+
+    ${wasteBlock}
+    ${growthBlock}
+    ${acosLine}
+
+    ${ctaButton('See every change &#8594;', `${appUrl.replace('/dashboard', '')}/automation/autopilot`)}
+
+    <p style="margin:22px 0 0;font-size:12px;color:#94A3B8;line-height:1.6;">
+      Every change above can be reviewed &mdash; and undone &mdash; from the Autopilot page.
+    </p>`;
+
+  try {
+    const info = await send({
+      from: `"Bid Bison" <${fromEmail}>`,
+      to: email,
+      logAs: 'AI weekly summary',
+      subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
+      html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
+    });
+    console.log(`[mail] ai-weekly-summary sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] ai-weekly-summary failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+/**
+ * Minimal HTML escape for the one thing in this email that is not ours: a seller's own
+ * search terms, which arrive from Amazon and go straight into the markup. An apostrophe in
+ * "jeep soft top o'ring" is harmless; a stray angle bracket would break the layout, and
+ * anything worse would be a hole.
+ */
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }

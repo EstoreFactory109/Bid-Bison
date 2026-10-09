@@ -99,6 +99,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `integration_complete_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
 - `integration_complete_email_sent_at` — latch meaning "no integration email is owed": set when the "fully integrated" email is sent, and also set *without* sending for accounts that were already complete when the data-arrived email fired
 - `data_fetch_paused_at` — set when a no-card seller's background fetching is cut off (30 days after signup); cleared, with a gap backfill, when a card-backed subscription goes live
+- `subscription_paused_until` — Unix seconds a customer-requested pause ends (mirrors Stripe `pause_collection.resumes_at`); paused only while in the future. Unrelated to `stripe_status = 'paused'`
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:
 - `id`, `user_id`, `link_type` (connect/sample_data/call_booking), `source_email` (email1..email4), `clicked_at`, `created_at`
@@ -108,6 +109,10 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 
 **`agencySellerMapping`** — agency↔seller many-to-many:
 - `id`, `agency_id`, `seller_id`, `status`, `created_at`, `updated_at`, `deleted_at`
+
+**`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged):
+- `user_id` (resolved from the recipient), `recipient`, `email_name`, `subject`, `status` (`sent` = SES accepted it / `failed` = SMTP error), `detail` (the error), `sent_at`
+- Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
 
 ### 1.5 Middleware — `backend/src/middleware/`
 
@@ -157,6 +162,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 | `event-seeder.service.ts` | Seeds `system_event_processes` from `user_data_scheduler`. Runs at startup and daily via `seederQueue`. |
 | `first-analysis-email.service.ts` | Polls and sends "first analysis ready" email once new user's first data fetch settles. Also closes the integration-complete latch for accounts that owe no follow-up. |
 | `integration-complete-email.service.ts` | Sweep (rides the first-analysis sweep): sends the "we have finished integrating everything" email once a large account's onboarding backlog drains. Owns the one-time rollout backfill of the latch. |
+| `email-log.service.ts` | Admin Email Logs: `record()` (called by `mail.service` `send()` for every email given a `logAs` name — set on user emails only), `list()`, `purgeExpired()` (30 days). |
 | `ops-digest.service.ts` | Builds the end-of-day team digest: recent signups with no Amazon connection and/or no card on file. |
 | `report-export.service.ts` | Generates downloadable PDF/Excel reports from tenant DB data. |
 | `structural-insight.service.ts` | Computes live structural insight for Email 5 (connected-insight email). |
@@ -179,7 +185,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `ai.routes.ts` | `/ai/campaigns/health`, `/ai/recommendations`, `/ai/anomalies`, `/ai/simulate`, `/ai/insights`, `/ai/history`, `/ai/trends/:campaignId/:metric` |
 | `subscription.routes.ts` | `/subscription/plans` (public), checkout, billing-portal, status, usage, capabilities, cancel, reactivate, details, upcoming-invoice, change-plan, invoices, update-payment-method, add-plan, webhook |
 | `user-setting.routes.ts` | `/user-credentials`, credential generate/update/delete endpoints |
-| `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle |
+| `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle, `GET /admin/email-logs` (search, from/to unix seconds, status, paging) |
 | `agency-broadcast.routes.ts` | `GET /agency/broadcast/marketplaces`, `POST /agency/broadcast/ai-strategy`, `POST /agency/broadcast/rule`, `POST /agency/broadcast/day-parting` |
 | `email-preference.routes.ts` | `GET /unsubscribe?token=` (public, registered before auth) |
 | `email-track.routes.ts` | `GET /email-track/click?token=` (public click-tracking redirect) |
@@ -215,7 +221,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `queue.ts` | All BullMQ queue instances + `QUEUE_NAMES` constants. 13 named queues (see section 5.5). |
 | `amazon-advertising.client.ts` | `AmazonAdvertisingClient` — wraps Amazon Advertising API. LWA token refresh (including 403 force-refresh), chunked bulk updates (100/batch), SP/SB/SD/TV CRUD, keyword/target bid updates, portfolio management, bid suggestions. Regions: na/eu/fe. |
 | `stripe.client.ts` | `StripeClient` — Stripe SDK wrapper. Customers, checkout, subscriptions, billing portal, invoices, prices, products, webhook verification, `createTrialSubscription`. API version `2026-04-22.dahlia`. |
-| `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
+| `stripe-plans.ts` | The four-package registry (Starter / Growth / Scale / Unlimited), each with a monthly and optional yearly price, all env-driven. `TRIAL_PERIOD_DAYS` (14, card collected) / `YEARLY_TRIAL_PERIOD_DAYS` (60, yearly, card collected) / `NO_CARD_TRIAL_DAYS` (90, no card) / `effectiveTrialDays()`. `getFormattedPlans()` — builds the plan list from Stripe with a 10-min cache, falling back to DB rows. `ensureDbPlans()` — mirrors the registry into `subscription_plans` and deactivates retired rows. `resolvePlanKeyByPriceId()` — authoritative tier resolver. `invalidatePlanCache()` — drops the cache + seed latch. |
 | `ai-provider.ts` | `AiProvider` — OpenAI Chat Completions (`gpt-4o-mini` default, override via `OPENAI_MODEL`). Uses `OPENAI_API_KEY`. Disabled gracefully if key absent. `complete()` returns token `usage`; `completeJson()` discards it — anything recording cost per call must use `complete()`. Optional `opts.jsonSchema` enables enforced structured output. 4xx and refusals are non-retryable; 429/5xx retry twice. |
 | `redis.ts` (`queues/redis.ts`) | Singleton IORedis with 5s-capped reconnect, throttled error logging (1 log/30s). `REDIS_TLS` env (default true). |
 
@@ -317,6 +323,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `STRIPE_GROWTH_PRICE_ID/PRODUCT_ID` | Growth package — $79/mo, 2 marketplaces |
 | `STRIPE_SCALE_PRICE_ID/PRODUCT_ID` | Scale package — $129/mo, 3 marketplaces |
 | `STRIPE_UNLIMITED_PRICE_ID/PRODUCT_ID` | Unlimited package — $179/mo, unlimited marketplaces |
+| `STRIPE_{STARTER,GROWTH,SCALE,UNLIMITED}_YEARLY_PRICE_ID` | Yearly price on the same Product (monthly × 10, 60-day trial). Optional per tier |
 | `STRIPE_LEGACY_PRICE_IDS` | Comma-separated retired price IDs; resolve to `unlimited` |
 | `OPENAI_API_KEY` | OpenAI (optional; AI features fall back to rule-based analysis if absent) |
 | `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
@@ -366,6 +373,7 @@ Route table selected at runtime by `localStorage.getItem("user_type")`:
 **Admin routes (`manage-user.tsx`, user_type=1):**
 - `/manage-user` → ManageUser
 - `/manage-agencies` → ManageAgencies
+- `/email-logs` → EmailLogs (every email sent to a user: search, date range, status; 30-day retention)
 
 **Agency routes (`agency-route.tsx`, user_type=2):**
 - `/user-accounts`, `/setting`, `/profile`, `/support`, `/book-a-call`, `/subscription-plan`
@@ -545,6 +553,8 @@ Four Stripe packages (driven by env vars, defined in `lib/stripe-plans.ts`). Eve
 | `scale` | $129/mo | 3 | `STRIPE_SCALE_PRICE_ID` / `_PRODUCT_ID` |
 | `unlimited` | $179/mo | unlimited | `STRIPE_UNLIMITED_PRICE_ID` / `_PRODUCT_ID` |
 
+**Yearly billing.** Each tier also has a yearly Price on the **same Product**, priced at monthly × 10 in Stripe (`STRIPE_<TIER>_YEARLY_PRICE_ID`, optional per tier). The registry holds up to 8 `EnvPlan`s; both prices of a tier share its `key`, so limits never depend on interval. Card-collected trial is **60 days** for yearly (`YEARLY_TRIAL_PERIOD_DAYS`), 14 for monthly; no-card mode still gives 90 to everything, and its signup auto-trial and agency-managed clients stay on the **monthly** price (`getEnvPlanByKey(key, interval = 'month')`). `changePlan` always prorates when the interval changes (Stripe resets the billing anchor), ignoring the client's `prorate: false`. The client filters by `billing_interval` in `mergePlans(livePlans, interval)` and shows a Monthly/Yearly toggle (`pricing/interval-toggle.tsx`) only when a yearly price exists; deep links take `?plan=<key>&interval=year`.
+
 A tier whose price+product pair is missing from the env is silently dropped from the catalogue. `STRIPE_LEGACY_PRICE_IDS` (comma-separated) lists retired prices (the old Pro/Management packages) so grandfathered subscribers still resolve to `unlimited`.
 
 **Tier resolution:** `resolvePlanKeyByPriceId()` in `stripe-plans.ts` is authoritative — a Stripe price ID identifies exactly one package. `normalizePlanName()` (matches on display name) is a fallback only, for rows whose price left the registry.
@@ -584,6 +594,11 @@ Migration path, in both the trialing and paused states:
 Both fail **open** on DB errors. Un-guarded (so a locked user can still fix their account): subscription, auth, user, user-setting, onboarding, marketplace, support.
 
 **The frontend gate:** `client/src/core/auth/subscriptionAccess.ts` — `isSubscriptionBlocked()` mirrors the middleware, `isUnlockedPath()` holds the allow-list. `PageIndex` renders `<SubscriptionLocked/>` for blocked sessions, and the axios interceptor listens for `403 SUBSCRIPTION_REQUIRED` to catch a trial expiring mid-session.
+
+**Customer pause (30 / 60 / 90 days)** — offered inside the cancel dialog, as an alternative to cancelling. **Not** the same as `stripe_status = 'paused'` (trial ended without a card, which locks the account): a customer pause uses Stripe `pause_collection` (`behavior: 'void'`, `resumes_at`), so the subscription stays `active` and nothing in the access gates changes.
+- Eligible: Stripe-billed, `active`, **monthly**, not `cancel_at_period_end`, not already paused, and fewer than **3 pauses in the trailing 365 days** (`getPauseEligibility` in `subscription.service.ts`; history in main-DB `subscription_pauses`).
+- `POST /subscription/pause` `{ days, reason }` / `POST /subscription/resume` (early). State lives in `users.subscription_paused_until`; `syncSubscriptionFromStripe` mirrors it from `pause_collection` on every webhook, which is how the automatic end at `resumes_at` lands. Cancelling while paused lifts the pause first. A pause is not a cancellation: no cancel record, no cancel email flow; the team gets `sendSubscriptionPausedNotification` instead.
+- While paused, `subscriptionPauseGate` (`services/subscription-pause-gate.service.ts`) skips every job that changes Amazon: rule-evaluation, keyword-harvesting, autopilot, campaign-execution. Day-parting is not skipped but runs at multiplier 1.0, which restores bids to `original_bid` and then idles. Report syncing continues. UI-triggered writes are not blocked server-side; the client covers every non-unlocked page with the non-dismissable `SubscriptionPausedModal` (rendered by `PageIndex`, gated by `shouldShowPausedPopup` in `core/auth/subscriptionAccess.ts`).
 
 **No-card data-fetch cut-off** (`services/data-fetch-gate.service.ts`). Separate from the UI lock above. A seller/organization with no live card-backed subscription (`trialing`/`active`/`canceling`) gets **30 days** of normal background work from `users.created_at`, then all of it stops: event seeding, the ts_pipeline report fetch and image sync, and every per-user worker (syncs, rules, dayparting, harvesting, recommendations, token refresh, weekly-performance email). Admins, agencies and agency-managed clients are never gated. When a card makes the subscription live, the Stripe webhook (plus the nightly `seedAll` as a safety net) runs `eventSeederService.reconcileFetchState`: it clears `users.data_fetch_paused_at`, re-opens `previous_days` at **60** (the Sponsored Brands history limit, so every report type can serve it) and seeds immediately. Each report keeps its usual skip rule inside that window: snapshot SP reports fetch only the missed days, while advertising and orders reports re-download the whole window once (overwriting, not duplicating). The same rule lives in SQL as `FETCH_ALLOWED_SQL` in `ts_pipeline/src/db/queries.ts`; keep the two in sync.
 

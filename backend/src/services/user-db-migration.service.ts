@@ -5,7 +5,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
-  lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, amsSubscriptions,
+  subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
@@ -30,6 +30,9 @@ import { daypartingAutopilotPlans } from '../migration/user_migrations/daypartin
 import { amsSpTrafficHourly } from '../migration/user_migrations/ams/ams_sp_traffic_hourly.js';
 import { amsSpConversionHourly } from '../migration/user_migrations/ams/ams_sp_conversion_hourly.js';
 import { amsBudgetUsage } from '../migration/user_migrations/ams/ams_budget_usage.js';
+import { automationBaseline } from '../migration/user_migrations/automation_baseline.js';
+import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
+import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
@@ -803,6 +806,15 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, autopilotSettings as unknown as DrizzleTable);
       await applyTable(connection, autopilotPlans as unknown as DrizzleTable);
       await applyTable(connection, daypartingAutopilotPlans as unknown as DrizzleTable);
+      // The change-history pair. They ride this backfill rather than getting their own
+      // sweep because they are useless without Autopilot's own tables and would otherwise
+      // double the per-tenant connection churn at every boot for no gain.
+      await applyTable(connection, automationBaseline as unknown as DrizzleTable);
+      await applyTable(connection, automationChangeSummary as unknown as DrizzleTable);
+      // Not a new table — this is here purely to add the (marketplace, date, schedule)
+      // index the history rollup needs. applyTable only ever ADDs, so on a tenant that
+      // already has it this is a SHOW INDEX and nothing more.
+      await applyTable(connection, dayPartingHistoryLogs as unknown as DrizzleTable);
 
       // Raise the old 200 action cap on rows written before Autopilot was required to cover
       // every live campaign. A column default only applies to NEW rows, so without this the
@@ -870,10 +882,12 @@ export const mainDbMigrationService = {
         emailClickEvents as unknown as DrizzleTable,
         agencyBroadcastStatus as unknown as DrizzleTable,
         subscriptionCancellations as unknown as DrizzleTable,
+        subscriptionPauses as unknown as DrizzleTable,
         lifecycleFlowState as unknown as DrizzleTable,
         lifecycleEvents as unknown as DrizzleTable,
         lifecycleEmailLog as unknown as DrizzleTable,
         amsSubscriptions as unknown as DrizzleTable,
+        emailLogs as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

@@ -2,6 +2,9 @@ import React from "react";
 import { Modal } from "antd";
 import dayjs from "dayjs";
 
+const intervalLabel = (interval) =>
+  interval === "year" ? "Yearly" : interval === "month" ? "Monthly" : interval;
+
 const ChangePlanModal = ({
   open,
   onClose,
@@ -10,17 +13,28 @@ const ChangePlanModal = ({
   selectingPlan,
   currentPlan,
 }) => {
+  const currentInterval =
+    currentPlan?.subscription_details?.billing_interval || currentPlan?.billing_interval;
+
   const handleConfirmSelect = (plan) => {
+    const switchesInterval =
+      !!currentInterval && !!plan?.billing_interval && plan.billing_interval !== currentInterval;
     Modal.confirm({
       title: "Confirm Plan Change",
       content: (
         <div>
           <div className="mb-2">
             Are you sure you want to switch to the plan:
-            <strong> {plan?.name}</strong>?
+            <strong> {plan?.name} ({intervalLabel(plan?.billing_interval)})</strong>?
           </div>
           {plan?.formatted_price && (
             <div className="text-muted">Price: {plan.formatted_price}</div>
+          )}
+          {switchesInterval && (
+            <div className="text-muted mt-2">
+              Your billing cycle changes to {intervalLabel(plan.billing_interval).toLowerCase()} starting
+              today. Unused time on your current plan is credited against the new price.
+            </div>
           )}
         </div>
       ),
@@ -105,7 +119,7 @@ const ChangePlanModal = ({
               >
                 <div className="text-white-50 fs-8">Billing</div>
                 <div className="fs-6 fw-semibold">
-                  {currentPlan?.subscription_details?.billing_interval || "-"}
+                  {intervalLabel(currentInterval) || "-"}
                 </div>
               </div>
               <div
@@ -208,11 +222,9 @@ const ChangePlanModal = ({
                     {/* Plan Badge */}
                     <div className="mb-4">
                       <span className="badge bg-white bg-opacity-20 text-white px-3 py-2 rounded-pill fs-6 fw-semibold">
-                        {plan?.name === "Yearly"
-                          ? "Most Popular"
-                          : plan?.name === "Monthly"
-                          ? "Recommended"
-                          : "Basic"}
+                        {plan?.billing_interval === "year"
+                          ? "Yearly · 2 months free"
+                          : "Monthly"}
                       </span>
                     </div>
 
@@ -224,11 +236,7 @@ const ChangePlanModal = ({
                       >
                         <i
                           className={`fas ${
-                            plan?.name === "Yearly"
-                              ? "fa-crown"
-                              : plan?.name === "Monthly"
-                              ? "fa-star"
-                              : "fa-rocket"
+                            plan?.billing_interval === "year" ? "fa-crown" : "fa-rocket"
                           } text-white fs-2`}
                         ></i>
                       </div>

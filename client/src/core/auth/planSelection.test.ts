@@ -33,8 +33,14 @@ Object.assign(globalThis, {
   },
 });
 
-const { capturePlanFromUrl, clearPendingPlan, consumePendingPlan, peekPendingPlan, withPendingPlan } =
-  await import("./planSelection");
+const {
+  capturePlanFromUrl,
+  clearPendingPlan,
+  consumePendingPlan,
+  peekPendingInterval,
+  peekPendingPlan,
+  withPendingPlan,
+} = await import("./planSelection");
 
 /** Point the URL at a path+query, as a marketing "Buy Now" link would. */
 function visit(url: string) {
@@ -144,5 +150,47 @@ describe("planSelection", () => {
     capturePlanFromUrl();
     clearPendingPlan();
     expect(peekPendingPlan()).toBeNull();
+  });
+
+  describe("interval", () => {
+    it("captures interval=year alongside the plan and strips both params", () => {
+      visit("/sign-up?plan=growth&interval=year");
+      capturePlanFromUrl();
+      expect(peekPendingInterval()).toBe("year");
+      expect(window.location.search).toBe("");
+    });
+
+    it("defaults to monthly when the link carries no interval", () => {
+      visit("/sign-up?plan=growth");
+      capturePlanFromUrl();
+      expect(peekPendingInterval()).toBe("month");
+    });
+
+    it("ignores an unknown interval value", () => {
+      visit("/sign-up?plan=growth&interval=weekly");
+      capturePlanFromUrl();
+      expect(peekPendingInterval()).toBe("month");
+    });
+
+    it("does not let a later monthly link inherit an earlier yearly pick", () => {
+      visit("/sign-up?plan=growth&interval=year");
+      capturePlanFromUrl();
+      visit("/sign-up?plan=scale");
+      capturePlanFromUrl();
+      expect(peekPendingInterval()).toBe("month");
+    });
+
+    it("is cleared together with the plan on consume", () => {
+      visit("/sign-up?plan=growth&interval=year");
+      capturePlanFromUrl();
+      consumePendingPlan();
+      expect(peekPendingInterval()).toBe("month");
+    });
+
+    it("is carried between the auth pages", () => {
+      visit("/sign-up?plan=growth&interval=year");
+      capturePlanFromUrl();
+      expect(withPendingPlan("/sign-in")).toBe("/sign-in?plan=growth&interval=year");
+    });
   });
 });

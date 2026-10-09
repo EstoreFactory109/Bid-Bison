@@ -57,6 +57,11 @@ export const users = mysqlTable('users', {
   // card 30 days after signup); null = fetching normally. Cleared, with a gap
   // backfill, once a card-backed subscription goes live — see data-fetch-gate.service.ts.
   data_fetch_paused_at: bigint('data_fetch_paused_at', { mode: 'number' }),
+  // Unix seconds a customer-requested pause ends (Stripe `pause_collection.resumes_at`).
+  // Paused only while this is in the future, so a missed webhook cannot pause anyone
+  // forever. Deliberately separate from stripe_status: 'paused' there means "trial
+  // ended without a card" and locks the account.
+  subscription_paused_until: bigint('subscription_paused_until', { mode: 'number' }),
   // ── automation onboarding ────────────────────────────────────────────────
   //
   // Set when the seller answers the "run this yourself, or let Autopilot run it?"
@@ -250,6 +255,26 @@ export const subscriptionCancellations = mysqlTable('subscription_cancellations'
   index('idx-subscription_cancellations-canceled_at').on(t.canceled_at),
 ]);
 
+/**
+ * One row per customer-requested pause (offered in place of cancelling).
+ * Drives the "3 pauses per rolling 365 days" limit and is the audit trail.
+ */
+export const subscriptionPauses = mysqlTable('subscription_pauses', {
+  id:            int('id').primaryKey().autoincrement(),
+  user_id:       int('user_id').notNull(),
+  stripe_subscription_id: varchar('stripe_subscription_id', { length: 100 }),
+  duration_days: int('duration_days').notNull(),
+  // The cancel reason the customer had picked when they chose to pause instead.
+  reason:        varchar('reason', { length: 255 }),
+  paused_at:     bigint('paused_at', { mode: 'number' }).notNull(),
+  resumes_at:    bigint('resumes_at', { mode: 'number' }).notNull(),
+  // Set when the customer resumed before resumes_at; null when it ran its course.
+  resumed_early_at: bigint('resumed_early_at', { mode: 'number' }),
+  created_at:    bigint('created_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-subscription_pauses-user_paused').on(t.user_id, t.paused_at),
+]);
+
 // ─── Lifecycle email flows (see config/lifecycle-flows.ts) ────────────────────
 
 /**
@@ -354,4 +379,27 @@ export const amsSubscriptions = mysqlTable('ams_subscriptions', {
   uniqueIndex('udx-ams_subscriptions-user-profile-dataset').on(t.user_id, t.profile_id, t.dataset_id),
   index('idx-ams_subscriptions-advertiser-mkt').on(t.advertiser_id, t.marketplace_id),
   index('idx-ams_subscriptions-mkt-status').on(t.marketplace_id, t.status),
+]);
+
+/**
+ * Every email sent to a user (team notifications are not logged), for the admin
+ * Email Logs page: 'sent' once SES accepts the message, 'failed' when the SMTP
+ * call throws. Rows are deleted after EMAIL_LOG_RETENTION_DAYS (email-log.service.ts).
+ */
+export const emailLogs = mysqlTable('email_logs', {
+  id:         int('id').primaryKey().autoincrement(),
+  // Resolved from the recipient address at send time; NULL when no account has it.
+  user_id:    int('user_id'),
+  recipient:  varchar('recipient', { length: 255 }).notNull(),
+  // Which email this was, e.g. 'OTP verification', 'Flow 2 · Email 01'.
+  email_name: varchar('email_name', { length: 100 }).notNull(),
+  subject:    varchar('subject', { length: 255 }),
+  // 'sent' | 'failed'
+  status:     varchar('status', { length: 20 }).notNull(),
+  // The SMTP error, for a failed send.
+  detail:     varchar('detail', { length: 255 }),
+  sent_at:    bigint('sent_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-email_logs-sent_at').on(t.sent_at),
+  index('idx-email_logs-user_id').on(t.user_id),
 ]);

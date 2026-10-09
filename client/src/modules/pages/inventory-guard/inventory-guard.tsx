@@ -10,6 +10,8 @@ import {
 } from "../../../config";
 import ActionLogModal from "../rule-book/lib/action-log-modal";
 import StockRuleModal from "./lib/stock-rule-modal";
+import { useStockRuleLists } from "./lib/use-stock-rule-lists";
+import AutomationNote from "../../../component/automation-note";
 
 /**
  * Stock Rules — the Automation page's third tab.
@@ -39,11 +41,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [runningId, setRunningId] = useState<number | null>(null);
 
-  const [campaignList, setCampaignList] = useState<any[]>([]);
-  const [asinList, setAsinList] = useState<any[]>([]);
+  // The two pickers the dialog needs, through the same hook the Autopilot page uses — a
+  // second copy of these fetches would drift, and a seller would get a working picker on one
+  // screen and an empty one on the other for the same account.
+  const { campaignList, asinList, asinListFailed } = useStockRuleLists(marketplaceId);
   // Tracked so the picker can say "could not load" instead of "nothing found" —
   // silence made a broken endpoint and an unsynced report look identical.
-  const [asinListFailed, setAsinListFailed] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -79,7 +82,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     setMarketplaceList(list);
     setMarketplaceId(preferred);
     setMarketplaceName(list.find((m: any) => m?.marketplace_id === preferred)?.marketplace || "");
-    await Promise.all([loadRules(preferred), loadCampaigns(preferred), loadAsins(preferred)]);
+    await loadRules(preferred);
   };
 
   const loadRules = async (mpId: string | null) => {
@@ -119,41 +122,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     setRules(detailed);
   };
 
-  const loadCampaigns = async (mpId: string | null) => {
-    if (!mpId) return;
-    const response = await MakeApiCall(
-      `advertising/get-all-campaigns?campaign_type=SPONSORED_PRODUCTS&marketplace_id=${mpId}&state=ENABLED`,
-      "get",
-      null,
-      true
-    );
-    const raw = response?.data as any;
-    setCampaignList(
-      response?.status ? (Array.isArray(raw) ? raw : raw?.data || raw?.records || []) : []
-    );
-  };
-
-  const loadAsins = async (mpId: string | null) => {
-    if (!mpId) return;
-    const response = await MakeApiCall(
-      `rule-management/get-advertised-asins?marketplace_id=${mpId}`,
-      "get",
-      null,
-      true
-    );
-    // No toast on failure — the picker is a convenience and the ASIN field also
-    // takes typed values — but the modal is told, so it can explain itself.
-    const raw = response?.data as any;
-    setAsinListFailed(!response?.status);
-    setAsinList(response?.status ? (Array.isArray(raw) ? raw : raw?.data || []) : []);
-  };
-
   const onMarketplaceChange = async (mpId: string) => {
     setMarketplaceId(mpId);
     setMarketplaceName(
       marketplaceList.find((m: any) => m?.marketplace_id === mpId)?.marketplace || ""
     );
-    await Promise.all([loadRules(mpId), loadCampaigns(mpId), loadAsins(mpId)]);
+    await loadRules(mpId);
   };
 
   const toggleStatus = async (row: any) => {
@@ -441,6 +415,8 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             or none of it yet synced, is left alone and the reason is written to the
             rule's log.
           </div>
+
+          <AutomationNote target="stock" what="stock rules" className="mb-5" />
 
           <Table
             columns={columns}

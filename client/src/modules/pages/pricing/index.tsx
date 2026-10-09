@@ -3,11 +3,18 @@ import { Link, useNavigate } from "react-router-dom";
 import { Collapse } from "antd";
 import { PricingWrapper } from "./style";
 import { MakeApiCall } from "../../../apis/make-api-call";
-import { MANAGED_SERVICE, mergePlans, trialDaysFrom } from "./plans-data";
+import {
+  BillingInterval,
+  MANAGED_SERVICE,
+  intervalSuffix,
+  mergePlans,
+  trialDaysFrom,
+} from "./plans-data";
+import IntervalToggle from "./interval-toggle";
 
 // Built from the live trial length rather than a constant, because the length
-// depends on whether card collection is currently switched on.
-const buildFaqItems = (trialDays: number) => [
+// depends on the interval and on whether card collection is switched on.
+const buildFaqItems = (trialDays: number, interval: BillingInterval) => [
   {
     key: "1",
     label: "How does the free trial work?",
@@ -16,7 +23,7 @@ const buildFaqItems = (trialDays: number) => [
   {
     key: "2",
     label: "When am I charged?",
-    children: `Your first payment is taken when the ${trialDays}-day trial ends, and monthly from then on. We email you before the trial runs out, so the first charge is never a surprise.`,
+    children: `Your first payment is taken when the ${trialDays}-day trial ends, and ${interval === "year" ? "yearly" : "monthly"} from then on. We email you before the trial runs out, so the first charge is never a surprise.`,
   },
   {
     key: "3",
@@ -41,6 +48,7 @@ const buildFaqItems = (trialDays: number) => [
 const Pricing = () => {
   const navigate = useNavigate();
   const [livePlans, setLivePlans] = useState(null);
+  const [interval, setBillingInterval] = useState<BillingInterval>("month");
 
   // Public endpoint — pricing is authoritative in Stripe, so the page reads it
   // live rather than shipping hard-coded amounts. Falls back to the static copy
@@ -60,9 +68,9 @@ const Pricing = () => {
     };
   }, []);
 
-  const plans = mergePlans(livePlans);
-  const trialDays = trialDaysFrom(livePlans);
-  const faqItems = buildFaqItems(trialDays);
+  const plans = mergePlans(livePlans, interval);
+  const trialDays = trialDaysFrom(livePlans, interval);
+  const faqItems = buildFaqItems(trialDays, interval);
 
   return (
     <PricingWrapper>
@@ -125,6 +133,7 @@ const Pricing = () => {
       </div>
 
       <div className="pr-plans" id="plans">
+        <IntervalToggle livePlans={livePlans} value={interval} onChange={setBillingInterval} />
         <div className="row g-4 justify-content-center">
           {plans.map((plan) => (
             <div key={plan.key} className="col-lg-3 col-md-6">
@@ -137,14 +146,17 @@ const Pricing = () => {
                 <p className="pr-plan-desc">{plan.description}</p>
                 <div className="pr-plan-price">
                   {plan.displayPrice}
-                  <small>/mo</small>
+                  <small>{intervalSuffix(interval)}</small>
                 </div>
                 <span className="pr-plan-badge-free">
                   {trialDays}-day free trial
                 </span>
-                {/* Carry the tier through, so our own pricing page gets the
-                    same no-second-choice flow as the marketing site. */}
-                <Link to={`/sign-up?plan=${plan.key}`} className="pr-plan-cta">
+                {/* Carry the tier (and interval) through, so our own pricing page
+                    gets the same no-second-choice flow as the marketing site. */}
+                <Link
+                  to={`/sign-up?plan=${plan.key}${interval === "year" ? "&interval=year" : ""}`}
+                  className="pr-plan-cta"
+                >
                   Get Started
                 </Link>
               </div>

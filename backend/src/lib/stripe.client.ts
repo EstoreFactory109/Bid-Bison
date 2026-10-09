@@ -256,6 +256,24 @@ export class StripeClient {
     return stripe.subscriptions.cancel(subscriptionId);
   }
 
+  /**
+   * Customer-requested pause: invoices that fall due before `resumesAt` are voided,
+   * and Stripe clears the pause itself at `resumesAt`. The subscription stays
+   * `active` — unlike the no-card trial pause, which is `status: 'paused'`.
+   */
+  async pauseCollection(subscriptionId: string, resumesAt: number): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.update(subscriptionId, {
+      pause_collection: { behavior: 'void', resumes_at: resumesAt },
+    });
+  }
+
+  /** End a customer-requested pause early. Billing continues on its normal schedule. */
+  async clearPauseCollection(subscriptionId: string): Promise<Stripe.Subscription> {
+    const stripe = getStripe();
+    return stripe.subscriptions.update(subscriptionId, { pause_collection: '' });
+  }
+
   async reactivateSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
     const stripe = getStripe();
     return stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: false });

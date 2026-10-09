@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { adminController } from '../controllers/admin.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
+import { emailLogController } from '../controllers/email-log.controller.js';
 
 const router = Router();
 
@@ -27,6 +28,9 @@ router.get('/admin/tenants/:dbName/stats',                       ...auth, (req, 
 router.get('/admin/metrics',                                     ...auth, (req, res) => adminController.getMetrics(req, res));
 router.get('/admin/circuit-breakers',                            ...auth, (req, res) => adminController.getCircuitBreakers(req, res));
 router.get('/admin/workers',                                     ...auth, (req, res) => adminController.getWorkerStatus(req, res));
+
+// ── Email logs ────────────────────────────────────────────────────────────────
+router.get('/admin/email-logs',                                  ...auth, (req, res) => emailLogController.list(req, res));
 
 // ── Payment settings ────────────────────────────────────────────────────────
 router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));

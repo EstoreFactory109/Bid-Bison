@@ -1,6 +1,7 @@
 import { Button, Modal, Popconfirm, Spin, Table, Tag } from "antd";
 import React, { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
+import { isDemoMode } from "../../../../core/demo/demo-mode";
 import { DisplayNotification } from "../../../../config";
 
 /**
@@ -52,7 +53,10 @@ const PlanReviewModal = ({
   const loadDryRun = async (masterIds: number[]) => {
     if (!masterIds.length || !marketplaceId) return;
     setRowsLoading(true);
-    await sleep(FIRST_POLL_MS);
+    // The wait exists because the dry run is still being written when the dialog opens.
+    // In demo mode the rows are already there, and a ten-second spinner would be the most
+    // memorable thing about the screen.
+    if (!isDemoMode()) await sleep(FIRST_POLL_MS);
 
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
       const collected: any[] = [];

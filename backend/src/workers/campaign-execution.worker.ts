@@ -5,6 +5,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
+import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
 import type { CampaignExecutionJobData, CampaignMutationAction } from '../types/advertising.types.js';
 
 interface ExecutionRecord {
@@ -170,6 +171,7 @@ let lastError = '';
 const campaignExecutionWorker = new Worker<CampaignExecutionJobData>(
   QUEUE_NAMES.CAMPAIGN_EXECUTION,
   async (job) => {
+    if (await subscriptionPauseGate.shouldSkip(job.data.userId, 'campaign-execution')) return;
     await executeActions(job.data);
   },
   {

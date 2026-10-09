@@ -1,0 +1,95 @@
+/**
+ * The admin Email Logs page: which email went to which user, and when.
+ *
+ * mail.service records a row for every user-facing send (team notifications are
+ * not logged): 'sent' once SES accepts the message, 'failed' when the SMTP call
+ * throws. Logging must never get in the way of sending, so every write here
+ * swallows its own errors.
+ */
+
+import {
+  emailLogRepository,
+  type EmailLogListRow,
+  type EmailLogStatus,
+} from '../repositories/email-log.repository.js';
+import { logger } from '../utils/logger.js';
+
+/** Rows older than this are deleted by the nightly retention job. */
+export const EMAIL_LOG_RETENTION_DAYS = 30;
+
+const DELETE_CHUNK = 5_000;
+const MAX_CHUNKS = 200;
+
+const STATUSES: ReadonlySet<string> = new Set<EmailLogStatus>(['sent', 'failed']);
+
+/** 'flow2_email01' → 'Flow 2 · Email 01'; 'flow5_weekly…' → 'Flow 5 · Weekly report'. */
+export function lifecycleEmailName(emailKey: string): string {
+  const email = emailKey.match(/^flow(\d+)_email(\w+)$/);
+  if (email) return `Flow ${email[1]} · Email ${email[2]}`;
+  if (/^flow5_weekly/.test(emailKey)) return 'Flow 5 · Weekly report';
+  return emailKey;
+}
+
+function recipientOf(to: unknown): string | null {
+  if (typeof to === 'string') return to.trim() || null;
+  if (Array.isArray(to) && to.length === 1) return recipientOf(to[0]);
+  if (to && typeof to === 'object' && 'address' in to) return recipientOf((to as { address: unknown }).address);
+  return null;
+}
+
+export const emailLogService = {
+  /** Logs one send. Never throws. */
+  async record(opts: { emailName: string; to: unknown; subject: unknown; ok: boolean; error?: unknown }): Promise<void> {
+    const recipient = recipientOf(opts.to);
+    if (!recipient) return;
+    try {
+      await emailLogRepository.insert({
+        recipient,
+        emailName: opts.emailName,
+        subject: typeof opts.subject === 'string' ? opts.subject : null,
+        status: opts.ok ? 'sent' : 'failed',
+        detail: opts.ok ? null : opts.error instanceof Error ? opts.error.message : opts.error ? String(opts.error) : null,
+        sentAt: Math.floor(Date.now() / 1000),
+      });
+    } catch (err) {
+      logger.warn(`email-log: could not record "${opts.emailName}" to ${recipient}: ${(err as Error).message}`);
+    }
+  },
+
+  /** The admin list, with query-string input already parsed. */
+  async list(q: {
+    search?: string;
+    from?: number;
+    to?: number;
+    status?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ records: EmailLogListRow[]; pagination: { current_page: number; per_page: number; totalCount: number; total_pages: number } }> {
+    const page = Math.max(1, Math.floor(q.page ?? 1) || 1);
+    const pageSize = Math.min(100, Math.max(1, Math.floor(q.pageSize ?? 10) || 10));
+    const { rows, total } = await emailLogRepository.list({
+      search: q.search?.trim() || undefined,
+      from: q.from,
+      to: q.to,
+      status: q.status && STATUSES.has(q.status) ? (q.status as EmailLogStatus) : undefined,
+      page,
+      pageSize,
+    });
+    return {
+      records: rows,
+      pagination: { current_page: page, per_page: pageSize, totalCount: total, total_pages: Math.ceil(total / pageSize) },
+    };
+  },
+
+  /** Deletes rows past the retention window, in chunks. */
+  async purgeExpired(now = Math.floor(Date.now() / 1000)): Promise<number> {
+    const cutoff = now - EMAIL_LOG_RETENTION_DAYS * 86_400;
+    let total = 0;
+    for (let i = 0; i < MAX_CHUNKS; i++) {
+      const n = await emailLogRepository.deleteOlderThan(cutoff, DELETE_CHUNK);
+      total += n;
+      if (n < DELETE_CHUNK) break;
+    }
+    return total;
+  },
+};

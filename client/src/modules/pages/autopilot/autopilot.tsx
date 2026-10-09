@@ -1,6 +1,8 @@
-import { Button, Empty, Popconfirm, Select, Spin, Table, Tag, Tooltip } from "antd";
+import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
+import { isDemoMode } from "../../../core/demo/demo-mode";
+import { DEMO_MARKETPLACE } from "./lib/demo";
 import BetaBadge from "../../../component/beta-badge";
 import { GlobalContext } from "../../../commonContext";
 import {
@@ -11,38 +13,46 @@ import {
 } from "../../../config";
 import SetupCard from "./lib/setup-card";
 import AutomationStatus from "./lib/automation-status";
+import ChangeHistory from "./lib/change-history";
+import PlanTabs from "./lib/plan-tabs";
+import AiSettingsModal from "./lib/ai-settings-modal";
 import PlanReviewModal from "./lib/plan-review-modal";
-import DaypartingCard from "./lib/dayparting-card";
+import HarvestingSetupModal from "../keyword-management/keyword-targeting/lib/harvesting-setup-modal";
+import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
+import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
+import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
+import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
 
 /**
- * Autopilot page.
+ * Autopilot — one page for the whole of the automatic side.
  *
- * The seller gives three numbers and a mode; everything after that is automatic. This
- * screen is therefore mostly a status surface: what Autopilot is set to, what it last
- * planned, and the one button that stops it.
+ * The switch, what it is running, how to change any of it, and everything it has done. Each
+ * of those used to be somewhere else: the bid targets here, the plans here, harvesting on
+ * the Keyword Harvesting page, stock rules on the Stock Rules page, and no single screen that
+ * answered "what is this thing doing for me". A seller had to already know the feature
+ * existed to find the parts of it.
+ *
+ * Setting anything up opens a dialog IN PLACE. Sending someone to another page to answer
+ * three questions and then leaving them there is not setting something up, it is relocating
+ * the problem — and it loses the one context that made the question make sense.
+ *
+ * The rules themselves still live on their own pages, which is where a seller edits and
+ * audits them, and the ones written here carry "(by Bid Bison AI)" in their names so they are
+ * distinguishable from hand-made ones in those lists.
  *
  * Deliberately NOT copied from the neighbouring pages: the inline
  * `stripe_status === "trialing" | "active" | "canceling"` check they each hand-roll skips
  * every API call and renders a blank page for agency users, whose access is governed by
  * agency_state rather than stripe_status. The server already enforces this properly
- * (403 SUBSCRIPTION_REQUIRED) and httpClient already turns that into the lockout screen,
- * so a client-side pre-gate would only add a stale-localStorage failure mode.
+ * (403 SUBSCRIPTION_REQUIRED) and httpClient already turns that into the lockout screen.
  */
-
-const STATUS_TAG: Record<string, { color: string; label: string }> = {
-  pending:    { color: "default",   label: "Nothing to do" },
-  staged:     { color: "processing", label: "Awaiting your approval" },
-  applied:    { color: "success",   label: "Applied" },
-  discarded:  { color: "default",   label: "Discarded" },
-  failed:     { color: "error",     label: "Stopped" },
-  superseded: { color: "default",   label: "Replaced" },
-};
 
 const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const contextValue = useContext(GlobalContext);
 
   const [marketplaceList, setMarketplaceList] = useState<any[]>([]);
   const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(null);
+  const [marketplaceName, setMarketplaceName] = useState("");
   const [currencyList, setCurrencyList] = useState<Record<string, string>>({});
   const [currencySign, setCurrencySign] = useState("$");
 
@@ -50,15 +60,35 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [settingsLoading, setSettingsLoading] = useState(true);
 
   const [plans, setPlans] = useState<any[]>([]);
-  const [plansLoading, setPlansLoading] = useState(true);
+  const [plansLoading, setPlansLoading] = useState(false);
+  // Whether this marketplace's plans have been fetched at all, so opening the tab twice
+  // does not refetch and switching marketplace does.
+  const [plansFetched, setPlansFetched] = useState(false);
+  const [activeTab, setActiveTab] = useState("history");
+  // Which feature's plans are showing. Lifted out of PlanTabs so a card below can point
+  // at its own without the two components having to agree on a ref.
+  const [planFeature, setPlanFeature] = useState("bid");
 
   const [generating, setGenerating] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [reviewPlanId, setReviewPlanId] = useState<number | null>(null);
   const [applyingId, setApplyingId] = useState<number | null>(null);
-  // Bumped whenever something could have changed what is running, so the status card
-  // re-reads instead of showing the state from before the seller acted.
+  // Bumped whenever something could have changed what is running, so the status cards
+  // re-read instead of showing the state from before the seller acted.
   const [statusKey, setStatusKey] = useState(0);
+
+  // The three setup dialogs, opened from the cards rather than navigated to.
+  const [bidOpen, setBidOpen] = useState(false);
+  const [harvestOpen, setHarvestOpen] = useState(false);
+  const [stockOpen, setStockOpen] = useState(false);
+  const [dpOpen, setDpOpen] = useState(false);
+  // Day-parting status. Null for an account not on the hourly data feed (Amazon Marketing
+  // Stream) — every day-parting element on this page is hidden then.
+  const [dpStatus, setDpStatus] = useState<DaypartingStatus | null>(null);
+
+  // Fetched only once the stock dialog is wanted. Two list endpoints on every visit, to show
+  // a button, is not a trade worth making on an account with thousands of campaigns.
+  const stockLists = useStockRuleLists(selectedMarketplace, stockOpen);
 
   // ── Data ───────────────────────────────────────────────────────────────────
 
@@ -73,25 +103,28 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     setSettingsLoading(false);
   };
 
+  const loadDaypartingStatus = async (marketplaceId: string) => {
+    const res = await httpClient.get<any>("autopilot/dayparting/status", { marketplace_id: marketplaceId }, true);
+    const data = res.status ? (res.data as any)?.data ?? null : null;
+    setDpStatus(data?.stream_enabled ? data : null);
+  };
+
   const loadPlans = async (marketplaceId: string) => {
     setPlansLoading(true);
+    setPlansFetched(true);
     const res = await httpClient.get<any>(
-      "autopilot/plans",
-      { marketplace_id: marketplaceId, page: 1, limit: 20 },
-      true,
+      "autopilot/plans", { marketplace_id: marketplaceId, page: 1, limit: 30 }, true,
     );
-    if (res.status) {
-      const body = (res.data as any)?.data ?? {};
-      setPlans(Array.isArray(body?.rows) ? body.rows : []);
-    } else {
-      DisplayNotification("error", "Error", (res as any)?.message);
-    }
+    const body = res.status ? (res.data as any)?.data ?? {} : {};
+    setPlans(Array.isArray(body?.rows) ? body.rows : []);
     setPlansLoading(false);
   };
 
   const bootstrap = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    const list = marketplace?.marketplace_list || [];
+    const marketplace = isDemoMode() ? null : await GetMarketplaceDropdown();
+    // In demo mode the account's own marketplaces are not read at all — an invented one is
+    // used instead, so the screens render on a brand-new account with nothing connected.
+    const list = isDemoMode() ? [DEMO_MARKETPLACE] : (marketplace?.marketplace_list || []);
     if (!list.length) {
       setSettingsLoading(false);
       setPlansLoading(false);
@@ -100,9 +133,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     const preferred = getPreferredMarketplaceId(list);
     setMarketplaceList(list);
     setSelectedMarketplace(preferred);
+    setMarketplaceName(list.find((m: any) => m?.marketplace_id === preferred)?.marketplace || "");
     setCurrencyList(marketplace?.currency_list || {});
     setCurrencySign(marketplace?.currency_list?.[preferred] || "$");
-    await Promise.all([loadSettings(preferred), loadPlans(preferred)]);
+    // Settings only. The plan list sits behind a tab nobody has opened yet, and on an
+    // account with a year of plans it was the slowest call on a page that cannot render
+    // until the settings arrive. Fetched when the tab is first shown instead.
+    await loadSettings(preferred);
+    void loadDaypartingStatus(preferred);
   };
 
   useEffect(() => {
@@ -112,11 +150,53 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contextValue?.data?.selected_sub_user]);
 
+  /**
+   * Opened straight from another page's "Let AI do it", which links here with ?setup=<what>.
+   *
+   * Waits for the settings, because two of these dialogs decide what to ask for from them: a
+   * dialog opened against a null settings object asks an already-configured account for
+   * everything again, and then re-initialises itself into a shorter form under the seller's
+   * hands when the real values land a moment later.
+   *
+   * The flag is stripped only once a dialog actually opens, so a refresh cannot reopen one
+   * the seller has just closed, and an early return cannot consume it.
+   */
+  useEffect(() => {
+    if (settingsLoading || !selectedMarketplace) return;
+    const params = new URLSearchParams(window.location.search);
+    const want = params.get("setup");
+    if (!want) return;
+    params.delete("setup");
+    const qs = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
+
+    if (want === "bid") setBidOpen(true);
+    else if (want === "harvesting") setHarvestOpen(true);
+    else if (want === "stock") setStockOpen(true);
+    else if (want === "dayparting") setDpOpen(true);
+  }, [settingsLoading, selectedMarketplace]);
+
   const onMarketplaceChange = (mid: string) => {
     setSelectedMarketplace(mid);
+    setMarketplaceName(marketplaceList.find((m: any) => m?.marketplace_id === mid)?.marketplace || "");
     setCurrencySign(currencyList?.[mid] || "$");
     loadSettings(mid);
-    loadPlans(mid);
+    setDpStatus(null);
+    void loadDaypartingStatus(mid);
+    // Whatever is on screen belongs to the previous marketplace. Cleared rather than left
+    // stale, and re-fetched only if the Plans tab is actually open.
+    setPlans([]);
+    setPlansFetched(false);
+    if (activeTab === "plans") loadPlans(mid);
+  };
+
+  const refreshAll = async () => {
+    setStatusKey((k) => k + 1);
+    if (!selectedMarketplace) return;
+    await loadSettings(selectedMarketplace);
+    void loadDaypartingStatus(selectedMarketplace);
+    // Only if they are on screen; otherwise the next open fetches them fresh anyway.
+    if (plansFetched) await loadPlans(selectedMarketplace);
   };
 
   // ── Actions ────────────────────────────────────────────────────────────────
@@ -125,22 +205,22 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     if (!selectedMarketplace) return;
     setGenerating(true);
     const res = await httpClient.post<any>("autopilot/plans/generate", { marketplace_id: selectedMarketplace }, true);
-    if (res.status) {
-      const data = (res.data as any)?.data ?? {};
-      DisplayNotification("success", "Success", "Plan generated.");
-      await loadPlans(selectedMarketplace);
-      if (data?.planId && data?.status === "staged") setReviewPlanId(data.planId);
-    } else {
-      DisplayNotification("error", "Error", (res as any)?.message);
-    }
     setGenerating(false);
+    if (!res.status) {
+      DisplayNotification("error", "Error", (res as any)?.message);
+      return;
+    }
+    const data = (res.data as any)?.data ?? {};
+    DisplayNotification("success", "Success", "Plan generated.");
+    await loadPlans(selectedMarketplace);
+    if (data?.planId && data?.status === "staged") setReviewPlanId(data.planId);
   };
 
   /**
-   * Applies a staged plan straight from the history row.
+   * Applies a staged plan.
    *
-   * Same endpoint the review modal uses, so there is one way for a plan to become live and
-   * the two cannot drift. The plan list is reloaded rather than patched: activation also
+   * Same endpoint the review dialog uses, so there is one way for a plan to become live and
+   * the two cannot drift. The list is reloaded rather than patched: activation also
    * supersedes earlier plans, and those rows have to stop reading "awaiting your approval".
    */
   const applyPlan = async (planId: number) => {
@@ -152,131 +232,46 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       return;
     }
     DisplayNotification("success", "Success", (res.data as any)?.message ?? "Plan applied.");
-    setStatusKey((k) => k + 1);
-    if (selectedMarketplace) await loadPlans(selectedMarketplace);
+    await refreshAll();
   };
 
   const pauseAutopilot = async () => {
     if (!selectedMarketplace) return;
     setPausing(true);
     const res = await httpClient.post<any>(
-      "autopilot/pause",
-      { marketplace_id: selectedMarketplace, reason: "Paused by user" },
-      true,
+      "autopilot/pause", { marketplace_id: selectedMarketplace, reason: "Paused by user" }, true,
     );
-    if (res.status) {
-      DisplayNotification("success", "Autopilot paused", "No further changes will be made.");
-      await Promise.all([loadSettings(selectedMarketplace), loadPlans(selectedMarketplace)]);
-    } else {
-      DisplayNotification("error", "Error", (res as any)?.message);
-    }
     setPausing(false);
+    if (!res.status) {
+      DisplayNotification("error", "Error", (res as any)?.message);
+      return;
+    }
+    DisplayNotification("success", "Autopilot paused", "No further changes will be made.");
+    await refreshAll();
   };
 
   const resumeAutopilot = async () => {
     if (!selectedMarketplace) return;
     const res = await httpClient.post<any>("autopilot/resume", { marketplace_id: selectedMarketplace }, true);
-    if (res.status) {
-      DisplayNotification("success", "Autopilot resumed", "Planning will continue on the next cycle.");
-      await loadSettings(selectedMarketplace);
-    } else {
+    if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
+      return;
     }
+    DisplayNotification("success", "Autopilot resumed", "Planning will continue on the next cycle.");
+    await refreshAll();
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const isPaused = Boolean(settings?.paused_at);
-  // Explicit allow-list rather than `mode !== "off"`: an unconfigured marketplace comes
-  // back with no `mode` at all, and `undefined !== "off"` would read as switched on.
+  // Explicit allow-list rather than `mode !== "off"`: an unconfigured marketplace comes back
+  // with no `mode` at all, and `undefined !== "off"` would read as switched on.
   const isOn = (settings?.mode === "suggest" || settings?.mode === "auto") && !isPaused;
-  // False while Autopilot is still gated platform-wide. Without saying so, the seller
-  // would switch it on, be told it is on, and watch nothing ever happen.
+  // False while Autopilot is still gated platform-wide. Without saying so, the seller would
+  // switch it on, be told it is on, and watch nothing ever happen.
   const platformEnabled = settings?.platform_enabled !== false;
-  // Server-derived, from the same hash the scheduler uses to pick this account's slot.
-  // "week" is the honest fallback before settings load — better than naming a wrong day.
-  const planDay: string = settings?.plan_weekday_label ?? "week";
-
-  const planColumns = [
-    {
-      title: "When",
-      dataIndex: "created_at",
-      width: 160,
-      render: (v: number) => (v ? new Date(v * 1000).toLocaleString() : "-"),
-    },
-    {
-      title: "Status",
-      dataIndex: "status",
-      width: 180,
-      render: (v: string) => {
-        const t = STATUS_TAG[v] ?? { color: "default", label: v };
-        return <Tag color={t.color}>{t.label}</Tag>;
-      },
-    },
-    {
-      title: "Planner",
-      dataIndex: "source",
-      width: 130,
-      render: (v: string) =>
-        v === "ai" ? (
-          <Tag color="purple">AI</Tag>
-        ) : (
-          // Worth surfacing rather than hiding: a run of these means the AI provider is
-          // failing and the account is being managed by thresholds alone.
-          <Tooltip title="Generated from thresholds because the AI planner was unavailable.">
-            <Tag>Rule-based</Tag>
-          </Tooltip>
-        ),
-    },
-    {
-      title: "Trigger",
-      dataIndex: "trigger",
-      width: 110,
-      render: (v: string) => <span className="text-muted fs-8">{v ?? "-"}</span>,
-    },
-    {
-      title: "Notes",
-      dataIndex: "error",
-      render: (v: string, row: any) => {
-        const rejections = (() => {
-          try { return JSON.parse(row?.rejections ?? "[]"); } catch { return []; }
-        })();
-        if (v) return <span className="text-muted fs-8">{v}</span>;
-        if (rejections.length) return <span className="text-muted fs-8">{rejections.length} item(s) filtered out</span>;
-        return <span className="text-muted fs-8">-</span>;
-      },
-    },
-    {
-      title: "Action",
-      width: 210,
-      render: (_: unknown, row: any) => {
-        if (row.status === "staged") {
-          return (
-            <div className="d-flex align-items-center gap-2">
-              <Button size="small" onClick={() => setReviewPlanId(row.id)}>Review</Button>
-              {/* Apply sits in the row as well as inside the review modal. A plan waiting
-                  for approval is the one thing on this page that needs an action, and
-                  making the seller open a dialog to find it buried the only button that
-                  does anything. Review stays first, and the confirm names what Apply does,
-                  so applying without reading is still a deliberate act. */}
-              <Popconfirm
-                title="Apply this plan?"
-                description="The strategies in it start managing bids on your campaigns."
-                okText="Apply"
-                onConfirm={() => applyPlan(row.id)}
-              >
-                <Button size="small" type="primary" loading={applyingId === row.id}>Apply</Button>
-              </Popconfirm>
-            </div>
-          );
-        }
-        if (row.status === "applied") {
-          return <Button size="small" onClick={() => setReviewPlanId(row.id)}>View</Button>;
-        }
-        return null;
-      },
-    },
-  ];
+  const configured = Boolean(settings?.target_acos && settings?.bid_floor && settings?.bid_ceiling);
+  const staged = plans.filter((p: any) => p?.status === "staged");
 
   const inner = (
     <div className="row gy-5 g-xl-5">
@@ -286,8 +281,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
             <div className="card-title flex-column">
               <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
-                Set a target ACoS and your bid limits once. Autopilot picks a strategy for each campaign
-                and keeps it current.
+                Everything Bid Bison does on its own, in one place — what it may do, what it is
+                running, and what it has changed.
               </span>
             </div>
             <div className="card-toolbar gap-3">
@@ -298,20 +293,17 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 options={GetMarketplaceList(marketplaceList)}
                 placeholder="Select marketplace"
               />
+              {/* Never hidden behind a subscription check — a locked-out seller must still
+                  be able to stop the automation. The route is un-guarded too. */}
               {isOn && (
-                <>
-                  <Button loading={generating} onClick={generateNow} disabled={!platformEnabled}>Plan now</Button>
-                  {/* Never hidden behind a subscription check — a locked-out seller must
-                      still be able to stop the automation. The route is un-guarded too. */}
-                  <Popconfirm
-                    title="Pause Autopilot?"
-                    description="Autopilot will stop making changes. Bids already sent to Amazon stay as they are."
-                    okText="Pause"
-                    onConfirm={pauseAutopilot}
-                  >
-                    <Button danger loading={pausing}>Pause</Button>
-                  </Popconfirm>
-                </>
+                <Popconfirm
+                  title="Pause Autopilot?"
+                  description="Autopilot will stop making changes. Bids already sent to Amazon stay as they are."
+                  okText="Pause"
+                  onConfirm={pauseAutopilot}
+                >
+                  <Button danger loading={pausing}>Pause</Button>
+                </Popconfirm>
               )}
               {isPaused && <Button type="primary" onClick={resumeAutopilot}>Resume</Button>}
             </div>
@@ -340,8 +332,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
             ) : (
               <SetupCard
                 marketplaceId={selectedMarketplace}
-                currencySign={currencySign}
                 settings={settings}
+                onOpenTargets={() => setBidOpen(true)}
                 onSaved={(next: any) => {
                   setSettings(next);
                   setStatusKey((k) => k + 1);
@@ -353,78 +345,125 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         </div>
       </div>
 
-      {/* Between the settings and the plan history on purpose: this answers "is any of
-          what I just switched on actually doing anything?", which is the question the
-          settings card provokes and the plan list does not answer. */}
+      {/* Between the switch and the record on purpose: this answers "is any of what I just
+          switched on actually doing anything?", which the switch provokes and the history —
+          being about the past — does not. */}
       <div className="col-xxl-12">
         <AutomationStatus
           marketplaceId={selectedMarketplace}
           settings={settings}
+          currencySign={currencySign}
           refreshKey={statusKey}
+          onSetUpBid={() => setBidOpen(true)}
+          onSetUpHarvest={() => setHarvestOpen(true)}
+          onSetUpStock={() => setStockOpen(true)}
+          dayparting={dpStatus}
+          onSetUpDayparting={() => setDpOpen(true)}
+          onViewPlans={(feature) => {
+            setPlanFeature(feature);
+            setActiveTab("plans");
+            if (!plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
+          }}
         />
       </div>
 
+      {/* Plans and history as two tabs of one card, rather than two cards.
+
+          They answer the same question at two distances — what is proposed, and what was
+          actually done — and a seller who scrolled past the plan table rarely found the
+          history underneath it. */}
       <div className="col-xxl-12">
         <div className="card">
-          <div className="card-header align-items-center">
-            <div className="card-title flex-column">
-              <h3 className="fw-bold mb-1">Plan history</h3>
-              <span className="text-muted fs-7">
-                Every plan Autopilot has produced, and what happened to it.
-              </span>
-              {/* The cadence is invisible otherwise: a seller sees a plan appear and has no
-                  way to know when the next one is due, or that an unapproved one is replaced
-                  rather than kept. Both facts change whether they act on it today.
-
-                  The day is NOT the same for every account. Accounts are spread across the
-                  week so the whole platform does not plan inside one hour, so the server
-                  sends this account's own day; naming a fixed "Monday" here would be wrong
-                  for six sellers in seven. */}
-              <span className="text-muted fs-8 mt-1">
-                A new plan is prepared every <strong>{planDay}</strong>, or whenever you press
-                {" "}<strong>Plan now</strong>. A plan you have not applied is replaced by the
-                next one, so review it before then.
-              </span>
-            </div>
-          </div>
-          <div className="card-body pt-0">
-            <Table
-              rowKey="id"
-              size="small"
-              loading={plansLoading}
-              dataSource={plans}
-              columns={planColumns as any}
-              pagination={false}
-              scroll={{ x: "max-content" }}
-              locale={{
-                emptyText: (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="No plans yet. Turn Autopilot on and the first plan arrives within a day."
-                  />
-                ),
+          <div className="card-body pt-4">
+            <Tabs
+              activeKey={activeTab}
+              onChange={(k) => {
+                setActiveTab(k);
+                if (k === "plans" && !plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
               }}
+              items={[
+                { key: "history", label: "History", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
+                {
+                  key: "plans",
+                  label: "Plans",
+                  children: (
+                    <PlanTabs
+                      feature={planFeature}
+                      onFeatureChange={setPlanFeature}
+                      plans={plans}
+                      loading={plansLoading}
+                      canPlan={isOn && configured && platformEnabled}
+                      generating={generating}
+                      onGenerate={generateNow}
+                      onReview={setReviewPlanId}
+                      onApply={applyPlan}
+                      applyingId={applyingId}
+                      onAddStock={() => setStockOpen(true)}
+                      dayparting={dpStatus ? (
+                        <DaypartingPanel
+                          marketplaceId={selectedMarketplace}
+                          currencySign={currencySign}
+                          status={dpStatus}
+                          canPlan={isOn && platformEnabled}
+                          onSetUp={() => setDpOpen(true)}
+                          onChanged={() => { if (selectedMarketplace) void loadDaypartingStatus(selectedMarketplace); }}
+                        />
+                      ) : undefined}
+                    />
+                  ),
+                },
+              ]}
             />
           </div>
         </div>
       </div>
 
-      <div className="col-xxl-12">
-        <DaypartingCard
+      <AiSettingsModal
+        open={bidOpen}
+        onClose={() => setBidOpen(false)}
+        onSaved={(next: any) => { setSettings(next); refreshAll(); }}
+        marketplaceId={selectedMarketplace}
+        currencySign={currencySign}
+        settings={settings}
+      />
+
+      <HarvestingSetupModal
+        open={harvestOpen}
+        onClose={() => setHarvestOpen(false)}
+        onSaved={refreshAll}
+        marketplaceId={selectedMarketplace}
+        settings={settings}
+      />
+
+      {/* Mounted only while open, so the lists it needs are fetched on demand rather than on
+          every visit to this page. */}
+      {stockOpen && (
+        <StockRuleModal
+          show={stockOpen}
+          onHide={() => setStockOpen(false)}
+          onSuccess={() => { setStockOpen(false); refreshAll(); }}
+          rule={null}
+          campaignList={stockLists.campaignList}
+          advertisedAsinList={stockLists.asinList}
+          asinListFailed={stockLists.asinListFailed}
           marketplaceId={selectedMarketplace}
-          currencySign={currencySign}
-          autopilotOn={isOn && platformEnabled}
-          refreshKey={settings}
+          marketplaceName={marketplaceName}
         />
-      </div>
+      )}
+
+      <DaypartingSettingsModal
+        open={dpOpen}
+        onClose={() => setDpOpen(false)}
+        onSaved={(next: any) => { setSettings(next); refreshAll(); }}
+        marketplaceId={selectedMarketplace}
+        settings={settings}
+      />
 
       <PlanReviewModal
         planId={reviewPlanId}
         marketplaceId={selectedMarketplace}
         onClose={() => setReviewPlanId(null)}
-        onChanged={() => {
-          if (selectedMarketplace) loadPlans(selectedMarketplace);
-        }}
+        onChanged={refreshAll}
       />
     </div>
   );

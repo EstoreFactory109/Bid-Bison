@@ -4,6 +4,7 @@ import { getAuthToken } from "../auth/tokenStorage";
 import { clearSession } from "../auth/tokenStorage";
 import { SUBSCRIPTION_REQUIRED_EVENT } from "../auth/subscriptionAccess";
 import { normalizeError } from "../errors/normalizeError";
+import { demoIntercept } from "../demo/demo-mode";
 
 export interface ApiSuccess<T = unknown> {
   status: true;
@@ -106,6 +107,32 @@ async function request<T = unknown>(
 ): Promise<ApiResponse<T>> {
   try {
     const { withBearer = false, ...axiosConfig } = config;
+
+    /**
+     * Demo mode is gated HERE and nowhere else.
+     *
+     * Every request in the app arrives at this function — MakeApiCall delegates to it — so
+     * this is the only place that can guarantee no real figure appears on a screen labelled
+     * "demo data". A per-screen wrapper cannot: it is only as good as 110 files all
+     * remembering to import it, and the failure is silent and looks like success.
+     *
+     * Default-deny. A path with no fixture comes back as a failure saying so, which makes an
+     * un-fixtured screen look broken — the correct, visible outcome. Writes are refused
+     * before any fixture is consulted, so nothing a seller presses in demo mode can reach
+     * their account.
+     */
+    const demo = demoIntercept({
+      path: url,
+      method: String(axiosConfig.method ?? "get"),
+      params: axiosConfig.params as Record<string, unknown> | undefined,
+      body: axiosConfig.data,
+    });
+    if (demo) {
+      // A beat of latency so loading states are exercised rather than skipped — they are
+      // part of what there is to look at.
+      await new Promise((r) => setTimeout(r, 90));
+      return demo as ApiResponse<T>;
+    }
 
     // `skipAuth` is what the request interceptor actually reads. Setting
     // `Authorization: undefined` here (as this used to) cannot work: the

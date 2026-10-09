@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../../core/api/httpClient";
 import HarvestingSetupModal from "./harvesting-setup-modal";
+import AutomationNote from "../../../../../component/automation-note";
 
 /**
  * The automatic half of this page.
@@ -25,26 +26,13 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   const [loading, setLoading] = useState(true);
   const [setupOpen, setSetupOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-
-  // Opened straight from the Autopilot page's "Set up" row, which links here with ?setup=1.
-  // Landing on the tab was not setting anything up — the seller still had to find a second
-  // button. The flag is stripped immediately, or a refresh would reopen a dialog they had
-  // just closed.
-  //
-  // Waits for `loading` so the dialog opens with the account's real settings: it decides
-  // whether to ask for the core Autopilot fields from them, and would ask for all of them
-  // from an account that already has them if it opened against an empty object.
-  useEffect(() => {
-    if (loading) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('setup') !== '1') return;
-    params.delete('setup');
-    const qs = params.toString();
-    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
-    setSetupOpen(true);
-  }, [loading]);
+  // True only once a real fetch has returned — NOT when loading merely stopped. See below.
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
+    // The parent resolves its marketplace asynchronously, so this component's first render
+    // always gets null. Returning early here is right; what was wrong was letting that count
+    // as "finished loading" for the dialog below.
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
@@ -56,24 +44,66 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
       setSettings((s?.data as any)?.data ?? null);
       setSummary((a?.data as any)?.data ?? null);
       setLoading(false);
+      setSettingsLoaded(true);
     });
     return () => { cancelled = true; };
   }, [marketplaceId, reloadKey]);
 
+  /**
+   * Opened straight from the Autopilot page's card, which links here with ?setup=1.
+   *
+   * Gated on `settingsLoaded`, not on `loading`. The two are not the same thing, and the
+   * difference was a visible bug: on the first render the parent has not resolved its
+   * marketplace yet, so the fetch above returns early and sets `loading` false without
+   * having fetched anything. The dialog therefore opened against `settings = null`, decided
+   * the account had no Autopilot configured, and asked for the target ACoS and bid range
+   * from a seller who had already set them — and then, when the real settings landed a
+   * moment later, re-initialised itself into a different, shorter form under their hands.
+   *
+   * The flag is stripped once the dialog is actually opened, so a refresh does not reopen a
+   * dialog the seller has just closed, and an early return cannot consume it.
+   */
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('setup') !== '1') return;
+    params.delete('setup');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setSetupOpen(true);
+  }, [settingsLoaded]);
+
   if (loading) return <div className="text-center py-10"><Spin /></div>;
 
   const mode = settings?.mode ?? "off";
-  const on = mode !== "off" && settings?.harvesting_enabled !== false;
-  const negateOn = mode !== "off" && settings?.negation_enabled !== false;
   const rule = summary?.harvest ?? null;
+  const harvestWanted = settings?.harvesting_enabled !== false;
+  const negateOn = settings?.negation_enabled !== false;
 
-  // Off is not a failure state and should not be dressed as one — it is a setting, with one
-  // obvious thing to do about it.
-  if (!on) {
+  /**
+   * Whether this tab has anything to show.
+   *
+   * It used to require `mode !== "off"`, which hid a seller's own settings from them. Someone
+   * who filled the thresholds in and then left Autopilot switched off — or switched it off
+   * afterwards — came back here and was told "automatic harvesting is off" with an empty
+   * setup button, as though nothing had been saved. Worse, an account that HAD a harvesting
+   * rule running saw the same screen.
+   *
+   * A rule that exists, or thresholds that were saved, are shown. Whether the planner is
+   * currently switched on is a separate fact, said separately below.
+   */
+  const configured = Boolean(settings?.harvest_min_clicks || settings?.harvest_max_acos_multiple);
+  const hasSomething = Boolean(rule) || (harvestWanted && configured);
+  const autopilotOff = mode === "off";
+
+  // Nothing set up and nothing running. Not a failure state, and not dressed as one.
+  if (!hasSomething || !harvestWanted) {
     return (
       <div className="card">
         <div className="card-body">
-          <h3 className="fw-bold mb-2">Automatic harvesting is off</h3>
+          <h3 className="fw-bold mb-2">
+            {harvestWanted ? "Automatic harvesting is not set up yet" : "Automatic harvesting is switched off"}
+          </h3>
           <p className="text-muted fs-7 mb-5" style={{ maxWidth: 640 }}>
             Autopilot can promote search terms that are already converting into proper
             keywords, and negate the ones burning clicks without a sale — on a schedule,
@@ -83,6 +113,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           <button className="btn btn-primary" onClick={() => setSetupOpen(true)}>
             Set it up
           </button>
+          <AutomationNote target="harvesting" what="keyword harvesting" className="mt-6" />
         </div>
         <HarvestingSetupModal
           open={setupOpen}
@@ -124,6 +155,18 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
       </div>
 
       <div className="card-body pt-2">
+        {autopilotOff && (
+          // The settings are real and saved; what is missing is the planner that acts on
+          // them. Showing the thresholds with no word about that reads as "this is running".
+          <div className="alert alert-warning d-flex flex-column py-3 px-4 fs-8 mb-5">
+            <span className="fw-bold">Your settings are saved, but Autopilot is switched off.</span>
+            <span>
+              Harvesting runs as part of Autopilot's weekly plan, so nothing happens until it
+              is switched on — on the Autopilot page.
+            </span>
+          </div>
+        )}
+
         <div className="row g-5 mb-6">
           <div className="col-md-4">
             <div className="text-muted fs-8">Keywords added</div>
@@ -185,7 +228,9 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </div>
         </div>
 
-        <div className="d-flex align-items-center gap-3 mt-7">
+        <AutomationNote target="harvesting" what="keyword harvesting" className="mt-7" />
+
+        <div className="d-flex align-items-center gap-3 mt-5">
           <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>
             Change these settings
           </button>

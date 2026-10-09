@@ -3,6 +3,7 @@ import PageRouter from "../../router";
 import AutomationPromptModal from "../../component/automation-setup/automation-prompt-modal";
 import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
 import Sidebar from "../layout/sidebar";
+import DemoBanner from "../../component/demo-banner";
 import Header from "../layout/header";
 import Footer from "../layout/footer";
 import { PageJsWrapper } from "./style";
@@ -13,6 +14,8 @@ import {
   isSubscriptionBlocked,
   isUnlockedPath,
   safeLandingPath,
+  shouldShowPausedPopup,
+  subscriptionPausedUntil,
   SUBSCRIPTION_REQUIRED_EVENT,
 } from "../../core/auth/subscriptionAccess";
 import { GlobalContext } from "../../commonContext";
@@ -20,6 +23,7 @@ import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
 import SubscriptionLocked from "./subscription-locked";
 import AddPhoneModal from "./add-phone-modal";
+import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
 import { rememberReturnTo } from "../../core/auth/returnTo";
 
@@ -66,6 +70,7 @@ const PageIndex = () => {
   const location = useLocation();
   const [sidebarToggle, setSidebarToggle] = useState(false);
   const [agencyBlocked, setAgencyBlocked] = useState(() => isAgencyBlocked());
+  const [pausedPopup, setPausedPopup] = useState(() => shouldShowPausedPopup(location.pathname));
   const [subscriptionBlocked, setSubscriptionBlocked] = useState(() =>
     isSubscriptionBlocked()
   );
@@ -207,6 +212,7 @@ const PageIndex = () => {
 
         setAgencyBlocked(isAgencyBlocked());
         setSubscriptionBlocked(isSubscriptionBlocked());
+        setPausedPopup(shouldShowPausedPopup(location.pathname));
       })
       .catch(() => {
         // Fail open — a transient error must never lock out a valid session.
@@ -268,6 +274,7 @@ const PageIndex = () => {
   useEffect(() => {
     setAgencyBlocked(isAgencyBlocked());
     setSubscriptionBlocked(isSubscriptionBlocked());
+    setPausedPopup(shouldShowPausedPopup(location.pathname));
 
     const onAgencyInactive = () => setAgencyBlocked(true);
     const onSubscriptionRequired = () => setSubscriptionBlocked(true);
@@ -327,6 +334,11 @@ const PageIndex = () => {
               sidebarToggle={sidebarToggle}
               setSidebarToggle={setSidebarToggle}
             />
+            {/* Above every page, not on the one screen that happens to have fixtures: demo
+                mode is remembered for the tab, so without this a seller who opened one screen
+                with ?demo=1 and then clicked anywhere else saw a page of failures with
+                nothing explaining why. Renders nothing at all when demo mode is off. */}
+            <DemoBanner />
             <div
               className="content d-flex flex-column flex-column-fluid"
               id="kt_content"
@@ -352,6 +364,13 @@ const PageIndex = () => {
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign
                   was Amazon's raw error on whatever page the seller happened to open. */}
               <ReconnectPromptModal />
+              <SubscriptionPausedModal
+                open={pausedPopup}
+                pausedUntil={subscriptionPausedUntil(
+                  safeJsonParse(localStorage.getItem("user_data"))
+                )}
+                onResumed={() => setPausedPopup(false)}
+              />
             </div>
             <Footer />
           </div>

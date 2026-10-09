@@ -52,6 +52,7 @@ import { dataFetchGate }                   from '../services/data-fetch-gate.ser
 import {
   daypartingRestoreService, pendingRestoreKeywordIds, writeDaypartingHistory, type HistoryEntry,
 } from '../services/dayparting-restore.service.js';
+import { subscriptionPauseGate }           from '../services/subscription-pause-gate.service.js';
 
 // Fallback floor only, for a marketplace whose currency we do not record. The real floor
 // and precision come from getBidLimits(marketplaceId): 0.02 is a US cent, and a cent is
@@ -458,6 +459,7 @@ async function processSchedule(
   pool: Pool,
   data: DaypartingJobData,
   dp: RowDataPacket,
+  neutral: boolean,
 ): Promise<void> {
   const dpId       = Number(dp['id']);
   const campaignId = String(dp['campaign_id'] ?? '');
@@ -470,7 +472,10 @@ async function processSchedule(
     || TIMEZONE_BY_MARKETPLACE[data.marketplaceId]
     || 'UTC';
   const schedule    = { ...normalizeSchedule(rawSchedule), timezone };
-  let multiplier    = getCurrentMultiplier(schedule);
+  // A paused subscription runs at 1.0: the first run puts every keyword back on its
+  // original bid, and later runs are no-ops — rather than freezing whatever boost or
+  // cut happened to be live when the pause began.
+  let multiplier    = neutral ? 1.0 : getCurrentMultiplier(schedule);
 
   // Hour key is in the SCHEDULE's timezone, so the idempotency stamp lines up with the window
   // boundaries rather than with UTC midnight.
@@ -525,7 +530,7 @@ async function processSchedule(
 
 // ─── main job ─────────────────────────────────────────────────────────────────
 
-async function runDaypartingExecution(data: DaypartingJobData): Promise<void> {
+async function runDaypartingExecution(data: DaypartingJobData, neutral: boolean): Promise<void> {
   const pool = getTenantPool(data.dbName);
 
   // Restore bids held by schedules that are no longer running — before anything else, so an
@@ -551,7 +556,7 @@ async function runDaypartingExecution(data: DaypartingJobData): Promise<void> {
 
   for (const dp of schedules) {
     try {
-      await processSchedule(pool, data, dp);
+      await processSchedule(pool, data, dp, neutral);
     } catch (err) {
       logger.error(
         `dayparting: schedule ${dp['id']} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -568,7 +573,7 @@ const daypartingWorker = new Worker<DaypartingJobData>(
   QUEUE_NAMES.DAYPARTING_EXECUTION,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'dayparting-execution')) return;
-    await runDaypartingExecution(job.data);
+    await runDaypartingExecution(job.data, await subscriptionPauseGate.isPaused(job.data.userId));
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
 );

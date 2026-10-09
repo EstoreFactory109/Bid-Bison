@@ -16,6 +16,11 @@
  */
 
 import { getTenantPool } from '../lib/tenant-db.js';
+import {
+  HARVEST_RULE_NAMES,
+  STOCK_RULE_NAMES,
+  nameInClause,
+} from '../constants/automation-rule-names.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
@@ -88,6 +93,18 @@ export interface AutopilotPlanRow {
   created_at:            number | null;
   staged_at:             number | null;
   applied_at:            number | null;
+
+  // ── Derived in SQL by listPlans only, so the Plans screen can split by feature without
+  // the plan blobs crossing the wire. Absent on every other read.
+  assignment_count?:      number | null;
+  summary?:               string | null;
+  harvest_enabled?:       boolean | null;
+  harvest_min_clicks?:    number | null;
+  harvest_acos_multiple?: number | null;
+  harvest_campaigns?:     number | null;
+  negation_enabled?:      boolean | null;
+  negation_min_clicks?:   number | null;
+  negation_match_type?:   string | null;
 }
 
 function toPlan(row: RowDataPacket): AutopilotPlanRow {
@@ -110,6 +127,38 @@ function toPlan(row: RowDataPacket): AutopilotPlanRow {
     created_at:            row['created_at'] == null ? null : Number(row['created_at']),
     staged_at:             row['staged_at'] == null ? null : Number(row['staged_at']),
     applied_at:            row['applied_at'] == null ? null : Number(row['applied_at']),
+    // Present only on the list query, which derives them in SQL so the plan blob itself
+    // never leaves the database. Undefined elsewhere, and the UI treats that as "unknown"
+    // rather than as zero.
+    ...digestOf(row),
+  };
+}
+
+/**
+ * The per-feature figures the list query pulls out of `validated_plan`.
+ *
+ * Booleans come back from JSON_EXTRACT as the literals `true`/`false`, which arrive over the
+ * mysql2 wire as the strings "true"/"false" — not as JS booleans, and `Boolean("false")` is
+ * true. Normalised here, once, rather than in each caller that would have got it wrong.
+ */
+function digestOf(row: RowDataPacket): Partial<AutopilotPlanRow> {
+  if (!('assignment_count' in row)) return {};
+  const num = (v: unknown): number | null => (v == null ? null : Number(v));
+  const bool = (v: unknown): boolean | null => {
+    if (v == null) return null;
+    const t = String(v).toLowerCase();
+    return t === 'true' || t === '1';
+  };
+  return {
+    assignment_count:      num(row['assignment_count']),
+    summary:               row['summary'] == null ? null : String(row['summary']),
+    harvest_enabled:       bool(row['harvest_enabled']),
+    harvest_min_clicks:    num(row['harvest_min_clicks']),
+    harvest_acos_multiple: num(row['harvest_acos_multiple']),
+    harvest_campaigns:     num(row['harvest_campaigns']),
+    negation_enabled:      bool(row['negation_enabled']),
+    negation_min_clicks:   num(row['negation_min_clicks']),
+    negation_match_type:   row['negation_match_type'] == null ? null : String(row['negation_match_type']),
   };
 }
 
@@ -240,12 +289,16 @@ export const autopilotRepository = {
    */
   async getHarvestRule(dbName: string, marketplaceId: string): Promise<{ id: number; status: string } | null> {
     const pool = getTenantPool(dbName);
+    // Matched against the legacy name too: a rule written before the "(by Bid Bison AI)"
+    // suffix existed is still Autopilot's own, and treating it as absent would have the
+    // service write a second one alongside it.
+    const harvestNames = nameInClause(HARVEST_RULE_NAMES);
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_status FROM master_rule_data
         WHERE rule_type = 'search_term' AND marketplace_id = ?
-          AND name = 'Autopilot — keyword harvesting' AND deleted_at IS NULL
+          AND ${harvestNames.sql} AND deleted_at IS NULL
         LIMIT 1`,
-      [marketplaceId],
+      [marketplaceId, ...harvestNames.params],
     ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
     const row = (rows as RowDataPacket[])[0];
     return row ? { id: Number(row['id']), status: String(row['rule_status'] ?? '') } : null;
@@ -265,23 +318,61 @@ export const autopilotRepository = {
    */
   async getAutomationSummary(dbName: string, marketplaceId: string): Promise<{
     harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
-    stock:   { id: number; status: string } | null;
+    // `pauseBelowDays` / `resumeAtDays` so the card can state the rule in the seller's own
+    // numbers rather than just "set up" — the thresholds ARE the rule, and a card that will
+    // not say them is asking the seller to go and look somewhere else to trust it.
+    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
     strategies: { active: number };
   }> {
     const pool = getTenantPool(dbName);
 
-    const named = async (ruleType: string, name: string) => {
+    const named = async (ruleType: string, names: readonly string[]) => {
+      const n = nameInClause(names);
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT id, rule_status FROM master_rule_data
-          WHERE rule_type = ? AND marketplace_id = ? AND name = ? AND deleted_at IS NULL LIMIT 1`,
-        [ruleType, marketplaceId, name],
+          WHERE rule_type = ? AND marketplace_id = ? AND ${n.sql} AND deleted_at IS NULL LIMIT 1`,
+        [ruleType, marketplaceId, ...n.params],
       ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
       const r = (rows as RowDataPacket[])[0];
       return r ? { id: Number(r['id']), status: String(r['rule_status'] ?? '') } : null;
     };
 
-    const harvestMaster = await named('search_term', 'Autopilot — keyword harvesting');
-    const stock         = await named('inventory',  'Stock guard — pause ads when a product runs low');
+    const harvestMaster = await named('search_term', HARVEST_RULE_NAMES);
+    const stockMaster   = await named('inventory',  STOCK_RULE_NAMES);
+
+    /**
+     * The two days-of-cover figures, read back out of the sub-rule's criteria JSON.
+     *
+     * Stored as the rule engine's generic `[{attribute, operator, value}]` rather than as
+     * columns, so they are picked out by attribute. A rule with no resume criterion is
+     * normal — the Stock Rules page treats that as "ads come back as soon as stock is no
+     * longer below the pause level" — so null there is a value, not a failure.
+     */
+    let stock = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['stock'];
+    if (stockMaster) {
+      const [subRows] = await pool.query<RowDataPacket[]>(
+        `SELECT criteria, negative_criteria FROM rule_management
+          WHERE master_rule_id = ? AND rule_type = 'products' LIMIT 1`,
+        [stockMaster.id],
+      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+      const daysIn = (raw: unknown): number | null => {
+        try {
+          const list = JSON.parse(String(raw ?? '[]'));
+          if (!Array.isArray(list)) return null;
+          const hit = list.find((c) => String(c?.attribute ?? '') === 'days_of_stock');
+          const v = Number(hit?.value);
+          return Number.isFinite(v) ? v : null;
+        } catch { return null; }
+      };
+
+      const sub = (subRows as RowDataPacket[])[0];
+      stock = {
+        ...stockMaster,
+        pauseBelowDays: daysIn(sub?.['criteria']),
+        resumeAtDays:   daysIn(sub?.['negative_criteria']),
+      };
+    }
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {
@@ -383,9 +474,21 @@ export const autopilotRepository = {
   },
 
   /**
-   * Paged plan history. `snapshot`, `raw_plan` and `validated_plan` are mediumtext and
-   * are excluded from the list query on purpose — a 50-row page carrying three blobs each
-   * is megabytes over the wire for a screen that shows status and a summary.
+   * Paged plan history.
+   *
+   * `snapshot`, `raw_plan` and `validated_plan` are mediumtext and stay out of the list on
+   * purpose — a 50-row page carrying three blobs each is megabytes over the wire for a
+   * screen that shows a status and a few counts.
+   *
+   * What the screen DOES need out of `validated_plan` is pulled server-side as scalars:
+   * how many campaigns a plan assigns, and what it set harvesting and negation to. Those are
+   * what let the Plans view split by feature — "this plan moved 84 campaigns and promoted
+   * search terms at 10 clicks" — without sending the plan itself.
+   *
+   * Every JSON read is wrapped in a JSON_VALID guard with a valid-JSON fallback rather than
+   * relying on the column being well formed. It holds a model's reply: a truncated write, or
+   * one from before the schema settled, makes JSON_LENGTH raise and takes the whole page down
+   * with it — turning one bad row into an empty screen.
    */
   async listPlans(
     dbName: string,
@@ -405,10 +508,23 @@ export const autopilotRepository = {
       `SELECT COUNT(*) AS total FROM autopilot_plans ${where}`, params,
     ).catch(() => [[{ total: 0 }] as unknown as RowDataPacket[], null] as [RowDataPacket[], null]);
 
+    // A plan that failed before it validated has no validated_plan at all; the fallback
+    // makes those read as an empty plan rather than as an error.
+    const plan = `CASE WHEN JSON_VALID(validated_plan) THEN validated_plan ELSE '{}' END`;
+
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, marketplace_id, status, source, \`trigger\`, rejections,
               applied_master_ids, superseded_master_ids, model, input_tokens, output_tokens,
-              error, created_at, staged_at, applied_at
+              error, created_at, staged_at, applied_at,
+              JSON_LENGTH(${plan}, '$.assignments')                        AS assignment_count,
+              JSON_UNQUOTE(JSON_EXTRACT(${plan}, '$.summary'))             AS summary,
+              JSON_EXTRACT(${plan}, '$.harvesting.enabled')                AS harvest_enabled,
+              JSON_EXTRACT(${plan}, '$.harvesting.minClicks')              AS harvest_min_clicks,
+              JSON_EXTRACT(${plan}, '$.harvesting.maxAcosMultiple')        AS harvest_acos_multiple,
+              JSON_LENGTH(${plan}, '$.harvesting.campaignIds')             AS harvest_campaigns,
+              JSON_EXTRACT(${plan}, '$.negation.enabled')                  AS negation_enabled,
+              JSON_EXTRACT(${plan}, '$.negation.minClicksNoSale')          AS negation_min_clicks,
+              JSON_UNQUOTE(JSON_EXTRACT(${plan}, '$.negation.matchType'))  AS negation_match_type
        FROM autopilot_plans ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
