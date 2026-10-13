@@ -141,6 +141,15 @@ describe('run — the nightly sweep', () => {
     expect(query).toHaveBeenCalledTimes(2 * STATEMENTS_PER_TENANT);
   });
 
+  it('never touches change_events — History is kept forever', async () => {
+    repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }]);
+    query.mockResolvedValue(deleted(0));
+
+    await logRetentionService.run();
+
+    expect(statements().some(s => /change_events/i.test(s.sql))).toBe(false);
+  });
+
   it('skips a tenant row with no database rather than failing', async () => {
     repo.findActiveWithDb.mockResolvedValue([
       { db_name: null }, { db_name: 'esf_db_b' },

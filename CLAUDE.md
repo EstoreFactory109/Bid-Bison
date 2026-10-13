@@ -695,6 +695,15 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
 - **Day-parting autopilot:** `dayparting-autopilot.service.ts`, gated by `autopilot_settings.dayparting_enabled`, a non-null `bid_ceiling`, and ≥14 days of AMS data. Builds a 7×24 multiplier grid per SP campaign from 28 days of hourly data (`utils/dayparting-profile.util.ts`: local-time bucketing, shrinkage toward 1.0, weekday/weekend pooling when sparse); the AI only picks a preset per campaign (`config/dayparting-presets.ts`). Plans live in tenant `dayparting_autopilot_plans`; staged plans write nothing — activation creates ordinary `day_parting_data` rows with `source='autopilot'` (read-only in the UI) and the existing hourly executor runs them. Runs weekly inside the autopilot worker. Pause / switch-off / revert delete its schedules.
 - **Execution changes:** schedules that stop (off, deleted, re-saved) have their bids restored to `original_bid` by `dayparting-restore.service.ts` (immediately, and at the start of every hourly run). Autopilot schedules carry `adv_day_parting.bid_ceiling` / `bid_floor` (the seller's Autopilot bid limits: boosts stop at the ceiling, cuts at the floor; manual schedules have neither) and get budget pacing: boosts are held at ×1.0 once `budget-usage` reports ≥80% of today's budget spent.
 
+### 4.7b History page (every change, one undo per change)
+
+`/history` (seller route + top-level sidebar item) lists every change to the seller's ads, newest first, with an Undo per row.
+- **Table:** tenant `change_events`, append-only and **kept forever** (never add it to `log-retention.service.ts`). One row per field change; an undo is a NEW row (`undo_of_id`), the original gets `status='undone'`.
+- **Writer:** `changeEventService.record()` (`services/change-event.service.ts`), best-effort, only for changes Amazon confirmed. Called from rule-eval `writeLog` (`changeFromLog`), the harvest worker, and the manual edit paths in `advertising.service.ts` (bids, states, campaigns, ad groups, product ads, portfolios, keyword/negative create, negative delete, day-parting schedule on/off). Day-parting's hourly bid moves are deliberately NOT recorded.
+- **Undo:** `services/change-undo.service.ts`, `GET /history`, `POST /history/:id/undo`. Refused (with a seller-readable reason) when already undone, when a newer change touched the same thing, when a later sync shows a different value, for removed/archived items, stock-guard pauses and schedules. Reuses `routeKey`/`sendRestore` from `change-history.service.ts`. Undoing an added keyword pauses it; undoing an added negative removes it (permanent on Amazon).
+- **Rule hold:** rule-eval skips anything the seller undid in the last `UNDO_HOLD_DAYS` (7).
+- **Backfill:** on boot, the remaining `adv_applied_rule_logs` rows are copied in once as view-only rows (no `entity_id`).
+
 ### 4.8 Agency Broadcast
 
 `POST /api/v1/agency/broadcast/*` — applies a rule, AI strategy, or day-parting config to all agency clients simultaneously. `agency-broadcast.service.ts` iterates `agency_seller_mapping`, applies config to each client's tenant DB. Returns per-client success/failure summary.

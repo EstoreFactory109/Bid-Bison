@@ -1,0 +1,67 @@
+/**
+ * change-undo.controller.ts
+ *
+ * HTTP for the History page. Thin: every decision lives in change-undo.service.ts.
+ *
+ * A refused undo is a 400 whose message is written for the seller ("This was changed again
+ * later…") — the page shows it as-is.
+ */
+
+import type { Request, Response } from 'express';
+import { userRepository } from '../repositories/user.repository.js';
+import { changeUndoService, UndoRefused } from '../services/change-undo.service.js';
+import type { HistoryWho } from '../repositories/change-event.repository.js';
+import { logger } from '../utils/logger.js';
+
+async function tenantDb(req: Request): Promise<string> {
+  const user = await userRepository.findById(Number(req.user!.id));
+  if (!user?.db_name) throw new UndoRefused('No data is available for this account yet.');
+  return user.db_name;
+}
+
+function fail(res: Response, err: unknown, where: string): void {
+  const message = err instanceof Error ? err.message : String(err);
+  const forSeller = err instanceof UndoRefused || /amazon did not/i.test(message);
+  if (!forSeller) logger.error(`history: ${where} failed — ${message}`);
+  res.status(forSeller ? 400 : 500).json({
+    success: false,
+    message: forSeller ? message : 'Something went wrong. Please try again.',
+    data: null,
+  });
+}
+
+const WHO: HistoryWho[] = ['all', 'you', 'auto'];
+
+export const changeUndoController = {
+  async list(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) throw new UndoRefused('marketplace_id is required.');
+      const whoRaw = String(req.query['who'] ?? 'all') as HistoryWho;
+      const sinceRaw = Number(req.query['since']);
+      const data = await changeUndoService.list(await tenantDb(req), {
+        marketplaceId,
+        who: WHO.includes(whoRaw) ? whoRaw : 'all',
+        since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : null,
+        search: String(req.query['q'] ?? ''),
+        page: Number(req.query['page'] ?? 1),
+      });
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) {
+      fail(res, err, 'list');
+    }
+  },
+
+  async undo(req: Request, res: Response): Promise<void> {
+    try {
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id) || id <= 0) throw new UndoRefused('That change was not found.');
+      const marketplaceId = String(req.body?.marketplace_id ?? '');
+      if (!marketplaceId) throw new UndoRefused('marketplace_id is required.');
+      const data = await changeUndoService.undo(await tenantDb(req), String(req.user!.id), marketplaceId, id);
+      res.json({ success: true, message: data.message, data });
+    } catch (err) {
+      fail(res, err, 'undo');
+    }
+  },
+};

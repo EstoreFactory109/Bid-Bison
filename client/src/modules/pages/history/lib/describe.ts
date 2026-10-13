@@ -1,0 +1,168 @@
+/**
+ * Turns one History row into words a seller reads in a glance.
+ *
+ * The page is written for someone who has never heard "entity", "match type" or "ACoS". Every
+ * row is ONE sentence ("Bid for "running shoes" went up"), one before → after pair when there
+ * is one, and who did it. Kept pure and in its own file so the wording is tested, not eyeballed.
+ */
+
+export interface HistoryItem {
+  id: number;
+  ad_type: string | null;
+  entity_type: string;
+  entity_id: string | null;
+  entity_label: string | null;
+  match_type: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  ad_group_name: string | null;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  source: string;
+  source_name: string | null;
+  status: string;
+  undo_of_id: number | null;
+  undone_at: number | null;
+  created_at: number;
+  can_undo: boolean;
+  cant_undo_reason: string | null;
+}
+
+/** What kind of change it was — picks the icon and its colour. */
+export type ChangeKind = "up" | "down" | "paused" | "on" | "added" | "blocked" | "removed" | "schedule" | "other";
+
+export interface Described {
+  kind: ChangeKind;
+  /** The sentence. Quoted names are part of it. */
+  title: string;
+  /** "$0.50 → $0.65", or null when there is no before/after to show. */
+  fromTo: { from: string; to: string } | null;
+  /** "You" / "Bid Bison" plus, when known, which rule. */
+  who: string;
+  /** Whether a person (the seller) made it, for the little face/robot icon. */
+  byYou: boolean;
+}
+
+const q = (s: string | null | undefined): string => (s ? `"${s}"` : "");
+
+const money = (v: string | null, currency: string): string => {
+  const n = Number(v);
+  return v == null || !Number.isFinite(n) ? "?" : `${currency}${n.toFixed(2)}`;
+};
+
+/** The thing that changed, as a seller would name it. */
+export function thingName(i: Pick<HistoryItem, "entity_type" | "entity_label" | "campaign_name">): string {
+  const label = i.entity_label;
+  switch (i.entity_type) {
+    case "keyword":          return label ? `keyword ${q(label)}` : "a keyword";
+    case "target":           return label ? `product target ${q(label)}` : "a product target";
+    case "negative_keyword":
+    case "negative_target":  return label ? q(label) : "a search term";
+    case "campaign":         return `campaign ${q(label ?? i.campaign_name) || ""}`.trim();
+    case "ad_group":         return label ? `ad group ${q(label)}` : "an ad group";
+    case "portfolio":        return label ? `portfolio ${q(label)}` : "a portfolio";
+    case "product_ad":       return label ? `the ad for product ${label}` : "a product ad";
+    case "schedule":         return label ? `time schedule ${q(label)}` : "a time schedule";
+    default:                 return label ? q(label) : "something";
+  }
+}
+
+const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_of_id">): { who: string; byYou: boolean } {
+  if (i.source === "you") return { who: i.undo_of_id ? "You (undo)" : "You", byYou: true };
+  const what: Record<string, string> = {
+    rule: i.source_name ? `rule "${i.source_name}"` : "",
+    harvest: i.source_name ? `keyword finder "${i.source_name}"` : "keyword finder",
+    stock_guard: "stock saver",
+    dayparting: "time schedule",
+  };
+  const detail = what[i.source] ?? "";
+  return { who: detail ? `Bid Bison (${detail})` : "Bid Bison", byYou: false };
+}
+
+export function describe(i: HistoryItem, currency: string): Described {
+  const { who, byYou } = whoDidIt(i);
+  const thing = thingName(i);
+  const base = { who, byYou };
+  const oldN = Number(i.old_value);
+  const newN = Number(i.new_value);
+
+  if (i.field === "bid" || i.field === "budget") {
+    const what = i.field === "bid"
+      ? (i.entity_type === "ad_group" ? `Default bid for ${thing}` : `Bid for ${thing}`)
+      : `Daily budget for ${thing}`;
+    const up = Number.isFinite(oldN) && Number.isFinite(newN) ? newN > oldN : true;
+    return {
+      ...base,
+      kind: up ? "up" : "down",
+      title: i.old_value == null ? `${what} was set` : `${what} went ${up ? "up" : "down"}`,
+      fromTo: { from: i.old_value == null ? "?" : money(i.old_value, currency), to: money(i.new_value, currency) },
+    };
+  }
+
+  if (i.field === "state") {
+    const to = String(i.new_value ?? "").toUpperCase();
+    if (to === "PAUSED") return { ...base, kind: "paused", title: `${capital(thing)} was paused`, fromTo: null };
+    if (to === "ARCHIVED") return { ...base, kind: "removed", title: `${capital(thing)} was removed`, fromTo: null };
+    return { ...base, kind: "on", title: `${capital(thing)} was turned on`, fromTo: null };
+  }
+
+  if (i.field === "created") {
+    if (i.entity_type.startsWith("negative")) {
+      return { ...base, kind: "blocked", title: `${capital(thing)} was blocked — your ads won't show for it`, fromTo: null };
+    }
+    const kind = i.entity_type === "target" ? "product target" : "keyword";
+    const bid = i.new_value != null ? ` at ${money(i.new_value, currency)}` : "";
+    return { ...base, kind: "added", title: `New ${kind} ${q(i.entity_label)} added${bid}`, fromTo: null };
+  }
+
+  if (i.field === "removed") {
+    if (i.entity_type.startsWith("negative")) {
+      return { ...base, kind: "removed", title: `${capital(thing)} is no longer blocked`, fromTo: null };
+    }
+    return { ...base, kind: "removed", title: `${capital(thing)} was removed`, fromTo: null };
+  }
+
+  if (i.field === "schedule") {
+    const words: Record<string, string> = { created: "was made", on: "was turned on", off: "was turned off", deleted: "was deleted" };
+    return { ...base, kind: "schedule", title: `${capital(thing)} ${words[String(i.new_value)] ?? "was changed"}`, fromTo: null };
+  }
+
+  return { ...base, kind: "other", title: `${capital(thing)} was changed`, fromTo: null };
+}
+
+/** The one question the Undo dialog asks. */
+export function undoQuestion(i: HistoryItem, currency: string): { question: string; warning: string | null } {
+  if (i.field === "bid") return { question: `Put the bid back to ${money(i.old_value, currency)}?`, warning: null };
+  if (i.field === "budget") return { question: `Put the daily budget back to ${money(i.old_value, currency)}?`, warning: null };
+  if (i.field === "state") {
+    return String(i.old_value).toUpperCase() === "PAUSED"
+      ? { question: `Pause ${thingName(i)} again?`, warning: null }
+      : { question: `Turn ${thingName(i)} back on?`, warning: null };
+  }
+  if (i.field === "created" && i.entity_type.startsWith("negative")) {
+    return {
+      question: `Stop blocking ${thingName(i)}?`,
+      warning: "Amazon deletes it for good. You can block it again later if you need to.",
+    };
+  }
+  if (i.field === "created") {
+    return { question: `Pause ${thingName(i)}?`, warning: "It stays in your campaign but stops running and spending." };
+  }
+  return { question: "Undo this change?", warning: null };
+}
+
+/** "Today", "Yesterday", or "Mon, Oct 6" — the day headings. */
+export function dayHeading(unixSeconds: number, now: Date = new Date()): string {
+  const d = new Date(unixSeconds * 1000);
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, {
+    weekday: "short", month: "short", day: "numeric",
+    ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+  });
+}

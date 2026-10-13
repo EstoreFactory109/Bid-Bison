@@ -32,6 +32,8 @@ import { amsSpConversionHourly } from '../migration/user_migrations/ams/ams_sp_c
 import { amsBudgetUsage } from '../migration/user_migrations/ams/ams_budget_usage.js';
 import { automationBaseline } from '../migration/user_migrations/automation_baseline.js';
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
+import { changeEvents } from '../migration/user_migrations/change_events.js';
+import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
@@ -811,6 +813,13 @@ export const autopilotSchemaBackfillService = {
       // double the per-tenant connection churn at every boot for no gain.
       await applyTable(connection, automationBaseline as unknown as DrizzleTable);
       await applyTable(connection, automationChangeSummary as unknown as DrizzleTable);
+      // The History page's own table (every change, kept forever). Rides here for the same
+      // reason as the pair above.
+      await applyTable(connection, changeEvents as unknown as DrizzleTable);
+      // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
+      // backfill that the Autopilot endpoints depend on.
+      await backfillChangeEventsFromLogs(connection).catch((err: Error) =>
+        logger.warn(`change-events backfill skipped for ${dbName}: ${err.message}`));
       // Not a new table — this is here purely to add the (marketplace, date, schedule)
       // index the history rollup needs. applyTable only ever ADDs, so on a tenant that
       // already has it this is a SHOW INDEX and nothing more.

@@ -1,0 +1,330 @@
+/**
+ * change-event.repository.ts
+ *
+ * Reads for the History page (`change_events`), plus the "what was it before?" lookups that
+ * the manual-edit paths take just before they send a change to Amazon.
+ *
+ * The snapshots read the locally SYNCED tables, not Amazon. That is the same value the seller
+ * was looking at when they pressed the button, which is the value "before" means to them.
+ */
+
+import type { RowDataPacket } from 'mysql2/promise';
+import { getTenantPool } from '../lib/tenant-db.js';
+
+export interface ChangeEventRow {
+  id: number;
+  marketplace_id: string;
+  ad_type: string | null;
+  entity_type: string;
+  entity_id: string | null;
+  entity_label: string | null;
+  match_type: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  ad_group_id: string | null;
+  ad_group_name: string | null;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  source: string;
+  source_id: number | null;
+  source_name: string | null;
+  status: string;
+  undo_of_id: number | null;
+  undone_by_id: number | null;
+  undone_at: number | null;
+  created_at: number;
+}
+
+export type HistoryWho = 'all' | 'you' | 'auto';
+
+export interface HistoryListQuery {
+  marketplaceId: string;
+  who: HistoryWho;
+  /** Unix seconds; rows older than this are left out. Null = all time. */
+  since: number | null;
+  search: string;
+  page: number;
+  pageSize: number;
+}
+
+/** Snapshot of one keyword / target as the app last saw it. */
+export interface TargetSnapshot {
+  label: string | null;
+  match_type: string | null;
+  bid: number | null;
+  state: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  ad_group_id: string | null;
+  ad_group_name: string | null;
+  ad_type: string | null;
+  is_target: boolean;
+  synced_at: number | null;
+}
+
+export interface CampaignSnapshot {
+  name: string | null;
+  ad_type: string | null;
+  state: string | null;
+  budget: number | null;
+  synced_at: number | null;
+}
+
+const num = (v: unknown): number | null => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v));
+const marks = (n: number): string => new Array(n).fill('?').join(',');
+
+/** `updated_at` columns in these tables are seconds in some writers and ms in others. */
+const toSeconds = (v: unknown): number | null => {
+  const n = num(v);
+  if (n == null) return null;
+  return n > 10_000_000_000 ? Math.floor(n / 1000) : n;
+};
+
+function mapRow(r: RowDataPacket): ChangeEventRow {
+  return {
+    id: Number(r['id']),
+    marketplace_id: String(r['marketplace_id']),
+    ad_type: str(r['ad_type']),
+    entity_type: String(r['entity_type']),
+    entity_id: str(r['entity_id']),
+    entity_label: str(r['entity_label']),
+    match_type: str(r['match_type']),
+    campaign_id: str(r['campaign_id']),
+    campaign_name: str(r['campaign_name']),
+    ad_group_id: str(r['ad_group_id']),
+    ad_group_name: str(r['ad_group_name']),
+    field: String(r['field']),
+    old_value: str(r['old_value']),
+    new_value: str(r['new_value']),
+    source: String(r['source']),
+    source_id: num(r['source_id']),
+    source_name: str(r['source_name']),
+    status: String(r['status'] ?? 'done'),
+    undo_of_id: num(r['undo_of_id']),
+    undone_by_id: num(r['undone_by_id']),
+    undone_at: num(r['undone_at']),
+    created_at: Number(r['created_at']),
+  };
+}
+
+export const changeEventRepository = {
+  /**
+   * One page of History, newest first. Asks for one extra row to learn whether there is a
+   * next page without a COUNT(*) over a table that grows forever.
+   */
+  async list(dbName: string, q: HistoryListQuery): Promise<{ rows: ChangeEventRow[]; hasMore: boolean }> {
+    const pool = getTenantPool(dbName);
+    const where: string[] = ['marketplace_id = ?'];
+    const params: unknown[] = [q.marketplaceId];
+    if (q.who === 'you') where.push(`source = 'you'`);
+    else if (q.who === 'auto') where.push(`source <> 'you'`);
+    if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
+    if (q.search) {
+      where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
+      const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+      params.push(like, like, like);
+    }
+    const offset = Math.max(0, (q.page - 1) * q.pageSize);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM change_events
+        WHERE ${where.join(' AND ')}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?`,
+      [...params, q.pageSize + 1, offset],
+    );
+    const mapped = (rows as RowDataPacket[]).map(mapRow);
+    return { rows: mapped.slice(0, q.pageSize), hasMore: mapped.length > q.pageSize };
+  },
+
+  async getById(dbName: string, id: number): Promise<ChangeEventRow | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM change_events WHERE id = ? LIMIT 1', [id]);
+    const r = (rows as RowDataPacket[])[0];
+    return r ? mapRow(r) : null;
+  },
+
+  /**
+   * For each (entity, field) on a page, the id of its newest change. A row can only be undone
+   * while it is still the newest change to that thing — undoing an older one would quietly
+   * overwrite everything that happened since.
+   *
+   * `created` and `state` are one timeline: pausing a keyword that Bid Bison added is a newer
+   * change to the same switch that undoing the add would flip.
+   */
+  async latestIds(
+    dbName: string,
+    marketplaceId: string,
+    rows: Array<Pick<ChangeEventRow, 'entity_type' | 'entity_id' | 'field'>>,
+  ): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const ids = [...new Set(rows.map((r) => r.entity_id).filter((v): v is string => !!v))];
+    if (!ids.length) return out;
+    const pool = getTenantPool(dbName);
+    const [res] = await pool.query<RowDataPacket[]>(
+      `SELECT entity_type, entity_id,
+              CASE WHEN field IN ('created','state') THEN 'state' ELSE field END AS f,
+              MAX(id) AS latest
+         FROM change_events
+        WHERE marketplace_id = ? AND entity_id IN (${marks(ids.length)})
+        GROUP BY entity_type, entity_id, f`,
+      [marketplaceId, ...ids],
+    );
+    for (const r of res as RowDataPacket[]) {
+      out.set(timelineKey(String(r['entity_type']), String(r['entity_id']), String(r['f'])), Number(r['latest']));
+    }
+    return out;
+  },
+
+  async markUndone(dbName: string, id: number, undoneById: number | null): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE change_events SET status = 'undone', undone_by_id = ?, undone_at = UNIX_TIMESTAMP()
+        WHERE id = ? AND status = 'done'`,
+      [undoneById, id],
+    );
+  },
+
+  /** Names for rules referenced on a page, so a row can say which rule did it. */
+  async ruleNames(dbName: string, ids: number[]): Promise<Map<number, string>> {
+    const out = new Map<number, string>();
+    const uniq = [...new Set(ids.filter((n) => Number.isFinite(n) && n > 0))];
+    if (!uniq.length) return out;
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name FROM master_rule_data WHERE id IN (${marks(uniq.length)})`,
+      uniq,
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    for (const r of rows as RowDataPacket[]) if (r['name']) out.set(Number(r['id']), String(r['name']));
+    return out;
+  },
+
+  /** Campaign names for rows written without one (manual edits record ids only). */
+  async campaignNames(dbName: string, marketplaceId: string, ids: string[]): Promise<Map<string, string>> {
+    const snaps = await this.campaigns(dbName, marketplaceId, ids);
+    const out = new Map<string, string>();
+    for (const [id, s] of snaps) if (s.name) out.set(id, s.name);
+    return out;
+  },
+
+  // ─── "before" snapshots ────────────────────────────────────────────────────
+
+  async targets(dbName: string, marketplaceId: string, ids: string[]): Promise<Map<string, TargetSnapshot>> {
+    const out = new Map<string, TargetSnapshot>();
+    const uniq = [...new Set(ids.filter(Boolean).map(String))];
+    if (!uniq.length) return out;
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT keyword_id, keyword, targeting, match_type, targeting_type, keyword_bid, ad_keyword_status,
+              campaign_id, campaign_name, ad_group_id, ad_group_name, campaign_type, updated_at
+         FROM all_targeting_list
+        WHERE marketplace_id = ? AND keyword_id IN (${marks(uniq.length)})
+        ORDER BY updated_at ASC`,
+      [marketplaceId, ...uniq],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    // Ascending, so the most recently synced row for an id is the one that stays.
+    for (const r of rows as RowDataPacket[]) {
+      const matchType = str(r['match_type']);
+      const isTarget = /TARGETING_EXPRESSION/i.test(`${matchType ?? ''} ${r['targeting_type'] ?? ''}`);
+      out.set(String(r['keyword_id']), {
+        label: str(r['keyword']) ?? str(r['targeting']),
+        match_type: matchType,
+        bid: num(r['keyword_bid']),
+        state: str(r['ad_keyword_status'])?.toUpperCase() ?? null,
+        campaign_id: str(r['campaign_id']),
+        campaign_name: str(r['campaign_name']),
+        ad_group_id: str(r['ad_group_id']),
+        ad_group_name: str(r['ad_group_name']),
+        ad_type: str(r['campaign_type']),
+        is_target: isTarget,
+        synced_at: toSeconds(r['updated_at']),
+      });
+    }
+    return out;
+  },
+
+  async campaigns(dbName: string, marketplaceId: string, ids: string[]): Promise<Map<string, CampaignSnapshot>> {
+    const out = new Map<string, CampaignSnapshot>();
+    const uniq = [...new Set(ids.filter(Boolean).map(String))];
+    if (!uniq.length) return out;
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, ad_type, state, budget_amount, updated_at
+         FROM all_campaign_list
+        WHERE marketplace_id = ? AND campaign_id IN (${marks(uniq.length)})
+        ORDER BY updated_at ASC`,
+      [marketplaceId, ...uniq],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['campaign_id']), {
+        name: str(r['campaign_name']),
+        ad_type: str(r['ad_type']),
+        state: str(r['state'])?.toUpperCase() ?? null,
+        budget: num(r['budget_amount']),
+        synced_at: toSeconds(r['updated_at']),
+      });
+    }
+    return out;
+  },
+
+  async adGroup(dbName: string, marketplaceId: string, adGroupId: string): Promise<{
+    name: string | null; state: string | null; default_bid: number | null; ad_type: string | null;
+  } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT ad_group_name, ad_group_state, default_bid, advertising_type
+         FROM advertising_campaign_ad_groups
+        WHERE marketplace_id = ? AND ad_group_id = ?
+        ORDER BY updated_at DESC LIMIT 1`,
+      [marketplaceId, adGroupId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const r = (rows as RowDataPacket[])[0];
+    if (!r) return null;
+    return {
+      name: str(r['ad_group_name']),
+      state: str(r['ad_group_state'])?.toUpperCase() ?? null,
+      default_bid: num(r['default_bid']),
+      ad_type: str(r['advertising_type']),
+    };
+  },
+
+  async portfolio(dbName: string, marketplaceId: string, portfolioId: string): Promise<{
+    name: string | null; budget: number | null;
+  } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT name, amount FROM campaign_portfolios
+        WHERE marketplace_id = ? AND portfolio_id = ?
+        ORDER BY updated_at DESC LIMIT 1`,
+      [marketplaceId, portfolioId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const r = (rows as RowDataPacket[])[0];
+    return r ? { name: str(r['name']), budget: num(r['amount']) } : null;
+  },
+
+  /** The local row id ("k-12" / "t-7") Manage negatives uses for a negative's Amazon id. */
+  async negativeRowId(
+    dbName: string,
+    marketplaceId: string,
+    entityType: 'negative_keyword' | 'negative_target',
+    amazonId: string,
+  ): Promise<string | null> {
+    const pool = getTenantPool(dbName);
+    const [table, col, prefix] = entityType === 'negative_keyword'
+      ? ['advertising_negative_keywords', 'keyword_id', 'k']
+      : ['advertising_negative_product_targeting', 'target_id', 't'];
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM ${table} WHERE marketplace_id = ? AND ${col} = ? AND deleted_at IS NULL LIMIT 1`,
+      [marketplaceId, amazonId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const r = (rows as RowDataPacket[])[0];
+    return r ? `${prefix}-${r['id']}` : null;
+  },
+};
+
+/** Key for one switch/value timeline of one thing. See `latestIds`. */
+export function timelineKey(entityType: string, entityId: string, field: string): string {
+  const f = field === 'created' ? 'state' : field;
+  return `${entityType}|${entityId}|${f}`;
+}

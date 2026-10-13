@@ -70,6 +70,8 @@ import type {
   ExecutionMode,
   SbAdRecord, SbCreativeInput, SbCreativeQuery, UpdateSbCreativeRequest,
 } from '../types/advertising.types.js';
+import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput } from './change-event.service.js';
+import { changeEventRepository } from '../repositories/change-event.repository.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   const user = await userRepository.findById(userId);
@@ -616,6 +618,45 @@ function matchTypeLabel(v: unknown): string {
     .split('/')
     .map((t) => t.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()))
     .join('/');
+}
+
+/**
+ * History rows for one campaign whose state and/or budget a seller just changed. Only the
+ * fields that were actually sent are recorded; `before` is the synced row read beforehand.
+ */
+function campaignChanges(
+  marketplaceId: string,
+  campaignId: string,
+  sent: { state?: string; budget?: number },
+  before: { name: string | null; ad_type: string | null; state: string | null; budget: number | null } | undefined,
+): ChangeEventInput[] {
+  const common = {
+    marketplace_id: marketplaceId,
+    ad_type: changeAdTypeOf(before?.ad_type),
+    entity_type: 'campaign' as const,
+    entity_id: campaignId,
+    entity_label: before?.name ?? null,
+    campaign_id: campaignId,
+    campaign_name: before?.name ?? null,
+    source: 'you' as const,
+  };
+  const out: ChangeEventInput[] = [];
+  if (sent.state !== undefined) out.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: sent.state });
+  if (sent.budget !== undefined) out.push({ ...common, field: 'budget', old_value: before?.budget ?? null, new_value: sent.budget });
+  return out;
+}
+
+/** History row for a day-parting schedule switched on, off, created or deleted. */
+function scheduleChange(
+  marketplaceId: unknown, id: number, name: unknown, what: 'created' | 'on' | 'off' | 'deleted',
+): ChangeEventInput[] {
+  const mkt = String(marketplaceId ?? '');
+  if (!mkt) return [];
+  return [{
+    marketplace_id: mkt, entity_type: 'schedule', entity_id: String(id),
+    entity_label: name == null ? null : String(name),
+    field: 'schedule', new_value: what, source: 'you',
+  }];
 }
 
 export const advertisingService = {
@@ -2455,12 +2496,18 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        const before = (await changeEventRepository
+          .campaigns(dbName, body.marketplace_id, [body.campaign_id]).catch(() => new Map()))
+          .get(body.campaign_id);
         const result = await client.updateCampaign(payload);
         console.log('[updateCampaign] Amazon response:', JSON.stringify(result));
         const successItems = (result as AdApiUpdateResponse[]).filter((r: AdApiUpdateResponse) => r.code === 'SUCCESS');
         if (successItems.length > 0) {
           event.status = 'applied';
           event.new_value = { ...payload, api_result: result };
+          changeEventService.recordInBackground(dbName, campaignChanges(
+            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget }, before,
+          ));
           // Write confirmed state change to DB
           if (body.state) {
             try {
@@ -2546,6 +2593,10 @@ export const advertisingService = {
         }
       }
 
+      const beforeCampaigns = await changeEventRepository
+        .campaigns(dbName, body.marketplace_id, body.campaigns.map(c => c.campaign_id))
+        .catch(() => new Map());
+      const historyRows: ChangeEventInput[] = [];
       const successfulUpdates: Array<{ campaign_id: string; state: string }> = [];
       for (let i = 0; i < body.campaigns.length; i++) {
         const apiResult = resultMap.get(i) ?? null;
@@ -2559,6 +2610,15 @@ export const advertisingService = {
           event.error = apiResult?.details ?? apiResult?.code ?? 'Amazon rejected the update';
         }
         history.actions.push(event);
+        // A missing result is read as success above (legacy shape); History is stricter and
+        // records only what Amazon explicitly confirmed.
+        if (apiResult && String(apiResult.code).toUpperCase() === 'SUCCESS') {
+          const c = body.campaigns[i]!;
+          historyRows.push(...campaignChanges(
+            body.marketplace_id, c.campaign_id, { state: c.state, budget: c.budget },
+            beforeCampaigns.get(c.campaign_id),
+          ));
+        }
         if (amazonOk && body.campaigns[i]!.state) {
           successfulUpdates.push({ campaign_id: body.campaigns[i]!.campaign_id, state: body.campaigns[i]!.state! });
         }
@@ -2566,6 +2626,7 @@ export const advertisingService = {
       if (successfulUpdates.length) {
         await advertisingRepository.bulkUpdateCampaignStates(dbName, successfulUpdates);
       }
+      changeEventService.recordInBackground(dbName, historyRows);
     } else {
       for (const c of body.campaigns) {
         history.actions.push(createAuditEvent('campaign', c.campaign_id, 'BULK_UPDATE', null, c as unknown as Record<string, unknown>, mode));
@@ -2665,8 +2726,22 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        await client.updateAdGroup(payload);
+        const before = await changeEventRepository.adGroup(dbName, body.marketplace_id, body.ad_group_id).catch(() => null);
+        const res = await client.updateAdGroup(payload);
         event.status = 'applied';
+        if (acceptedIds(res).has(String(body.ad_group_id))) {
+          const common = {
+            marketplace_id: body.marketplace_id, ad_type: changeAdTypeOf(before?.ad_type),
+            entity_type: 'ad_group' as const, entity_id: String(body.ad_group_id),
+            entity_label: body.ad_group_name ?? before?.name ?? null,
+            campaign_id: String(body.campaign_id), ad_group_id: String(body.ad_group_id),
+            ad_group_name: body.ad_group_name ?? before?.name ?? null, source: 'you' as const,
+          };
+          const rows: ChangeEventInput[] = [];
+          if (body.state !== undefined) rows.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: body.state });
+          if (body.default_bid !== undefined) rows.push({ ...common, field: 'bid', old_value: before?.default_bid ?? null, new_value: body.default_bid });
+          changeEventService.recordInBackground(dbName, rows);
+        }
       } catch (err) {
         event.status = 'failed';
         event.error = err instanceof Error ? err.message : 'Amazon API error';
@@ -2874,6 +2949,19 @@ export const advertisingService = {
           }
           history.actions.push(event);
         }
+        changeEventService.recordInBackground(dbName, body.keywords.flatMap((k, i): ChangeEventInput[] => {
+          const r = results[i];
+          const asin = asinFromSearchTerm(k.keyword_text);
+          const id = asin ? r?.targetId : r?.keywordId;
+          if (!id || String(r?.code ?? '').toUpperCase() !== 'SUCCESS') return [];
+          return [{
+            marketplace_id: body.marketplace_id, ad_type: 'SP',
+            entity_type: asin ? 'target' : 'keyword', entity_id: String(id),
+            entity_label: asin ?? k.keyword_text, match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'EXACT'),
+            campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+            field: 'created', new_value: k.bid ?? null, source: 'you',
+          }];
+        }));
         // Persist the ones Amazon accepted so the UI can still mark them "Harvested" after a refresh.
         const accepted = body.keywords.filter((_, i) => {
           const c = results[i]?.code;
@@ -3032,6 +3120,17 @@ export const advertisingService = {
                 advertising_type: isSb(k) ? 'SPONSORED_BRANDS' as const : 'SPONSORED_PRODUCTS' as const,
               });
 
+        changeEventService.recordInBackground(dbName, newRows.map((r): ChangeEventInput => ({
+          marketplace_id: body.marketplace_id,
+          ad_type: r.advertising_type === 'SPONSORED_BRANDS' ? 'SB' : 'SP',
+          entity_type: r.entity === 'target' ? 'negative_target' : 'negative_keyword',
+          entity_id: r.amazon_id,
+          entity_label: r.keyword_text ?? r.expression_value ?? null,
+          match_type: r.match_type ?? r.expression_type ?? null,
+          campaign_id: r.campaign_id, ad_group_id: r.ad_group_id,
+          field: 'created', source: 'you',
+        })));
+
         if (newRows.length) {
           // Best-effort: the negative exists on Amazon either way, and the next sync would
           // pick it up regardless. Failing the create over a local bookkeeping write would
@@ -3074,6 +3173,10 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        // What each one was before, for History — read before Amazon changes it.
+        const before = await changeEventRepository.targets(dbName, body.marketplace_id, body.updates.map(u => u.keyword_id)).catch(() => new Map());
+        const accepted = new Set<string>();
+        const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
 
         const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
         const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
@@ -3082,13 +3185,30 @@ export const advertisingService = {
         const untyped    = body.updates.filter(u => !u.campaign_type);
 
         if (spKeywords.length || untyped.length)
-          await client.bulkUpdateKeywordBids([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, bid: u.bid })));
+          keep(await client.bulkUpdateKeywordBids([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
         if (spTargets.length)
-          await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid })));
+          keep(await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
         if (sbKeywords.length)
-          await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({ keywordId: u.keyword_id, bid: u.bid })));
+          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
         if (sdTargets.length)
-          await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid })));
+          keep(await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+
+        changeEventService.recordInBackground(dbName, body.updates
+          .filter(u => accepted.has(String(u.keyword_id)))
+          .map((u): ChangeEventInput => {
+            const b = before.get(String(u.keyword_id));
+            const isTarget = u.targeting_type === 'TARGETING_EXPRESSION' || b?.is_target === true
+              || u.campaign_type === 'SPONSORED_DISPLAY';
+            return {
+              marketplace_id: body.marketplace_id,
+              ad_type: changeAdTypeOf(u.campaign_type ?? b?.ad_type),
+              entity_type: isTarget ? 'target' : 'keyword', entity_id: String(u.keyword_id),
+              entity_label: b?.label ?? null, match_type: b?.match_type ?? null,
+              campaign_id: b?.campaign_id ?? null, campaign_name: b?.campaign_name ?? null,
+              ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
+              field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: 'you',
+            };
+          }));
 
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
@@ -3124,6 +3244,10 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+        // What each one was before, for History — read before Amazon changes it.
+        const before = await changeEventRepository.targets(dbName, body.marketplace_id, body.updates.map(u => u.keyword_id)).catch(() => new Map());
+        const accepted = new Set<string>();
+        const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
 
         const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
         const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
@@ -3132,13 +3256,30 @@ export const advertisingService = {
         const untyped    = body.updates.filter(u => !u.campaign_type);
 
         if (spKeywords.length || untyped.length)
-          await client.bulkUpdateKeywordStates([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, state: u.state })));
+          keep(await client.bulkUpdateKeywordStates([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, state: u.state }))));
         if (spTargets.length)
-          await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state })));
+          keep(await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
         if (sbKeywords.length)
-          await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state })));
+          keep(await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
         if (sdTargets.length)
-          await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state })));
+          keep(await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+
+        changeEventService.recordInBackground(dbName, body.updates
+          .filter(u => accepted.has(String(u.keyword_id)))
+          .map((u): ChangeEventInput => {
+            const b = before.get(String(u.keyword_id));
+            const isTarget = u.targeting_type === 'TARGETING_EXPRESSION' || b?.is_target === true
+              || u.campaign_type === 'SPONSORED_DISPLAY';
+            return {
+              marketplace_id: body.marketplace_id,
+              ad_type: changeAdTypeOf(u.campaign_type ?? b?.ad_type),
+              entity_type: isTarget ? 'target' : 'keyword', entity_id: String(u.keyword_id),
+              entity_label: b?.label ?? null, match_type: b?.match_type ?? null,
+              campaign_id: b?.campaign_id ?? null, campaign_name: b?.campaign_name ?? null,
+              ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
+              field: 'state', old_value: b?.state ?? null, new_value: u.state, source: 'you',
+            };
+          }));
 
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
@@ -3204,6 +3345,8 @@ export const advertisingService = {
   async deleteNegativeTargeting(
     userId: string,
     body: DeleteNegativeTargetingRequest,
+    // History's own undo removes a negative through here and records the change itself.
+    opts: { recordHistory?: boolean } = {},
   ): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     if (!body.marketplace_id) throw new Error('marketplace_id is required');
@@ -3302,6 +3445,17 @@ export const advertisingService = {
         }
         history.actions.push(event);
       }
+    }
+
+    if (confirmed.length && opts.recordHistory !== false) {
+      changeEventService.recordInBackground(dbName, confirmed.map((c): ChangeEventInput => ({
+        marketplace_id: body.marketplace_id,
+        ad_type: c.advertising_type === 'SPONSORED_BRANDS' ? 'SB' : 'SP',
+        entity_type: c.entity === 'target' ? 'negative_target' : 'negative_keyword',
+        entity_id: c.amazon_id, entity_label: c.value, match_type: c.match_type,
+        campaign_id: c.campaign_id, ad_group_id: c.ad_group_id,
+        field: 'removed', source: 'you',
+      })));
     }
 
     if (confirmed.length) {
@@ -3584,6 +3738,15 @@ export const advertisingService = {
       throw new Error(result?.details || result?.code || 'Amazon rejected the state change');
     }
 
+    changeEventService.recordInBackground(dbName, [{
+      marketplace_id: body.marketplace_id, ad_type: 'SP',
+      entity_type: 'product_ad', entity_id: productAdId,
+      entity_label: body.asin ?? body.sku ?? null,
+      campaign_id: body.campaign_id ?? null, ad_group_id: body.ad_group_id ?? null,
+      // A two-way switch: whatever it is now, it was the other thing before.
+      field: 'state', old_value: state === 'PAUSED' ? 'ENABLED' : 'PAUSED', new_value: state, source: 'you',
+    }]);
+
     const entry = {
       marketplace_id: body.marketplace_id,
       product_ad_id:  productAdId,
@@ -3720,6 +3883,12 @@ export const advertisingService = {
     }
 
     const confirmed = targets.filter(a => ok.has(a.ad_id));
+    changeEventService.recordInBackground(dbName, confirmed.map((a): ChangeEventInput => ({
+      marketplace_id: body.marketplace_id, ad_type: 'SP',
+      entity_type: 'product_ad', entity_id: a.ad_id, entity_label: a.asin ?? a.sku ?? null,
+      campaign_id: a.campaign_id ?? null, ad_group_id: a.ad_group_id ?? null,
+      field: 'state', old_value: state === 'PAUSED' ? 'ENABLED' : 'PAUSED', new_value: state, source: 'you',
+    })));
     for (const a of confirmed) {
       const entry = {
         marketplace_id: body.marketplace_id,
@@ -3768,6 +3937,7 @@ export const advertisingService = {
       dayparting_configuration: (body['dayparting_configuration'] as Array<{ day_name: string; time_value: string; cell_value: number }>) ?? [],
     });
 
+    changeEventService.recordInBackground(dbName, scheduleChange(body['marketplace_id'], Number(id), body['profile_name'] ?? body['name'], 'created'));
     return { id, message: 'Day-parting schedule created.' };
   },
 
@@ -3801,6 +3971,10 @@ export const advertisingService = {
       updates.dayparting_configuration = body['dayparting_configuration'] as typeof updates.dayparting_configuration;
 
     await advertisingRepository.updateDayparting(dbName, id, updates);
+    if (updates.status !== undefined) {
+      const on = ['1', 'ACTIVE'].includes(String(updates.status).trim().toUpperCase());
+      changeEventService.recordInBackground(dbName, scheduleChange(existing['marketplace_id'], id, existing['name'], on ? 'on' : 'off'));
+    }
     return { message: 'Day-parting schedule updated.' };
   },
 
@@ -3810,6 +3984,9 @@ export const advertisingService = {
     if (!existing) throw new Error('Day-parting schedule not found');
     await advertisingRepository.toggleDaypartingStatus(dbName, id, String(status));
     const s = String(status).trim().toUpperCase();
+    changeEventService.recordInBackground(dbName, scheduleChange(
+      existing['marketplace_id'], id, existing['name'], s === '1' || s === 'ACTIVE' ? 'on' : 'off',
+    ));
     return { message: `Day-parting schedule ${s === '1' || s === 'ACTIVE' ? 'activated' : 'deactivated'}.` };
   },
 
@@ -3818,6 +3995,7 @@ export const advertisingService = {
     const existing = await advertisingRepository.getDaypartingById(dbName, id);
     if (!existing) throw new Error('Day-parting schedule not found');
     await advertisingRepository.deleteDayparting(dbName, id);
+    changeEventService.recordInBackground(dbName, scheduleChange(existing['marketplace_id'], id, existing['name'], 'deleted'));
     return { message: 'Day-parting schedule deleted.' };
   },
 
@@ -4038,7 +4216,17 @@ export const advertisingService = {
         policy: body.policy ?? 'dateRange',
       };
     }
+    const before = payload['budget']
+      ? await changeEventRepository.portfolio(dbName, body.marketplace_id, body.portfolio_id).catch(() => null)
+      : null;
     const result = await client.updatePortfolio(payload);
+    if (payload['budget']) {
+      changeEventService.recordInBackground(dbName, [{
+        marketplace_id: body.marketplace_id, entity_type: 'portfolio', entity_id: String(body.portfolio_id),
+        entity_label: body.name ?? before?.name ?? null,
+        field: 'budget', old_value: before?.budget ?? null, new_value: Number(body.amount), source: 'you',
+      }]);
+    }
     await advertisingRepository.upsertPortfolio(dbName, {
       portfolio_id: body.portfolio_id,
       name: body.name,

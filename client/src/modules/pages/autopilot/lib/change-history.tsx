@@ -1,6 +1,6 @@
 import { Button, Collapse, Empty, Modal, Spin, Statistic, Tabs, Tag, Tooltip } from "antd";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { httpClient } from "../../../../core/api/httpClient";
 import { SHOW_DAYPARTING } from "./flags";
@@ -542,7 +542,8 @@ const ChangeHistory = ({
       <div className="fw-bold fs-5 mb-1">Look at what changed, how, and how much</div>
       <div className="text-muted fs-8 mb-4">
         One week at a time, broken down by the rule that did it. Use the arrows below to go
-        further back.
+        further back.{" "}
+        <Link to="/history" className="fw-semibold">See every single change, and undo one at a time →</Link>
       </div>
 
       <Tabs

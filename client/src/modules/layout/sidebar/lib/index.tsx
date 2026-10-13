@@ -8,6 +8,7 @@ import keywordManagement from "./keyword-management";
 import manageUser from "./manage-user";
 import manageAgencies from "./manage-agencies";
 import emailLogs from "./email-logs";
+import history from "./history";
 import masterTable from "./master-table";
 import productAnalytics from "./product-analytics";
 import productDetails from "./product-details";
@@ -39,6 +40,7 @@ const getSidebarPayload = () => {
       ...keywordManagement,
       // ...targetingReport,
       ...advertisementReport,
+      ...history,
       ...setting,
       ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),

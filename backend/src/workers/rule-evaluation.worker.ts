@@ -24,6 +24,7 @@ import { redisConnection }              from '../queues/redis.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import { recordBaseline, type BaselineEntityType, type BaselineRow } from '../lib/automation-baseline.js';
+import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput } from '../services/change-event.service.js';
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
@@ -217,7 +218,34 @@ async function entitiesToSkip(
     const failedSinceSuccess = [...a.failedDays].filter(d => d > a.lastSuccess).length;
     if (a.attemptedToday || failedSinceSuccess >= GIVE_UP_AFTER_FAILED_DAYS) skip.add(id);
   }
+  for (const id of await recentlyUndone(pool, marketplaceId, scopeIds)) skip.add(id);
   return skip;
+}
+
+/**
+ * How long a rule keeps its hands off something the seller just undid on the History page.
+ * Without it the next run re-applies the very change they took back — their Undo would last
+ * a day and look broken.
+ */
+export const UNDO_HOLD_DAYS = 7;
+
+/**
+ * Ids (keywords, targets, campaigns) the seller undid a change on in the last UNDO_HOLD_DAYS
+ * days, within these campaigns. Matched on campaign as well as on the entity itself because
+ * a campaign-level rule's scope ids are campaign ids. Fails open — an empty hold only means
+ * a rule may act as it did before History existed.
+ */
+async function recentlyUndone(pool: Pool, marketplaceId: string, scopeIds: string[]): Promise<string[]> {
+  if (!scopeIds.length) return [];
+  const marks = scopeIds.map(() => '?').join(',');
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT entity_id FROM change_events
+      WHERE marketplace_id = ? AND undo_of_id IS NOT NULL
+        AND created_at >= UNIX_TIMESTAMP() - ?
+        AND (campaign_id IN (${marks}) OR entity_id IN (${marks}))`,
+    [marketplaceId, UNDO_HOLD_DAYS * 86_400, ...scopeIds, ...scopeIds],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  return (rows as RowDataPacket[]).map(r => String(r['entity_id'] ?? '')).filter(Boolean);
 }
 
 // ─── log helper ───────────────────────────────────────────────────────────────
@@ -281,6 +309,77 @@ export function baselineFromLog(
       entity_id: id,
       original_bid: p.old_bid,
     };
+  }
+
+  return null;
+}
+
+/**
+ * Turns an applied-rule log row into a History entry, or null when it changed nothing.
+ *
+ * Pure and exported for the tests, like baselineFromLog above. Only `success` rows ever
+ * reach History — a preview or a refusal did not happen.
+ *
+ * The inventory guard is told apart by the ASIN it alone fills; its pause/resume carries no
+ * state columns, so the direction comes from its own sentence ("Pause ad…" / "Re-enable…").
+ */
+export function changeFromLog(p: Parameters<typeof writeLog>[1]): ChangeEventInput | null {
+  if (p.status !== 'success') return null;
+  const kw   = p.keyword_id ? String(p.keyword_id) : '';
+  const tgt  = p.target_id  ? String(p.target_id)  : '';
+  const camp = p.campaign_id ? String(p.campaign_id) : '';
+  const asTarget = isTargetingClause(p.match_type);
+
+  const base = {
+    marketplace_id: p.marketplace_id,
+    ad_type: changeAdTypeOf(p.advertising_type),
+    match_type: p.match_type ?? null,
+    campaign_id: camp || null,
+    campaign_name: p.campaign_name ?? null,
+    ad_group_id: p.ad_group_id ?? null,
+    ad_group_name: p.ad_group_name ?? null,
+    source: 'rule' as const,
+    source_id: p.master_rule_id || p.rule_id || null,
+  };
+
+  if (p.asin) {
+    if (!tgt) return null;
+    const text = String(p.display_change_text ?? '');
+    const pausing = /^pause/i.test(text);
+    const resuming = /^re-?enable/i.test(text);
+    if (!pausing && !resuming) return null;
+    return {
+      ...base, source: 'stock_guard', entity_type: 'product_ad', entity_id: tgt, entity_label: p.asin,
+      field: 'state', old_value: pausing ? 'ENABLED' : 'PAUSED', new_value: pausing ? 'PAUSED' : 'ENABLED',
+    };
+  }
+
+  if (p.new_state != null) {
+    if (kw) {
+      return { ...base, entity_type: asTarget ? 'target' : 'keyword', entity_id: kw,
+               entity_label: p.keyword_text ?? p.target_text ?? null,
+               field: 'state', old_value: p.old_state ?? null, new_value: p.new_state };
+    }
+    if (!camp) return null;
+    return { ...base, entity_type: 'campaign', entity_id: camp, entity_label: p.campaign_name ?? null,
+             field: 'state', old_value: p.old_state ?? null, new_value: p.new_state };
+  }
+
+  if (p.new_budget != null) {
+    if (!camp) return null;
+    const isPortfolio = p.baseline_entity_type === 'portfolio_budget';
+    return { ...base, entity_type: isPortfolio ? 'portfolio' : 'campaign', entity_id: camp,
+             entity_label: p.campaign_name ?? null,
+             campaign_id: isPortfolio ? null : camp, campaign_name: isPortfolio ? null : (p.campaign_name ?? null),
+             field: 'budget', old_value: p.old_budget ?? null, new_value: p.new_budget };
+  }
+
+  if (p.new_bid != null) {
+    const id = kw || tgt;
+    if (!id) return null;
+    return { ...base, entity_type: kw && !asTarget ? 'keyword' : 'target', entity_id: id,
+             entity_label: p.keyword_text ?? p.target_text ?? null,
+             field: 'bid', old_value: p.old_bid ?? null, new_value: p.new_bid };
   }
 
   return null;
@@ -351,6 +450,8 @@ async function writeLog(
       if (p.status === 'success') {
         const base = baselineFromLog(p);
         if (base) await recordBaseline(pool, p.marketplace_id, base);
+        const change = changeFromLog(p);
+        if (change) await changeEventService.record(pool, [change]);
       }
       return;
     }

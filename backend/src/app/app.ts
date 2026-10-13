@@ -11,6 +11,7 @@ import ruleRoutes from '../routes/rule.routes.js';
 import rulePresetRoutes from '../routes/rule-preset.routes.js';
 import autopilotRoutes from '../routes/autopilot.routes.js';
 import changeHistoryRoutes from '../routes/change-history.routes.js';
+import changeUndoRoutes from '../routes/change-undo.routes.js';
 import autopilotPauseRoutes from '../routes/autopilot-pause.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
@@ -195,6 +196,7 @@ app.use('/api/v1', dataGuard, rulePresetRoutes);
 // ── Autopilot — plans which preset goes on which campaign, then applies via the above ─
 app.use('/api/v1', dataGuard, autopilotRoutes);
 app.use('/api/v1', dataGuard, changeHistoryRoutes);
+app.use('/api/v1', dataGuard, changeUndoRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, recommendationRoutes);

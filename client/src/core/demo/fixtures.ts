@@ -11,3 +11,4 @@
  */
 
 import "../../modules/pages/autopilot/lib/demo";
+import "../../modules/pages/history/lib/demo";

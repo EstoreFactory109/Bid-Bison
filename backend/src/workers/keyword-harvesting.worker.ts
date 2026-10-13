@@ -53,6 +53,7 @@ import {
   ASIN_SAME_AS,
 } from '../repositories/product-target-entity.repository.js';
 import type { SpAsinTargetItem, SpNegativeAsinTargetItem } from '../lib/amazon-advertising.client.js';
+import { changeEventService, type ChangeEventInput } from '../services/change-event.service.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -405,6 +406,12 @@ export async function executeHarvestRule(
     return hit;
   };
   const harvestedKeys = new Set<string>(); // terms promoted this run — never negate these
+  // For History: what Amazon accepted, written once the answers are in.
+  const historyRows: ChangeEventInput[] = [];
+  const campaignNames = new Map<string, string>();
+  const historyBase = { marketplace_id: data.marketplaceId, ad_type: 'SP' as const, source: 'harvest' as const, source_id: masterId || ruleId };
+  const okAt = (results: Array<{ code?: string } | undefined> | undefined, i: number): boolean =>
+    String(results?.[i]?.code ?? '').toUpperCase() === 'SUCCESS';
   const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
   let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0;
 
@@ -423,6 +430,7 @@ export async function executeHarvestRule(
     const adGroupId   = String(st['ad_group_id'] ?? '');
     const campaignName= String(st['campaign_name'] ?? '');
     const adGroupName = String(st['ad_group_name'] ?? '');
+    if (campaignName) campaignNames.set(campaignId, campaignName);
 
     const metrics = {
       impressions: Number(st['impressions'] ?? 0),
@@ -559,6 +567,15 @@ export async function executeHarvestRule(
       try {
         const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
         const results = await client.createKeywords(toCreate);
+        toCreate.forEach((k, i) => {
+          const id = results[i]?.keywordId;
+          if (!id || !okAt(results, i)) return;
+          historyRows.push({
+            ...historyBase, entity_type: 'keyword', entity_id: String(id), entity_label: k.keyword_text,
+            match_type: k.match_type, campaign_id: k.campaign_id, campaign_name: campaignNames.get(k.campaign_id) ?? null,
+            ad_group_id: k.ad_group_id, field: 'created', new_value: k.bid,
+          });
+        });
         const failed  = results.filter(r => r.code !== 'SUCCESS').length;
         if (failed > 0) {
           logger.warn(`keyword-harvest: ${failed}/${toCreate.length} keyword creates failed ruleId=${ruleId}`);
@@ -578,6 +595,14 @@ export async function executeHarvestRule(
         const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
         // No ad_group_id on these: the client sends them as CAMPAIGN negatives.
         const results = await client.createNegativeKeywords(toNegative as unknown as import('../types/advertising.types.js').CreateNegativeKeywordItem[]);
+        toNegative.forEach((k, i) => {
+          const id = results[i]?.keywordId;
+          if (!id || !okAt(results, i)) return;
+          historyRows.push({
+            ...historyBase, entity_type: 'negative_keyword', entity_id: String(id), entity_label: k.keyword_text,
+            match_type: k.match_type, campaign_id: k.campaign_id, ad_group_id: k.ad_group_id ?? null, field: 'created',
+          });
+        });
         const failed  = results.filter(r => r?.code !== 'SUCCESS').length;
         if (failed > 0) {
           logger.warn(`keyword-harvest: ${failed}/${toNegative.length} negative keyword creates failed ruleId=${ruleId}`);
@@ -637,6 +662,25 @@ export async function executeHarvestRule(
       });
     }
   };
+  toCreateAsin.forEach((t, i) => {
+    const id = (targetResults[i] as { targetId?: string } | undefined)?.targetId;
+    if (!id || !okAt(targetResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'target', entity_id: String(id), entity_label: t.asin, match_type: ASIN_SAME_AS,
+      campaign_id: t.campaign_id, campaign_name: campaignNames.get(t.campaign_id) ?? null,
+      ad_group_id: t.ad_group_id, field: 'created', new_value: t.bid ?? null,
+    });
+  });
+  toNegativeAsin.forEach((t, i) => {
+    const id = (negativeResults[i] as { targetId?: string } | undefined)?.targetId;
+    if (!id || !okAt(negativeResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'negative_target', entity_id: String(id), entity_label: t.asin, match_type: ASIN_SAME_AS,
+      campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, field: 'created',
+    });
+  });
+  if (historyRows.length) await changeEventService.record(pool, historyRows);
+
   await writeAsinLogs(asinHarvestLogs, targetResults);
   await writeAsinLogs(asinNegativeLogs, negativeResults);
 
