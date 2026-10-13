@@ -78,7 +78,10 @@ export default function StartWizard({
   const [scope, setScope] = useState<"all" | "some">("all");
   const [asins, setAsins] = useState<string[]>([]);
   const [targetAcos, setTargetAcos] = useState<number | null>(null);
-  const [capOn, setCapOn] = useState(false);
+  // On by default: a first-time seller is asked for a monthly limit unless they switch it off.
+  const [capOn, setCapOn] = useState(true);
+  // What the account spent on ads in the last 30 days — the suggested monthly budget.
+  const [suggestedCap, setSuggestedCap] = useState<number | null>(null);
   const [cap, setCap] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("suggest");
   const [floor, setFloor] = useState<number | null>(null);
@@ -92,7 +95,9 @@ export default function StartWizard({
     setScope(included.length ? "some" : "all");
     setAsins(included);
     setTargetAcos(settings?.target_acos ?? null);
-    setCapOn(settings?.monthly_budget_cap != null);
+    // A seller who already started Autopilot without a cap chose "No limit"; respect that.
+    // Everyone else starts with the cap switched on.
+    setCapOn(settings?.monthly_budget_cap != null || !alreadyOn);
     setCap(settings?.monthly_budget_cap ?? null);
     setMode(settings?.mode === "auto" ? "auto" : "suggest");
     setFloor(settings?.bid_floor ?? null);
@@ -100,6 +105,21 @@ export default function StartWizard({
     setBreakEven(settings?.break_even_acos ?? null);
     setPush(settings?.aggressiveness ?? "balanced");
   }, [settings]);
+
+  // Suggest last 30 days' ad spend as the monthly budget, so the box is never a blank guess.
+  useEffect(() => {
+    if (!marketplaceId || settings?.monthly_budget_cap != null) return;
+    let live = true;
+    (async () => {
+      const res = await httpClient.get<any>("autopilot/kpis", { marketplace_id: marketplaceId }, true);
+      const spend = Number((res as any)?.data?.data?.last_30?.spend ?? 0);
+      if (!live || !(spend > 0)) return;
+      const rounded = spend >= 100 ? Math.round(spend / 10) * 10 : Math.ceil(spend);
+      setSuggestedCap(rounded);
+      setCap((c) => (c == null ? rounded : c));
+    })();
+    return () => { live = false; };
+  }, [marketplaceId, settings?.monthly_budget_cap]);
 
   // The product list is only fetched once the seller says "only these products".
   const lists = useStockRuleLists(marketplaceId, scope === "some");
@@ -198,6 +218,7 @@ export default function StartWizard({
                   onChange={(v) => setCap(v == null ? null : Number(v))} style={{ width: 200 }} />
                 <div className="text-muted fs-8 mt-1" style={{ maxWidth: 320 }}>
                   Autopilot spreads this over the month and stops before going over.
+                  {suggestedCap != null && ` You spent about ${currencySign}${suggestedCap.toLocaleString()} on ads in the last 30 days.`}
                 </div>
               </>
             ) : (
