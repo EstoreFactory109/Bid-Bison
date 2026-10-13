@@ -16,6 +16,7 @@ import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+export const EMAIL_TAKEN = 'This email is already used by another account. One email can only be used for one account.';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Currency of the admin list's Sales (30d) figure — that of the marketplace it came from. */
@@ -176,7 +177,7 @@ export const userManagementService = {
     stripe_status?: string;
   }) {
     const existing = await userManagementRepository.findByEmailNotDeleted(input.email);
-    if (existing) throw new Error('Email address already exists.');
+    if (existing) throw new Error(EMAIL_TAKEN);
 
     // Admin may set the initial Active/Inactive state at creation (agencies).
     const stripeStatus =
@@ -246,7 +247,7 @@ export const userManagementService = {
       if (!EMAIL_RE.test(email) || email.length > 255) throw new Error('Invalid email address.');
       if (email !== user.email) {
         const owner = await userManagementRepository.findByEmailNotDeleted(email);
-        if (owner && owner.id !== user.id) throw new Error('Email already in use by another account.');
+        if (owner && owner.id !== user.id) throw new Error(EMAIL_TAKEN);
         newEmail = email;
       }
     }
@@ -531,7 +532,7 @@ export const userManagementService = {
     const agency = await this.assertActiveAgency(input.agencyId);
 
     const existing = await userManagementRepository.findByEmailNotDeleted(input.email);
-    if (existing) throw new Error('Email address already exists.');
+    if (existing) throw new Error(EMAIL_TAKEN);
 
     const hashedPassword = await hashPassword(input.password);
     const client = await userManagementRepository.create({

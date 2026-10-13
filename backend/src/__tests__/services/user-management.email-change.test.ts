@@ -48,7 +48,7 @@ describe('userManagementService.updateUser — email change', () => {
   it('refuses an address another live account already uses', async () => {
     repo.findByEmailNotDeleted.mockResolvedValue({ id: 99, email: 'taken@shop.com' });
     await expect(userManagementService.updateUser('7', { email: 'taken@shop.com' }))
-      .rejects.toThrow('Email already in use by another account.');
+      .rejects.toThrow('already used by another account');
     expect(repo.update).not.toHaveBeenCalled();
   });
 
