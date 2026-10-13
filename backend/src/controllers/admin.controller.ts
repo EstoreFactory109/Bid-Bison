@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { salesCurrency } from "../services/user-management.service.js";
 import type { RowDataPacket } from "mysql2/promise";
 import { adminService } from "../services/admin.service.js";
 import { getTenantPool } from "../lib/tenant-db.js";
@@ -470,6 +471,7 @@ export class AdminController {
           amazon_advertising_refresh_token: null,
           amazon_advertising_access_token_expiry: null,
           amazon_advertising_token_type: null,
+          sales_30d_currency: salesCurrency(u),
           seller_ids: [],
         };
       });

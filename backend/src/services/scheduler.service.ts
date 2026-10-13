@@ -14,11 +14,13 @@ import {
   lifecycleEmailQueue,
   logRetentionQueue,
   autopilotQueue,
+  salesSnapshotQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { eventSeederService } from './event-seeder.service.js';
+import { salesSnapshotService } from './sales-snapshot.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { makeJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
 import { logger } from '../utils/logger.js';
@@ -624,6 +626,34 @@ async function scheduleLogRetention(): Promise<void> {
 }
 
 /**
+ * Register the admin list's Sales (30d) / Products refresh: every 6 hours by default
+ * (SALES_SNAPSHOT_CRON), well inside the once-a-day cadence the order and product
+ * reports themselves arrive at.
+ *
+ * Also sweeps once right away when no account has a snapshot yet — the first deploy —
+ * so the column fills in minutes rather than at the next scheduled run.
+ */
+async function scheduleSalesSnapshot(): Promise<void> {
+  await purgeStaleRepeatables(salesSnapshotQueue, 'sales-snapshot');
+
+  const pattern = process.env['SALES_SNAPSHOT_CRON'] ?? '20 */6 * * *';
+  await salesSnapshotQueue
+    .add('refresh', {}, { jobId: 'sales-snapshot', repeat: { pattern } })
+    .catch((err: Error) =>
+      logger.warn(`scheduler: failed to register sales-snapshot job: ${err.message}`),
+    );
+
+  const seeded = await salesSnapshotService.hasAnySnapshot().catch(() => true);
+  if (!seeded) {
+    await salesSnapshotQueue
+      .add('initial-refresh', {}, { jobId: `sales-snapshot-initial-${Date.now()}` })
+      .catch((err: Error) =>
+        logger.warn(`scheduler: failed to enqueue initial sales-snapshot: ${err.message}`),
+      );
+  }
+}
+
+/**
  * Register the end-of-day team digest: one email listing every recent signup
  * that has not connected Amazon and every one with no card on file.
  *
@@ -761,6 +791,7 @@ export const schedulerService = {
       scheduleFirstAnalysisEmailCheck(),
       scheduleLifecycleEmailSweep(),
       scheduleLogRetention(),
+      scheduleSalesSnapshot(),
       scheduleWeeklyEmails(users),
     ]);
 

@@ -1,6 +1,6 @@
 import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateUserToken } from '../utils/auth-token.js';
-import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { userManagementRepository, type UserSortKey } from '../repositories/user-management.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { schedulerService } from './scheduler.service.js';
@@ -9,10 +9,16 @@ import { agencyAccessService } from './agency-access.service.js';
 import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
 import type { User } from '../models/user.model.js';
 import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/** Currency of the admin list's Sales (30d) figure — that of the marketplace it came from. */
+export function salesCurrency(user: Pick<User, 'sales_30d_marketplace_id'>): string | null {
+  return getMarketplaceById(user.sales_30d_marketplace_id ?? '')?.currency_code ?? null;
+}
 
 /** Strip all sensitive/internal fields before sending to client. */
 function sanitize(user: User): Record<string, unknown> {
@@ -26,6 +32,7 @@ function sanitize(user: User): Record<string, unknown> {
 
   return {
     ...rest,
+    sales_30d_currency: salesCurrency(user),
     password:                             null,
     db_name:                              null,
     amazon_advertising_client_id:         null,
@@ -79,7 +86,7 @@ export const userManagementService = {
         page:         opts.page,
         pageSize:     opts.pageSize,
         search:       opts.search,
-        sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+        sortBy:       opts.sortBy   as UserSortKey | null,
         sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
         stripeStatus: opts.stripeStatus,
         userType:     opts.userType,
@@ -133,7 +140,7 @@ export const userManagementService = {
   }): Promise<User[]> {
     return userManagementRepository.findAllForExport({
       search:       opts.search,
-      sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+      sortBy:       opts.sortBy   as UserSortKey | null,
       sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
       stripeStatus: opts.stripeStatus,
       userType:     opts.userType,
@@ -434,7 +441,7 @@ export const userManagementService = {
         page:         opts.page,
         pageSize:     opts.pageSize,
         search:       opts.search,
-        sortBy:       opts.sortBy   as 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null,
+        sortBy:       opts.sortBy   as UserSortKey | null,
         sortOrder:    opts.sortOrder as 'asc' | 'desc' | null,
         stripeStatus: opts.stripeStatus,
         userType:     USER_TYPE.ROLE_USER,

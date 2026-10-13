@@ -49,7 +49,7 @@ async function mapWithConcurrency<T, R>(
 // accurate on its own; it exists so the system is never left with nothing. Covers every
 // currency exchangerate-api.com returns, not just the marketplaces this app currently
 // supports, so a newly added marketplace never silently falls through to a 1:1 default.
-const USD_EXCHANGE_RATES: Record<string, number> = {
+export const USD_EXCHANGE_RATES: Record<string, number> = {
   USD: 1.0,
   AED: 3.6725,
   AFN: 65.7361,

@@ -29,6 +29,7 @@ export const QUEUE_NAMES = {
   AUTOPILOT:             'autopilot',
   LIFECYCLE_EMAIL:       'lifecycle-email',
   AMS_INGEST:            'ams-ingest',
+  SALES_SNAPSHOT:        'sales-snapshot',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -93,3 +94,7 @@ export const lifecycleEmailQueue    = makeQueue<{ userId?: number }>(QUEUE_NAMES
 // redelivered batch is harmless.
 export interface AmsIngestJobData { queueDataset: string; records: Array<Record<string, unknown>> }
 export const amsIngestQueue         = makeQueue<AmsIngestJobData>(QUEUE_NAMES.AMS_INGEST, 5, 10_000);
+// Admin Manage Users "Sales (30d)" / "Products" figures, precomputed onto the users row so
+// the list never queries a tenant DB. Same fixed-backoff reasoning as the sweeps above: a
+// missed run just leaves the previous figures in place until the next one.
+export const salesSnapshotQueue     = makeQueue<Record<string, never>>(QUEUE_NAMES.SALES_SNAPSHOT, 2, 60_000, 'fixed');

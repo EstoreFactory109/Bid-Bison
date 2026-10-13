@@ -16,6 +16,7 @@ import {
   DownloadCsvUsingApi,
   ENDPOINT,
   PhotoUrl,
+  configMarketplaceObj,
   getTableLoading,
 } from "../../../../config";
 import moment from "moment";
@@ -77,7 +78,7 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-type SortKey = "created_at" | "pending_reports" | "stripe_status";
+type SortKey = "created_at" | "pending_reports" | "stripe_status" | "sales_30d";
 type SortOrder = "asc" | "desc";
 type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired";
 
@@ -878,6 +879,51 @@ const ManageUser = () => {
   };
 
   // Icon-only connected/not-connected indicator for the SPAPI / ADS / CARD columns.
+  // Sales (30d) · Products, shown under the brand name. Precomputed server-side every few
+  // hours, never fetched per row. A multi-marketplace seller shows their highest-selling
+  // marketplace (its flag), with that marketplace's product count.
+  const renderSales = (u: any) => {
+    if (u?.sales_30d == null && u?.products_count == null) return null;
+    const amount = Number(u?.sales_30d ?? 0);
+    let sales: string;
+    try {
+      sales = new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: u?.sales_30d_currency || "USD",
+        maximumFractionDigits: 0,
+      }).format(amount);
+    } catch {
+      sales = Math.round(amount).toLocaleString();
+    }
+    const mp = u?.sales_30d_marketplace_id;
+    const products = Number(u?.products_count ?? 0);
+    return (
+      <Tooltip
+        title={
+          u?.sales_snapshot_at
+            ? `Last 30 days · ${configMarketplaceObj[mp as keyof typeof configMarketplaceObj] ?? mp ?? ""} · updated ${moment(u.sales_snapshot_at * 1000).fromNow()}`
+            : undefined
+        }
+      >
+        <span
+          className="d-inline-flex align-items-center gap-1"
+          style={{ fontSize: 11, color: "var(--color-text-muted, #888)", marginTop: 2 }}
+        >
+          {mp && (
+            <img
+              src={`/assets/media/domainImage/${mp}.png`}
+              alt=""
+              style={{ width: 13, height: 13, objectFit: "contain" }}
+              onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+            />
+          )}
+          <strong style={{ color: "var(--color-text-primary)" }}>{sales}</strong>
+          <span>· {products.toLocaleString()} product{products === 1 ? "" : "s"}</span>
+        </span>
+      </Tooltip>
+    );
+  };
+
   const renderConnIcon = (userId: number, field: 'card_connected' | 'sp_connected' | 'ads_connected') => {
     if (connectionStatusLoading) {
       return <span className="conn-icon-skeleton" />;
@@ -1280,7 +1326,17 @@ const ManageUser = () => {
                           <tr className="fw-bolder bg-gray-300 manage-user-head-row">
                             <th className="min-w-200px">User</th>
                             <th className="min-w-125px">User Type</th>
-                            <th className="min-w-140px">Brand</th>
+                            <th
+                              className="min-w-160px sortable-col"
+                              data-active={sortState.key === "sales_30d" ? "true" : "false"}
+                              onClick={() => onSortToggle("sales_30d")}
+                              title="Sort by last 30 days sales"
+                            >
+                              Brand / Sales (30d){" "}
+                              <span className="sort-indicator">
+                                {getSortIndicator("sales_30d")}
+                              </span>
+                            </th>
                             <th className="min-w-160px">
                               <div
                                 className="plan-filter-wrap"
@@ -1484,7 +1540,10 @@ const ManageUser = () => {
 
                                 {/* Brand */}
                                 <td>
-                                  <span style={{ fontSize: 13 }}>{connectionStatus[d?.id]?.brand_name || d?.company_name || d?.seller_name || "-"}</span>
+                                  <div className="d-flex flex-column">
+                                    <span style={{ fontSize: 13 }}>{connectionStatus[d?.id]?.brand_name || d?.company_name || d?.seller_name || "-"}</span>
+                                    {renderSales(d)}
+                                  </div>
                                 </td>
 
                                 {/* Status (plan status) */}
@@ -1619,7 +1678,12 @@ const ManageUser = () => {
                                         </div>
                                       </td>
                                       <td>{(() => { const l = getUserTypeLabel(c?.user_type, connectionStatus[c?.id]?.amz_seller_type); return l ? <span className={`badge ${l.cls}`}>{l.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>-</span>; })()}</td>
-                                      <td><span style={{ fontSize: 13 }}>{connectionStatus[c?.id]?.brand_name || c?.company_name || c?.seller_name || "-"}</span></td>
+                                      <td>
+                                        <div className="d-flex flex-column">
+                                          <span style={{ fontSize: 13 }}>{connectionStatus[c?.id]?.brand_name || c?.company_name || c?.seller_name || "-"}</span>
+                                          {renderSales(c)}
+                                        </div>
+                                      </td>
                                       <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'sp_connected')}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'ads_connected')}</td>
