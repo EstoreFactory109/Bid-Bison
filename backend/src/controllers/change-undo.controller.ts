@@ -39,10 +39,12 @@ export const changeUndoController = {
       if (!marketplaceId) throw new UndoRefused('marketplace_id is required.');
       const whoRaw = String(req.query['who'] ?? 'all') as HistoryWho;
       const sinceRaw = Number(req.query['since']);
+      const untilRaw = Number(req.query['until']);
       const data = await changeUndoService.list(await tenantDb(req), {
         marketplaceId,
         who: WHO.includes(whoRaw) ? whoRaw : 'all',
         since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : null,
+        until: Number.isFinite(untilRaw) && untilRaw > 0 ? Math.floor(untilRaw) : null,
         search: String(req.query['q'] ?? ''),
         page: Number(req.query['page'] ?? 1),
       });

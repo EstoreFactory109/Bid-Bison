@@ -1,4 +1,5 @@
-import { Button, Empty, Input, Segmented, Select, Skeleton, Tag, Tooltip } from "antd";
+import { Button, DatePicker, Empty, Input, Segmented, Select, Skeleton, Tag, Tooltip } from "antd";
+import dayjs, { type Dayjs } from "dayjs";
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -42,7 +43,7 @@ import UndoModal from "./lib/undo-modal";
  */
 
 type Who = "all" | "you" | "auto";
-type When = "today" | "7d" | "30d" | "all";
+type When = "today" | "7d" | "30d" | "all" | "pick";
 
 const WHO_OPTIONS = [
   { label: "Everyone", value: "all" },
@@ -55,6 +56,7 @@ const WHEN_OPTIONS = [
   { label: "7 days", value: "7d" },
   { label: "30 days", value: "30d" },
   { label: "All", value: "all" },
+  { label: "Pick a date", value: "pick" },
 ];
 
 /** The icon for each kind of change, and the Metronic colour family it is drawn in. */
@@ -70,10 +72,24 @@ const KIND_LOOK: Record<ChangeKind, { icon: ReactNode; tone: string }> = {
   other:    { icon: <EditOutlined />,        tone: "secondary" },
 };
 
-/** Unix seconds for the start of a "when" window, in the seller's own time zone. */
+/**
+ * The [since, until) window for a "when" choice, as unix seconds in the seller's own time
+ * zone. "Pick a date" uses the dates they chose: one day (Sep 11 → Sep 11) or a span.
+ */
+function windowOf(when: When, picked: [Dayjs, Dayjs] | null): { since: number | null; until: number | null } {
+  if (when === "pick") {
+    if (!picked) return { since: null, until: null };
+    return {
+      since: picked[0].startOf("day").unix(),
+      until: picked[1].add(1, "day").startOf("day").unix(),
+    };
+  }
+  return { since: sinceOf(when), until: null };
+}
+
 function sinceOf(when: When): number | null {
   const now = new Date();
-  if (when === "all") return null;
+  if (when === "all" || when === "pick") return null;
   if (when === "today") return Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000);
   const days = when === "7d" ? 7 : 30;
   return Math.floor(now.getTime() / 1000) - days * 86_400;
@@ -89,6 +105,7 @@ export default function History() {
   const [marketplaceId, setMarketplaceId] = useState<string | null>(null);
   const [who, setWho] = useState<Who>("all");
   const [when, setWhen] = useState<When>("30d");
+  const [picked, setPicked] = useState<[Dayjs, Dayjs] | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
 
@@ -127,12 +144,14 @@ export default function History() {
   const load = async (nextPage: number) => {
     if (!marketplaceId) return;
     const seq = ++requestSeq.current;
+    const win = windowOf(when, picked);
     if (nextPage === 1) setLoading(true); else setLoadingMore(true);
 
     const res = await httpClient.get<any>("history", {
       marketplace_id: marketplaceId,
       who,
-      ...(sinceOf(when) != null ? { since: sinceOf(when) } : {}),
+      ...(win.since != null ? { since: win.since } : {}),
+      ...(win.until != null ? { until: win.until } : {}),
       ...(search ? { q: search } : {}),
       page: nextPage,
     }, true);
@@ -156,7 +175,7 @@ export default function History() {
   useEffect(() => {
     void load(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketplaceId, who, when, search]);
+  }, [marketplaceId, who, when, search, picked]);
 
   // Rows grouped under Today / Yesterday / a date, keeping the newest-first order.
   const groups = useMemo(() => {
@@ -197,6 +216,23 @@ export default function History() {
           <div className="d-flex flex-wrap gap-3 align-items-center mb-6">
             <Segmented size="large" options={WHO_OPTIONS} value={who} onChange={(v) => setWho(v as Who)} />
             <Segmented size="large" options={WHEN_OPTIONS} value={when} onChange={(v) => setWhen(v as When)} />
+            {when === "pick" && (
+              <DatePicker.RangePicker
+                size="large"
+                allowClear
+                format="MMM D, YYYY"
+                placeholder={["From", "To"]}
+                value={picked}
+                // Nothing has happened tomorrow yet.
+                disabledDate={(d) => d.isAfter(dayjs(), "day")}
+                onChange={(v) => setPicked(v && v[0] && v[1] ? [v[0], v[1]] : null)}
+                presets={[
+                  { label: "Yesterday", value: [dayjs().subtract(1, "day"), dayjs().subtract(1, "day")] },
+                  { label: "Last week", value: [dayjs().subtract(1, "week").startOf("week"), dayjs().subtract(1, "week").endOf("week")] },
+                  { label: "Last month", value: [dayjs().subtract(1, "month").startOf("month"), dayjs().subtract(1, "month").endOf("month")] },
+                ]}
+              />
+            )}
             <Input.Search
               size="large"
               allowClear
@@ -214,7 +250,9 @@ export default function History() {
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <span className="fs-6">
-                  {search || who !== "all" || when !== "all"
+                  {when === "pick" && !picked
+                    ? "Pick a day above — for one day, click the same date twice."
+                    : search || who !== "all" || when !== "all"
                     ? "Nothing matches. Try “Everyone” and “All”."
                     : "Nothing has changed yet. When you or Bid Bison change your ads, it shows up here."}
                 </span>

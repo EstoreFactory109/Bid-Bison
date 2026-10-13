@@ -43,6 +43,8 @@ export interface HistoryListQuery {
   who: HistoryWho;
   /** Unix seconds; rows older than this are left out. Null = all time. */
   since: number | null;
+  /** Unix seconds; rows at or after this are left out. Null = up to now. */
+  until: number | null;
   search: string;
   page: number;
   pageSize: number;
@@ -121,6 +123,7 @@ export const changeEventRepository = {
     if (q.who === 'you') where.push(`source = 'you'`);
     else if (q.who === 'auto') where.push(`source <> 'you'`);
     if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
+    if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
     if (q.search) {
       where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
       const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;

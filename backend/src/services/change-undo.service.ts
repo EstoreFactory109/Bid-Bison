@@ -166,11 +166,12 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
 export const changeUndoService = {
   async list(
     dbName: string,
-    q: { marketplaceId: string; who: HistoryWho; since: number | null; search: string; page: number },
+    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; search: string; page: number },
   ): Promise<HistoryPage> {
     const page = Math.max(1, Math.floor(q.page) || 1);
     const { rows, hasMore } = await changeEventRepository.list(dbName, {
-      marketplaceId: q.marketplaceId, who: q.who, since: q.since, search: q.search.trim().slice(0, 100),
+      marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null,
+      search: q.search.trim().slice(0, 100),
       page, pageSize: HISTORY_PAGE_SIZE,
     });
 

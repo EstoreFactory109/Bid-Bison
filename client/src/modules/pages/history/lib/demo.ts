@@ -57,9 +57,10 @@ function answer(req: DemoRequest) {
   const fresh = req.scenario !== "full";
   const who = String(req.params?.["who"] ?? "all");
   const since = Number(req.params?.["since"] ?? 0) || 0;
+  const until = Number(req.params?.["until"] ?? 0) || Infinity;
   const items = fresh ? [] : ITEMS.filter((i) =>
     (who === "all" || (who === "you" ? i.source === "you" : i.source !== "you"))
-    && Number(i.created_at) >= since);
+    && Number(i.created_at) >= since && Number(i.created_at) < until);
   return demoOk({ items, has_more: false, page: 1, currency: "$" });
 }
 
