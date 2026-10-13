@@ -119,8 +119,10 @@ async function readProductCounts(pool: Pool): Promise<Map<string, number>> {
 export async function readTenant(dbName: string): Promise<MarketplaceSales[]> {
   const pool = getTenantPool(dbName);
 
-  // Every connected seller marketplace gets a row, so an account that is connected but
-  // sold nothing this month reads 0 rather than "not computed".
+  // The live SP-API connections decide which marketplaces count at all. Disconnecting
+  // soft-deletes the credential but leaves its orders and listings behind, so reading the
+  // data tables alone would keep showing figures for an account that is no longer
+  // connected. Connected but nothing sold this month reads 0, not "not computed".
   const connectedQ = pool.query<RowDataPacket[]>({
     sql: `SELECT DISTINCT marketplace_id FROM user_credentials
           WHERE credential_type = 'SP-API' AND status = 1 AND deleted_at IS NULL
@@ -165,12 +167,17 @@ export async function readTenant(dbName: string): Promise<MarketplaceSales[]> {
     return e;
   };
   for (const r of connectedRows) entry(String(r['marketplace_id']));
+  // Data for a marketplace that is not (or no longer) connected is ignored.
   for (const r of salesRows) {
-    const e = entry(String(r['marketplace_id']));
+    const e = byMp.get(String(r['marketplace_id']));
+    if (!e) continue;
     e.sales = Number(r['sales']) || 0;
     e.currency ??= (r['currency'] as string | null) || null;
   }
-  for (const [mp, n] of productCounts) entry(mp).products = n;
+  for (const [mp, n] of productCounts) {
+    const e = byMp.get(mp);
+    if (e) e.products = n;
+  }
   return [...byMp.values()];
 }
 

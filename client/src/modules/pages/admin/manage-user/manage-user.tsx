@@ -883,7 +883,10 @@ const ManageUser = () => {
   // hours, never fetched per row. A multi-marketplace seller shows their highest-selling
   // marketplace (its flag), with that marketplace's product count.
   const renderSales = (u: any) => {
-    if (u?.sales_30d == null && u?.products_count == null) return null;
+    // No live SP-API connection (never connected, or disconnected since): nothing to show.
+    if (u?.sales_30d == null && u?.products_count == null) {
+      return <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)", marginTop: 2 }}>—</span>;
+    }
     const amount = Number(u?.sales_30d ?? 0);
     let sales: string;
     try {

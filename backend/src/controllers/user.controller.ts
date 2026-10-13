@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import type { RowDataPacket } from 'mysql2/promise';
-import { userManagementService } from '../services/user-management.service.js';
+import { userManagementService, EMAIL_TAKEN } from '../services/user-management.service.js';
 import { buildAdminUsersKey, getCached, setCached, invalidateAdminUsersList } from '../utils/cache.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
@@ -239,7 +239,7 @@ export const userController = {
       res.status(200).json(user);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on add user';
-      if (message === 'Email address already exists.') {
+      if (message === EMAIL_TAKEN) {
         conflict(res, message);
       } else {
         serverError(res, message);
@@ -253,6 +253,7 @@ export const userController = {
       const { id } = req.params as { id: string };
       const body   = req.body as {
         name?: string;
+        email?: string;
         contact_no?: string;
         country_code?: string;
         user_type?: string;
@@ -273,8 +274,10 @@ export const userController = {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
       if (message === 'User not found') {
         notFound(res, message);
-      } else if (message.startsWith('Invalid status')) {
+      } else if (message.startsWith('Invalid status') || message === 'Invalid email address.') {
         badRequest(res, message);
+      } else if (message === EMAIL_TAKEN) {
+        conflict(res, message);
       } else {
         serverError(res, message);
       }
@@ -473,7 +476,7 @@ export const userController = {
       res.status(200).json({ status: true, message: 'Client created successfully.', data: client });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Something went wrong on create client';
-      if (message === 'Email address already exists.') {
+      if (message === EMAIL_TAKEN) {
         conflict(res, message);
       } else if (message === 'Only agencies can manage clients' || message === 'Forbidden') {
         forbidden(res, message);

@@ -12,9 +12,19 @@ vi.mock('../../repositories/user-management.repository.js', () => ({ userManagem
 vi.mock('../../services/agency-broadcast.service.js', () => ({ USD_EXCHANGE_RATES: { USD: 1 } }));
 vi.mock('../../lib/exchange-rate.client.js', () => ({ getExchangeRates: vi.fn() }));
 vi.mock('../../utils/cache.util.js', () => ({ invalidateAdminUsersList: vi.fn() }));
-vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
+const tenant = { connected: [] as string[], sales: [] as object[], runs: [] as object[], products: 0 };
+vi.mock('../../lib/tenant-db.js', () => ({
+  getTenantPool: () => ({
+    query: async (q: { sql: string }) => {
+      if (q.sql.includes('user_credentials'))       return [tenant.connected.map(marketplace_id => ({ marketplace_id }))];
+      if (q.sql.includes('order_report_data'))      return [tenant.sales];
+      if (q.sql.includes('system_event_processes')) return [tenant.runs];
+      return [[{ products: tenant.products }]];
+    },
+  }),
+}));
 
-const { pickTopMarketplace } = await import('../../services/sales-snapshot.service.js');
+const { pickTopMarketplace, readTenant } = await import('../../services/sales-snapshot.service.js');
 
 const RATES = { USD: 1, JPY: 150, GBP: 0.8 };
 
@@ -56,5 +66,32 @@ describe('pickTopMarketplace', () => {
       { marketplace_id: 'X', sales: 100, currency: 'ZZZ', products: 1 },
     ], RATES);
     expect(snap).toMatchObject({ sales_30d: 100, sales_30d_usd: 100 });
+  });
+});
+
+describe('readTenant', () => {
+  const US = 'ATVPDKIKX0DER';
+  const leftovers = () => {
+    tenant.sales    = [{ marketplace_id: US, sales: 906, currency: 'USD' }];
+    tenant.runs     = [{ id: 5, marketplace_id: US }];
+    tenant.products = 47;
+  };
+
+  it('ignores leftover data once the account has disconnected', async () => {
+    leftovers();
+    tenant.connected = [];
+    expect(await readTenant('esf_db_x')).toEqual([]);
+  });
+
+  it('reads 0 for a connected marketplace with nothing stored yet', async () => {
+    tenant.connected = [US]; tenant.sales = []; tenant.runs = []; tenant.products = 0;
+    expect(await readTenant('esf_db_x')).toEqual([{ marketplace_id: US, sales: 0, currency: 'USD', products: 0 }]);
+  });
+
+  it('counts only the connected marketplace when another one has leftover data', async () => {
+    leftovers();
+    tenant.sales = [...tenant.sales, { marketplace_id: 'A1F83G8C2ARO7P', sales: 5000, currency: 'GBP' }];
+    tenant.connected = [US];
+    expect(await readTenant('esf_db_x')).toEqual([{ marketplace_id: US, sales: 906, currency: 'USD', products: 47 }]);
   });
 });

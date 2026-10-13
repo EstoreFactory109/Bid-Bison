@@ -12,8 +12,16 @@ import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../../config";
 import { AddUserWrapper } from "../style";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_TAKEN_MSG =
+  "This email is already used by another account. One email can only be used for one account.";
+
 export default function ({ show, onHide, data }) {
   const [sending, setSending] = useState(false);
+  // Inline email state: a format error, or "taken" from the live check / the server.
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailChecking, setEmailChecking] = useState(false);
   const [userId, setUserId] = useState("");
   const [password, set_password] = useState("");
   const [confirm_pass, set_confirm_pass] = useState("");
@@ -54,6 +62,35 @@ export default function ({ show, onHide, data }) {
     GetAllCountry();
   }, [data]);
 
+  // Validate the email as it is typed or pasted. Format first (instant), then — only for
+  // an address that differs from the account's current one — ask the server whether
+  // another account already uses it. Debounced, and a stale answer for an address that
+  // has since been edited is dropped.
+  useEffect(() => {
+    const email = String(userData?.email ?? "").trim();
+    setEmailChecking(false);
+    if (!email) { setEmailError(null); return; }
+    if (!EMAIL_RE.test(email)) {
+      setEmailError("Please enter a valid email address (e.g. name@company.com).");
+      return;
+    }
+    setEmailError(null);
+    if (userId && email.toLowerCase() === String(data?.email ?? "").toLowerCase()) return;
+
+    let stale = false;
+    setEmailChecking(true);
+    const timer = setTimeout(async () => {
+      const response = await MakeApiCall("user/check-email", "post", { email }, true);
+      if (stale) return;
+      setEmailChecking(false);
+      if (response?.status && (response.data as any)?.is_email === false) {
+        setEmailError(EMAIL_TAKEN_MSG);
+      }
+      // A failed check is not treated as "taken": the server re-checks on submit.
+    }, 450);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [userData?.email, userId, data?.email]);
+
   const GetAllUserList = async () => {
     const response = await MakeApiCall(
       `user/get-all-seller`,
@@ -90,6 +127,16 @@ export default function ({ show, onHide, data }) {
 
   const onSubmitUser = async () => {
     message.destroy();
+    const email = String(userData.email ?? "").trim();
+    if (!EMAIL_RE.test(email)) {
+      setEmailError("Please enter a valid email address (e.g. name@company.com).");
+      setSending(false);
+      return;
+    }
+    if (emailError) {
+      setSending(false);
+      return;
+    }
     message.loading("Loading", 0);
 
     const newSeller = selectedAgencyList?.join(",") ?? "";
@@ -102,6 +149,7 @@ export default function ({ show, onHide, data }) {
         "post",
         {
           name: userData.name,
+          email,
           contact_no: mergedContactNo,
           country_code: userData.country_code,
           user_type: String(userData.user_type),
@@ -122,7 +170,7 @@ export default function ({ show, onHide, data }) {
       if (fileList?.[0]?.originFileObj) {
         formData.append("photo", fileList[0].originFileObj);
       }
-      formData.append("email", userData.email ?? "");
+      formData.append("email", email);
       formData.append("password", password);
       response = await MakeApiCall("user", "post", formData, true, true);
     }
@@ -134,8 +182,14 @@ export default function ({ show, onHide, data }) {
       onHide();
     } else {
       message.destroy();
-      DisplayNotification("error", "Error", response?.message);
       setSending(false);
+      // Duplicate email (409): show it on the field, where the admin is looking.
+      if (/already (exists|used|in use)/i.test(response?.message ?? "")) {
+        setEmailError(EMAIL_TAKEN_MSG);
+        DisplayNotification("error", "Email already exists", EMAIL_TAKEN_MSG);
+      } else {
+        DisplayNotification("error", "Error", response?.message);
+      }
     }
   };
 
@@ -242,12 +296,25 @@ export default function ({ show, onHide, data }) {
                       type="text"
                       className="ant_common_input form-control d-flex"
                       size="large"
-                      disabled={!!userId}
+                      status={emailError ? "error" : undefined}
                       value={userData?.email}
                       onChange={(e) => {
-                        !userId && setUserDataValue("email", e.target.value);
+                        setUserDataValue("email", e.target.value);
                       }}
                     />
+                    {emailError && (
+                      <div className="form-text text-danger">{emailError}</div>
+                    )}
+                    {!emailError && emailChecking && (
+                      <div className="form-text text-muted">Checking availability…</div>
+                    )}
+                    {!emailError && !emailChecking && !!userId &&
+                      String(userData?.email ?? "").trim().toLowerCase() !==
+                        String(data?.email ?? "").toLowerCase() && (
+                        <div className="form-text text-warning">
+                          The user will sign in with this new address from now on.
+                        </div>
+                      )}
                   </div>
                 </div>
                 <div className="row g-9 mb-5 align-items-center">
@@ -641,6 +708,8 @@ export default function ({ show, onHide, data }) {
               sending ||
               !userData?.name ||
               !userData?.email ||
+              !!emailError ||
+              emailChecking ||
               (!userId && (!userData?.contact_no || !userData?.country_code))
               // !userData?.address
             }

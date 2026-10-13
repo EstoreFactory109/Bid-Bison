@@ -342,6 +342,12 @@ export class StripeClient {
     return result.data;
   }
 
+  /** Keeps receipts and invoices going to the account's current address. */
+  async updateCustomerEmail(customerId: string, email: string): Promise<void> {
+    const stripe = getStripe();
+    await stripe.customers.update(customerId, { email });
+  }
+
   async attachPaymentMethod(customerId: string, paymentMethodId: string): Promise<void> {
     const stripe = getStripe();
     await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
