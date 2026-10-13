@@ -303,6 +303,49 @@ export const changeEventRepository = {
     return r ? { name: str(r['name']), budget: num(r['amount']) } : null;
   },
 
+  /**
+   * The very first value this thing had that we know of, for "put it back how it was at the
+   * start". Two sources, and the older one wins:
+   *   - the earliest History row for it (its `old_value`);
+   *   - `automation_baseline`, written before History existed, the first time automation
+   *     touched it.
+   */
+  async firstValue(
+    dbName: string,
+    marketplaceId: string,
+    entityType: string,
+    entityId: string,
+    field: 'bid' | 'budget',
+  ): Promise<{ value: string; at: number } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT old_value, created_at FROM change_events
+        WHERE marketplace_id = ? AND entity_type = ? AND entity_id = ? AND field = ? AND old_value IS NOT NULL
+        ORDER BY created_at ASC, id ASC LIMIT 1`,
+      [marketplaceId, entityType, entityId, field],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const fromHistory = (rows as RowDataPacket[])[0];
+    let best: { value: string; at: number } | null = fromHistory
+      ? { value: String(fromHistory['old_value']), at: Number(fromHistory['created_at']) }
+      : null;
+
+    const baseType = field === 'budget'
+      ? (entityType === 'portfolio' ? 'portfolio_budget' : 'campaign_budget')
+      : entityType;
+    const col = field === 'budget' ? 'original_budget' : 'original_bid';
+    const [base] = await pool.query<RowDataPacket[]>(
+      `SELECT ${col} AS v, first_seen_at FROM automation_baseline
+        WHERE marketplace_id = ? AND entity_type = ? AND entity_id = ? AND ${col} IS NOT NULL LIMIT 1`,
+      [marketplaceId, baseType, entityId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const b = (base as RowDataPacket[])[0];
+    if (b && b['v'] != null) {
+      const at = toSeconds(b['first_seen_at']) ?? 0;
+      if (!best || at < best.at) best = { value: String(Math.round(Number(b['v']) * 100) / 100), at };
+    }
+    return best;
+  },
+
   /** The local row id ("k-12" / "t-7") Manage negatives uses for a negative's Amazon id. */
   async negativeRowId(
     dbName: string,

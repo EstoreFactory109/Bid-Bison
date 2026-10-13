@@ -1,4 +1,4 @@
-import { Button, Empty, Input, Modal, Segmented, Select, Skeleton, Tag, Tooltip } from "antd";
+import { Button, Empty, Input, Segmented, Select, Skeleton, Tag, Tooltip } from "antd";
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -26,7 +26,8 @@ import {
   getPreferredMarketplaceId,
 } from "../../../config";
 import { DEMO_MARKETPLACE } from "../autopilot/lib/demo";
-import { dayHeading, describe, undoQuestion, type ChangeKind, type HistoryItem } from "./lib/describe";
+import { dayHeading, describe, type ChangeKind, type HistoryItem } from "./lib/describe";
+import UndoModal from "./lib/undo-modal";
 
 /**
  * History — every change to the seller's ads, newest first, with one Undo per change.
@@ -35,7 +36,8 @@ import { dayHeading, describe, undoQuestion, type ChangeKind, type HistoryItem }
  * icon that says up / down / paused / added at a glance, three "who" choices and four "when"
  * choices, and nothing else. No tables, no columns, no jargon.
  *
- * Undo asks one question ("Put the bid back to $0.50?") and does it. When a change cannot be
+ * Undo opens lib/undo-modal.tsx: for a bid or budget, three big choices (last value, first
+ * value, my own number); for anything else, one Yes / No question. When a change cannot be
  * undone, the row says why in a tooltip instead of showing a button that would only fail.
  */
 
@@ -98,7 +100,6 @@ export default function History() {
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [confirming, setConfirming] = useState<HistoryItem | null>(null);
-  const [undoing, setUndoing] = useState(false);
 
   // Responses can come back out of order when the seller clicks quickly; only the newest
   // request is allowed to fill the list.
@@ -157,21 +158,6 @@ export default function History() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marketplaceId, who, when, search]);
 
-  const doUndo = async () => {
-    if (!confirming || !marketplaceId) return;
-    setUndoing(true);
-    const res = await httpClient.post<any>(`history/${confirming.id}/undo`, { marketplace_id: marketplaceId }, true);
-    setUndoing(false);
-    if (res.status) {
-      DisplayNotification("success", "Done!", (res.data as any)?.message || (res as any)?.message || "It has been put back.");
-      setConfirming(null);
-      // The undo is a new row at the top and the old row is now "Undone" — simplest to reload.
-      void load(1);
-    } else {
-      DisplayNotification("error", "Could not undo", (res as any)?.message || "Please try again.");
-    }
-  };
-
   // Rows grouped under Today / Yesterday / a date, keeping the newest-first order.
   const groups = useMemo(() => {
     const out: Array<{ heading: string; rows: HistoryItem[] }> = [];
@@ -183,8 +169,6 @@ export default function History() {
     }
     return out;
   }, [items]);
-
-  const question = confirming ? undoQuestion(confirming, currency) : null;
 
   return (
     <div className="container-fluid">
@@ -266,29 +250,19 @@ export default function History() {
         </div>
       </div>
 
-      <Modal
-        open={!!confirming}
-        title={null}
-        onCancel={() => !undoing && setConfirming(null)}
-        footer={null}
-        centered
-        width={420}
-      >
-        {confirming && question && (
-          <div className="text-center pt-4">
-            <div className="fs-1 text-primary mb-3"><UndoOutlined /></div>
-            <div className="fs-3 fw-bold text-gray-900 mb-2">{question.question}</div>
-            <div className="text-muted fs-6 mb-2">{describe(confirming, currency).title}</div>
-            {question.warning && <div className="text-warning fs-7 mb-2">{question.warning}</div>}
-            <div className="d-flex justify-content-center gap-3 mt-6">
-              <Button size="large" onClick={() => setConfirming(null)} disabled={undoing}>No</Button>
-              <Button size="large" type="primary" loading={undoing} onClick={doUndo}>
-                Yes, put it back
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {confirming && (
+        <UndoModal
+          item={confirming}
+          marketplaceId={marketplaceId}
+          currency={currency}
+          onClose={() => setConfirming(null)}
+          onDone={() => {
+            setConfirming(null);
+            // The undo is a new row at the top and the old row is now "Undone" — simplest to reload.
+            void load(1);
+          }}
+        />
+      )}
     </div>
   );
 }

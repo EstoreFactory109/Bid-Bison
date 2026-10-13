@@ -6,7 +6,7 @@
  * someone relies on them, so every refusal reason and every routing case is pinned.
  */
 import { describe, it, expect } from 'vitest';
-import { cantUndoReason, asCandidate, doneMessage } from '../../services/change-undo.service.js';
+import { cantUndoReason, asCandidate, doneMessage, resolveUndoValue, UndoRefused } from '../../services/change-undo.service.js';
 import { routeKey } from '../../services/change-history.service.js';
 import { timelineKey, type ChangeEventRow } from '../../repositories/change-event.repository.js';
 
@@ -128,5 +128,36 @@ describe('doneMessage', () => {
     expect(doneMessage(row({ field: 'state', old_value: 'PAUSED', new_value: 'ENABLED' }), '$')).toBe('Done! It is paused again.');
     expect(doneMessage(row({ field: 'created', old_value: null }), '$')).toMatch(/paused/);
     expect(doneMessage(row({ entity_type: 'negative_keyword', field: 'created' }), '$')).toMatch(/removed/);
+  });
+});
+
+describe('resolveUndoValue — first / last / typed', () => {
+  const limits = { min: 0.02, decimals: 2 };
+  const bid = { field: 'bid', old_value: '0.5' };
+
+  it('last is the value just before this change', () => {
+    expect(resolveUndoValue(bid, { mode: 'last' }, '0.3', limits)).toBe('0.5');
+  });
+
+  it('first is the very first known value', () => {
+    expect(resolveUndoValue(bid, { mode: 'first' }, '0.3', limits)).toBe('0.3');
+    expect(() => resolveUndoValue(bid, { mode: 'first' }, null, limits)).toThrow(UndoRefused);
+  });
+
+  it('a typed value is rounded to the currency and checked', () => {
+    expect(resolveUndoValue(bid, { mode: 'custom', value: 0.456 }, null, limits)).toBe('0.46');
+    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 0 }, null, limits)).toThrow(/bigger than 0/);
+    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 0.01 }, null, limits)).toThrow(/lower than/);
+    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 5000 }, null, limits)).toThrow(/too big/);
+    expect(() => resolveUndoValue({ field: 'budget', old_value: '20' }, { mode: 'custom', value: 0.5 }, null, limits)).toThrow(/lower than 1/);
+  });
+
+  it('on/off changes ignore the choice', () => {
+    expect(resolveUndoValue({ field: 'state', old_value: 'ENABLED' }, { mode: 'custom', value: 3 }, null, limits)).toBe('ENABLED');
+  });
+
+  it('says "now" for a chosen value and "again" for the old one', () => {
+    expect(doneMessage(row({}), '$', '0.30')).toBe('Done! The bid is now $0.30.');
+    expect(doneMessage(row({}), '$', '0.5')).toBe('Done! The bid is $0.50 again.');
   });
 });

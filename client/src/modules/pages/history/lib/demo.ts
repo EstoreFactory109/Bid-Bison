@@ -34,7 +34,25 @@ const ITEMS = [
         can_undo: false, cant_undo_reason: "This was changed again later. Undo the newer change first.", created_at: now - 4 * day }),
 ];
 
+/** The Undo dialog's three choices, for the demo's bid and budget rows. */
+function undoOptions(id: number) {
+  const it = ITEMS.find((i) => Number(i["id"]) === id);
+  const isValue = it && (it["field"] === "bid" || it["field"] === "budget");
+  return demoOk({
+    choosable: !!isValue,
+    current: it?.["new_value"] ?? null,
+    last: it?.["old_value"] ?? null,
+    first: isValue ? (it!["field"] === "bid" ? "0.35" : "50") : null,
+    first_at: now - 60 * day,
+    min: it?.["field"] === "bid" ? 0.02 : 1,
+    decimals: 2,
+    currency: "$",
+  });
+}
+
 function answer(req: DemoRequest) {
+  const m = /^history\/(\d+)\/undo-options$/.exec(req.path);
+  if (m) return undoOptions(Number(m[1]));
   if (req.path !== "history") return undefined;
   const fresh = req.scenario !== "full";
   const who = String(req.params?.["who"] ?? "all");
@@ -45,4 +63,4 @@ function answer(req: DemoRequest) {
   return demoOk({ items, has_more: false, page: 1, currency: "$" });
 }
 
-registerDemo("history", [{ match: /^history$/, methods: ["get"], handler: answer }]);
+registerDemo("history", [{ match: /^history(\/\d+\/undo-options)?$/, methods: ["get"], handler: answer }]);
