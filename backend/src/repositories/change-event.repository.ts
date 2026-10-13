@@ -36,7 +36,7 @@ export interface ChangeEventRow {
   created_at: number;
 }
 
-export type HistoryWho = 'all' | 'you' | 'auto';
+export type HistoryWho = 'all' | 'you' | 'auto' | 'autopilot';
 
 export interface HistoryListQuery {
   marketplaceId: string;
@@ -48,6 +48,8 @@ export interface HistoryListQuery {
   search: string;
   page: number;
   pageSize: number;
+  /** Autopilot's own rule ids, for who = 'autopilot'. */
+  autopilotRuleIds?: number[];
 }
 
 /** Snapshot of one keyword / target as the app last saw it. */
@@ -122,6 +124,13 @@ export const changeEventRepository = {
     const params: unknown[] = [q.marketplaceId];
     if (q.who === 'you') where.push(`source = 'you'`);
     else if (q.who === 'auto') where.push(`source <> 'you'`);
+    else if (q.who === 'autopilot') {
+      const ids = q.autopilotRuleIds ?? [];
+      where.push(ids.length
+        ? `(source = 'autopilot' OR (source IN ('rule','harvest') AND source_id IN (${ids.map(() => '?').join(',')})))`
+        : `source = 'autopilot'`);
+      params.push(...ids);
+    }
     if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
     if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
     if (q.search) {

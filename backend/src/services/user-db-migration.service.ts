@@ -33,6 +33,8 @@ import { amsBudgetUsage } from '../migration/user_migrations/ams/ams_budget_usag
 import { automationBaseline } from '../migration/user_migrations/automation_baseline.js';
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
+import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
+import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -816,6 +818,8 @@ export const autopilotSchemaBackfillService = {
       // The History page's own table (every change, kept forever). Rides here for the same
       // reason as the pair above.
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
+      await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
+      await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
       // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
       // backfill that the Autopilot endpoints depend on.
       await backfillChangeEventsFromLogs(connection).catch((err: Error) =>

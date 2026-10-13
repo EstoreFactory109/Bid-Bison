@@ -51,6 +51,11 @@ export interface AutopilotSettings {
   last_planned_at:      number | null;
   paused_at:            number | null;
   paused_reason:        string | null;
+  /** ASINs Autopilot looks after. Empty = every product. */
+  included_asins:       string[];
+  /** CURRENCY per calendar month, or null for no cap. */
+  monthly_budget_cap:   number | null;
+  created_at?:          number | null;
 }
 
 /** One campaign as the planner sees it. Never keyword-level — that is the whole cost story. */
@@ -220,4 +225,8 @@ export interface AutopilotJobData {
   dbName:        string;
   marketplaceId: string;
   trigger:       PlanTrigger;
+  /** 'plan' (default) builds a plan; 'pace' runs the monthly budget pacer. */
+  task?:         'plan' | 'pace';
+  /** How many times a plan has been retried while waiting for the account's first data. */
+  attempt?:      number;
 }

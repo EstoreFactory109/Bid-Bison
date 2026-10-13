@@ -76,6 +76,46 @@ const PLAN_TEMPERATURE = 0;
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
+/**
+ * While a brand-new account's reports are still arriving, a plan finds nothing to plan on.
+ * It is retried every few hours instead of waiting a week for the next weekly slot — that
+ * week of silence is exactly what made a seller ask "did Autopilot even start?".
+ */
+export const NO_DATA_RETRY_HOURS = 6;
+/** 28 × 6h = 7 days, after which the weekly slot takes over. */
+export const NO_DATA_MAX_ATTEMPTS = 28;
+export const NO_DATA_ERROR = 'NO_DATA: Waiting for your Amazon advertising data to arrive.';
+
+/** An Amazon ASIN: ten letters and digits. */
+const ASIN_RE = /^[A-Z0-9]{10}$/;
+
+/** Cleans a pasted ASIN list: upper-cased, de-duplicated, only real ASIN shapes kept. */
+export function normalizeAsins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const a of raw) {
+    const s = String(a ?? '').trim().toUpperCase();
+    if (ASIN_RE.test(s)) out.add(s);
+  }
+  return [...out].slice(0, 500);
+}
+
+/**
+ * Bid limits a seller who only gave a target ACoS gets: the marketplace minimum as the floor,
+ * and three times their average cost per click as the ceiling (never below ten floors, so a
+ * brand-new account with no clicks yet still gets room to bid). Pure, for the tests.
+ */
+export function defaultBidLimits(
+  avgCpc: number | null,
+  limits: { minBid: number | null; decimals: number },
+): { bid_floor: number; bid_ceiling: number } {
+  const floor = limits.minBid ?? 0.02;
+  const f = 10 ** limits.decimals;
+  const fromCpc = avgCpc != null && avgCpc > 0 ? avgCpc * 3 : 0;
+  const ceiling = Math.max(fromCpc, floor * 10);
+  return { bid_floor: floor, bid_ceiling: Math.round(ceiling * f) / f };
+}
+
 /** Same helper every service in this codebase carries; deliberately not shared. */
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   const user = await userRepository.findById(userId);
@@ -113,7 +153,7 @@ const EMPTY_KPI: KpiSnapshot = {
   impressions: 0, clicks: 0, spend: 0, sales: 0, orders: 0, acos: 0, roas: 0, cpc: 0, ctr: 0, cvr: 0,
 };
 
-function sumKpi(list: KpiSnapshot[]): KpiSnapshot {
+export function sumKpi(list: KpiSnapshot[]): KpiSnapshot {
   const t = list.reduce((acc, k) => ({
     ...acc,
     impressions: acc.impressions + k.impressions,
@@ -134,7 +174,7 @@ function sumKpi(list: KpiSnapshot[]): KpiSnapshot {
 }
 
 /** Flattens the repository's {sp,sb,sd} buckets — the bucket IS the ad type. */
-function flattenBuckets(
+export function flattenBuckets(
   buckets: { sp: RowDataPacket[]; sb: RowDataPacket[]; sd: RowDataPacket[] },
 ): Map<string, { adType: AdType; name: string; kpi: KpiSnapshot }> {
   const out = new Map<string, { adType: AdType; name: string; kpi: KpiSnapshot }>();
@@ -453,6 +493,25 @@ export const autopilotService = {
     };
     const nextMode = input.mode ?? existing?.mode ?? 'off';
 
+    // A seller who gives only a target ACoS still gets a working Autopilot: the bid limits
+    // fall back to the marketplace minimum and three times their average click cost. They
+    // can change both under "Advanced".
+    if (nextMode !== 'off' && (merged.bid_floor == null || merged.bid_ceiling == null)) {
+      const avgCpc = await this.averageCpc(dbName, marketplaceId).catch(() => null);
+      const d = defaultBidLimits(avgCpc, getBidLimits(marketplaceId));
+      if (merged.bid_floor == null) merged.bid_floor = d.bid_floor;
+      if (merged.bid_ceiling == null) merged.bid_ceiling = Math.max(d.bid_ceiling, merged.bid_floor * 2);
+    }
+
+    const includedAsins = input.included_asins !== undefined ? normalizeAsins(input.included_asins) : undefined;
+    if (input.included_asins !== undefined && Array.isArray(input.included_asins)
+        && input.included_asins.length > 0 && includedAsins!.length === 0) {
+      throw new Error('Those do not look like Amazon ASINs. An ASIN has 10 letters and numbers, like B0C1234567.');
+    }
+    if (input.monthly_budget_cap != null && !(Number(input.monthly_budget_cap) > 0)) {
+      throw new Error('The monthly budget must be greater than 0.');
+    }
+
     // Validate when Autopilot will run on these numbers, AND whenever this call is setting
     // one — the bid limits are edited on the AI Strategies page, which can happen while the
     // switch is still off, and a ceiling below the floor accepted silently there would only
@@ -488,6 +547,17 @@ export const autopilotService = {
       ...(input.dayparting_enabled  !== undefined ? { dayparting_enabled: input.dayparting_enabled } : {}),
       ...(input.dayparting_min_mult !== undefined ? { dayparting_min_mult: input.dayparting_min_mult } : {}),
       ...(input.dayparting_max_mult !== undefined ? { dayparting_max_mult: input.dayparting_max_mult } : {}),
+      ...(includedAsins !== undefined ? { included_asins: includedAsins } : {}),
+      ...(input.monthly_budget_cap !== undefined ? { monthly_budget_cap: input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap) } : {}),
+    });
+
+    await this.recordSettingsEvents(dbName, marketplaceId, existing, {
+      mode: nextMode,
+      target_acos: merged.target_acos,
+      included_asins: includedAsins ?? existing?.included_asins ?? [],
+      monthly_budget_cap: input.monthly_budget_cap !== undefined
+        ? (input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap))
+        : (existing?.monthly_budget_cap ?? null),
     });
 
     // Switching OFF must actually stop the bid changes, not just stop new plans.
@@ -514,14 +584,29 @@ export const autopilotService = {
     }
 
     const turningOn = nextMode !== 'off' && (existing?.mode ?? 'off') === 'off';
-    if (turningOn) {
+    // The products changed while Autopilot is on: plan again for the new set straight away,
+    // rather than leaving the old campaigns managed until the weekly slot.
+    const scopeChanged = !turningOn && nextMode !== 'off' && existing?.paused_at == null
+      && includedAsins !== undefined
+      && includedAsins.join(',') !== (existing?.included_asins ?? []).join(',');
+    if (turningOn || scopeChanged) {
+      // A fresh job id every time. The old fixed id (`autopilot_first_{user}_{mkt}`) collided
+      // with the finished job BullMQ keeps, so every later "plan now" for the same account
+      // was silently dropped as a duplicate — an account whose first plan ran before its data
+      // arrived never got a second one.
+      await this.enqueuePlan(userId, dbName, marketplaceId, 'first', 0);
+    }
+
+    // The monthly cap was set, changed or removed: run the pacer now, so the budgets follow
+    // straight away (and are handed back the moment the cap is removed).
+    const capChanged = input.monthly_budget_cap !== undefined
+      && (input.monthly_budget_cap ?? null) !== (existing?.monthly_budget_cap ?? null);
+    if (capChanged || (turningOn && (existing?.monthly_budget_cap ?? null) != null)) {
       await autopilotQueue.add(
-        'first-plan',
-        { userId, dbName, marketplaceId, trigger: 'first' as PlanTrigger },
-        { jobId: `autopilot_first_${userId}_${marketplaceId}` },
-      ).catch((err: Error) =>
-        logger.warn(`autopilot: failed to enqueue first plan userId=${userId} mkt=${marketplaceId}: ${err.message}`),
-      );
+        'budget-pace',
+        { userId, dbName, marketplaceId, trigger: 'manual' as PlanTrigger, task: 'pace' },
+        { jobId: `autopilot_pace_${userId}_${marketplaceId}_${nowSec()}` },
+      ).catch((err: Error) => logger.warn(`autopilot: pacer not enqueued userId=${userId}: ${err.message}`));
     }
 
     const saved = await autopilotRepository.getSettings(dbName, marketplaceId);
@@ -529,6 +614,68 @@ export const autopilotService = {
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
     return saved;
+  },
+
+  /** Account-wide average cost per click over the last 30 days, or null with no clicks. */
+  async averageCpc(dbName: string, marketplaceId: string): Promise<number | null> {
+    const w = dateWindow(nowSec(), 30);
+    const buckets = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w.start, w.end);
+    const total = sumKpi([...flattenBuckets(buckets).values()].map((v) => v.kpi));
+    return total.clicks > 0 ? total.spend / total.clicks : null;
+  },
+
+  /** Queues a plan with a job id that can never collide with an earlier one. */
+  async enqueuePlan(
+    userId: string, dbName: string, marketplaceId: string, trigger: PlanTrigger, attempt: number, delayMs = 0,
+  ): Promise<void> {
+    await autopilotQueue.add(
+      'first-plan',
+      { userId, dbName, marketplaceId, trigger, task: 'plan', attempt },
+      { jobId: `autopilot_plan_${userId}_${marketplaceId}_${nowSec()}_${attempt}`, ...(delayMs ? { delay: delayMs } : {}) },
+    ).catch((err: Error) =>
+      logger.warn(`autopilot: plan not enqueued userId=${userId} mkt=${marketplaceId}: ${err.message}`),
+    );
+  },
+
+  /** The diary lines a settings save produces: started / stopped / goal changed. */
+  async recordSettingsEvents(
+    dbName: string,
+    marketplaceId: string,
+    before: AutopilotSettings | null,
+    after: { mode: string; target_acos: number | null; included_asins: string[]; monthly_budget_cap: number | null },
+  ): Promise<void> {
+    const wasOn = (before?.mode ?? 'off') !== 'off';
+    const isOn = after.mode !== 'off';
+    const how = after.mode === 'auto' ? 'Do it for me' : 'Ask me first';
+    const products = after.included_asins.length ? `${after.included_asins.length} chosen product(s)` : 'all products';
+    const cap = after.monthly_budget_cap != null ? `, monthly budget ${after.monthly_budget_cap}` : '';
+    const detail = { mode: after.mode, target_acos: after.target_acos, products: after.included_asins.length, monthly_budget_cap: after.monthly_budget_cap };
+
+    if (!wasOn && isOn) {
+      await autopilotRepository.addEvent(dbName, {
+        marketplace_id: marketplaceId, kind: 'started', detail,
+        message: `You started Autopilot (${how}, target ACoS ${after.target_acos ?? '?'}%, ${products}${cap}).`,
+      });
+      return;
+    }
+    if (wasOn && !isOn) {
+      await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'stopped', detail, message: 'You switched Autopilot off.' });
+      return;
+    }
+    if (!isOn || !before) return;
+    const changes: string[] = [];
+    if (before.mode !== after.mode) changes.push(`now "${how}"`);
+    if ((before.target_acos ?? null) !== (after.target_acos ?? null)) changes.push(`target ACoS ${after.target_acos}%`);
+    if ((before.included_asins ?? []).join(',') !== after.included_asins.join(',')) changes.push(products);
+    if ((before.monthly_budget_cap ?? null) !== (after.monthly_budget_cap ?? null)) {
+      changes.push(after.monthly_budget_cap != null ? `monthly budget ${after.monthly_budget_cap}` : 'no monthly budget');
+    }
+    if (changes.length) {
+      await autopilotRepository.addEvent(dbName, {
+        marketplace_id: marketplaceId, kind: 'settings_changed', detail,
+        message: `You changed Autopilot: ${changes.join(', ')}.`,
+      });
+    }
   },
 
   /**
@@ -550,6 +697,8 @@ export const autopilotService = {
     prior7: KpiSnapshot;
     /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
     manuallyManaged: string[];
+    /** Campaigns with any data at all, before the product filter. Zero = data not arrived. */
+    campaignsWithData: number;
   }> {
     const { dbName } = await requireDb(userId);
 
@@ -606,8 +755,15 @@ export const autopilotService = {
       if (id && !metaById.has(id)) metaById.set(id, row);
     }
 
+    // "Only these products": Autopilot looks after the campaigns that advertise at least one
+    // of them, and nothing else. Null = every product.
+    const inScope = settings.included_asins?.length
+      ? new Set(await autopilotRepository.campaignsAdvertising(dbName, marketplaceId, settings.included_asins))
+      : null;
+
     const campaigns: AutopilotCampaignSnapshot[] = [];
     for (const [campaignId, entry] of m30) {
+      if (inScope && !inScope.has(campaignId)) continue;
       const metaRow = metaById.get(campaignId);
       // The metrics bucket is authoritative for ad type; all_campaign_list is the
       // fallback, and normalizeAdType guards against legacy pipeline spellings there.
@@ -662,6 +818,7 @@ export const autopilotService = {
       recent7: sumKpi([...mRecent.values()].map((v) => v.kpi)),
       prior7:  sumKpi([...mPrior.values()].map((v) => v.kpi)),
       manuallyManaged: [...manuallyManaged],
+      campaignsWithData: m30.size,
     };
   },
 
@@ -679,6 +836,7 @@ export const autopilotService = {
     dbName: string,
     marketplaceId: string,
     trigger: PlanTrigger,
+    attempt = 0,
   ): Promise<{ planId: number; source: PlanSource; status: string; rejections: Rejection[] }> {
     // Platform kill switch, checked first and uncached so switching it off stops the very
     // next tick rather than the next deploy. Defaults to false during beta.
@@ -718,7 +876,7 @@ export const autopilotService = {
     assertRunnable(settings);
 
     const now = nowSec();
-    const { snapshot, recent7, prior7, manuallyManaged } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+    const { snapshot, recent7, prior7, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
 
     let source: PlanSource = 'rule_based';
     let rawContent: string | null = null;
@@ -831,6 +989,10 @@ export const autopilotService = {
     );
 
     if (!validated.ok || !validated.plan || validated.plan.assignments.length === 0) {
+      await this.recordEmptyPlan(userId, dbName, marketplaceId, planId, {
+        campaignsWithData, inScope: snapshot.campaigns.length,
+        scoped: (settings.included_asins?.length ?? 0) > 0, attempt,
+      });
       // Nothing actionable. The row stays `pending` as a record that we looked and decided
       // nothing needed doing — which is a legitimate outcome, not a failure.
       //
@@ -856,6 +1018,10 @@ export const autopilotService = {
       if (breaker.trip) {
         await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
+        await autopilotRepository.addEvent(dbName, {
+          marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
+          message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
+        });
         logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} — ${breaker.reason}`);
         return { planId, source, status: 'failed', rejections: validated.rejections };
       }
@@ -882,7 +1048,49 @@ export const autopilotService = {
       };
     }
 
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'plan_ready', plan_id: planId,
+      detail: { campaigns: validated.plan.assignments.length },
+      message: `Autopilot made a plan for ${validated.plan.assignments.length} campaign(s). It is waiting for your approval.`,
+    });
     return { planId, source, status: 'staged', rejections: validated.rejections };
+  },
+
+  /**
+   * What an empty plan means, said out loud — and, when it is empty only because the data
+   * has not arrived yet, a retry in a few hours instead of a week of silence.
+   */
+  async recordEmptyPlan(
+    userId: string, dbName: string, marketplaceId: string, planId: number,
+    info: { campaignsWithData: number; inScope: number; scoped: boolean; attempt: number },
+  ): Promise<void> {
+    if (info.campaignsWithData === 0) {
+      await autopilotRepository.updatePlan(dbName, planId, { error: NO_DATA_ERROR });
+      // One diary line per wait, not one per retry.
+      const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['waiting_for_data', 'planned', 'plan_ready', 'applied', 'nothing_to_do']);
+      if (last?.kind !== 'waiting_for_data') {
+        await autopilotRepository.addEvent(dbName, {
+          marketplace_id: marketplaceId, kind: 'waiting_for_data', plan_id: planId,
+          message: 'Autopilot is on and waiting for your Amazon data. It will try again every few hours.',
+        });
+      }
+      if (info.attempt < NO_DATA_MAX_ATTEMPTS) {
+        await this.enqueuePlan(userId, dbName, marketplaceId, 'first', info.attempt + 1, NO_DATA_RETRY_HOURS * 3600 * 1000);
+      }
+      return;
+    }
+    if (info.scoped && info.inScope === 0) {
+      await autopilotRepository.addEvent(dbName, {
+        marketplace_id: marketplaceId, kind: 'nothing_to_do', plan_id: planId,
+        message: 'None of the products you chose are in a campaign with recent data, so there was nothing to change.',
+      });
+      return;
+    }
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'nothing_to_do', plan_id: planId,
+      detail: { campaigns: info.inScope },
+      message: `Autopilot checked ${info.inScope} campaign(s) and found nothing worth changing right now.`,
+    });
   },
 
   /**
@@ -1200,6 +1408,11 @@ export const autopilotService = {
       applied_at: nowSec(),
     });
     logger.info(`autopilot: applied plan=${planId} masters=${activated}/${row.applied_master_ids.length} superseded=${superseded.length} userId=${userId}`);
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: row.marketplace_id, kind: 'applied', plan_id: planId,
+      detail: { strategies: activated, campaigns: targeted.size },
+      message: `Autopilot started ${activated} strategy(ies) on ${targeted.size} campaign(s). Bid changes begin with the next daily run.`,
+    });
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
     return { id: planId, activated, superseded: superseded.length };
@@ -1226,6 +1439,10 @@ export const autopilotService = {
     }
 
     await autopilotRepository.updatePlan(dbName, planId, { status: 'discarded' });
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: row.marketplace_id, kind: 'discarded', plan_id: planId,
+      message: 'You said no to a plan. Nothing was changed.',
+    });
     return { id: planId, removed, restored };
   },
 
@@ -1258,6 +1475,10 @@ export const autopilotService = {
 
     await autopilotRepository.updatePlan(dbName, planId, { status: 'discarded' });
     logger.info(`autopilot: reverted plan=${planId} deactivated=${deactivated} restored=${restored} userId=${userId}`);
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: row.marketplace_id, kind: 'discarded', plan_id: planId,
+      message: 'You stopped a plan. Autopilot will make no more changes from it.',
+    });
     return { id: planId, deactivated, restored };
   },
 
@@ -1301,6 +1522,10 @@ export const autopilotService = {
     const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
     await daypartingAutopilotService.removeAll(dbName, marketplaceId);
     logger.info(`autopilot: paused userId=${userId} mkt=${marketplaceId} deactivated=${deactivated} — ${reason}`);
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'paused',
+      message: reason === 'Paused by user' ? 'You paused Autopilot.' : `Autopilot was paused: ${reason}`,
+    });
     return { deactivated };
   },
 
@@ -1309,6 +1534,13 @@ export const autopilotService = {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
     logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
+    await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message: 'You resumed Autopilot.' });
+    // Pausing switched its strategies off, and nothing else turns them back on. Plan now when
+    // there is no recent plan, so "Resume" visibly does something today, not next week.
+    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (s && s.mode !== 'off' && (s.last_planned_at == null || nowSec() - s.last_planned_at > 3 * SECONDS_PER_DAY)) {
+      await this.enqueuePlan(userId, dbName, marketplaceId, 'manual', 0);
+    }
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
   },
@@ -1341,13 +1573,9 @@ export const autopilotService = {
     const all = await autopilotRepository.listSettings(dbName);
     for (const s of all) {
       if (s.mode === 'off' || s.paused_at != null || s.last_planned_at != null) continue;
-      await autopilotQueue.add(
-        'first-plan',
-        { userId, dbName, marketplaceId: s.marketplace_id, trigger: 'first' as PlanTrigger },
-        { jobId: `autopilot_first_${userId}_${s.marketplace_id}` },
-      ).catch((err: Error) =>
-        logger.warn(`autopilot: first-plan enqueue failed userId=${userId} mkt=${s.marketplace_id}: ${err.message}`),
-      );
+      // Not the id the settings save uses: sharing one meant this call, made once the data
+      // had arrived, was dropped as a duplicate of the earlier plan that ran on no data.
+      await this.enqueuePlan(userId, dbName, s.marketplace_id, 'first', 0);
     }
   },
 };

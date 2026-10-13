@@ -277,14 +277,17 @@ describe('autopilot schedule registration', () => {
     'utf8',
   );
 
-  it('builds the autopilot jobId identically in both call sites', () => {
+  it('builds each autopilot jobId identically in both call sites', () => {
     const matches = source.match(/makeMarketplaceJobId\(QUEUE_NAMES\.AUTOPILOT,[^)]*\)/g) ?? [];
-    expect(matches.length, 'expected exactly two autopilot jobId call sites').toBe(2);
-
-    // Normalise the variable spelling only — scheduleAutopilot reads `user.id` from the
-    // boot snapshot while registerForUser takes a bare `userId` argument.
-    const normalised = matches.map((m) => m.replace(/user\.id/g, 'userId').replace(/\s+/g, ' '));
-    expect(normalised[0]).toBe(normalised[1]);
+    // Two schedules (weekly plan, daily budget pacer), each registered in two places.
+    for (const kind of ['weekly', 'pace']) {
+      const mine = matches.filter((m) => m.includes(`'${kind}'`));
+      expect(mine.length, `expected exactly two ${kind} jobId call sites`).toBe(2);
+      // Normalise the variable spelling only — scheduleAutopilot reads `user.id` from the
+      // boot snapshot while registerForUser takes a bare `userId` argument.
+      const normalised = mine.map((m) => m.replace(/user\.id/g, 'userId').replace(/\s+/g, ' '));
+      expect(normalised[0]).toBe(normalised[1]);
+    }
   });
 
   it('never embeds a date in the autopilot repeatable jobId', () => {

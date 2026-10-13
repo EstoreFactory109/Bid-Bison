@@ -32,6 +32,7 @@ import {
 } from '../repositories/change-event.repository.js';
 import type { UndoCandidate } from '../repositories/change-history.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { routeKey, sendRestore } from './change-history.service.js';
 import { changeEventService, acceptedIds, type ChangeEventInput } from './change-event.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
@@ -169,7 +170,11 @@ export const changeUndoService = {
     q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; search: string; page: number },
   ): Promise<HistoryPage> {
     const page = Math.max(1, Math.floor(q.page) || 1);
+    // Autopilot works through ordinary rules, so its changes are stored as source "rule";
+    // they are told apart by whether Autopilot owns the rule.
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplaceId).catch(() => new Set<number>());
     const { rows, hasMore } = await changeEventRepository.list(dbName, {
+      autopilotRuleIds: [...owned],
       marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null,
       search: q.search.trim().slice(0, 100),
       page, pageSize: HISTORY_PAGE_SIZE,
@@ -188,8 +193,10 @@ export const changeUndoService = {
 
     const items = rows.map((r): HistoryItem => {
       const reason = cantUndoReason(r, r.entity_id ? latest.get(timelineKey(r.entity_type, r.entity_id, r.field)) : undefined);
+      const byAutopilot = (r.source === 'rule' || r.source === 'harvest') && r.source_id != null && owned.has(r.source_id);
       return {
         ...r,
+        source: byAutopilot ? 'autopilot' : r.source,
         campaign_name: r.campaign_name ?? (r.campaign_id ? campaigns.get(r.campaign_id) ?? null : null),
         // A campaign row with no name of its own is labelled by its campaign's name.
         entity_label: r.entity_label

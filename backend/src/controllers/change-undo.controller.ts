@@ -30,7 +30,7 @@ function fail(res: Response, err: unknown, where: string): void {
   });
 }
 
-const WHO: HistoryWho[] = ['all', 'you', 'auto'];
+const WHO: HistoryWho[] = ['all', 'you', 'auto', 'autopilot'];
 
 export const changeUndoController = {
   async list(req: Request, res: Response): Promise<void> {

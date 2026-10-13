@@ -9,6 +9,7 @@
 
 import type { Request, Response } from 'express';
 import { autopilotService } from '../services/autopilot.service.js';
+import { autopilotInsightsService, budgetPacerService } from '../services/autopilot-insights.service.js';
 import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
 import { daypartingMonitorService } from '../services/dayparting-monitor.service.js';
 import { isAmsAllowedForUser } from '../config/ams.config.js';
@@ -81,7 +82,47 @@ function bidLimitFields(marketplaceId: string): { min_bid: number | null; bid_de
   return { min_bid: limits.minBid, bid_decimals: limits.decimals, bid_currency: limits.currency };
 }
 
+/** One read-only page endpoint: resolve the tenant, run, wrap. */
+async function pageRead(
+  req: Request, res: Response, context: string,
+  run: (userId: string, dbName: string, marketplaceId: string) => Promise<unknown>,
+): Promise<void> {
+  try {
+    const marketplaceId = requireMarketplace(req);
+    const { dbName } = await autopilotService.resolveDb(req.user!.id);
+    const data = await run(req.user!.id, dbName, marketplaceId);
+    res.status(200).json({ success: true, message: 'Data Found.', data });
+  } catch (err) {
+    fail(res, err, context, req.correlationId);
+  }
+}
+
 export const autopilotController = {
+  // GET /api/v1/autopilot/status?marketplace_id= — the one sentence at the top of the page
+  async status(req: Request, res: Response): Promise<void> {
+    await pageRead(req, res, 'status', (u, db, m) => autopilotInsightsService.status(u, db, m));
+  },
+
+  // GET /api/v1/autopilot/kpis?marketplace_id=
+  async kpis(req: Request, res: Response): Promise<void> {
+    await pageRead(req, res, 'kpis', (_u, db, m) => autopilotInsightsService.kpis(db, m));
+  },
+
+  // GET /api/v1/autopilot/outcomes?marketplace_id=
+  async outcomes(req: Request, res: Response): Promise<void> {
+    await pageRead(req, res, 'outcomes', (_u, db, m) => autopilotInsightsService.outcomes(db, m));
+  },
+
+  // GET /api/v1/autopilot/timeline?marketplace_id=
+  async timeline(req: Request, res: Response): Promise<void> {
+    await pageRead(req, res, 'timeline', (_u, db, m) => autopilotInsightsService.timeline(db, m));
+  },
+
+  // GET /api/v1/autopilot/budget?marketplace_id= — the monthly cap's progress bar
+  async budget(req: Request, res: Response): Promise<void> {
+    await pageRead(req, res, 'budget', (_u, db, m) => budgetPacerService.status(db, m));
+  },
+
   // GET /api/v1/autopilot/settings?marketplace_id=
   async getSettings(req: Request, res: Response): Promise<void> {
     try {

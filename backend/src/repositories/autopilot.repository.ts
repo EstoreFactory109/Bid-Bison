@@ -71,6 +71,9 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     last_planned_at:     row['last_planned_at'] == null ? null : Number(row['last_planned_at']),
     paused_at:           row['paused_at'] == null ? null : Number(row['paused_at']),
     paused_reason:       row['paused_reason'] == null ? null : String(row['paused_reason']),
+    included_asins:      safeJsonArray(row['included_asins']).map((a) => a.toUpperCase()),
+    monthly_budget_cap:  row['monthly_budget_cap'] == null ? null : Number(row['monthly_budget_cap']),
+    created_at:          row['created_at'] == null ? null : Number(row['created_at']),
   };
 }
 
@@ -180,6 +183,8 @@ export interface SettingsPatch {
   dayparting_enabled?:  boolean;
   dayparting_min_mult?: number;
   dayparting_max_mult?: number;
+  included_asins?:      string[];
+  monthly_budget_cap?:  number | null;
 }
 
 export interface NewPlanRow {
@@ -265,6 +270,8 @@ export const autopilotRepository = {
     if (patch.dayparting_enabled  !== undefined) cols['dayparting_enabled']  = patch.dayparting_enabled ? 1 : 0;
     if (patch.dayparting_min_mult !== undefined) cols['dayparting_min_mult'] = patch.dayparting_min_mult;
     if (patch.dayparting_max_mult !== undefined) cols['dayparting_max_mult'] = patch.dayparting_max_mult;
+    if (patch.included_asins      !== undefined) cols['included_asins']      = JSON.stringify(patch.included_asins);
+    if (patch.monthly_budget_cap  !== undefined) cols['monthly_budget_cap']  = patch.monthly_budget_cap;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
@@ -571,6 +578,181 @@ export const autopilotRepository = {
       }
     }
     return owned;
+  },
+
+  // ─── autopilot_events: the diary the timeline reads ───────────────────────
+
+  /** Best-effort: a missing diary line must never fail the action it describes. */
+  async addEvent(
+    dbName: string,
+    e: { marketplace_id: string; kind: string; message: string; detail?: unknown; plan_id?: number | null; created_at?: number },
+  ): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `INSERT INTO autopilot_events (marketplace_id, kind, message, detail, plan_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        e.marketplace_id, e.kind, e.message.slice(0, 500),
+        e.detail === undefined ? null : JSON.stringify(e.detail),
+        e.plan_id ?? null, e.created_at ?? nowSec(),
+      ],
+    ).catch((err: Error) => logger.warn(`autopilot-repo: event not recorded (${e.kind}) for ${dbName} — ${err.message}`));
+  },
+
+  async listEvents(
+    dbName: string, marketplaceId: string, limit = 50, before: number | null = null,
+  ): Promise<Array<{ id: number; kind: string; message: string; detail: unknown; plan_id: number | null; created_at: number }>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, kind, message, detail, plan_id, created_at FROM autopilot_events
+        WHERE marketplace_id = ? ${before ? 'AND id < ?' : ''}
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+      before ? [marketplaceId, before, limit] : [marketplaceId, limit],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map((r) => {
+      let detail: unknown = null;
+      try { detail = r['detail'] ? JSON.parse(String(r['detail'])) : null; } catch { detail = null; }
+      return {
+        id: Number(r['id']), kind: String(r['kind']), message: String(r['message'] ?? ''),
+        detail, plan_id: r['plan_id'] == null ? null : Number(r['plan_id']), created_at: Number(r['created_at']),
+      };
+    });
+  },
+
+  async lastEventOfKind(dbName: string, marketplaceId: string, kinds: string[]): Promise<{ kind: string; created_at: number; detail: unknown } | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT kind, created_at, detail FROM autopilot_events
+        WHERE marketplace_id = ? AND kind IN (${kinds.map(() => '?').join(',')})
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [marketplaceId, ...kinds],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const r = (rows as RowDataPacket[])[0];
+    if (!r) return null;
+    let detail: unknown = null;
+    try { detail = r['detail'] ? JSON.parse(String(r['detail'])) : null; } catch { detail = null; }
+    return { kind: String(r['kind']), created_at: Number(r['created_at']), detail };
+  },
+
+  /** The newest plan for a marketplace, for the status banner. */
+  async latestPlan(dbName: string, marketplaceId: string): Promise<AutopilotPlanRow | null> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, marketplace_id, status, source, \`trigger\`, NULL AS snapshot, NULL AS raw_plan, NULL AS validated_plan,
+              rejections, applied_master_ids, superseded_master_ids, model, input_tokens, output_tokens, error,
+              created_at, staged_at, applied_at
+         FROM autopilot_plans WHERE marketplace_id = ? ORDER BY id DESC LIMIT 1`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const r = (rows as RowDataPacket[])[0];
+    return r ? toPlan(r) : null;
+  },
+
+  // ─── autopilot_budget_state: the pacer's memory ──────────────────────────
+
+  async listBudgetState(dbName: string, marketplaceId: string): Promise<Array<{
+    campaign_id: string; ad_type: string | null; original_budget: number | null; last_budget: number | null;
+    paused_by_pacer: boolean; paused_month: string | null;
+  }>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, ad_type, original_budget, last_budget, paused_by_pacer, paused_month
+         FROM autopilot_budget_state WHERE marketplace_id = ?`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map((r) => ({
+      campaign_id: String(r['campaign_id']),
+      ad_type: r['ad_type'] == null ? null : String(r['ad_type']),
+      original_budget: r['original_budget'] == null ? null : Number(r['original_budget']),
+      last_budget: r['last_budget'] == null ? null : Number(r['last_budget']),
+      paused_by_pacer: Number(r['paused_by_pacer'] ?? 0) === 1,
+      paused_month: r['paused_month'] == null ? null : String(r['paused_month']),
+    }));
+  },
+
+  /**
+   * Records what the pacer did to one campaign. `original_budget` is write-once: the first
+   * value seen is the one handed back, never a value the pacer itself set.
+   */
+  async saveBudgetState(
+    dbName: string,
+    marketplaceId: string,
+    rows: Array<{ campaign_id: string; ad_type: string | null; original_budget: number | null; last_budget: number | null; paused_by_pacer?: boolean; paused_month?: string | null }>,
+  ): Promise<void> {
+    if (!rows.length) return;
+    const pool = getTenantPool(dbName);
+    const ts = nowSec();
+    const values = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: unknown[] = [];
+    for (const r of rows) {
+      params.push(
+        marketplaceId, r.campaign_id, r.ad_type, r.original_budget, r.last_budget,
+        r.paused_by_pacer ? 1 : 0, r.paused_month ?? null, ts,
+      );
+    }
+    await pool.query(
+      `INSERT INTO autopilot_budget_state
+         (marketplace_id, campaign_id, ad_type, original_budget, last_budget, paused_by_pacer, paused_month, updated_at)
+       VALUES ${values}
+       ON DUPLICATE KEY UPDATE
+         original_budget = COALESCE(original_budget, VALUES(original_budget)),
+         last_budget = VALUES(last_budget),
+         paused_by_pacer = VALUES(paused_by_pacer),
+         paused_month = VALUES(paused_month),
+         updated_at = VALUES(updated_at)`,
+      params,
+    );
+  },
+
+  async clearBudgetState(dbName: string, marketplaceId: string, campaignIds: string[]): Promise<void> {
+    if (!campaignIds.length) return;
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `DELETE FROM autopilot_budget_state WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})`,
+      [marketplaceId, ...campaignIds],
+    );
+  },
+
+  /**
+   * Campaigns that advertise any of these ASINs, from the two places that know: the synced
+   * product ads and the Sponsored Products advertised-product report (which also covers ads
+   * the product-ad sync has not reached yet).
+   */
+  async campaignsAdvertising(dbName: string, marketplaceId: string, asins: string[]): Promise<string[]> {
+    if (!asins.length) return [];
+    const pool = getTenantPool(dbName);
+    const marks = asins.map(() => '?').join(',');
+    const out = new Set<string>();
+    const run = async (sql: string): Promise<void> => {
+      const [rows] = await pool.query<RowDataPacket[]>(sql, [marketplaceId, ...asins])
+        .catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+      for (const r of rows as RowDataPacket[]) if (r['campaign_id']) out.add(String(r['campaign_id']));
+    };
+    await run(`SELECT DISTINCT campaign_id FROM advertising_product_ads WHERE marketplace_id = ? AND UPPER(asin) IN (${marks})`);
+    await run(`SELECT DISTINCT campaign_id FROM sp_advertised_product_report WHERE marketplace_id = ? AND UPPER(advertised_asin) IN (${marks})`);
+    return [...out];
+  },
+
+  /** Campaign ids every ACTIVE Autopilot strategy covers — the campaigns it manages. */
+  async listManagedCampaignIds(dbName: string, marketplaceId: string): Promise<string[]> {
+    const owned = await this.listOwnMasterIds(dbName, marketplaceId);
+    if (!owned.size) return [];
+    const pool = getTenantPool(dbName);
+    const ids = [...owned];
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_list FROM master_rule_data
+        WHERE marketplace_id = ? AND rule_status = 'ACTIVE' AND deleted_at IS NULL
+          AND id IN (${ids.map(() => '?').join(',')})`,
+      [marketplaceId, ...ids],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const out = new Set<string>();
+    for (const r of rows as RowDataPacket[]) {
+      try {
+        const list = JSON.parse(String(r['campaign_list'] ?? '{}')) as Record<string, unknown> | string[];
+        for (const id of Array.isArray(list) ? list : Object.keys(list)) if (id) out.add(String(id));
+      } catch { /* a malformed list manages nothing */ }
+    }
+    return [...out];
   },
 
   async supersedeOpenPlans(dbName: string, marketplaceId: string, exceptId: number): Promise<number> {

@@ -479,6 +479,15 @@ export function autopilotCronPattern(seed: string): string {
   return `${jitterMinute(seed)} 7 * * ${jitterDay(seed)}`;
 }
 
+/**
+ * The daily budget-pacer slot: 08:xx UTC, after the overnight reports have landed so
+ * "spent so far this month" includes yesterday. Shared by start() and registerForUser()
+ * for the same reason as autopilotCronPattern.
+ */
+export function budgetPacerCronPattern(seed: string): string {
+  return `${jitterMinute(seed)} 8 * * *`;
+}
+
 async function scheduleAutopilot(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -497,6 +506,11 @@ async function scheduleAutopilot(
         jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'weekly'),
         repeat: { pattern: autopilotCronPattern(`${user.id}:${marketplace_id}`) },
       }).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
+      // Daily monthly-budget pacer. A no-op for every account without a cap.
+      await autopilotQueue.add('budget-pace', { ...jobData, task: 'pace' as const }, {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'pace'),
+        repeat: { pattern: budgetPacerCronPattern(`${user.id}:${marketplace_id}`) },
+      }).catch((err: Error) => logger.warn(`scheduler: failed to add budget pacer job: ${err.message}`));
     }
   }
 }
@@ -944,6 +958,10 @@ export const schedulerService = {
         { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const },
         { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'), repeat: { pattern: autopilotCronPattern(seed) } },
       ).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
+      await autopilotQueue.add('budget-pace',
+        { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const, task: 'pace' as const },
+        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'pace'), repeat: { pattern: budgetPacerCronPattern(seed) } },
+      ).catch((err: Error) => logger.warn(`scheduler: failed to add budget pacer job: ${err.message}`));
 
       logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
     }
