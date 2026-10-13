@@ -28,6 +28,7 @@ import './workers/log-retention.worker.js';  // nightly trim of adv_applied_rule
 import './workers/autopilot.worker.js';     // weekly AI planner; writes strategies, never bids
 import './workers/lifecycle-email.worker.js'; // lifecycle flow emails; all flows on unless LIFECYCLE_FLOWS says otherwise
 import './workers/ams-ingest.worker.js';      // Marketing Stream records → tenant hourly tables
+import './workers/sales-snapshot.worker.js';  // admin list Sales (30d) / Products, every 6h
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.

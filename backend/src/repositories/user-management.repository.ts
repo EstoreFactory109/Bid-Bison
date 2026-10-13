@@ -62,6 +62,10 @@ const listColumns = {
   company_name:                users.company_name,
   status:                      users.status,
   pending_reports:             users.pending_reports,
+  sales_30d:                   users.sales_30d,
+  sales_30d_marketplace_id:    users.sales_30d_marketplace_id,
+  products_count:              users.products_count,
+  sales_snapshot_at:           users.sales_snapshot_at,
   user_status:                 users.user_status,
   first_analysis_email_sent_at: users.first_analysis_email_sent_at,
   default_marketplace:         users.default_marketplace,
@@ -83,13 +87,21 @@ const exportInternalColumns = {
   db_name: users.db_name,
 };
 
+export type UserSortKey = 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | 'sales_30d';
+
+// Sorts on the USD figure so marketplaces in different currencies compare fairly.
+// Accounts with no snapshot go last in both directions — they are "unknown", not zero.
+function salesOrder(d: typeof asc | typeof desc) {
+  return sql`${users.sales_30d_usd} IS NULL, ${d(users.sales_30d_usd)}`;
+}
+
 export const userManagementRepository = {
   async findAll(opts: {
     page?: number;
     pageSize?: number;
     search?: string;
     /** Column to sort by (server-side). Default: updated_at DESC. */
-    sortBy?: 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null;
+    sortBy?: UserSortKey | null;
     sortOrder?: 'asc' | 'desc' | null;
     /** Filter by stripe_status value. Pass 'all' or omit to return all statuses. */
     stripeStatus?: string;
@@ -142,6 +154,7 @@ export const userManagementRepository = {
         const d = opts.sortOrder === 'asc' ? asc : desc;
         if (opts.sortBy === 'updated_at')       return d(users.updated_at);
         if (opts.sortBy === 'pending_reports')  return d(users.pending_reports);
+        if (opts.sortBy === 'sales_30d')        return salesOrder(d);
         if (opts.sortBy === 'stripe_status')    return d(users.stripe_status);
         if (opts.sortBy === 'created_at')       return d(users.created_at);
       }
@@ -158,7 +171,7 @@ export const userManagementRepository = {
 
   async findAllForExport(opts: {
     search?: string;
-    sortBy?: 'updated_at' | 'pending_reports' | 'stripe_status' | 'created_at' | null;
+    sortBy?: UserSortKey | null;
     sortOrder?: 'asc' | 'desc' | null;
     stripeStatus?: string;
     userType?: number;
@@ -201,6 +214,7 @@ export const userManagementRepository = {
         const d = opts.sortOrder === 'asc' ? asc : desc;
         if (opts.sortBy === 'updated_at')      return d(users.updated_at);
         if (opts.sortBy === 'pending_reports') return d(users.pending_reports);
+        if (opts.sortBy === 'sales_30d')       return salesOrder(d);
         if (opts.sortBy === 'stripe_status')   return d(users.stripe_status);
         if (opts.sortBy === 'created_at')      return d(users.created_at);
       }
@@ -208,6 +222,48 @@ export const userManagementRepository = {
     })();
     const data = await db.select(exportInternalColumns).from(users).where(where).orderBy(orderExpr);
     return data as unknown as User[];
+  },
+
+  /** Tenants the sales-snapshot sweep covers: every live non-admin account with a schema. */
+  async findForSalesSnapshot(): Promise<Array<{ id: number; db_name: string }>> {
+    const rows = await db
+      .select({ id: users.id, db_name: users.db_name })
+      .from(users)
+      .where(and(
+        isNull(users.deleted_at),
+        ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN),
+        eq(users.migration_status, 1),
+        isNotNull(users.db_name),
+      ));
+    return rows.filter((r): r is { id: number; db_name: string } => Boolean(r.db_name));
+  },
+
+  /**
+   * Stores one account's Sales (30d) / Products figures. Raw SQL on purpose: it must
+   * not bump updated_at, which is the list's default sort.
+   */
+  async saveSalesSnapshot(
+    id: number,
+    snap: { sales_30d: number; sales_30d_usd: number; sales_30d_marketplace_id: string; products_count: number } | null,
+    at: number,
+  ): Promise<void> {
+    await db.execute(sql`
+      UPDATE users
+         SET sales_30d                = ${snap?.sales_30d ?? null},
+             sales_30d_usd            = ${snap?.sales_30d_usd ?? null},
+             sales_30d_marketplace_id = ${snap?.sales_30d_marketplace_id ?? null},
+             products_count           = ${snap?.products_count ?? null},
+             sales_snapshot_at        = ${at}
+       WHERE id = ${id}`);
+  },
+
+  async hasAnySalesSnapshot(): Promise<boolean> {
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(isNotNull(users.sales_snapshot_at))
+      .limit(1);
+    return rows.length > 0;
   },
 
   async findById(id: string | number): Promise<User | undefined> {

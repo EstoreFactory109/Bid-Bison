@@ -3,6 +3,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { userManagementService } from '../services/user-management.service.js';
 import { buildAdminUsersKey, getCached, setCached, invalidateAdminUsersList } from '../utils/cache.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { stripeClient } from '../lib/stripe.client.js';
 import {
   badRequest,
@@ -149,6 +150,7 @@ export const userController = {
       const headers = [
         'Name', 'Email', 'Contact No', 'Company Name',
         'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
+        'Sales (30d)', 'Sales Marketplace', 'Products',
         'Pending Reports', 'Plan Status', 'Joining Date',
       ];
       const rows = data.map(u => {
@@ -162,6 +164,11 @@ export const userController = {
           yesNo(conn.card),
           yesNo(conn.sp),
           yesNo(conn.ads),
+          u.sales_30d != null
+            ? `${getMarketplaceById(u.sales_30d_marketplace_id ?? '')?.currency_code ?? ''} ${u.sales_30d}`.trim()
+            : '',
+          getMarketplaceById(u.sales_30d_marketplace_id ?? '')?.name ?? u.sales_30d_marketplace_id ?? '',
+          u.products_count != null ? String(u.products_count) : '',
           String(u.pending_reports ?? 0),
           u.stripe_status ?? '',
           u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',

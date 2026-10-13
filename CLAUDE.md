@@ -99,6 +99,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - Lifecycle timestamps (Unix seconds): `connected_at`, `last_active_at`, `first_click_at`, `sample_data_clicked_at`, `first_analysis_email_sent_at`, `integration_complete_email_sent_at`, `created_at`, `updated_at`, `deleted_at`
 - `integration_complete_email_sent_at` — latch meaning "no integration email is owed": set when the "fully integrated" email is sent, and also set *without* sending for accounts that were already complete when the data-arrived email fired
 - `data_fetch_paused_at` — set when a no-card seller's background fetching is cut off (30 days after signup); cleared, with a gap backfill, when a card-backed subscription goes live
+- `sales_30d` / `sales_30d_usd` / `sales_30d_marketplace_id` / `products_count` / `sales_snapshot_at` — the admin Manage Users "Sales (30d)" column, precomputed by the `sales-snapshot` sweep so the list never queries tenant DBs. Multi-marketplace sellers show their highest-selling marketplace (compared in USD) and that marketplace's product count. Written without touching `updated_at`
 - `subscription_paused_until` — Unix seconds a customer-requested pause ends (mirrors Stripe `pause_collection.resumes_at`); paused only while in the future. Unrelated to `stripe_status = 'paused'`
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:
@@ -274,6 +275,7 @@ Each is a BullMQ `Worker`, registered by side-effect import in `server.ts`:
 | `email-sequence.worker.ts` | `email-sequence` | All lifecycle and alert email dispatch (emails 1-6, data-arrived, integration-complete, reconnect, weekly, alerts) plus the team notifications (`card-not-connected`, `ops-daily-digest`) |
 | `first-analysis-email.worker.ts` | `first-analysis-email` | Periodic sweep (every 15 min): sends "first analysis ready" once new user's data settles, then runs the integration-complete sweep in the same tick |
 | `user-db-migration.worker.ts` | `user-db-migration` | Runs full tenant DB schema migration for newly provisioned databases |
+| `sales-snapshot.worker.ts` | `sales-snapshot` | Every 6h (`SALES_SNAPSHOT_CRON`, default `20 */6 * * *`), plus once at boot if no snapshot exists: per tenant, 30-day order sales (dashboard Total Sales definition) and product count (Product List definition) per marketplace → `users.sales_30d*` / `products_count` |
 
 ### 1.14 Migrations — `backend/src/migration/`
 
@@ -312,6 +314,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `OPS_DIGEST_TZ` | Timezone for that pattern (default `Asia/Kolkata`) |
 | `OPS_DIGEST_LOOKBACK_DAYS` | How far back the digest looks for signups (default 30) |
 | `OPS_DIGEST_MAX_ROWS` | Max rows rendered per digest section; the rest are counted as "+N more" (default 75) |
+| `SALES_SNAPSHOT_CRON` | Cron pattern for the admin list's Sales (30d) / Products refresh (default `20 */6 * * *`) |
 | `CARD_NUDGE_DELAY_HOURS` | Delay before the one-shot no-card team alert fires after signup (default 48) |
 | `APP_URL` | Frontend URL (default `https://members.bidbison.com/dashboard`) |
 | `API_URL` | Backend URL (default `https://api.bidbison.com`) |
@@ -626,6 +629,7 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
 | `email-sequence` | 3 | 60s exp | Event-driven |
 | `user-db-migration` | 5 | 5s exp | On signup |
 | `ams-ingest` | 5 | 10s exp | Continuous (fed by the SQS poller) |
+| `sales-snapshot` | 2 | 60s fixed | Every 6h |
 
 ### 4.6 Email System
 

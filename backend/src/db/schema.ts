@@ -41,6 +41,18 @@ export const users = mysqlTable('users', {
   company_name: varchar('company_name', { length: 255 }),
   status: int('status').default(0),
   pending_reports: int('pending_reports').default(0),
+  // ── admin Manage Users "Sales (30d)" column ──────────────────────────────
+  //
+  // Precomputed by the sales-snapshot sweep (sales-snapshot.service.ts) so the admin
+  // list never has to query a tenant DB. For a seller on several marketplaces these
+  // describe ONE marketplace: the one with the highest 30-day sales (compared in USD),
+  // and its product count. Never touches updated_at — the list sorts on that.
+  // Null = not computed yet (new account, or the sweep has not reached it).
+  sales_30d: decimal('sales_30d', { precision: 14, scale: 2 }),           // in that marketplace's currency
+  sales_30d_usd: decimal('sales_30d_usd', { precision: 14, scale: 2 }),   // sort key only
+  sales_30d_marketplace_id: varchar('sales_30d_marketplace_id', { length: 32 }),
+  products_count: int('products_count'),
+  sales_snapshot_at: bigint('sales_snapshot_at', { mode: 'number' }),
   user_status: int('user_status').default(0),
   // Unix seconds when the "first analysis ready" email was sent (null = not yet).
   // Written once by the first-analysis-email poller (claim-then-send). Existing users
