@@ -17,7 +17,7 @@ const row = (over: Record<string, unknown>): Record<string, unknown> => ({
 
 const ITEMS = [
   row({ id: 9, entity_type: "keyword", entity_label: "running shoes", field: "bid", old_value: "0.5", new_value: "0.65",
-        source: "rule", source_name: "Scale Winners", created_at: now - 2 * hour }),
+        source: "autopilot", source_name: "Scale Winners", created_at: now - 2 * hour }),
   row({ id: 8, entity_type: "campaign", entity_label: "Summer Sale", campaign_name: "Summer Sale", field: "state",
         old_value: "ENABLED", new_value: "PAUSED", created_at: now - 5 * hour }),
   row({ id: 7, entity_type: "keyword", entity_label: "trail shoes", field: "created", new_value: "0.45",
@@ -59,7 +59,7 @@ function answer(req: DemoRequest) {
   const since = Number(req.params?.["since"] ?? 0) || 0;
   const until = Number(req.params?.["until"] ?? 0) || Infinity;
   const items = fresh ? [] : ITEMS.filter((i) =>
-    (who === "all" || (who === "you" ? i.source === "you" : i.source !== "you"))
+    (who === "all" || (who === "you" ? i.source === "you" : who === "autopilot" ? i.source === "autopilot" : i.source !== "you"))
     && Number(i.created_at) >= since && Number(i.created_at) < until);
   return demoOk({ items, has_more: false, page: 1, currency: "$" });
 }

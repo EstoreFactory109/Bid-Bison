@@ -42,13 +42,14 @@ import UndoModal from "./lib/undo-modal";
  * undone, the row says why in a tooltip instead of showing a button that would only fail.
  */
 
-type Who = "all" | "you" | "auto";
+type Who = "all" | "you" | "auto" | "autopilot";
 type When = "today" | "7d" | "30d" | "all" | "pick";
 
 const WHO_OPTIONS = [
   { label: "Everyone", value: "all" },
   { label: "Me", value: "you" },
   { label: "Bid Bison", value: "auto" },
+  { label: "Autopilot", value: "autopilot" },
 ];
 
 const WHEN_OPTIONS = [

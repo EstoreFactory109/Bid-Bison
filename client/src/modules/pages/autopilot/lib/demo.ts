@@ -59,6 +59,8 @@ const SETTINGS = {
   bid_decimals: 2,
   bid_currency: "$",
   plan_weekday_label: "Monday",
+  included_asins: [],
+  monthly_budget_cap: 6000,
 };
 
 const AUTOMATION = {
@@ -287,6 +289,9 @@ const PERFORMANCE = {
   change: { acos: -22.1, spend: -0.1, sales: 28.3, roas: 28.6 },
 };
 
+const dayLabel = (daysAgo: number): string =>
+  new Date((nowSec - daysAgo * 86_400) * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
 /** The shape httpClient hands back, so callers need no special case. */
 const ok = (payload: unknown) => ({ status: true as const, data: { data: payload }, message: "" });
 
@@ -342,7 +347,7 @@ function demoGet(path: string, params?: Record<string, unknown>): ReturnType<typ
  */
 const NEW_SETTINGS = {
   ...SETTINGS,
-  mode: "auto",
+  mode: "off",
   last_planned_at: null,
   harvest_min_clicks: null,
   harvest_max_acos_multiple: null,
@@ -351,6 +356,8 @@ const NEW_SETTINGS = {
   break_even_acos: null,
   bid_floor: null,
   bid_ceiling: null,
+  included_asins: [],
+  monthly_budget_cap: null,
 };
 
 const NEW_AUTOMATION = { harvest: null, stock: null, strategies: { active: 0 } };
@@ -395,6 +402,52 @@ function answer(req: DemoRequest) {
   // fixtures have to answer that one too or the dialog polls and finds nothing.
   if (req.path === "rule-management/get-applied-rule-logs") {
     return demoOk({ records: fresh ? [] : DRY_RUN_ROWS, pagination: { totalCount: fresh ? 0 : DRY_RUN_ROWS.length } });
+  }
+
+  // ── the redesigned page: status, KPIs, outcomes, timeline, monthly budget ──
+  if (req.path === "autopilot/status") {
+    return demoOk(fresh
+      ? { state: "off", tone: "grey", title: "Autopilot is off.", detail: "Follow the 3 steps below to start it.", plan_id: null, changes_so_far: 0, data_progress: null }
+      : { state: "running", tone: "green", title: "Autopilot is running.",
+          detail: `Last checked ${dayLabel(2)}. Next check ${dayLabel(-5)}. 1,284 changes so far.`,
+          plan_id: 41, changes_so_far: 1284, data_progress: null });
+  }
+  if (req.path === "autopilot/kpis") {
+    const zero = { spend: 0, sales: 0, orders: 0, acos: null, roas: null };
+    return demoOk(fresh
+      ? { currency: "$", target_acos: null, monthly_budget_cap: null, this_month: zero, last_30: zero, prev_30: zero }
+      : {
+          currency: "$", target_acos: 28, monthly_budget_cap: 6000,
+          this_month: { spend: 2384.1, sales: 9120.4, orders: 301, acos: 26.1, roas: 3.83 },
+          last_30: { spend: 5602.4, sales: 21480.9, orders: 712, acos: 26.1, roas: 3.83 },
+          prev_30: { spend: 5710.2, sales: 17208.3, orders: 588, acos: 33.2, roas: 3.01 },
+        });
+  }
+  if (req.path === "autopilot/budget") {
+    return demoOk(fresh
+      ? { enabled: false, live: false, cap: null, currency: "$", pace: null, managed_campaigns: 0 }
+      : { enabled: true, live: false, cap: 6000, currency: "$", managed_campaigns: 38,
+          pace: { spent: 2384.1, remaining: 3315.9, daysLeft: 19, allowedToday: 174.52, status: "on_track" } });
+  }
+  if (req.path === "autopilot/outcomes") {
+    return demoOk(fresh
+      ? { currency: "$", wasted_spend_stopped: { amount: 0, terms: 0 }, keywords_found: { count: 0, sales_since: 0, orders_since: 0 },
+          bids: { lowered: 0, raised: 0, avg_cut_pct: null }, performance: { available: false, reason: "Automation has not changed anything yet." } }
+      : { currency: "$", wasted_spend_stopped: { amount: 1240.35, terms: 86 }, keywords_found: { count: 47, sales_since: 6210.4, orders_since: 203 },
+          bids: { lowered: 412, raised: 233, avg_cut_pct: 14 }, performance: PERFORMANCE });
+  }
+  if (req.path === "autopilot/timeline") {
+    const at = (daysAgo: number, h: number) => nowSec - daysAgo * 86_400 - h * 3600;
+    return demoOk(fresh ? [] : [
+      { at: at(0, 2), kind: "budget_paced", plan_id: null, message: "Practice run, nothing was changed: Spent $2,384.10 of $6,000.00 this month. On track. Today's budget is $174.52, shared across 38 campaign(s)." },
+      { at: at(1, 5), kind: "changes", plan_id: null, message: "Bid Bison raised 22 bids, lowered 41 bids, blocked 6 search terms." },
+      { at: at(2, 3), kind: "applied", plan_id: 41, message: "Autopilot started 4 strategy(ies) on 38 campaign(s). Bid changes begin with the next daily run." },
+      { at: at(2, 4), kind: "plan_ready", plan_id: 41, message: "Autopilot made a plan for 38 campaign(s)." },
+      { at: at(3, 6), kind: "changes", plan_id: null, message: "Bid Bison raised 18 bids, lowered 37 bids, added 5 keywords." },
+      { at: at(9, 1), kind: "settings_changed", plan_id: null, message: "You changed Autopilot: monthly budget 6000." },
+      { at: at(12, 2), kind: "waiting_for_data", plan_id: null, message: "Autopilot is on and waiting for your Amazon data. It will try again every few hours." },
+      { at: at(12, 3), kind: "started", plan_id: null, message: "You started Autopilot (Ask me first, target ACoS 28%, all products)." },
+    ]);
   }
 
   return undefined;

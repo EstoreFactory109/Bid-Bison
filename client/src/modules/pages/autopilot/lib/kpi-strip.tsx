@@ -1,0 +1,164 @@
+import { Skeleton, Tag, Tooltip } from "antd";
+import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
+import { useEffect, useState } from "react";
+import { httpClient } from "../../../../core/api/httpClient";
+
+/**
+ * "How are my ads doing?" — five numbers, each with an arrow against the 30 days before,
+ * plus the monthly budget bar when a cap is set.
+ *
+ * Colours follow what is GOOD for the seller, not the direction of the number: ACoS going
+ * down is green, spend going up is neutral.
+ */
+
+interface Period { spend: number; sales: number; orders: number; acos: number | null; roas: number | null }
+interface Kpis {
+  currency: string;
+  target_acos: number | null;
+  monthly_budget_cap: number | null;
+  this_month: Period;
+  last_30: Period;
+  prev_30: Period;
+}
+interface Budget {
+  enabled: boolean;
+  live: boolean;
+  cap: number | null;
+  currency: string;
+  pace: { spent: number; remaining: number; daysLeft: number; allowedToday: number; status: "on_track" | "ahead" | "reached" } | null;
+  managed_campaigns: number;
+}
+
+const fmtMoney = (n: number, c: string): string =>
+  `${c}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: n < 100 ? 2 : 0 })}`;
+
+function change(now: number | null, before: number | null): number | null {
+  if (now == null || before == null || before === 0) return null;
+  return Math.round(((now - before) / Math.abs(before)) * 100);
+}
+
+const Arrow = ({ pct, goodWhenUp }: { pct: number | null; goodWhenUp: boolean | null }) => {
+  if (pct == null || pct === 0) return <span className="text-muted fs-8">same as before</span>;
+  const up = pct > 0;
+  const tone = goodWhenUp == null ? "text-gray-600" : up === goodWhenUp ? "text-success" : "text-danger";
+  return (
+    <span className={`${tone} fs-7 fw-semibold`}>
+      {up ? <ArrowUpOutlined /> : <ArrowDownOutlined />} {Math.abs(pct)}%
+      <span className="text-muted fw-normal ms-1">vs last 30 days</span>
+    </span>
+  );
+};
+
+const Tile = ({ label, value, sub, help }: { label: string; value: string; sub: React.ReactNode; help: string }) => (
+  <Tooltip title={help}>
+    <div className="border border-gray-300 rounded px-4 py-3 flex-grow-1" style={{ minWidth: 150 }}>
+      <div className="text-muted fs-7">{label}</div>
+      <div className="fs-2 fw-bold text-gray-900">{value}</div>
+      <div>{sub}</div>
+    </div>
+  </Tooltip>
+);
+
+export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId: string | null; refreshKey: number }) {
+  const [kpis, setKpis] = useState<Kpis | null>(null);
+  const [budget, setBudget] = useState<Budget | null>(null);
+
+  useEffect(() => {
+    if (!marketplaceId) return;
+    let live = true;
+    (async () => {
+      const [k, b] = await Promise.all([
+        httpClient.get<any>("autopilot/kpis", { marketplace_id: marketplaceId }, true),
+        httpClient.get<any>("autopilot/budget", { marketplace_id: marketplaceId }, true),
+      ]);
+      if (!live) return;
+      setKpis(k.status ? ((k.data as any)?.data ?? null) : null);
+      setBudget(b.status ? ((b.data as any)?.data ?? null) : null);
+    })();
+    return () => { live = false; };
+  }, [marketplaceId, refreshKey]);
+
+  if (!marketplaceId) return null;
+  if (!kpis) return <Skeleton active paragraph={{ rows: 2 }} />;
+
+  const c = kpis.currency;
+  const now = kpis.last_30;
+  const before = kpis.prev_30;
+  const acosVsTarget = kpis.target_acos != null && now.acos != null
+    ? (now.acos <= kpis.target_acos ? "text-success" : "text-danger") : "text-gray-900";
+
+  return (
+    <div>
+      <div className="d-flex flex-wrap gap-3">
+        <Tile label="Spent this month" value={fmtMoney(kpis.this_month.spend, c)}
+          help="Your ad spend from the 1st of this month up to yesterday."
+          sub={kpis.monthly_budget_cap != null
+            ? <span className="text-muted fs-7">of {fmtMoney(kpis.monthly_budget_cap, c)} budget</span>
+            : <span className="text-muted fs-7">no monthly limit</span>} />
+        <Tooltip title="Ad spend ÷ ad sales. Lower is better.">
+          <div className="border border-gray-300 rounded px-4 py-3 flex-grow-1" style={{ minWidth: 150 }}>
+            <div className="text-muted fs-7">ACoS (last 30 days)</div>
+            <div className={`fs-2 fw-bold ${acosVsTarget}`}>{now.acos != null ? `${now.acos}%` : "—"}</div>
+            <div className="d-flex flex-column">
+              {kpis.target_acos != null && <span className="text-muted fs-8">goal {kpis.target_acos}%</span>}
+              <Arrow pct={change(now.acos, before.acos)} goodWhenUp={false} />
+            </div>
+          </div>
+        </Tooltip>
+        <Tile label="Sales from ads (30 days)" value={fmtMoney(now.sales, c)} help="Sales Amazon credits to your ads."
+          sub={<Arrow pct={change(now.sales, before.sales)} goodWhenUp />} />
+        <Tile label="ROAS (30 days)" value={now.roas != null ? `${now.roas}×` : "—"} help="Sales for every 1 spent on ads. Higher is better."
+          sub={<Arrow pct={change(now.roas, before.roas)} goodWhenUp />} />
+        <Tile label="Orders (30 days)" value={now.orders.toLocaleString()} help="Orders that came from your ads."
+          sub={<Arrow pct={change(now.orders, before.orders)} goodWhenUp />} />
+      </div>
+
+      {budget?.enabled && <BudgetBar budget={budget} />}
+    </div>
+  );
+}
+
+/** "£1,240 of £3,000 spent · on track · £58 today" */
+function BudgetBar({ budget }: { budget: Budget }) {
+  const c = budget.currency;
+  if (!budget.pace || budget.cap == null) {
+    return (
+      <div className="border border-dashed border-gray-300 rounded px-4 py-3 mt-3 text-muted fs-7">
+        Monthly budget {budget.cap != null ? fmtMoney(budget.cap, c) : ""}: it starts working once Autopilot manages its first campaigns.
+      </div>
+    );
+  }
+  const p = budget.pace;
+  const pct = Math.min(100, Math.round((p.spent / budget.cap) * 100));
+  const look = p.status === "reached"
+    ? { bar: "bg-danger", tag: "red", text: "Budget used up — paused until the 1st" }
+    : p.status === "ahead"
+      ? { bar: "bg-warning", tag: "orange", text: "Spending a bit fast — slowing down" }
+      : { bar: "bg-success", tag: "green", text: "On track" };
+
+  return (
+    <div className="border border-gray-300 rounded px-4 py-3 mt-3">
+      <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <div className="fs-6 fw-semibold text-gray-900">
+          This month: {fmtMoney(p.spent, c)} of {fmtMoney(budget.cap, c)} spent
+        </div>
+        <div className="d-flex gap-2 align-items-center">
+          <Tag color={look.tag} bordered={false}>{look.text}</Tag>
+          {!budget.live && (
+            <Tooltip title="Autopilot is working out the budgets and writing down what it would do, but is not changing them on Amazon yet.">
+              <Tag bordered={false}>Practice mode</Tag>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+      <div className="progress h-8px mb-2">
+        <div className={`progress-bar ${look.bar}`} style={{ width: `${pct}%` }} />
+      </div>
+      <div className="text-muted fs-7">
+        {p.status === "reached"
+          ? "Autopilot's campaigns are paused so you don't go over. They switch back on by themselves on the 1st."
+          : `${fmtMoney(p.allowedToday, c)} for today, shared across ${budget.managed_campaigns} campaign(s). ${p.daysLeft} day(s) left this month.`}
+      </div>
+    </div>
+  );
+}

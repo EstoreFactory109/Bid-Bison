@@ -42,6 +42,7 @@ suite("History wording", () => {
     expect(whoDidIt({ source: "you", source_name: null, undo_of_id: 4 }).who).toBe("You (undo)");
     expect(whoDidIt({ source: "rule", source_name: "Scale Winners", undo_of_id: null }).who).toBe('Bid Bison (rule "Scale Winners")');
     expect(whoDidIt({ source: "stock_guard", source_name: null, undo_of_id: null }).byYou).toBe(false);
+    expect(whoDidIt({ source: "autopilot", source_name: "Monthly budget", undo_of_id: null }).who).toBe("Autopilot (Monthly budget)");
   });
 
   it("asks one plain question before undoing", () => {

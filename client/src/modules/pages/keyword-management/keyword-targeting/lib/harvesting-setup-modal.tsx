@@ -140,8 +140,8 @@ const HarvestingSetupModal = ({
               value={mode}
               onChange={(v) => setMode(String(v))}
               options={[
-                { value: "suggest", label: "Prepare a plan, I'll approve it" },
-                { value: "auto", label: "Apply it for me" },
+                { value: "suggest", label: "Ask me first" },
+                { value: "auto", label: "Do it for me" },
               ]}
             />
           </div>

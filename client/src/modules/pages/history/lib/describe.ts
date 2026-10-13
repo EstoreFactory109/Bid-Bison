@@ -72,6 +72,9 @@ const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_of_id">): { who: string; byYou: boolean } {
   if (i.source === "you") return { who: i.undo_of_id ? "You (undo)" : "You", byYou: true };
+  if (i.source === "autopilot") {
+    return { who: i.source_name ? `Autopilot (${i.source_name})` : "Autopilot", byYou: false };
+  }
   const what: Record<string, string> = {
     rule: i.source_name ? `rule "${i.source_name}"` : "",
     harvest: i.source_name ? `keyword finder "${i.source_name}"` : "keyword finder",

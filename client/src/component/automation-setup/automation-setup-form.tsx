@@ -138,7 +138,7 @@ const AutomationSetupForm = ({
             onChange={(v) => set("choice", v as "auto" | "manual")}
             options={[
               { value: "manual", label: "I'll manage it myself" },
-              { value: "auto", label: "Automate it for me" },
+              { value: "auto", label: "Do it for me" },
             ]}
           />
           <div className="text-muted fs-8 mt-2 mb-6">
