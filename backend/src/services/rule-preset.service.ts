@@ -26,6 +26,9 @@ import {
 } from '../config/rule-presets.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { changeEventService } from './change-event.service.js';
+import { strategyInsightsService } from './strategy-insights.service.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
@@ -132,6 +135,49 @@ function resolvePresetParams(
 }
 
 /**
+ * Writes one bid sub-rule per preset tier. Shared by creating a strategy and by changing an
+ * existing one's preset, so the two can never build different rules from the same preset.
+ */
+async function writeTierRules(
+  dbName: string,
+  masterId: number,
+  preset: RulePreset,
+  campaignListJson: string,
+  p: { marketplace_id: string; marketplace_name?: string; targetAcos: number; breakEven: number | null; bidFloor: number; bidCeiling: number },
+): Promise<void> {
+  for (const tier of preset.tiers) {
+    const criteria = tier.criteria.map((c) => ({
+      attribute: c.attribute,
+      operator: c.operator,
+      value: resolveCriterionValue(c, p.targetAcos, p.breakEven),
+    }));
+    const bidValue = tier.action.toFloor ? p.bidFloor : tier.action.value;
+
+    await advertisingRepository.createSubRule(dbName, {
+      master_rule_id: masterId,
+      rule_name: `${preset.name} — ${tier.code} ${tier.label}`.slice(0, 200),
+      rule_type: 'bid',
+      marketplace_id: p.marketplace_id,
+      marketplace_name: p.marketplace_name,
+      rule_status: 'ACTIVE',
+      campaign_list: campaignListJson,
+      asin_included: JSON.stringify([]),
+      criteria: JSON.stringify(criteria),
+      bid_change_type: tier.action.type,
+      bid_value: bidValue,
+      bid_value_type: tier.action.valueType,
+      min_bid: p.bidFloor,
+      max_bid: p.bidCeiling,
+    });
+  }
+}
+
+/** The name a strategy carries: "<preset name> · N campaigns". */
+export function strategyNameFor(presetName: string, campaignCount: number): string {
+  return `${presetName} · ${campaignCount} campaign${campaignCount === 1 ? '' : 's'}`;
+}
+
+/**
  * Build ONE AI-strategy master + its per-tier bid sub-rules for the given campaignList
  * (a {campaignId: name} map that may hold ONE or MANY campaigns). The rule engine already
  * fans out over Object.keys(campaign_list) → campaign_id IN (...), so a single strategy can
@@ -184,31 +230,7 @@ async function createStrategyFromPreset(
 
   // ── one bid sub-rule per tier (always ACTIVE so targeted dry-run evaluates them),
   //    each carrying the SAME multi-campaign campaign_list ──
-  for (const tier of preset.tiers) {
-    const criteria = tier.criteria.map((c) => ({
-      attribute: c.attribute,
-      operator: c.operator,
-      value: resolveCriterionValue(c, p.targetAcos, p.breakEven),
-    }));
-    const bidValue = tier.action.toFloor ? p.bidFloor : tier.action.value;
-
-    await advertisingRepository.createSubRule(dbName, {
-      master_rule_id: masterId,
-      rule_name: `${preset.name} — ${tier.code} ${tier.label}`.slice(0, 200),
-      rule_type: 'bid',
-      marketplace_id: p.marketplace_id,
-      marketplace_name: p.marketplace_name,
-      rule_status: 'ACTIVE',
-      campaign_list: campaignListJson,
-      asin_included: JSON.stringify([]),
-      criteria: JSON.stringify(criteria),
-      bid_change_type: tier.action.type,
-      bid_value: bidValue,
-      bid_value_type: tier.action.valueType,
-      min_bid: p.bidFloor,
-      max_bid: p.bidCeiling,
-    });
-  }
+  await writeTierRules(dbName, masterId, preset, campaignListJson, p);
 
   logger.info(
     `rule-preset: applied preset=${preset.key} master=${masterId} campaigns=${campaignCount} ` +
@@ -331,6 +353,7 @@ export const rulePresetService = {
           marketplace_id: r['marketplace_id'],
           campaign_list: safeParse(r['campaign_list'], {}),
           preset_key: meta.preset_key ?? null,
+          preset_name: meta.preset_name ?? null,
           ad_type: meta.ad_type ?? 'SPONSORED_PRODUCTS',
           target_acos: meta.target_acos ?? null,
           break_even: meta.break_even ?? null,
@@ -338,6 +361,7 @@ export const rulePresetService = {
           bid_ceiling: meta.bid_ceiling ?? null,
           created_at: r['created_at'],
           updated_at: r['updated_at'],
+          last_run_at: r['last_run_at'] ?? null,
         };
       });
 
@@ -354,6 +378,122 @@ export const rulePresetService = {
     // Lifecycle emails: automation may have completed "card on file + automation on".
     if (status === 'ACTIVE') void lifecycleActivationService.activationChanged(userId);
     return { id: masterRuleId, rule_status: status, message: `Strategy ${status === 'ACTIVE' ? 'activated' : 'paused'}.` };
+  },
+
+  /**
+   * Switches an applied strategy to a different preset, keeping everything else: the same
+   * campaigns, the same on/off state, and the SAME id — so its logs, its History and its
+   * "what changed" numbers stay one continuous story rather than starting again.
+   *
+   * Only within one ad type: a Sponsored Brands preset cannot drive Sponsored Products
+   * campaigns. A strategy Autopilot runs is refused — Autopilot would replace it on its next
+   * plan, and the seller's choice would silently vanish.
+   */
+  async changeStrategy(
+    userId: string,
+    masterRuleId: number,
+    input: { marketplace_id: string; preset_key: string; target_acos?: number; break_even?: number; bid_floor?: number; bid_ceiling?: number },
+  ) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, masterRuleId);
+    if (!isAiStrategyMaster(master)) throw new Error('Strategy not found');
+    const m = master as Record<string, unknown>;
+    const marketplaceId = String(m['marketplace_id'] ?? input.marketplace_id);
+
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, marketplaceId).catch(() => new Set<number>());
+    if (owned.has(masterRuleId)) {
+      throw new Error('Autopilot manages this strategy. Change it on the Autopilot page instead.');
+    }
+
+    let meta: Partial<StrategyMeta> = {};
+    try { meta = JSON.parse(String(m['description'] ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
+
+    const preset = getPresetByKey(input.preset_key);
+    if (!preset) throw new Error(`Unknown preset: ${input.preset_key}`);
+    const currentAdType = meta.ad_type ?? 'SPONSORED_PRODUCTS';
+    if ((preset.adType ?? 'SPONSORED_PRODUCTS') !== currentAdType) {
+      throw new Error('That strategy is for a different kind of campaign. Pick one made for these campaigns.');
+    }
+    if (meta.preset_key === preset.key
+        && input.target_acos == null && input.break_even == null && input.bid_floor == null && input.bid_ceiling == null) {
+      throw new Error('This is already the strategy in use.');
+    }
+
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, {
+      target_acos: Number(input.target_acos ?? meta.target_acos),
+      break_even: input.break_even ?? meta.break_even ?? undefined,
+      bid_floor: input.bid_floor ?? meta.bid_floor,
+      bid_ceiling: input.bid_ceiling ?? meta.bid_ceiling,
+    });
+
+    const campaignList = safeParse<Record<string, string>>(m['campaign_list'], {});
+    const campaignListJson = JSON.stringify(campaignList);
+    const newMeta: StrategyMeta = {
+      ai_strategy: true,
+      preset_key: preset.key,
+      preset_name: preset.name,
+      ad_type: preset.adType ?? 'SPONSORED_PRODUCTS',
+      lookback_days: preset.lookbackDays,
+      run_every_days: preset.runEveryDays,
+      target_acos: targetAcos,
+      break_even: breakEven,
+      bid_floor: bidFloor,
+      bid_ceiling: bidCeiling,
+    };
+    const name = strategyNameFor(preset.name, Object.keys(campaignList).length);
+
+    await advertisingRepository.updateMasterRule(dbName, masterRuleId, {
+      name: name.slice(0, 100),
+      description: JSON.stringify(newMeta),
+    });
+    await advertisingRepository.deleteSubRulesByMasterId(dbName, masterRuleId);
+    await writeTierRules(dbName, masterRuleId, preset, campaignListJson, {
+      marketplace_id: marketplaceId,
+      marketplace_name: m['marketplace_name'] == null ? undefined : String(m['marketplace_name']),
+      targetAcos, breakEven, bidFloor, bidCeiling,
+    });
+    // The sub-rules were just recreated ACTIVE; a paused strategy must stay paused.
+    if (String(m['rule_status'] ?? '') !== 'ACTIVE') {
+      await advertisingRepository.updateRuleStatus(dbName, masterRuleId, 'INACTIVE');
+    }
+
+    const oldName = meta.preset_name ?? String(m['name'] ?? '');
+    await changeEventService.record(dbName, [{
+      marketplace_id: marketplaceId,
+      ad_type: currentAdType.includes('BRAND') ? 'SB' : currentAdType.includes('DISPLAY') ? 'SD' : 'SP',
+      entity_type: 'strategy', entity_id: String(masterRuleId), entity_label: name,
+      field: 'strategy', old_value: oldName, new_value: preset.name,
+      source: 'you', source_id: masterRuleId,
+    }]);
+    logger.info(`rule-preset: changed strategy master=${masterRuleId} ${meta.preset_key ?? '?'} → ${preset.key} userId=${userId}`);
+
+    return {
+      id: masterRuleId,
+      name,
+      preset_key: preset.key,
+      preset_name: preset.name,
+      rule_status: String(m['rule_status'] ?? ''),
+      message: `Switched to "${preset.name}". Your campaigns stay the same; the new way of moving bids starts with the next run.`,
+    };
+  },
+
+  /** "How is this strategy doing?" — KPIs, before/after, what it changed, its products. */
+  async getInsights(userId: string, masterRuleId: number) {
+    const { dbName } = await requireDb(userId);
+    const { master } = await advertisingRepository.getMasterRuleById(dbName, masterRuleId);
+    if (!isAiStrategyMaster(master)) throw new Error('Strategy not found');
+    const m = master as Record<string, unknown>;
+    let meta: Partial<StrategyMeta> = {};
+    try { meta = JSON.parse(String(m['description'] ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
+    const created = Number(m['created_at'] ?? 0);
+    return strategyInsightsService.forStrategy(dbName, {
+      id: masterRuleId,
+      marketplace_id: String(m['marketplace_id'] ?? ''),
+      campaign_list: safeParse<Record<string, string>>(m['campaign_list'], {}),
+      // Seconds; a few legacy writers stored milliseconds.
+      created_at: created > 1e11 ? Math.floor(created / 1000) : created,
+      target_acos: meta.target_acos ?? null,
+    });
   },
 
   /** Hard-delete a strategy and all its sub-rules from the DB. */
@@ -398,7 +538,7 @@ export const rulePresetService = {
       const part = chunks[i]!;
       const partN = Object.keys(part).length;
       const name = chunks.length === 1
-        ? `${preset.name} · ${partN} campaign${partN === 1 ? '' : 's'}`
+        ? strategyNameFor(preset.name, partN)
         : `${preset.name} · ${partN} campaigns (part ${i + 1}/${chunks.length})`;
       const result = await createStrategyFromPreset(dbName, userId, preset, part, {
         marketplace_id: input.marketplace_id,

@@ -15,6 +15,7 @@ beforeEach(() => {
 
 const base = { marketplaceId: 'M1', who: 'all' as const, since: null, until: null, search: '', page: 1, pageSize: 50 };
 
+
 describe('changeEventRepository.list', () => {
   it('limits to a picked day: since inclusive, until exclusive', async () => {
     await changeEventRepository.list('db', { ...base, since: 1_757_548_800, until: 1_757_635_200 });
@@ -34,6 +35,13 @@ describe('changeEventRepository.list', () => {
     const out = await changeEventRepository.list('db', { ...base, pageSize: 2 });
     expect(out.rows).toHaveLength(2);
     expect(out.hasMore).toBe(true);
+  });
+
+  it('shows only one strategy when asked', async () => {
+    await changeEventRepository.list('db', { ...base, ruleId: 9 });
+    const [sql, params] = query.mock.calls[0]!;
+    expect(sql).toMatch(/source_id = \?/);
+    expect(params).toContain(9);
   });
 
   it('filters by who', async () => {

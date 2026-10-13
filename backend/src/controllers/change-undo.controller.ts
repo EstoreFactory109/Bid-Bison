@@ -40,11 +40,13 @@ export const changeUndoController = {
       const whoRaw = String(req.query['who'] ?? 'all') as HistoryWho;
       const sinceRaw = Number(req.query['since']);
       const untilRaw = Number(req.query['until']);
+      const ruleRaw = Number(req.query['rule_id']);
       const data = await changeUndoService.list(await tenantDb(req), {
         marketplaceId,
         who: WHO.includes(whoRaw) ? whoRaw : 'all',
         since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : null,
         until: Number.isFinite(untilRaw) && untilRaw > 0 ? Math.floor(untilRaw) : null,
+        ruleId: Number.isInteger(ruleRaw) && ruleRaw > 0 ? ruleRaw : null,
         search: String(req.query['q'] ?? ''),
         page: Number(req.query['page'] ?? 1),
       });

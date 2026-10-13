@@ -50,6 +50,8 @@ export interface HistoryListQuery {
   pageSize: number;
   /** Autopilot's own rule ids, for who = 'autopilot'. */
   autopilotRuleIds?: number[];
+  /** Only the changes one rule / strategy made. */
+  ruleId?: number | null;
 }
 
 /** Snapshot of one keyword / target as the app last saw it. */
@@ -133,6 +135,7 @@ export const changeEventRepository = {
     }
     if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
     if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
+    if (q.ruleId != null) { where.push('source_id = ?'); params.push(q.ruleId); }
     if (q.search) {
       where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
       const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;

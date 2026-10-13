@@ -27,6 +27,12 @@ router.post('/rule-presets/bulk-apply', authMiddleware, (req, res) =>
 router.post('/rule-presets/:id/preview', authMiddleware, (req, res) =>
   rulePresetController.previewStrategy(req, res),
 );
+router.get('/rule-presets/:id/insights', authMiddleware, (req, res) =>
+  rulePresetController.insights(req, res),
+);
+router.put('/rule-presets/:id/change', authMiddleware, (req, res) =>
+  rulePresetController.changeStrategy(req, res),
+);
 router.patch('/rule-presets/:id/status', authMiddleware, (req, res) =>
   rulePresetController.setStatus(req, res),
 );

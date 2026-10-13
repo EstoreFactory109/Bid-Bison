@@ -144,6 +144,9 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
   if (row.entity_type === 'schedule') {
     return 'Turn schedules on or off on the Day Parting page.';
   }
+  if (row.entity_type === 'strategy') {
+    return 'Use "Change strategy" on the AI Strategies page to switch it back.';
+  }
   if (row.field === 'removed' || row.old_value?.toUpperCase() === 'ARCHIVED' || row.new_value?.toUpperCase() === 'ARCHIVED') {
     return "Amazon doesn't let removed things come back. You can add it again instead.";
   }
@@ -167,7 +170,7 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
 export const changeUndoService = {
   async list(
     dbName: string,
-    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; search: string; page: number },
+    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; ruleId?: number | null; search: string; page: number },
   ): Promise<HistoryPage> {
     const page = Math.max(1, Math.floor(q.page) || 1);
     // Autopilot works through ordinary rules, so its changes are stored as source "rule";
@@ -175,7 +178,7 @@ export const changeUndoService = {
     const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplaceId).catch(() => new Set<number>());
     const { rows, hasMore } = await changeEventRepository.list(dbName, {
       autopilotRuleIds: [...owned],
-      marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null,
+      marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null, ruleId: q.ruleId ?? null,
       search: q.search.trim().slice(0, 100),
       page, pageSize: HISTORY_PAGE_SIZE,
     });
