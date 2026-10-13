@@ -16,6 +16,8 @@ import ActionLogModal from "../rule-book/lib/action-log-modal";
 import ViewStrategyModal from "./lib/view-strategy-modal";
 import StrategyClientsModal from "./lib/strategy-clients-modal";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import StrategyInsights from "./lib/strategy-insights";
+import ChangeStrategyModal from "./lib/change-strategy-modal";
 
 /**
  * AI Strategies page.
@@ -46,6 +48,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [strategiesPageSize, setStrategiesPageSize] = useState(10);
 
   const [setupOpen, setSetupOpen] = useState(false);
+  // The strategy whose preset is being switched ("Change strategy"), or null.
+  const [changing, setChanging] = useState<any>(null);
   const [selectedPreset, setSelectedPreset] = useState(null);
 
   // Agency broadcast mode — user_type=2 means agency JWT (switches to client change type to 3/4)
@@ -391,12 +395,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Bid Floor",
       dataIndex: "bid_floor",
-      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+      render: (t) => (t === null || t === undefined ? "-" : `${currencySign}${t}`),
     },
     {
       title: "Bid Ceiling",
       dataIndex: "bid_ceiling",
-      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+      render: (t) => (t === null || t === undefined ? "-" : `${currencySign}${t}`),
     },
     {
       title: "Campaigns",
@@ -464,7 +468,10 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Actions",
       render: (_t, r) => (
-        <div className="d-flex gap-2">
+        <div className="d-flex gap-2 flex-wrap">
+          <Button size="small" onClick={() => setChanging(r)}>
+            Change strategy
+          </Button>
           {r?.rule_status === "ACTIVE" ? (
             <Button size="small" onClick={() => setStatus(r?.id, "INACTIVE")}>
               Pause
@@ -652,6 +659,14 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                 loading={strategiesLoading}
                 columns={isAgency ? agencyStrategyColumns : strategyColumns}
                 dataSource={strategies}
+                // Each strategy opens to show how it is doing: KPIs, before/after, what it
+                // changed and its products. Loaded only when opened.
+                expandable={isAgency ? undefined : {
+                  expandedRowRender: (r: any) => <StrategyInsights strategyId={Number(r?.id)} name={String(r?.name ?? "")} />,
+                  rowExpandable: (r: any) => Boolean(r?.id),
+                  expandRowByClick: false,
+                  columnTitle: <Tooltip title="Open a strategy to see its results">Results</Tooltip>,
+                }}
                 pagination={{
                   current: strategiesPage,
                   pageSize: strategiesPageSize,
@@ -669,6 +684,15 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                     : "No AI Strategies yet. Pick a goal above to set one up.",
                 }}
               />
+              {changing && (
+                <ChangeStrategyModal
+                  strategy={changing}
+                  presets={presets}
+                  currencySign={currencySign}
+                  onClose={() => setChanging(null)}
+                  onChanged={() => { setChanging(null); refreshStrategies(); }}
+                />
+              )}
             </div>
           </div>
         </div>

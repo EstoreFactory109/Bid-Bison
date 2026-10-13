@@ -37,6 +37,11 @@ suite("History wording", () => {
       .toBe("blocked");
   });
 
+  it("says a strategy was switched", () => {
+    expect(describe(item({ entity_type: "strategy", field: "strategy", old_value: "Reduce ACoS", new_value: "Scale Winners" }), "$").title)
+      .toBe('Strategy changed from "Reduce ACoS" to "Scale Winners"');
+  });
+
   it("names who did it", () => {
     expect(whoDidIt({ source: "you", source_name: null, undo_of_id: null }).who).toBe("You");
     expect(whoDidIt({ source: "you", source_name: null, undo_of_id: 4 }).who).toBe("You (undo)");

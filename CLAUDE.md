@@ -712,6 +712,20 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
   - **Practice mode:** it computes and logs only, unless `AUTOPILOT_BUDGET_PACER_LIVE=true`. Live changes go to `change_events` with source `autopilot`.
 - **History:** changes made by rules that Autopilot owns are shown as source `autopilot`, and there is an "Autopilot" filter.
 
+### 4.7a-3 AI Strategies: per-strategy results and Change strategy
+
+- **Results panel:** every strategy row on `/ai-strategies` expands into `lib/strategy-insights.tsx`, fed by `GET /rule-presets/:id/insights` (`services/strategy-insights.service.ts`). It shows:
+  - the strategy's campaigns together, last 30 days against the 30 before;
+  - equal windows before and after it was applied (7–90 days; `compareWindows`);
+  - what it changed, from `change_events` where `source_id` is the master id, falling back to `adv_applied_rule_logs` for older strategies;
+  - its products (ASIN, title and image from `product_report_data`).
+- **Caching:** results are cached for 10 minutes.
+- **Change strategy:** `PUT /rule-presets/:id/change` (`rulePresetService.changeStrategy`).
+  - Keeps the same master id, campaigns and ACTIVE/INACTIVE state, and rewrites the tier sub-rules through the shared `writeTierRules`.
+  - Allowed only within the same ad type. Autopilot-owned strategies are refused.
+  - Records a `change_events` row (`entity_type`/`field` = `strategy`).
+- **History link:** "See every change it made" opens `/history?rule=<id>`, which sends `rule_id` to `GET /history`.
+
 ### 4.7b History page (every change, one undo per change)
 
 `/history` (seller route + top-level sidebar item) lists every change to the seller's ads, newest first, with an Undo per row.

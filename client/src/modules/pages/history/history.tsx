@@ -110,6 +110,14 @@ export default function History() {
   // "Pick a date" opens the calendar straight away; one click, not two.
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
+  // Opened from a strategy's "See every change it made": only that strategy's changes.
+  const [ruleFilter, setRuleFilter] = useState<{ id: number; name: string } | null>(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const id = Number(q.get("rule"));
+      return Number.isInteger(id) && id > 0 ? { id, name: q.get("rule_name") || "this strategy" } : null;
+    } catch { return null; }
+  });
   const [search, setSearch] = useState("");
 
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -156,6 +164,7 @@ export default function History() {
       ...(win.since != null ? { since: win.since } : {}),
       ...(win.until != null ? { until: win.until } : {}),
       ...(search ? { q: search } : {}),
+      ...(ruleFilter ? { rule_id: ruleFilter.id } : {}),
       page: nextPage,
     }, true);
 
@@ -178,7 +187,7 @@ export default function History() {
   useEffect(() => {
     void load(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketplaceId, who, when, search, picked]);
+  }, [marketplaceId, who, when, search, picked, ruleFilter]);
 
   // Rows grouped under Today / Yesterday / a date, keeping the newest-first order.
   const groups = useMemo(() => {
@@ -216,6 +225,26 @@ export default function History() {
         </div>
 
         <div className="card-body pt-4">
+          {ruleFilter && (
+            <div className="mb-4">
+              <Tag
+                closable
+                color="blue"
+                className="fs-7 px-3 py-1"
+                onClose={() => {
+                  setRuleFilter(null);
+                  try {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete("rule");
+                    url.searchParams.delete("rule_name");
+                    window.history.replaceState({}, "", url.toString());
+                  } catch { /* ignore */ }
+                }}
+              >
+                Only: {ruleFilter.name}
+              </Tag>
+            </div>
+          )}
           <div className="d-flex flex-wrap gap-3 align-items-center mb-6">
             <Segmented size="large" options={WHO_OPTIONS} value={who} onChange={(v) => setWho(v as Who)} />
             <Segmented size="large" options={WHEN_OPTIONS} value={when} onChange={(v) => {

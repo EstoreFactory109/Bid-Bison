@@ -128,6 +128,14 @@ export function describe(i: HistoryItem, currency: string): Described {
     return { ...base, kind: "removed", title: `${capital(thing)} was removed`, fromTo: null };
   }
 
+  if (i.field === "strategy") {
+    return {
+      ...base, kind: "schedule",
+      title: `Strategy changed from "${i.old_value ?? "?"}" to "${i.new_value ?? "?"}"`,
+      fromTo: null,
+    };
+  }
+
   if (i.field === "schedule") {
     const words: Record<string, string> = { created: "was made", on: "was turned on", off: "was turned off", deleted: "was deleted" };
     return { ...base, kind: "schedule", title: `${capital(thing)} ${words[String(i.new_value)] ?? "was changed"}`, fromTo: null };
