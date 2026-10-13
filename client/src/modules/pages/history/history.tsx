@@ -106,6 +106,8 @@ export default function History() {
   const [who, setWho] = useState<Who>("all");
   const [when, setWhen] = useState<When>("30d");
   const [picked, setPicked] = useState<[Dayjs, Dayjs] | null>(null);
+  // "Pick a date" opens the calendar straight away; one click, not two.
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
 
@@ -215,9 +217,15 @@ export default function History() {
         <div className="card-body pt-4">
           <div className="d-flex flex-wrap gap-3 align-items-center mb-6">
             <Segmented size="large" options={WHO_OPTIONS} value={who} onChange={(v) => setWho(v as Who)} />
-            <Segmented size="large" options={WHEN_OPTIONS} value={when} onChange={(v) => setWhen(v as When)} />
+            <Segmented size="large" options={WHEN_OPTIONS} value={when} onChange={(v) => {
+                setWhen(v as When);
+                setPickerOpen(v === "pick");
+              }}
+            />
             {when === "pick" && (
               <DatePicker.RangePicker
+                open={pickerOpen}
+                onOpenChange={setPickerOpen}
                 size="large"
                 allowClear
                 format="MMM D, YYYY"
