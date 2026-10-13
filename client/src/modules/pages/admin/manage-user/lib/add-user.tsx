@@ -90,6 +90,10 @@ export default function ({ show, onHide, data }) {
 
   const onSubmitUser = async () => {
     message.destroy();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(userData.email ?? "").trim())) {
+      DisplayNotification("error", "Error", "Please enter a valid email address.");
+      return;
+    }
     message.loading("Loading", 0);
 
     const newSeller = selectedAgencyList?.join(",") ?? "";
@@ -102,6 +106,7 @@ export default function ({ show, onHide, data }) {
         "post",
         {
           name: userData.name,
+          email: String(userData.email ?? "").trim(),
           contact_no: mergedContactNo,
           country_code: userData.country_code,
           user_type: String(userData.user_type),
@@ -242,12 +247,18 @@ export default function ({ show, onHide, data }) {
                       type="text"
                       className="ant_common_input form-control d-flex"
                       size="large"
-                      disabled={!!userId}
                       value={userData?.email}
                       onChange={(e) => {
-                        !userId && setUserDataValue("email", e.target.value);
+                        setUserDataValue("email", e.target.value);
                       }}
                     />
+                    {!!userId &&
+                      String(userData?.email ?? "").trim().toLowerCase() !==
+                        String(data?.email ?? "").toLowerCase() && (
+                        <div className="form-text text-warning">
+                          The user will sign in with this new address from now on.
+                        </div>
+                      )}
                   </div>
                 </div>
                 <div className="row g-9 mb-5 align-items-center">

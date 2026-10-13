@@ -25,6 +25,7 @@ export interface CreateUserData {
 
 export interface UpdateUserData {
   name?: string;
+  email?: string;
   contact_no?: string;
   country_code?: string | null;
   user_type?: string;
@@ -322,6 +323,7 @@ export const userManagementRepository = {
       updated_at: Math.floor(Date.now() / 1000),
     };
     if (data.name         !== undefined) patch['name']         = data.name;
+    if (data.email        !== undefined) patch['email']        = data.email;
     if (data.contact_no   !== undefined) patch['contact_no']   = data.contact_no;
     if (data.country_code !== undefined) patch['country_code'] = data.country_code;
     if (data.user_type    !== undefined) patch['user_type']    = userTypeFromBody(data.user_type);

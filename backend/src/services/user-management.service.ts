@@ -9,11 +9,14 @@ import { agencyAccessService } from './agency-access.service.js';
 import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
+import { stripeClient } from '../lib/stripe.client.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import type { User } from '../models/user.model.js';
 import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Currency of the admin list's Sales (30d) figure — that of the marketplace it came from. */
 export function salesCurrency(user: Pick<User, 'sales_30d_marketplace_id'>): string | null {
@@ -216,6 +219,7 @@ export const userManagementService = {
 
   async updateUser(id: string, input: {
     name?: string;
+    email?: string;
     contact_no?: string;
     country_code?: string | null;
     user_type?: string;
@@ -232,8 +236,24 @@ export const userManagementService = {
       throw new Error("Invalid status. Must be 'active' or 'inactive'.");
     }
 
+    // Email change (admin only — this endpoint sits behind adminMiddleware). Login looks
+    // the account up by email, so the new address must be valid and not belong to any
+    // other live account. The comparison is case-insensitive, like the column's collation:
+    // a case-only edit of the user's own address is allowed.
+    let newEmail: string | undefined;
+    if (input.email !== undefined) {
+      const email = String(input.email).trim();
+      if (!EMAIL_RE.test(email) || email.length > 255) throw new Error('Invalid email address.');
+      if (email !== user.email) {
+        const owner = await userManagementRepository.findByEmailNotDeleted(email);
+        if (owner && owner.id !== user.id) throw new Error('Email already in use by another account.');
+        newEmail = email;
+      }
+    }
+
     await userManagementRepository.update(id, {
       name:             input.name,
+      email:            newEmail,
       contact_no:       input.contact_no,
       country_code:     input.country_code,
       user_type:        input.user_type,
@@ -248,6 +268,17 @@ export const userManagementService = {
     if (input.seller_id !== undefined) {
       const sellerIds = buildSellerIds(input.seller_id);
       await userManagementRepository.replaceSellerMappings(id, sellerIds);
+    }
+
+    if (newEmail) {
+      logger.info(`user-management: email changed for userId=${user.id} (${user.email} → ${newEmail})`);
+      // Best-effort: the account change has already landed; a Stripe hiccup must not undo
+      // it or fail the request. Stripe's copy only steers where receipts and invoices go.
+      if (user.stripe_id) {
+        await stripeClient.updateCustomerEmail(user.stripe_id, newEmail).catch((err: unknown) =>
+          logger.warn(`user-management: Stripe customer email not updated for userId=${user.id} — ${(err as Error).message}`),
+        );
+      }
     }
 
     const updated = await userManagementRepository.findById(id);

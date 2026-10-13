@@ -253,6 +253,7 @@ export const userController = {
       const { id } = req.params as { id: string };
       const body   = req.body as {
         name?: string;
+        email?: string;
         contact_no?: string;
         country_code?: string;
         user_type?: string;
@@ -273,8 +274,10 @@ export const userController = {
       const message = err instanceof Error ? err.message : 'Something went wrong on update user';
       if (message === 'User not found') {
         notFound(res, message);
-      } else if (message.startsWith('Invalid status')) {
+      } else if (message.startsWith('Invalid status') || message === 'Invalid email address.') {
         badRequest(res, message);
+      } else if (message.startsWith('Email already in use')) {
+        conflict(res, message);
       } else {
         serverError(res, message);
       }
