@@ -45,7 +45,7 @@ beforeEach(() => {
 const messagesFrom = (spy: ReturnType<typeof vi.mocked<typeof logger.error>>) =>
   spy.mock.calls.map((c) => String(c[0])).join('\n');
 
-describe('shouldSkipUnscoped — the marketplace-wide-apply guard', () => {
+describe('shouldSkipUnscoped, the marketplace-wide-apply guard', () => {
   it('does NOT skip when the rule has campaigns', () => {
     expect(shouldSkipUnscoped({ campaign_list: '{"1":"Alpha"}' }, ['1'], 42)).toBe(false);
   });
@@ -59,7 +59,7 @@ describe('shouldSkipUnscoped — the marketplace-wide-apply guard', () => {
     expect(shouldSkipUnscoped({}, ids, 42)).toBe(false);
   });
 
-  it('SKIPS when campaignIds is empty — the whole point of the guard', () => {
+  it('SKIPS when campaignIds is empty, the whole point of the guard', () => {
     // Without this, executeBidRule omits the campaign filter and re-bids every
     // keyword in the marketplace.
     expect(shouldSkipUnscoped({ campaign_list: '{}' }, [], 42)).toBe(true);
@@ -87,7 +87,7 @@ describe('shouldSkipUnscoped — the marketplace-wide-apply guard', () => {
     expect(messagesFrom(vi.mocked(logger.error))).toContain('marketplace-wide');
   });
 
-  it('logs at INFO — not ERROR — for a legitimately empty "{}"', () => {
+  it('logs at INFO, not ERROR, for a legitimately empty "{}"', () => {
     // A normalised custom rule with no selection. Not corruption; must not page
     // anyone.
     expect(shouldSkipUnscoped({ campaign_list: '{}' }, [], 42)).toBe(true);
@@ -154,13 +154,13 @@ describe('shouldSkipUnscoped — the marketplace-wide-apply guard', () => {
 });
 
 describe('GIVE_UP_AFTER_FAILED_DAYS', () => {
-  it('is 3 — a persistently failing entity is retried for a few days then dropped', () => {
+  it('is 3, a persistently failing entity is retried for a few days then dropped', () => {
     // Bounded retry: without a cap the worker re-attempts and re-LOGS a broken
     // entity every day forever, growing adv_applied_rule_logs without limit.
     expect(GIVE_UP_AFTER_FAILED_DAYS).toBe(3);
   });
 
-  it('is a positive integer — 0 would give up before the first retry', () => {
+  it('is a positive integer, 0 would give up before the first retry', () => {
     expect(Number.isInteger(GIVE_UP_AFTER_FAILED_DAYS)).toBe(true);
     expect(GIVE_UP_AFTER_FAILED_DAYS).toBeGreaterThan(0);
   });
@@ -349,7 +349,7 @@ describe('stateActionOf', () => {
     expect(stateActionOf({ bid_change_type: 'ARCHIVED' })).toBeNull();
   });
 
-  it('returns only PAUSED, ENABLED or null — never another string', () => {
+  it('returns only PAUSED, ENABLED or null, never another string', () => {
     const inputs = ['paused', 'enabled', 'INCREASE', '', null, undefined, 'archived', 42];
     for (const bid_change_type of inputs) {
       expect([null, 'PAUSED', 'ENABLED']).toContain(stateActionOf({ bid_change_type }));
@@ -357,7 +357,7 @@ describe('stateActionOf', () => {
   });
 });
 
-describe('normalizeFormSubRule — criteria coercion', () => {
+describe('normalizeFormSubRule, criteria coercion', () => {
   it('coerces each threshold from string to number', () => {
     // The engine compares with `===`, so an un-coerced "40" never equals 40 and
     // the rule silently never fires.
@@ -433,7 +433,7 @@ describe('normalizeFormSubRule — criteria coercion', () => {
   });
 });
 
-describe('normalizeFormSubRule — bid action mapping', () => {
+describe('normalizeFormSubRule, bid action mapping', () => {
   it.each([
     ['decrease_bids_percent', 'DECREASE', 'PERCENTAGE'],
     ['decrease_bids_value', 'DECREASE', 'FIXED'],
@@ -543,7 +543,7 @@ describe('normalizeFormSubRule — bid action mapping', () => {
   });
 });
 
-describe('normalizeFormSubRule — portfolio budget-cap actions', () => {
+describe('normalizeFormSubRule, portfolio budget-cap actions', () => {
   it.each([
     ['decrease_budget_caps_percent', 'DECREASE', 'PERCENTAGE'],
     ['decrease_budget_caps_value', 'DECREASE', 'FIXED'],
@@ -557,7 +557,7 @@ describe('normalizeFormSubRule — portfolio budget-cap actions', () => {
     expect(out['bid_value']).toBe(25);
   });
 
-  it('does NOT set min_bid or max_bid — a portfolio cap has no bid limit box', () => {
+  it('does NOT set min_bid or max_bid, a portfolio cap has no bid limit box', () => {
     const out = normalizeFormSubRule({
       bid_change_type: 'decrease_budget_caps_percent',
       bid_value: '25',
@@ -577,7 +577,7 @@ describe('normalizeFormSubRule — portfolio budget-cap actions', () => {
   });
 });
 
-describe('normalizeFormSubRule — filtered_by reshaping', () => {
+describe('normalizeFormSubRule, filtered_by reshaping', () => {
   it('lifts nested campaigns into a campaign_list map', () => {
     const out = normalizeFormSubRule({
       filtered_by: JSON.stringify({
@@ -752,7 +752,7 @@ describe('normalizeFormSubRule — filtered_by reshaping', () => {
   });
 });
 
-describe('normalizeFormSubRule — end to end', () => {
+describe('normalizeFormSubRule, end to end', () => {
   it('turns a complete form payload into an engine-ready sub-rule', () => {
     const formSubRule = {
       id: 42,
@@ -803,7 +803,7 @@ describe('normalizeFormSubRule — end to end', () => {
     expect(shouldSkipUnscoped(out, ids as string[], 42)).toBe(true);
   });
 
-  it('is idempotent — normalising twice changes nothing further', () => {
+  it('is idempotent, normalising twice changes nothing further', () => {
     // The worker may normalise a rule that was already normalised upstream; a
     // second pass must not re-map canonical tokens into something else.
     const formSubRule = {
@@ -848,7 +848,7 @@ describe('normalizeFormSubRule — end to end', () => {
  * Upper-casing matters because the values are compared against report columns
  * that hold whatever Amazon sent.
  */
-describe('normalizeAsinList — the inventory guard scope filter', () => {
+describe('normalizeAsinList, the inventory guard scope filter', () => {
   it('reads a JSON array of ASINs', () => {
     expect(normalizeAsinList('["B01ABCDEFG","B02ABCDEFG"]')).toEqual(['B01ABCDEFG', 'B02ABCDEFG']);
   });
@@ -890,14 +890,14 @@ describe('normalizeAsinList — the inventory guard scope filter', () => {
       .toEqual(['B01ABCDEFG']);
   });
 
-  it('never turns a null into the string "null" — that would filter to nothing', () => {
+  it('never turns a null into the string "null", that would filter to nothing', () => {
     // JSON.stringify writes an undefined array element as null, so a blank form
     // field really does arrive this way. String(null) is 'null', which is truthy.
     expect(normalizeAsinList('[null, "B01ABCDEFG"]')).toEqual(['B01ABCDEFG']);
   });
 });
 
-describe('normalizeFormSubRule — negative_criteria thresholds', () => {
+describe('normalizeFormSubRule, negative_criteria thresholds', () => {
   /**
    * negative_criteria carries the inventory guard's RESUME level, and the form
    * stores every threshold as a string. The comparator uses strict equality for

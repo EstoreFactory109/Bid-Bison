@@ -33,7 +33,7 @@ function fail(res: Response, err: unknown, context: string, correlationId?: stri
   const message = err instanceof Error ? err.message : 'Something went wrong';
   const status = statusFor(message);
   if (status >= 500) {
-    logger.error(`autopilot-controller: ${context} failed — ${message}`, { correlationId });
+    logger.error(`autopilot-controller: ${context} failed - ${message}`, { correlationId });
   }
   res.status(status).json({ success: false, message });
 }

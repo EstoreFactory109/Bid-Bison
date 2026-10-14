@@ -303,7 +303,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
               <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
                 Bid Bison looks after your ads for you: it moves bids, finds new keywords and blocks
-                wasteful search terms — towards the goal you set.
+                wasteful search terms, towards the goal you set.
               </span>
             </div>
             <div className="card-toolbar gap-3">
@@ -403,8 +403,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
       {/* Plans and history as two tabs of one card, rather than two cards.
 
-          They answer the same question at two distances — what is proposed, and what was
-          actually done — and a seller who scrolled past the plan table rarely found the
+          They answer the same question at two distances, what is proposed, and what was
+          actually done, and a seller who scrolled past the plan table rarely found the
           history underneath it. */}
       <div className="col-xxl-12">
         <div className="card">

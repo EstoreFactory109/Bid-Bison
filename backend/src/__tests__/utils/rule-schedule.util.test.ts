@@ -79,7 +79,7 @@ describe('parseWeekDays', () => {
   });
 });
 
-describe('isRuleDueToday — Daily', () => {
+describe('isRuleDueToday, Daily', () => {
   it('is due every day', () => {
     for (const day of [MON, TUE, WED, SUN]) {
       expect(isRuleDueToday({ schedule_type: 'daily' }, day).due).toBe(true);
@@ -97,7 +97,7 @@ describe('isRuleDueToday — Daily', () => {
   });
 });
 
-describe('isRuleDueToday — every N days', () => {
+describe('isRuleDueToday, every N days', () => {
   const cfg = (n: number, lastRun?: string) => ({
     schedule_type: 'custom_schedule',
     schedule_day_name: 'days',
@@ -156,7 +156,7 @@ describe('isRuleDueToday — every N days', () => {
   });
 });
 
-describe('isRuleDueToday — every N weeks on chosen weekdays', () => {
+describe('isRuleDueToday, every N weeks on chosen weekdays', () => {
   const cfg = (n: number, days: string[], created?: string) => ({
     schedule_type: 'custom_schedule',
     schedule_day_name: 'weeks',
@@ -251,7 +251,7 @@ describe('isRuleDueToday — every N weeks on chosen weekdays', () => {
   });
 });
 
-describe('isRuleDueToday — nothing silently stops a rule', () => {
+describe('isRuleDueToday, nothing silently stops a rule', () => {
   it('runs daily with no schedule at all', () => {
     for (const empty of [{}, { schedule_type: null }, { schedule_type: '' }]) {
       const v = isRuleDueToday(empty, TUE);
@@ -322,7 +322,7 @@ describe('nextDueDate', () => {
     )).toBe('2026-09-21');
   });
 
-  it('agrees with the predicate the worker uses — the point of walking days', () => {
+  it('agrees with the predicate the worker uses, the point of walking days', () => {
     const cfg = {
       schedule_type: 'custom_schedule', schedule_day_name: 'weeks', schedule_day: 3,
       schedule_week_days: '["tuesday","friday"]', created_at: at(MON),

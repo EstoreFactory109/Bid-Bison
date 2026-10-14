@@ -107,7 +107,7 @@ describe('validateCampaignMutation', () => {
       expect(validateCampaignMutation({ campaign_id: '1', budget: 100_001 }).valid).toBe(false);
     });
 
-    it('rejects 0 — Amazon has no zero-budget campaign', () => {
+    it('rejects 0, Amazon has no zero-budget campaign', () => {
       expect(validateCampaignMutation({ campaign_id: '1', budget: 0 }).valid).toBe(false);
     });
   });
@@ -117,7 +117,7 @@ describe('validateCampaignMutation', () => {
       expect(validateCampaignMutation({ campaign_id: '1', state }).valid).toBe(true);
     });
 
-    it('is case-sensitive — lowercase is rejected', () => {
+    it('is case-sensitive, lowercase is rejected', () => {
       expect(validateCampaignMutation({ campaign_id: '1', state: 'enabled' }).valid).toBe(false);
     });
 
@@ -155,7 +155,7 @@ describe('validateBulkCampaignMutation', () => {
     expect(validateBulkCampaignMutation('nope' as never).valid).toBe(false);
   });
 
-  it('accepts exactly 100 items — the boundary is inclusive', () => {
+  it('accepts exactly 100 items, the boundary is inclusive', () => {
     const batch = Array.from({ length: 100 }, (_, i) => ok(String(i)));
     expect(validateBulkCampaignMutation(batch).valid).toBe(true);
   });
@@ -203,7 +203,7 @@ describe('validateCreateCampaign', () => {
     expect(validateCreateCampaign({ ...valid, budget: undefined, daily_budget: 10 }).valid).toBe(true);
   });
 
-  it('a budget of 0 is NOT replaced by daily_budget — `??` keeps the 0 and it fails', () => {
+  it('a budget of 0 is NOT replaced by daily_budget, `??` keeps the 0 and it fails', () => {
     // `payload['budget'] ?? payload['daily_budget']` only falls through on
     // null/undefined, so an explicit 0 wins over a valid daily_budget and the
     // request is rejected. Correct, and worth pinning: `||` here would have
@@ -259,7 +259,7 @@ describe('validateKeywordMutation', () => {
     expect(validateKeywordMutation({ ...valid, match_type }).valid).toBe(true);
   });
 
-  it('rejects a NEGATIVE match type here — negatives have their own validator', () => {
+  it('rejects a NEGATIVE match type here, negatives have their own validator', () => {
     expect(validateKeywordMutation({ ...valid, match_type: 'NEGATIVE_EXACT' }).valid).toBe(false);
   });
 
@@ -273,7 +273,7 @@ describe('validateKeywordMutation', () => {
 describe('validateNegativeKeywordMutation', () => {
   const valid = { campaign_id: 'c1', keyword_text: 'cheap' };
 
-  it('accepts a valid payload — ad_group_id is NOT required for a campaign negative', () => {
+  it('accepts a valid payload, ad_group_id is NOT required for a campaign negative', () => {
     expect(validateNegativeKeywordMutation(valid)).toEqual({ valid: true, errors: [] });
   });
 
@@ -286,12 +286,12 @@ describe('validateNegativeKeywordMutation', () => {
     expect(validateNegativeKeywordMutation({ ...valid, match_type }).valid).toBe(true);
   });
 
-  it('rejects a POSITIVE match type — the two validators do not overlap', () => {
+  it('rejects a POSITIVE match type, the two validators do not overlap', () => {
     expect(validateNegativeKeywordMutation({ ...valid, match_type: 'EXACT' }).valid).toBe(false);
     expect(validateNegativeKeywordMutation({ ...valid, match_type: 'BROAD' }).valid).toBe(false);
   });
 
-  it('has no NEGATIVE_BROAD — Amazon does not support it for campaign negatives', () => {
+  it('has no NEGATIVE_BROAD, Amazon does not support it for campaign negatives', () => {
     expect(validateNegativeKeywordMutation({ ...valid, match_type: 'NEGATIVE_BROAD' }).valid).toBe(false);
   });
 });

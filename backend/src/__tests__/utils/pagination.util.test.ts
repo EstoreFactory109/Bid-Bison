@@ -20,7 +20,7 @@ import {
 const DEFAULT_SIZE = 20;
 const MAX_SIZE = 500;
 
-describe('buildPagination — happy path', () => {
+describe('buildPagination, happy path', () => {
   it('page 1 starts at offset 0', () => {
     expect(buildPagination(1, 25)).toEqual({ limit: 25, offset: 0, page: 1 });
   });
@@ -34,7 +34,7 @@ describe('buildPagination — happy path', () => {
   });
 });
 
-describe('buildPagination — pageSize coercion', () => {
+describe('buildPagination, pageSize coercion', () => {
   const cases: Array<[unknown, number, string]> = [
     [undefined, DEFAULT_SIZE, 'undefined → default'],
     [null, DEFAULT_SIZE, 'null → default (Number(null) is 0, which is falsy)'],
@@ -63,7 +63,7 @@ describe('buildPagination — pageSize coercion', () => {
   });
 });
 
-describe('buildPagination — page coercion', () => {
+describe('buildPagination, page coercion', () => {
   const cases: Array<[unknown, number]> = [
     [undefined, 1],
     [null, 1],
@@ -157,7 +157,7 @@ describe('paginateInMemory', () => {
     expect(items).toEqual(original);
   });
 
-  it('page 0 reads BACKWARDS from the array start — callers must pass a clamped page', () => {
+  it('page 0 reads BACKWARDS from the array start, callers must pass a clamped page', () => {
     // offset = (0 - 1) * 10 = -10, and Array.slice(-10, 0) returns []. Harmless
     // here, but only by accident: with a limit of 0 the same maths yields
     // slice(-10, -10) → also []. Always feed this the `page` from
@@ -170,7 +170,7 @@ describe('paginateInMemory', () => {
     expect(paginateInMemory(items, page, limit)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
   });
 
-  it('preserves element identity — it slices, it does not clone', () => {
+  it('preserves element identity, it slices, it does not clone', () => {
     const objects = [{ id: 1 }, { id: 2 }, { id: 3 }];
     expect(paginateInMemory(objects, 1, 2)[0]).toBe(objects[0]);
   });

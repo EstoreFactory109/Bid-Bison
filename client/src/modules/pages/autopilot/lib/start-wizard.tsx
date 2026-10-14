@@ -127,7 +127,7 @@ export default function StartWizard({
     () => (Array.isArray(lists.asinList) ? lists.asinList : []).map((a: any) => {
       const asin = String(a?.asin ?? "").trim().toUpperCase();
       const title = String(a?.title ?? "").trim();
-      return { value: asin, label: title ? `${asin} — ${title}` : asin };
+      return { value: asin, label: title ? `${asin} - ${title}` : asin };
     }),
     [lists.asinList],
   );
@@ -244,7 +244,7 @@ export default function StartWizard({
         className="mb-5"
         items={[{
           key: "adv",
-          label: <span className="text-muted">Advanced (optional — we pick good values for you)</span>,
+          label: <span className="text-muted">Advanced (optional, we pick good values for you)</span>,
           children: (
             <div className="d-flex flex-wrap gap-5">
               <div>

@@ -38,8 +38,8 @@ const DaypartingMonitor = ({ marketplaceId, currencySign }: { marketplaceId: str
   if (error) return <Alert type="error" showIcon message={error} />;
   if (!data) return null;
 
-  const money = (v: number | null | undefined) => (v == null ? "—" : `${currencySign}${Number(v).toFixed(2)}`);
-  const acos = (v: number | null | undefined) => (v == null ? "—" : `${Number(v).toFixed(1)}%`);
+  const money = (v: number | null | undefined) => (v == null ? "-" : `${currencySign}${Number(v).toFixed(2)}`);
+  const acos = (v: number | null | undefined) => (v == null ? "-" : `${Number(v).toFixed(1)}%`);
 
   const health: any[] = [...(data.health ?? [])].reverse();
   const settled = health.filter((r) => !r.settling && r.report && r.ams.cost > 0);
@@ -52,18 +52,18 @@ const DaypartingMonitor = ({ marketplaceId, currencySign }: { marketplaceId: str
     {
       title: "Day", dataIndex: "date", width: 130,
       render: (v: string, r: any) => (
-        <span>{dayjs(v).format("ddd DD MMM")}{r.settling && <Tooltip title="Sales keep attributing for days after a click — still moving."><Tag className="ms-2">settling</Tag></Tooltip>}</span>
+        <span>{dayjs(v).format("ddd DD MMM")}{r.settling && <Tooltip title="Sales keep attributing for days after a click, still moving."><Tag className="ms-2">settling</Tag></Tooltip>}</span>
       ),
     },
     { title: "Stream clicks", render: (_: unknown, r: any) => r.ams.clicks, width: 110 },
-    { title: "Report clicks", render: (_: unknown, r: any) => r.report?.clicks ?? "—", width: 110 },
+    { title: "Report clicks", render: (_: unknown, r: any) => r.report?.clicks ?? "-", width: 110 },
     { title: "Stream spend", render: (_: unknown, r: any) => money(r.ams.cost), width: 110 },
     { title: "Report spend", render: (_: unknown, r: any) => money(r.report?.cost), width: 110 },
     {
       title: <Tooltip title="Stream spend vs report spend. Within about ±5% on a settled day is healthy.">Spend gap</Tooltip>,
       dataIndex: "costDiffPct", width: 100,
       render: (v: number | null, r: any) => {
-        if (v == null) return r.ams.clicks === 0 && (r.report?.clicks ?? 0) > 0 && !r.settling ? <Tag color="error">no stream data</Tag> : "—";
+        if (v == null) return r.ams.clicks === 0 && (r.report?.clicks ?? 0) > 0 && !r.settling ? <Tag color="error">no stream data</Tag> : "-";
         const bad = !r.settling && Math.abs(v) > 10;
         return <span className={bad ? "text-danger fw-bold" : ""}>{v > 0 ? "+" : ""}{v.toFixed(1)}%</span>;
       },
@@ -84,7 +84,7 @@ const DaypartingMonitor = ({ marketplaceId, currencySign }: { marketplaceId: str
       </div>
       {emptyDays > 0 && (
         <Alert className="mb-3" type="warning" showIcon
-          message={`${emptyDays} settled day(s) have report data but no stream data — the feed may have been down.`} />
+          message={`${emptyDays} settled day(s) have report data but no stream data, the feed may have been down.`} />
       )}
       <Table size="small" rowKey="date" dataSource={health} columns={healthColumns as any}
         pagination={{ pageSize: 7, size: "small" }} scroll={{ x: "max-content" }} />

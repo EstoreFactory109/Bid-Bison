@@ -171,7 +171,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       if (NOTIFY_EMAILS[0]) {
-        const note = isConnected ? 'next-step email sent — Amazon connected' : 'next-step email sent — Amazon not yet connected';
+        const note = isConnected ? 'next-step email sent, Amazon connected' : 'next-step email sent, Amazon not yet connected';
         await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, note).catch(
           (err: Error) => logger.warn(`email-worker: admin next-step notification failed: ${err.message}`),
         );
@@ -460,7 +460,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         .filter(Boolean);
 
       if (marketplaceIds.length === 0) {
-        logger.warn(`email-worker: weekly-performance userId=${userId} — no active marketplaces, skipping`);
+        logger.warn(`email-worker: weekly-performance userId=${userId}, no active marketplaces, skipping`);
         return;
       }
 
@@ -481,7 +481,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       try {
         onAi = await aiWeeklyDigestService.isOnAiAutomation(user.db_name);
       } catch (err) {
-        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation — ${String(err)}`);
+        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation - ${String(err)}`);
       }
 
       if (onAi) {
@@ -540,7 +540,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userName  = user?.name  ?? name;
       await sendOtpReminderEmail(userEmail, userName, userId);
       if (NOTIFY_EMAILS[0]) {
-        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent — email not yet verified').catch(
+        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent, email not yet verified').catch(
           (err: Error) => logger.warn(`email-worker: admin otp-reminder notification failed: ${err.message}`),
         );
       }

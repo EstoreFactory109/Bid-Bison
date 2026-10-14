@@ -885,7 +885,7 @@ export const advertisingRepository = {
       [marketplaceId, startDate, endDate],
     ).catch((err: Error) => {
       logger.error(
-        `getOrderSales failed for marketplace=${marketplaceId} ${startDate}..${endDate} — ` +
+        `getOrderSales failed for marketplace=${marketplaceId} ${startDate}..${endDate}, ` +
         `Total Sales and TACoS will read as zero: ${err.message}`,
       );
       return [[] as RowDataPacket[], null];
@@ -1296,7 +1296,7 @@ export const advertisingRepository = {
     // bug above for so long (metrics looked "empty", not "broken"). Log instead of swallowing.
     const onQueryError = (adType: string) => (err: unknown): [RowDataPacket[], null] => {
       logger.error(
-        `getCampaignListMetrics: ${adType} query failed for ${dbName} — metrics will show as 0: ` +
+        `getCampaignListMetrics: ${adType} query failed for ${dbName}, metrics will show as 0: ` +
         `${err instanceof Error ? err.message : String(err)}`,
       );
       return [[] as RowDataPacket[], null];
@@ -1353,7 +1353,7 @@ export const advertisingRepository = {
       `SELECT campaign_id,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              -- Total SB sales/orders — the same columns the dashboard sums. This used to read
+              -- Total SB sales/orders, the same columns the dashboard sums. This used to read
               -- new_to_brand_sales (only the new-to-brand slice) and units_sold, so the campaign
               -- page's totals came out below the dashboard's for the same dates.
               IFNULL(SUM(purchases),0) AS unit_ordered,
@@ -1520,7 +1520,7 @@ export const advertisingRepository = {
        -- Newest campaigns first by their actual start (≈ creation) date, so
        -- recently created campaigns land on page 1. t.id is only the row's
        -- insert order in all_campaign_list (SB rows get inserted after SP, so
-       -- old archived SB campaigns can hold the highest ids) — a poor proxy for
+       -- old archived SB campaigns can hold the highest ids), a poor proxy for
        -- recency. id DESC is the tiebreaker; NULL start_date sorts last.
        ORDER BY t.start_date DESC, t.id DESC`,
       params,
@@ -3206,7 +3206,7 @@ export const advertisingRepository = {
          -- no unique key on (amazon_order_id, sku), so a re-fetch can leave two
          -- rows for one line. Both errors inflate total_ordered_sales, and since
          -- organic_sales is total minus ad sales, they inflate organic by exactly
-         -- the same amount while ads_sales stays correct — which is precisely the
+         -- the same amount while ads_sales stays correct, which is precisely the
          -- shape of "ads match Amazon but organic does not".
          SELECT asin,
                 SUM(quantity) AS total_units_sold,
@@ -3347,7 +3347,7 @@ export const advertisingRepository = {
               -- on the row. A scalar subquery can only contribute one value, and takes no
               -- bind parameter, so the ordering below is untouched. Same pattern as
               -- adGroupMeta() in the ad-group list. It is here because a product ad whose
-              -- ad group is paused is not running, however ENABLED the ad itself is — the
+              -- ad group is paused is not running, however ENABLED the ad itself is, the
               -- UI needs all three levels to state that honestly.
               (SELECT ag.ad_group_state FROM advertising_campaign_ad_groups ag
                 WHERE ag.ad_group_id = sp_advertised_product_report.ad_group_id LIMIT 1) AS ad_group_state,

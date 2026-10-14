@@ -52,7 +52,7 @@ describe('matchPlanName', () => {
 
   it('matches a tier name embedded in a longer product name', () => {
     // Stripe products are named things like "Bid Bison — Scale (monthly)".
-    expect(matchPlanName('Bid Bison — Scale (monthly)')).toBe('scale');
+    expect(matchPlanName('Bid Bison, Scale (monthly)')).toBe('scale');
     expect(matchPlanName('Growth Plan')).toBe('growth');
   });
 
@@ -110,7 +110,7 @@ describe('normalizePlanName', () => {
   });
 });
 
-describe('PLAN_LIMITS — marketplace count is what the tiers actually differ on', () => {
+describe('PLAN_LIMITS, marketplace count is what the tiers actually differ on', () => {
   it('steps 1 → 2 → 3 → unlimited across the four tiers', () => {
     expect(PLAN_LIMITS.starter.max_marketplaces).toBe(1);
     expect(PLAN_LIMITS.growth.max_marketplaces).toBe(2);
@@ -140,7 +140,7 @@ describe('PLAN_LIMITS — marketplace count is what the tiers actually differ on
     }
   });
 
-  it('every tier defines the full PlanLimits shape — no missing key defaults to undefined', () => {
+  it('every tier defines the full PlanLimits shape, no missing key defaults to undefined', () => {
     const required = [
       'max_marketplaces', 'max_users', 'max_projects', 'api_calls_per_day',
       'data_retention_days', 'campaigns_per_account', 'ad_groups_per_campaign',
@@ -151,7 +151,7 @@ describe('PLAN_LIMITS — marketplace count is what the tiers actually differ on
     }
   });
 
-  it('no tier caps campaigns, ad groups or keywords — those are all unlimited now', () => {
+  it('no tier caps campaigns, ad groups or keywords, those are all unlimited now', () => {
     for (const tier of ALL_TIERS) {
       expect(PLAN_LIMITS[tier].campaigns_per_account).toBe(-1);
       expect(PLAN_LIMITS[tier].ad_groups_per_campaign).toBe(-1);
@@ -205,7 +205,7 @@ describe('modules and features are the same across tiers (by design)', () => {
 });
 
 describe('isAutomationEnabled / isRuleManagementEnabled no longer gate anything', () => {
-  it('automation is enabled on every tier — no tier sits at 0 runs/day', () => {
+  it('automation is enabled on every tier, no tier sits at 0 runs/day', () => {
     // Previously the entry tier had automation_runs_per_day: 0, which made this
     // a real gate. It is now a constant `true`; any UI still branching on it is
     // dead code. If a tier reintroduces 0, this test fails and the UI needs

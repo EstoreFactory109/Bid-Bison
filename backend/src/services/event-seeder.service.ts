@@ -345,7 +345,7 @@ function resolveAdvDetails(
     }
   }
 
-  logger.warn(`eventSeeder: no ADV mapping for event_name "${eventName}" — using raw fallback`);
+  logger.warn(`eventSeeder: no ADV mapping for event_name "${eventName}", using raw fallback`);
   return {
     campaign_type:   '',
     record_type:     eventName,
@@ -672,7 +672,7 @@ export const eventSeederService = {
     }
 
     logger.info(
-      `eventSeeder: seedAll complete — ${totalCreated} new events across ${users.length} users`,
+      `eventSeeder: seedAll complete - ${totalCreated} new events across ${users.length} users`,
     );
     return totalCreated;
   },
@@ -699,7 +699,7 @@ export const eventSeederService = {
     // user-setting routes stay reachable on a locked account — cannot restart
     // fetching for a seller who is past the no-card window.
     if (!(await dataFetchGate.isAllowed(userId))) {
-      logger.info(`eventSeeder: seedForUser skipped userId=${userId} — no card, data fetching paused`);
+      logger.info(`eventSeeder: seedForUser skipped userId=${userId}, no card, data fetching paused`);
       return 0;
     }
 
@@ -847,7 +847,7 @@ export const eventSeederService = {
 
     if (!isFetchAllowedRow(row)) {
       if (row.data_fetch_paused_at == null && (await userRepository.markDataFetchPaused(userId))) {
-        logger.info(`eventSeeder: data fetching paused userId=${userId} — no card after ${NO_CARD_FETCH_DAYS} days`);
+        logger.info(`eventSeeder: data fetching paused userId=${userId}, no card after ${NO_CARD_FETCH_DAYS} days`);
       }
       return false;
     }
@@ -868,7 +868,7 @@ export const eventSeederService = {
 
     const pausedDays = Math.round((Date.now() / 1000 - row.data_fetch_paused_at) / 86_400);
     logger.info(
-      `eventSeeder: data fetching resumed userId=${userId} after ${pausedDays}d — ` +
+      `eventSeeder: data fetching resumed userId=${userId} after ${pausedDays}d, ` +
       `back-filling up to ${RESUME_BACKFILL_DAYS} days`,
     );
     await this.seedForUser(userId, row.db_name);
@@ -962,19 +962,19 @@ export const aiStrategyReportBackfillService = {
           totalRowsInserted  += insertedForTenant;
           // Seed events immediately so SB/SD data lands without waiting for the 01:00 cron.
           await eventSeederService.seedForUser(String(tenant.id), tenant.db_name).catch((err: Error) =>
-            logger.warn(`aiStrategyReportBackfill: seedForUser failed for tenant ${tenant.db_name} — ${err.message}`),
+            logger.warn(`aiStrategyReportBackfill: seedForUser failed for tenant ${tenant.db_name} - ${err.message}`),
           );
         }
       } catch (err) {
         tenantsFailed += 1;
-        logger.warn(`aiStrategyReportBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`aiStrategyReportBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       }
     }
 
     const summary = `aiStrategyReportBackfill: added SB/SD Targeting configs to ${tenantsWithNewRows}/${tenants.length} tenants (${totalRowsInserted} rows)`;
     // Elevate to error when any tenant failed — these tenants' SB/SD rules will match 0 rows
     // silently until the next successful pass, so the failure must be visible.
-    if (tenantsFailed > 0) logger.error(`${summary}; ${tenantsFailed} tenant(s) FAILED — their SB/SD reports may be empty`);
+    if (tenantsFailed > 0) logger.error(`${summary}; ${tenantsFailed} tenant(s) FAILED, their SB/SD reports may be empty`);
     else logger.info(summary);
   },
 };

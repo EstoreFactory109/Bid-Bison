@@ -30,7 +30,7 @@ describe('hashPassword', () => {
     expect(await hashPassword('x')).toMatch(/^\$2[aby]\$10\$/);
   });
 
-  it('is salted — the same password hashes differently every time', async () => {
+  it('is salted, the same password hashes differently every time', async () => {
     const [a, b] = await Promise.all([hashPassword('same'), hashPassword('same')]);
     expect(a).not.toBe(b);
   });
@@ -65,7 +65,7 @@ describe('hashPassword', () => {
   });
 });
 
-describe('comparePassword — bcrypt path', () => {
+describe('comparePassword, bcrypt path', () => {
   it('accepts the correct password', async () => {
     const hash = await hashPassword('CorrectHorse1!');
     expect(await comparePassword('CorrectHorse1!', hash)).toBe(true);
@@ -86,7 +86,7 @@ describe('comparePassword — bcrypt path', () => {
     expect(await comparePassword('', hash)).toBe(false);
   });
 
-  it('does not trim — leading and trailing spaces are significant', async () => {
+  it('does not trim, leading and trailing spaces are significant', async () => {
     const hash = await hashPassword('secret');
     expect(await comparePassword(' secret', hash)).toBe(false);
     expect(await comparePassword('secret ', hash)).toBe(false);
@@ -98,7 +98,7 @@ describe('comparePassword — bcrypt path', () => {
   });
 });
 
-describe('comparePassword — legacy MD5 path', () => {
+describe('comparePassword, legacy MD5 path', () => {
   it('accepts a password whose stored hash is MD5', async () => {
     // The migration case: a PHP-era row that has not been rehashed yet.
     expect(await comparePassword('legacy-pass', md5('legacy-pass'))).toBe(true);
@@ -134,7 +134,7 @@ describe('comparePassword — legacy MD5 path', () => {
   });
 });
 
-describe('comparePassword — routing', () => {
+describe('comparePassword, routing', () => {
   it('routes on the STORED hash, never on the supplied password', async () => {
     // A user submitting a 32-hex-looking password against a bcrypt row still
     // goes down the bcrypt path. This is what stops the weaker comparison from

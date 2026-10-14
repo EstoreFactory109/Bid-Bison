@@ -104,7 +104,7 @@ const StrategyClientsModal = ({
   const errors     = clients.filter((c) => c.status === "error").length;
 
   const title = presetName
-    ? `Client Status — ${presetName}`
+    ? `Client Status - ${presetName}`
     : "Client Status";
 
   return (

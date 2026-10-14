@@ -120,36 +120,36 @@ function historyWeeks(feature: string): any[] {
   if (feature === "bid") {
     return [
       week(0, [
-        row(1, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+        row(1, 771, "Scale Winners, Pour Fuel on What Works (by Bid Bison AI)", {
           changes_applied: 368, entities_touched: 289, bid_increases: 312, bid_decreases: 49,
           budget_changes: 7, avg_bid_change_pct: 11.4,
         }),
-        row(2, 772, "Reduce ACoS — Rein In the Bleeders (by Bid Bison AI)", {
+        row(2, 772, "Reduce ACoS, Rein In the Bleeders (by Bid Bison AI)", {
           changes_applied: 341, changes_failed: 12, entities_touched: 298,
           bid_increases: 0, bid_decreases: 341, avg_bid_change_pct: -13.8,
         }),
-        row(3, 605, "Soft-top summer push — my own rule", {
+        row(3, 605, "Soft-top summer push, my own rule", {
           changes_applied: 146, entities_touched: 131, bid_decreases: 146,
           avg_bid_change_pct: -9.2, undone_at: daysAgo(1), undone_entities: 131,
         }),
       ]),
       week(1, [
-        row(4, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+        row(4, 771, "Scale Winners, Pour Fuel on What Works (by Bid Bison AI)", {
           changes_applied: 294, entities_touched: 241, bid_increases: 277, bid_decreases: 17,
           avg_bid_change_pct: 9.6,
         }),
-        row(5, 772, "Reduce ACoS — Rein In the Bleeders (by Bid Bison AI)", {
+        row(5, 772, "Reduce ACoS, Rein In the Bleeders (by Bid Bison AI)", {
           changes_applied: 188, entities_touched: 170, bid_decreases: 188, avg_bid_change_pct: -16.1,
         }),
       ]),
       week(2, [
-        row(6, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+        row(6, 771, "Scale Winners, Pour Fuel on What Works (by Bid Bison AI)", {
           changes_applied: 412, entities_touched: 337, bid_increases: 365, bid_decreases: 47,
           budget_changes: 3, avg_bid_change_pct: 12.8,
         }),
       ]),
       week(3, [
-        row(7, 771, "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)", {
+        row(7, 771, "Scale Winners, Pour Fuel on What Works (by Bid Bison AI)", {
           changes_applied: 58, entities_touched: 51, bid_increases: 58, avg_bid_change_pct: 7.1,
         }),
       ]),
@@ -159,17 +159,17 @@ function historyWeeks(feature: string): any[] {
   if (feature === "dayparting") {
     return [
       week(0, [
-        row(11, 23, "Jeep Soft Tops — SP Exact", {
+        row(11, 23, "Jeep Soft Tops, SP Exact", {
           changes_applied: 5488, entities_touched: 392, bid_increases: 2744, bid_decreases: 2744,
           avg_bid_change_pct: -0.4,
         }),
-        row(12, 24, "Racks — SP Broad", {
+        row(12, 24, "Racks, SP Broad", {
           changes_applied: 3920, entities_touched: 280, bid_increases: 1960, bid_decreases: 1960,
           avg_bid_change_pct: -0.2,
         }),
       ]),
       week(1, [
-        row(13, 23, "Jeep Soft Tops — SP Exact", {
+        row(13, 23, "Jeep Soft Tops, SP Exact", {
           changes_applied: 5460, entities_touched: 390, bid_increases: 2730, bid_decreases: 2730,
           avg_bid_change_pct: -0.4,
         }),
@@ -228,27 +228,27 @@ const PLAN_DETAIL = {
     summary: PLANS[0]!.summary,
     assignments: [
       { campaignId: "c-4471", presetKey: "scale_winners", confidence: "high", source: "ai",
-        reason: "ACoS 19% against a 28% target across 41 orders — room to buy more of this." },
+        reason: "ACoS 19% against a 28% target across 41 orders, room to buy more of this." },
       { campaignId: "c-4478", presetKey: "reduce_acos", confidence: "high", source: "ai",
         reason: "ACoS 46% and climbing for three weeks; spend is outrunning the sales." },
       { campaignId: "c-4502", presetKey: "maintain_acos", confidence: "medium", source: "ai",
         reason: "Sitting within a point of target. Nothing to fix." },
       { campaignId: "c-4510", presetKey: "new_launch", confidence: "medium", source: "rule_based",
-        reason: "31 days old with 6 orders — still gathering data." },
+        reason: "31 days old with 6 orders, still gathering data." },
     ],
     harvesting: { enabled: true, campaignIds: ["c-4471", "c-4502"], minClicks: 12, maxAcosMultiple: 1.1 },
     negation: { enabled: true, minClicksNoSale: 18, matchType: "NEGATIVE_EXACT" },
-    notes: ["Nine campaigns were left alone — too few clicks this window to tell anything from."],
+    notes: ["Nine campaigns were left alone, too few clicks this window to tell anything from."],
   }),
   rejections: PLANS[0]!.rejections,
 };
 
 /** Dry-run rows for the Review dialog's preview table. */
 const DRY_RUN_ROWS = [
-  { id: 1, campaign_name: "Jeep Soft Tops — SP Exact", keyword_text: "jeep soft top", match_type: "EXACT", old_bid: 0.31, new_bid: 0.36, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
-  { id: 2, campaign_name: "Jeep Soft Tops — SP Exact", keyword_text: "jk soft top replacement", match_type: "PHRASE", old_bid: 0.95, new_bid: 1.01, display_change_text: "G2 Some room, push gently: +6%", status: "dry_run" },
-  { id: 3, campaign_name: "Racks — SP Broad", keyword_text: "wrangler roof rack", match_type: "BROAD", old_bid: 0.78, new_bid: 0.90, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
-  { id: 4, campaign_name: "Summer Tops — SP Exact", keyword_text: "bikini top jeep", match_type: "EXACT", old_bid: 0.25, new_bid: 0.22, display_change_text: "G3 Trim laggards: -12%", status: "dry_run" },
+  { id: 1, campaign_name: "Jeep Soft Tops, SP Exact", keyword_text: "jeep soft top", match_type: "EXACT", old_bid: 0.31, new_bid: 0.36, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
+  { id: 2, campaign_name: "Jeep Soft Tops, SP Exact", keyword_text: "jk soft top replacement", match_type: "PHRASE", old_bid: 0.95, new_bid: 1.01, display_change_text: "G2 Some room, push gently: +6%", status: "dry_run" },
+  { id: 3, campaign_name: "Racks, SP Broad", keyword_text: "wrangler roof rack", match_type: "BROAD", old_bid: 0.78, new_bid: 0.90, display_change_text: "G1 Lots of room, push hard: +15%", status: "dry_run" },
+  { id: 4, campaign_name: "Summer Tops, SP Exact", keyword_text: "bikini top jeep", match_type: "EXACT", old_bid: 0.25, new_bid: 0.22, display_change_text: "G3 Trim laggards: -12%", status: "dry_run" },
 ];
 
 const UNDO_REASON: Record<string, string | null> = {
@@ -264,7 +264,7 @@ const UNDO_PREVIEW = {
   feature: "bid",
   week_start: THIS_WEEK,
   scope_id: 771,
-  scope_name: "Scale Winners — Pour Fuel on What Works (by Bid Bison AI)",
+  scope_name: "Scale Winners, Pour Fuel on What Works (by Bid Bison AI)",
   currency: "$",
   supported: true,
   unavailable_reason: null,
@@ -272,11 +272,11 @@ const UNDO_PREVIEW = {
   unrestorable: 9,
   already_original: 4,
   sample: [
-    { label: "jeep soft top", campaign_name: "Jeep Soft Tops — SP Exact", current: "$0.52", original: "$0.31" },
-    { label: "wrangler roof rack", campaign_name: "Racks — SP Broad", current: "$1.14", original: "$0.78" },
-    { label: "jk soft top replacement", campaign_name: "Jeep Soft Tops — SP Phrase", current: "$0.89", original: "$0.95" },
-    { label: "bikini top jeep", campaign_name: "Summer Tops — SP Exact", current: "$0.41", original: "$0.25" },
-    { label: "tj soft top black", campaign_name: "Jeep Soft Tops — SP Broad", current: "$0.67", original: "$0.44" },
+    { label: "jeep soft top", campaign_name: "Jeep Soft Tops, SP Exact", current: "$0.52", original: "$0.31" },
+    { label: "wrangler roof rack", campaign_name: "Racks, SP Broad", current: "$1.14", original: "$0.78" },
+    { label: "jk soft top replacement", campaign_name: "Jeep Soft Tops, SP Phrase", current: "$0.89", original: "$0.95" },
+    { label: "bikini top jeep", campaign_name: "Summer Tops, SP Exact", current: "$0.41", original: "$0.25" },
+    { label: "tj soft top black", campaign_name: "Jeep Soft Tops, SP Broad", current: "$0.67", original: "$0.44" },
   ],
 };
 

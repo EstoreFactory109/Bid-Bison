@@ -81,14 +81,14 @@ describe('snapshot expressions (all_targeting_list / all_search_term_list)', () 
     );
   });
 
-  it('14d reads every row from the 14-day column — SB/SD are stored there either way', () => {
+  it('14d reads every row from the 14-day column, SB/SD are stored there either way', () => {
     expect(snapshotSalesExpr('14d')).toBe('sales14d');
     expect(snapshotOrdersExpr('14d')).toBe('purchases14d');
   });
 });
 
 describe('request scope', () => {
-  it('is the default outside any request — workers, rules, weekly email', () => {
+  it('is the default outside any request, workers, rules, weekly email', () => {
     expect(currentAttributionWindow()).toBe('7d');
   });
 

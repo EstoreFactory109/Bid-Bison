@@ -84,7 +84,7 @@ class AiProvider {
     this.enabled = this.apiKey.length > 0;
 
     if (!this.enabled) {
-      logger.warn('ai-provider: OPENAI_API_KEY not set — AI completions disabled, falling back to rule-based analysis');
+      logger.warn('ai-provider: OPENAI_API_KEY not set, AI completions disabled, falling back to rule-based analysis');
     }
   }
 
@@ -187,11 +187,11 @@ class AiProvider {
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
         if (err instanceof NonRetryableAiError) {
-          logger.error(`ai-provider: non-retryable failure — ${lastError.message}`);
+          logger.error(`ai-provider: non-retryable failure - ${lastError.message}`);
           throw lastError;
         }
         if (attempt < MAX_RETRIES) {
-          logger.warn(`ai-provider: attempt ${attempt + 1} failed — ${lastError.message}`);
+          logger.warn(`ai-provider: attempt ${attempt + 1} failed - ${lastError.message}`);
         }
       }
     }

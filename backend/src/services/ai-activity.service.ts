@@ -21,7 +21,7 @@ export function ensureAiTables(dbName: string): Promise<void> {
   if (!run) {
     run = aiCheckSchemaService.ensureForTenant(dbName).catch((err: unknown) => {
       ready.delete(dbName);
-      logger.warn(`ai-activity: tables not ready for ${dbName} — ${(err as Error).message}`);
+      logger.warn(`ai-activity: tables not ready for ${dbName} - ${(err as Error).message}`);
     });
     ready.set(dbName, run);
   }
@@ -152,7 +152,7 @@ export const aiActivityService = {
       pool.query<RowDataPacket[]>(
         `SELECT verdict, COUNT(*) AS n FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict`, [marketplaceId]),
     ]).catch((err: unknown) => {
-      logger.warn(`ai-activity: summary read failed for ${dbName} — ${(err as Error).message}`);
+      logger.warn(`ai-activity: summary read failed for ${dbName} - ${(err as Error).message}`);
       return [[[{ n: 0, next_at: null }]], [[]], [[{ n: 0 }]], [[{ n: 0 }]], [[]]] as unknown as Array<[RowDataPacket[]]>;
     });
 
@@ -314,7 +314,7 @@ export const aiActivityService = {
         since: Math.min(...perMarket.map((r) => Number(r['first']))) || null,
       };
     } catch (err) {
-      logger.warn(`ai-activity: retention read failed for ${dbName} — ${(err as Error).message}`);
+      logger.warn(`ai-activity: retention read failed for ${dbName} - ${(err as Error).message}`);
       return none;
     }
   },

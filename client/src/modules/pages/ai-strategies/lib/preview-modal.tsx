@@ -128,7 +128,7 @@ const PreviewModal = (props) => {
 
   return (
     <Modal
-      title="Preview — what this strategy would change"
+      title="Preview, what this strategy would change"
       open={show}
       onCancel={onHide}
       footer={null}
@@ -136,7 +136,7 @@ const PreviewModal = (props) => {
       destroyOnClose
     >
       <div className="mb-3 d-flex gap-3 align-items-center flex-wrap">
-        <Tag color="blue">Dry-run only — nothing is sent to Amazon</Tag>
+        <Tag color="blue">Dry-run only, nothing is sent to Amazon</Tag>
         {!loading && (
           <>
             <Tag color="green">{raised} bids raised</Tag>
@@ -155,7 +155,7 @@ const PreviewModal = (props) => {
         </div>
       ) : rows.length === 0 ? (
         <div className="text-center text-muted py-10">
-          No changes predicted yet. The preview may still be processing — close and reopen
+          No changes predicted yet. The preview may still be processing, close and reopen
           in a few seconds, or your current data may not match any of this strategy's rules.
         </div>
       ) : (

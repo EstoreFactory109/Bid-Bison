@@ -92,7 +92,7 @@ describe('restoreOrphanedBids', () => {
     expect(upd?.params).toEqual([0.8, 50]);
   });
 
-  it('only tidies neutral orphans — no Amazon call', async () => {
+  it('only tidies neutral orphans, no Amazon call', async () => {
     orphans = [orphan(1, 'K1', 0.8, 1)];
 
     await daypartingRestoreService.restoreOrphanedBids('esf_db_a', 'MKT');

@@ -24,7 +24,7 @@
 import { describe, expect, it } from 'vitest';
 import { escapeCsvField, rowsToCsv } from '../../utils/export.util.js';
 
-describe('escapeCsvField — RFC 4180 quoting', () => {
+describe('escapeCsvField, RFC 4180 quoting', () => {
   it('leaves a plain value alone', () => {
     expect(escapeCsvField('Brand Defense')).toBe('Brand Defense');
     expect(escapeCsvField(42)).toBe('42');
@@ -99,7 +99,7 @@ describe('rowsToCsv', () => {
     expect(rowsToCsv(rows)).toBe('campaign,spend,sales\nAlpha,10,40\nBeta,20,100');
   });
 
-  it('returns an empty string for no rows — no header-only file', () => {
+  it('returns an empty string for no rows, no header-only file', () => {
     // A caller streaming this straight to a download produces a 0-byte file
     // rather than a file with just headers. Pinned because the client's
     // DownloadCsvUsingApi checks the blob type, not its length.

@@ -590,7 +590,7 @@ export const userRepository = {
           SET pending_reports = GREATEST(0, COALESCE(pending_reports, 0) + ${delta}),
               updated_at       = ${now}
           WHERE id = ${n}`,
-    ).catch(() => null);   // non-critical — Lambda sync is the authoritative fallback
+    ).catch(() => null);   // non-critical, Lambda sync is the authoritative fallback
   },
 
   /**

@@ -126,7 +126,7 @@ export default function UndoModal({
                   options!.first == null
                     ? "We don't know what it was at the start."
                     : sameFirst
-                      ? "What it was at the very start — the same as the last value."
+                      ? "What it was at the very start, the same as the last value."
                       : "What it was at the very start, before any change."
                 }
               />

@@ -233,7 +233,7 @@ describe('buildSbAdPayload', () => {
     expect(buildSbAdPayload({ ...base, creative: {} })['name']).toBe('Ad 1');
   });
 
-  it('coerces the ids to strings — Amazon rejects numeric ids on this resource', () => {
+  it('coerces the ids to strings, Amazon rejects numeric ids on this resource', () => {
     const payload = buildSbAdPayload({
       campaignId: 111 as unknown as string,
       adGroupId: 222 as unknown as string,

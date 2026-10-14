@@ -6,7 +6,7 @@ import { logger } from '../utils/logger.js';
 // `conversion_rates`.
 const API_URL = 'https://open.er-api.com/v6/latest/USD';
 const REDIS_CACHE_KEY = 'exchange_rates:usd';
-const REDIS_CACHE_TTL_SECONDS = 86_400; // 24h — matches "refresh daily" without a dedicated cron
+const REDIS_CACHE_TTL_SECONDS = 86_400; // 24h, matches "refresh daily" without a dedicated cron
 const FETCH_TIMEOUT_MS = 8_000;
 
 interface ExchangeRateApiResponse {
@@ -44,13 +44,13 @@ async function fetchLiveRates(): Promise<Record<string, number> | null> {
     // count (API degraded, partial response) is worth flagging even though the shape checked
     // out, without treating it as an outright failure.
     if (count < 20) {
-      logger.warn(`exchange-rate: live fetch returned only ${count} currencies — using it, but this looks degraded`);
+      logger.warn(`exchange-rate: live fetch returned only ${count} currencies, using it, but this looks degraded`);
     } else {
-      logger.info(`exchange-rate: live fetch succeeded — ${count} currencies`);
+      logger.info(`exchange-rate: live fetch succeeded - ${count} currencies`);
     }
     return body.rates;
   } catch (err) {
-    logger.warn(`exchange-rate: live fetch failed — ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`exchange-rate: live fetch failed - ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
 }
@@ -61,7 +61,7 @@ async function readCachedRates(): Promise<Record<string, number> | null> {
     if (!raw) return null;
     return JSON.parse(raw) as Record<string, number>;
   } catch (err) {
-    logger.warn(`exchange-rate: failed to read Redis cache — ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`exchange-rate: failed to read Redis cache - ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
 }
@@ -73,7 +73,7 @@ function cacheRates(rates: Record<string, number>): void {
     .set(REDIS_CACHE_KEY, JSON.stringify(rates), 'EX', REDIS_CACHE_TTL_SECONDS)
     .then(() => logger.info(`exchange-rate: cached ${Object.keys(rates).length} rates in Redis (TTL ${REDIS_CACHE_TTL_SECONDS}s)`))
     .catch((err: unknown) =>
-      logger.warn(`exchange-rate: failed to cache rates in Redis — ${err instanceof Error ? err.message : String(err)}`),
+      logger.warn(`exchange-rate: failed to cache rates in Redis - ${err instanceof Error ? err.message : String(err)}`),
     );
 }
 
@@ -100,10 +100,10 @@ export async function getExchangeRates(fallback: Record<string, number>): Promis
 
   const cached = await readCachedRates();
   if (cached) {
-    logger.info(`exchange-rate: live fetch unavailable — using ${Object.keys(cached).length} Redis-cached rates`);
+    logger.info(`exchange-rate: live fetch unavailable, using ${Object.keys(cached).length} Redis-cached rates`);
     return cached;
   }
 
-  logger.warn(`exchange-rate: no live or cached rates available — using ${Object.keys(fallback).length}-currency hardcoded fallback table`);
+  logger.warn(`exchange-rate: no live or cached rates available, using ${Object.keys(fallback).length}-currency hardcoded fallback table`);
   return fallback;
 }

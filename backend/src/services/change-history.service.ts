@@ -526,7 +526,7 @@ export function restorePlanFor(c: UndoCandidate): RestorePlan | null {
       // Comparing to a cent: floats from two different code paths are never exactly equal,
       // and re-sending a bid that is already right costs an API call and a rate-limit slot.
       noop: c.current_bid != null && Math.abs(c.current_bid - c.original_bid) < 0.005,
-      currentLabel: c.current_bid ?? '—',
+      currentLabel: c.current_bid ?? '-',
       originalLabel: c.original_bid,
     };
   }
@@ -534,7 +534,7 @@ export function restorePlanFor(c: UndoCandidate): RestorePlan | null {
     return {
       kind: 'budget',
       noop: c.current_budget != null && Math.abs(c.current_budget - c.original_budget) < 0.005,
-      currentLabel: c.current_budget ?? '—',
+      currentLabel: c.current_budget ?? '-',
       originalLabel: c.original_budget,
     };
   }

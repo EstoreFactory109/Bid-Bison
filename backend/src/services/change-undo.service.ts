@@ -471,6 +471,6 @@ async function updateLocalCopy(
       );
     }
   } catch (err) {
-    logger.warn(`history: local copy not updated for ${row.entity_type} ${id} — ${(err as Error).message}`);
+    logger.warn(`history: local copy not updated for ${row.entity_type} ${id} - ${(err as Error).message}`);
   }
 }

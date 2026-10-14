@@ -332,7 +332,7 @@ const Keyword = () => {
       DisplayNotification(
         "success",
         "Updated Successfully",
-        "Bid updated. Changes will reflect on Amazon shortly — please check tomorrow for confirmation."
+        "Bid updated. Changes will reflect on Amazon shortly, please check tomorrow for confirmation."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);
@@ -355,7 +355,7 @@ const Keyword = () => {
       DisplayNotification(
         "success",
         "Updated Successfully",
-        "Status updated. Changes will reflect on Amazon shortly — please check tomorrow for confirmation."
+        "Status updated. Changes will reflect on Amazon shortly, please check tomorrow for confirmation."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);
@@ -413,7 +413,7 @@ const Keyword = () => {
             <AiBadge info={aiBadges[String(record?.keyword_id ?? "")]} />
           </div>
         ) : (
-          <span className="text-muted">—</span>
+          <span className="text-muted">-</span>
         );
       },
     },

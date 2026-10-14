@@ -110,7 +110,7 @@ export default function BillingStep({ onContinue }: Props) {
     const url = response?.data?.data?.url ?? response?.data?.url;
     if (response?.status && url) {
       window.location.assign(url);
-      return true; // leaving the page — leave the button spinning
+      return true; // leaving the page, leave the button spinning
     }
     DisplayNotification('error', 'Error', response?.message || fallback);
     return false;
@@ -292,7 +292,7 @@ export default function BillingStep({ onContinue }: Props) {
         <i className="fas fa-gift" />
         <span>
           {hasSubscription && !hasPaymentMethod
-            ? `Your ${trialDays}-day free trial is already running. Pick the plan that matches how many marketplaces you sell in — you won't be charged until the trial ends.`
+            ? `Your ${trialDays}-day free trial is already running. Pick the plan that matches how many marketplaces you sell in, you won't be charged until the trial ends.`
             : `Every plan includes a ${trialDays}-day free trial. Pick the one that matches how many Amazon marketplaces you sell in.`}
         </span>
       </div>
@@ -374,7 +374,7 @@ export default function BillingStep({ onContinue }: Props) {
           <>
             {hasSubscription && (
               <button type="button" className="onb-explore-link" onClick={onContinue}>
-                Skip for now — decide before my trial ends &#8594;
+                Skip for now, decide before my trial ends &#8594;
               </button>
             )}
             <Button type="primary" size="large" onClick={onContinue}>

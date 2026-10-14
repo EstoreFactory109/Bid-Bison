@@ -48,7 +48,7 @@ beforeEach(() => {
   repo.upsertNegatives.mockResolvedValue(0);
 });
 
-describe('createNegativeKeywords — SP and SB together', () => {
+describe('createNegativeKeywords, SP and SB together', () => {
   it('sends each item to its own ad type endpoint', async () => {
     createNegativeKeywords.mockResolvedValue([{ code: 'SUCCESS', keywordId: 'n1' }]);
     createSBNegativeKeywords.mockResolvedValue([{ code: 'SUCCESS', keywordId: 'n2' }]);

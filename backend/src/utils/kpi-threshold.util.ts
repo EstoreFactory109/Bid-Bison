@@ -13,7 +13,7 @@ const THRESHOLDS: Record<string, ThresholdConfig> = {
     warning: v => v <= 40,
     message: (v, s) =>
       s === 'good'    ? `ACoS ${v}% is excellent` :
-      s === 'warning' ? `ACoS ${v}% is elevated — consider bid reduction` :
+      s === 'warning' ? `ACoS ${v}% is elevated, consider bid reduction` :
                         `ACoS ${v}% is critically high`,
   },
   roas: {
@@ -29,7 +29,7 @@ const THRESHOLDS: Record<string, ThresholdConfig> = {
     warning: v => v >= 0.15,
     message: (v, s) =>
       s === 'good'    ? `CTR ${v}% is healthy` :
-      s === 'warning' ? `CTR ${v}% is low — review ad copy and targeting` :
+      s === 'warning' ? `CTR ${v}% is low, review ad copy and targeting` :
                         `CTR ${v}% is critically low`,
   },
   cvr: {
@@ -46,7 +46,7 @@ const THRESHOLDS: Record<string, ThresholdConfig> = {
     message: (v, s) =>
       s === 'good'    ? `CPC $${v} is efficient` :
       s === 'warning' ? `CPC $${v} is elevated` :
-                        `CPC $${v} is very high — reduce bids`,
+                        `CPC $${v} is very high, reduce bids`,
   },
 };
 

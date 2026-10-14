@@ -143,7 +143,7 @@ export function sweepIdleTenantPools(now = Date.now()): string[] {
     // synchronously rather than returning a promise, and a throw in this loop
     // would abandon every remaining tenant.
     try {
-      void Promise.resolve(pool?.end()).catch(() => { /* already closing — gone either way */ });
+      void Promise.resolve(pool?.end()).catch(() => { /* already closing, gone either way */ });
     } catch { /* same */ }
   }
   return evicted;

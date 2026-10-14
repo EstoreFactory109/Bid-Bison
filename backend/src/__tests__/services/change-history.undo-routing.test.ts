@@ -25,7 +25,7 @@ const base: UndoCandidate = {
   entity_id: 'kw-1',
   entity_text: 'jeep soft top',
   campaign_id: 'c-1',
-  campaign_name: 'Jeep — SP',
+  campaign_name: 'Jeep, SP',
   ad_group_id: 'ag-1',
   match_type: 'EXACT',
   advertising_type: 'SPONSORED_PRODUCTS',
@@ -124,7 +124,7 @@ describe('routeKey', () => {
   });
 });
 
-describe('undoUnavailableReason — the tabs where Undo is not a value restore', () => {
+describe('undoUnavailableReason, the tabs where Undo is not a value restore', () => {
   it('allows bids and day parting', () => {
     expect(undoUnavailableReason('bid')).toBeNull();
     expect(undoUnavailableReason('dayparting')).toBeNull();

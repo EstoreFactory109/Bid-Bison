@@ -231,7 +231,7 @@ const RecommendationAndAlerts = () => {
       color: "#11b391",
       what: "This product is losing the Buy Box for part of the time.",
       why: "Its Buy Box win percentage has dropped below 100%.",
-      action: "Review pricing, stock levels, and fulfillment — ad spend is wasted on clicks when you don't hold the Buy Box.",
+      action: "Review pricing, stock levels, and fulfillment, ad spend is wasted on clicks when you don't hold the Buy Box.",
     },
     {
       type: "Different SKUs of Same ASINs Not Being Advertised",
@@ -259,7 +259,7 @@ const RecommendationAndAlerts = () => {
       icon: <img src="/assets/media/file.png" style={{ width: "30px" }} />,
       color: "#f7981e",
       what: "This campaign is not currently running.",
-      why: "The campaign's status is not ENABLED — it may have been rejected or paused by Amazon.",
+      why: "The campaign's status is not ENABLED, it may have been rejected or paused by Amazon.",
       action: "Open the campaign in the Advertising Console to see the rejection reason, fix it, and resubmit.",
     },
     {
@@ -280,7 +280,7 @@ const RecommendationAndAlerts = () => {
       color: "#f2235f",
       what: "Advertising cost of sales (ACoS) has increased significantly.",
       why: "ACoS over the last 14 days is at least 5 percentage points higher than the prior 14-day period.",
-      action: "Review bids and search-term performance — lower bids on underperforming keywords/targets to bring ACoS back down.",
+      action: "Review bids and search-term performance, lower bids on underperforming keywords/targets to bring ACoS back down.",
     },
     {
       type: "Getting Negative Product Reviews",
@@ -298,7 +298,7 @@ const RecommendationAndAlerts = () => {
       color: "#fc5a15",
       what: "You've received seller feedback rated 3 stars or lower.",
       why: "One or more recent feedback entries have a rating ≤ 3.",
-      action: "Review the feedback and resolve the customer's issue — poor seller feedback can hurt account health and Buy Box eligibility.",
+      action: "Review the feedback and resolve the customer's issue, poor seller feedback can hurt account health and Buy Box eligibility.",
     },
     {
       type: "Advertising Performance Reduced (Trend)",
@@ -321,7 +321,7 @@ const RecommendationAndAlerts = () => {
       color: "#84c64a",
       what: "This product has had an unresolved inventory/listing issue for an extended period.",
       why: "The issue (out of stock, suppressed, blocked, or stranded) has stayed open for more than 3 days.",
-      action: "Resolve the underlying issue in Seller Central as soon as possible — the longer it stays open, the more it hurts organic and ad performance.",
+      action: "Resolve the underlying issue in Seller Central as soon as possible, the longer it stays open, the more it hurts organic and ad performance.",
     },
     {
       type: "Sales Price Changes",

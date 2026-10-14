@@ -31,7 +31,7 @@ const SubscriptionLocked = () => {
       ? {
           title: "Your Free Trial Has Ended",
           message:
-            "Add a payment method to restore access. Your campaigns, rules and history are all still here — nothing has been deleted.",
+            "Add a payment method to restore access. Your campaigns, rules and history are all still here, nothing has been deleted.",
         }
       : status === "canceled" || status === "inactive" || status === "canceling"
       ? {

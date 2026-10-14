@@ -32,7 +32,7 @@ const sqlOf = (i: number): string => String(query.mock.calls[i]?.[0] ?? '').repl
 
 beforeEach(() => answer());
 
-describe('listSearchTerms — the harvest tab', () => {
+describe('listSearchTerms, the harvest tab', () => {
   it('reads SP only by default, as before', async () => {
     await advertisingRepository.listSearchTerms(DB, Q, 10, 0);
     expect(sqlOf(1)).toContain('FROM sp_search_term_report');
@@ -90,7 +90,7 @@ describe('listSearchTerms — the harvest tab', () => {
   });
 });
 
-describe('listSearchTerms — what counts as "already a keyword"', () => {
+describe('listSearchTerms, what counts as "already a keyword"', () => {
   it('recovers Sponsored Brands keyword text from the SB search-term report', async () => {
     // The sync stores SB keyword ids but not their text, so all_targeting_list alone would
     // never match an SB keyword and every one of them would be offered again.
@@ -118,7 +118,7 @@ describe('listSearchTerms — what counts as "already a keyword"', () => {
   });
 });
 
-describe('listSearchTerms — the Auto/Manual filter', () => {
+describe('listSearchTerms, the Auto/Manual filter', () => {
   it('narrows Sponsored Products rows only, so SB terms survive the negative tab default', async () => {
     // SB campaigns carry no targeting setting. Applied to every row, "Manual" dropped them all.
     await advertisingRepository.listSearchTerms(
@@ -128,7 +128,7 @@ describe('listSearchTerms — the Auto/Manual filter', () => {
   });
 });
 
-describe('listSearchTerms — ASIN search terms', () => {
+describe('listSearchTerms, ASIN search terms', () => {
   it('lists ASIN terms (they are harvested as product targets) instead of filtering them out', async () => {
     await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { includeSb: true, hideExisting: true });
     expect(sqlOf(1)).not.toMatch(/NOT \(LOWER\(TRIM\(search_term\)\) REGEXP/);
@@ -144,7 +144,7 @@ describe('listSearchTerms — ASIN search terms', () => {
   });
 });
 
-describe('getHarvestedTermsInfo — ASIN terms', () => {
+describe('getHarvestedTermsInfo, ASIN terms', () => {
   it('reports existing product targets as ASIN_SAME_AS placements, per campaign', async () => {
     query.mockReset();
     query

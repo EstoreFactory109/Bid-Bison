@@ -622,7 +622,7 @@ async function runProductAlerts(
   // not fetch this data yet. Clear any stale rows so the count shows 0.
   {
     await clearAlerts(pool, marketplaceId, 'negative_product_review');
-    logger.warn(`recommendation-product: negative_product_review skipped — no data source table marketplace=${marketplaceId}`);
+    logger.warn(`recommendation-product: negative_product_review skipped, no data source table marketplace=${marketplaceId}`);
   }
 }
 
@@ -734,7 +734,7 @@ async function checkAndNotify(
   if (!claimed.length) {
     logger.info(
       `recommendation-alert: another run already notified these changes for userId=${data.userId} ` +
-      `marketplace=${data.marketplaceId} — skipping duplicate email`,
+      `marketplace=${data.marketplaceId}, skipping duplicate email`,
     );
     return;
   }

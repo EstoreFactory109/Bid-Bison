@@ -93,7 +93,7 @@ export interface SeedEventRow {
   event_date:             string;   // 'YYYY-MM-DD'
   event_name:             string;
   event_type:             string;
-  event_details:          string;   // JSON string — Lambda reads this
+  event_details:          string;   // JSON string, Lambda reads this
   priority:               number;
   marketplace:            string;
   marketplace_id:         string;

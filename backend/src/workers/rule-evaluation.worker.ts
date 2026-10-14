@@ -127,7 +127,7 @@ export function resolveSubRuleRange(
 function periodToDate(start: string, end: string, label: string): { start: string; end: string } {
   if (start > end) {
     logger.info(
-      `rule-eval: ${label} window is empty today (${start} → ${end}) — the period began ` +
+      `rule-eval: ${label} window is empty today (${start} → ${end}), the period began ` +
       `today and *-to-date ends yesterday, so there is no data to evaluate yet. ` +
       `No entities will match; this is expected on the first day of the period.`,
     );
@@ -201,7 +201,7 @@ async function entitiesToSkip(
     // A failure here empties the skip set (dedup fails OPEN), so in live mode the same
     // entities get re-applied and re-logged. Surface it instead of masquerading as "nothing
     // applied yet" so a real DB fault is diagnosable.
-    logger.error(`rule-eval: entitiesToSkip query failed for rule=${ruleId} — dedup will fail open: ${err instanceof Error ? err.message : String(err)}`);
+    logger.error(`rule-eval: entitiesToSkip query failed for rule=${ruleId}, dedup will fail open: ${err instanceof Error ? err.message : String(err)}`);
     return [[] as RowDataPacket[], null];
   });
 
@@ -472,7 +472,7 @@ async function writeLog(
     }
     catch (e) { lastErr = e; }
   }
-  logger.error(`rule-eval: log insert FAILED after 3 attempts (rule=${p.rule_id} entity=${p.keyword_id ?? p.campaign_id ?? '?'} status=${p.status}) — entity may be re-applied next run: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
+  logger.error(`rule-eval: log insert FAILED after 3 attempts (rule=${p.rule_id} entity=${p.keyword_id ?? p.campaign_id ?? '?'} status=${p.status}), entity may be re-applied next run: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
 }
 
 // ─── apply-then-log helper ──────────────────────────────────────────────────
@@ -591,11 +591,11 @@ export function shouldSkipUnscoped(sub: Record<string, unknown>, campaignIds: st
   const rawCl = typeof raw === 'string' ? raw.trim() : '';
   if (rawCl && rawCl !== '{}' && rawCl !== '[]') {
     logger.error(
-      `rule-eval: rule=${ruleId} campaign_list present but parsed empty (len=${rawCl.length}) — ` +
+      `rule-eval: rule=${ruleId} campaign_list present but parsed empty (len=${rawCl.length}), ` +
       `skipping to avoid a marketplace-wide apply (likely truncated/corrupt campaign_list)`,
     );
   } else {
-    logger.info(`rule-eval: rule=${ruleId} has no campaigns — skipping`);
+    logger.info(`rule-eval: rule=${ruleId} has no campaigns, skipping`);
   }
   return true;
 }
@@ -679,7 +679,7 @@ async function executeBidRule(
   if (!keywords.length) {
     logger.info(
       `rule-eval: bid rule=${ruleId} found 0 keywords ` +
-      `(campaigns=${campaignIds.length}, window=${start}..${end}) — ` +
+      `(campaigns=${campaignIds.length}, window=${start}..${end}), ` +
       `no enabled keyword-level data for the selected campaigns. ` +
       `Note: auto/PAT campaigns use targets, not keywords, and are not evaluated by this path.`,
     );
@@ -925,7 +925,7 @@ async function executePortfolioBudgetRule(
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const portfolioIds = (safeJson<unknown[]>(sub['portfolio_ids'], []) as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean);
   if (!criteria.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no criteria, skipping`); return; }
-  if (!portfolioIds.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no portfolios — skipping`); return; }
+  if (!portfolioIds.length) { logger.info(`rule-eval: portfolio rule=${ruleId} has no portfolios, skipping`); return; }
 
   // Portfolio-level metrics don't include orders/cvr (not aggregated per portfolio); those would
   // evaluate as 0 and make a criterion like `orders < N` or `cvr < N` match unconditionally.
@@ -933,7 +933,7 @@ async function executePortfolioBudgetRule(
   const UNAVAILABLE = new Set(['unit_ordered', 'total_orders', 'cvr']);
   const badAttr = (criteria as Array<Record<string, unknown>>).find((c) => UNAVAILABLE.has(String(c?.['attribute'] ?? '')));
   if (badAttr) {
-    logger.warn(`rule-eval: portfolio rule=${ruleId} uses a metric not available at portfolio level ("${String(badAttr['attribute'])}") — skipping to avoid a false match`);
+    logger.warn(`rule-eval: portfolio rule=${ruleId} uses a metric not available at portfolio level ("${String(badAttr['attribute'])}"), skipping to avoid a false match`);
     return;
   }
 
@@ -1489,7 +1489,7 @@ async function resolveGuardAsins(
     params,
   ).catch((err) => {
     // Degrades to the Sponsored Products catalogue rather than abandoning the run.
-    logger.warn(`rule-eval: inventory guard SD ASIN-scope query failed — SD-only products will not be watched: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`rule-eval: inventory guard SD ASIN-scope query failed, SD-only products will not be watched: ${err instanceof Error ? err.message : String(err)}`);
     return [[] as RowDataPacket[], null];
   });
 
@@ -1576,7 +1576,7 @@ async function loadProductAds(
     ).catch((err) => {
       // Degrades to Sponsored Products only rather than abandoning the run: half a
       // pause still stops half the wasted spend, and the log says which half.
-      logger.warn(`rule-eval: inventory guard SD ad query failed — SD ads will not be paused: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(`rule-eval: inventory guard SD ad query failed, SD ads will not be paused: ${err instanceof Error ? err.message : String(err)}`);
       return [[] as RowDataPacket[], null];
     });
 
@@ -1712,7 +1712,7 @@ async function loadStockByAsin(
         unknown.set(
           asin,
           entry.sawFbaZero
-            ? 'the FBA inventory report has no row for this product, and its listing shows 0 — which is also what an un-synced FBA listing shows, so it is not read as out of stock'
+            ? 'the FBA inventory report has no row for this product, and its listing shows 0, which is also what an un-synced FBA listing shows, so it is not read as out of stock'
             : 'the FBA inventory report has no row for this product and its listing carries no stock figure',
         );
       }
@@ -2026,7 +2026,7 @@ async function executeInventoryGuardRule(
 
   if (!universe.length) {
     logger.info(
-      `rule-eval: inventory guard rule=${ruleId} found no advertised products in scope — ` +
+      `rule-eval: inventory guard rule=${ruleId} found no advertised products in scope, ` +
       `the advertising reports hold no rows for this marketplace`,
     );
     return;
@@ -2062,7 +2062,7 @@ async function executeInventoryGuardRule(
   // ones the advertising reports use.
   const diag = diag0;
   logger.info(
-    `rule-eval: inventory guard rule=${ruleId} inputs — asins=${universe.length} ` +
+    `rule-eval: inventory guard rule=${ruleId} inputs, asins=${universe.length} ` +
     `stockKnown=${stockByAsin.size} stockUnknown=${stockUnknownByAsin.size} ` +
     `salesRowsInWindow=${diag.rowsInWindow} salesLatestDate=${diag.latestDate ?? 'none'} ` +
     `ordersLatestDate=${diag.ordersLatestDate ?? 'none'} window=${start}..${end} ` +
@@ -2072,21 +2072,21 @@ async function executeInventoryGuardRule(
   const anyMatched = diag.matchedByChild + diag.matchedByParent + diag.matchedByOrders;
   if (anyMatched > 0 && diag.matchedByOrders > 0 && !diag.latestDate) {
     logger.info(
-      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report is empty for ` +
+      `rule-eval: inventory guard rule=${ruleId}, fba_sales_and_traffic_report is empty for ` +
       `this marketplace, so demand for ${diag.matchedByOrders} product(s) was taken from the ` +
       `orders report instead. Days of cover is still measured; the sales & traffic report is ` +
       `the preferred source and is worth fixing.`,
     );
   } else if (diag.latestDate && diag.latestDate < start) {
     logger.warn(
-      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report ends at ` +
+      `rule-eval: inventory guard rule=${ruleId}, fba_sales_and_traffic_report ends at ` +
       `${diag.latestDate}, before the window start ${start}, so no product has usable sales ` +
       `history. The sales & traffic report is not syncing; days of cover cannot be judged ` +
       `until it does.`,
     );
   } else if (!diag.latestDate) {
     logger.warn(
-      `rule-eval: inventory guard rule=${ruleId} — fba_sales_and_traffic_report holds no rows ` +
+      `rule-eval: inventory guard rule=${ruleId}, fba_sales_and_traffic_report holds no rows ` +
       `at all for marketplace ${data.marketplaceId}, and the orders report ` +
       `${diag.ordersLatestDate ? `ends at ${diag.ordersLatestDate}` : 'is empty too'}. ` +
       `Check that the 'get_sales_and_traffic_report' and ` +
@@ -2094,7 +2094,7 @@ async function executeInventoryGuardRule(
     );
   } else if (diag.rowsInWindow > 0 && anyMatched === 0) {
     logger.warn(
-      `rule-eval: inventory guard rule=${ruleId} — the sales report has ${diag.rowsInWindow} rows ` +
+      `rule-eval: inventory guard rule=${ruleId}, the sales report has ${diag.rowsInWindow} rows ` +
       `in ${start}..${end} but none of them match any advertised ASIN. The advertising and ` +
       `SP-API reports are keyed differently for this account.`,
     );
@@ -2255,7 +2255,7 @@ async function executeInventoryGuardRule(
       [masterId, data.marketplaceId, td],
     ).catch((err) => {
       logger.warn(
-        `rule-eval: inventory guard rule=${ruleId} could not clear the previous preview — ` +
+        `rule-eval: inventory guard rule=${ruleId} could not clear the previous preview, ` +
         `older rows will remain alongside this one: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
@@ -2338,7 +2338,7 @@ async function executeInventoryGuardRule(
       // would only ever restore half of it. Better to act tomorrow, completely.
       const reason = err instanceof Error ? err.message : String(err);
       logger.error(
-        `rule-eval: inventory guard rule=${ruleId} could not read live product-ad states — ` +
+        `rule-eval: inventory guard rule=${ruleId} could not read live product-ad states, ` +
         `pausing nothing this run: ${reason}`,
       );
       for (const p of toPause) {
@@ -2346,7 +2346,7 @@ async function executeInventoryGuardRule(
           date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
           asin: p.asin,
           display_change_text: `Pause deferred: ${coverOf(p)}`,
-          remark: `${p.explain}; could not confirm which ads are live (${reason}) — nothing paused`,
+          remark: `${p.explain}; could not confirm which ads are live (${reason}), nothing paused`,
           marketplace_id: data.marketplaceId, status: 'failed',
         });
       }
@@ -2502,7 +2502,7 @@ async function executeInventoryGuardRule(
             ? `Pause pending: ${coverOf(p)}`
             : enteredResumeWait
               ? `Waiting for the resume level: ${coverOf(p)}`
-              : isPaused ? 'Still paused — stock unknown' : 'Not evaluated — stock unknown',
+              : isPaused ? 'Still paused, stock unknown' : 'Not evaluated, stock unknown',
           remark: p.inconclusive ? p.explain : `${p.explain}; ${p.decision.reason}`,
           marketplace_id: data.marketplaceId, status: 'skipped',
         });
@@ -2618,7 +2618,7 @@ async function executeSbBidRule(
 
   const keywords = kwRows as RowDataPacket[];
   if (!keywords.length) {
-    logger.info(`rule-eval(SB): sub-rule ${ruleId} found 0 keywords (window=${start}..${end}) — no SB keyword data in sb_targeting_report for this marketplace`);
+    logger.info(`rule-eval(SB): sub-rule ${ruleId} found 0 keywords (window=${start}..${end}), no SB keyword data in sb_targeting_report for this marketplace`);
     return;
   }
 
@@ -3035,7 +3035,7 @@ async function ensureAiTables(dbName: string): Promise<boolean> {
     aiTablesReady.add(dbName);
     return true;
   } catch (err) {
-    logger.warn(`rule-eval: AI check tables unavailable for ${dbName} — running without a check record: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`rule-eval: AI check tables unavailable for ${dbName}, running without a check record: ${err instanceof Error ? err.message : String(err)}`);
     return false;
   }
 }
@@ -3073,7 +3073,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
   if (latest && latest < end) {
     logger.warn(
       `rule-eval: sp_targeting_report latest=${latest} is older than window end=${end} ` +
-      `for userId=${data.userId} marketplace=${data.marketplaceId} — report pipeline may be lagging`,
+      `for userId=${data.userId} marketplace=${data.marketplaceId}, report pipeline may be lagging`,
     );
   }
 
@@ -3127,7 +3127,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       const verdict = isRuleDueToday(schedCfg, today());
       if (!verdict.due) {
         logger.info(
-          `rule-eval: skipping master=${masterId} today — ${verdict.reason} ` +
+          `rule-eval: skipping master=${masterId} today - ${verdict.reason} ` +
           `(userId=${data.userId} marketplace=${data.marketplaceId})`,
         );
         continue;
@@ -3226,7 +3226,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           // KEYWORD bid path over this rule's campaigns — an entirely different
           // rule from the one the seller wrote.
           logger.info(
-            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId} — ` +
+            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId}, ` +
             `its action is not a pause, so there is nothing for the inventory guard to do`,
           );
           continue;
@@ -3236,7 +3236,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           // product and re-enables what it paused, so an ENABLED action here would
           // be a second, conflicting owner of the same ads.
           logger.info(
-            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId} — ` +
+            `rule-eval: skipping products sub-rule ${sub['id']} master=${masterId}, ` +
             `the inventory guard re-enables its own paused ads, so only a Pause action is supported`,
           );
           continue;
@@ -3266,7 +3266,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
         // emit paused/enabled, so this branch is defensive: if an SB/SD rule ever carries a
         // state action, skip it rather than misroute an SB/SD entity id to the SP API.
         logger.info(
-          `rule-eval: skipping ${adType} state sub-rule ${sub['id']} master=${masterId} — ` +
+          `rule-eval: skipping ${adType} state sub-rule ${sub['id']} master=${masterId}, ` +
           `pause/enable is supported for Sponsored Products only`,
         );
       } else if (stateAction) {
@@ -3314,7 +3314,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           }
         } else {
           logger.info(
-            `rule-eval: skipping ${adType} bid sub-rule ${sub['id']} master=${masterId} — unknown ad type`,
+            `rule-eval: skipping ${adType} bid sub-rule ${sub['id']} master=${masterId}, unknown ad type`,
           );
         }
       } else if (actionClass === 'budget') {
@@ -3324,7 +3324,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
         // caps are ad-type-agnostic (a portfolio spans ad types) and always resolve to SP here.
         // Guard: never send an SB/SD campaign-budget rule to the SP endpoint.
         if (scope !== 'portfolios' && adType !== 'SPONSORED_PRODUCTS') {
-          logger.info(`rule-eval: skipping ${adType} budget sub-rule ${sub['id']} master=${masterId} — campaign budget is Sponsored Products only`);
+          logger.info(`rule-eval: skipping ${adType} budget sub-rule ${sub['id']} master=${masterId}, campaign budget is Sponsored Products only`);
           continue;
         }
         try {

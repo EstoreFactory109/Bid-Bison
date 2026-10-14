@@ -92,7 +92,7 @@ describe('unauthenticated', () => {
   });
 });
 
-describe('exemptions — accounts this gate must never judge', () => {
+describe('exemptions, accounts this gate must never judge', () => {
   it('an impersonating admin passes without any lookup', async () => {
     await subscriptionStatusMiddleware(
       primed(seller('paused'), null, { impersonated: true }),
@@ -125,7 +125,7 @@ describe('exemptions — accounts this gate must never judge', () => {
     expect(next).toHaveBeenCalledOnce();
   });
 
-  it('a client OF an agency passes — that access is the agency\'s to grant', async () => {
+  it('a client OF an agency passes, that access is the agency\'s to grant', async () => {
     // agencyAccessState non-null means an agency manages this client, and
     // agencyStatusMiddleware has already ruled on it. Both 'active' and
     // 'inactive' are non-null; the latter was already rejected upstream.
@@ -134,7 +134,7 @@ describe('exemptions — accounts this gate must never judge', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
-  it('an ORGANIZATION is NOT exempt — it is billed like a seller', async () => {
+  it('an ORGANIZATION is NOT exempt, it is billed like a seller', async () => {
     const org = { id: '4', user_type: USER_TYPE.ROLE_ORGANIZATION, stripe_status: 'paused' };
     await subscriptionStatusMiddleware(primed(org), res as never, next);
     expect(res.statusCode).toBe(403);
@@ -159,7 +159,7 @@ describe('the gate itself', () => {
     },
   );
 
-  it('blocks a seller with a NULL status — never subscribed', async () => {
+  it('blocks a seller with a NULL status, never subscribed', async () => {
     await subscriptionStatusMiddleware(primed(seller(null)), res as never, next);
     expect(res.statusCode).toBe(403);
   });
@@ -191,7 +191,7 @@ describe('the gate itself', () => {
 });
 
 describe('the message steers the user to the right remedy', () => {
-  it('past_due says "update your payment method" — they ARE a paying customer', async () => {
+  it('past_due says "update your payment method", they ARE a paying customer', async () => {
     // Telling a declined-card customer their "trial ended" sends them to a
     // Checkout flow that will fail; they need the update-card flow instead.
     await subscriptionStatusMiddleware(primed(seller('past_due')), res as never, next);
@@ -305,7 +305,7 @@ describe('failing OPEN', () => {
     expect(next).toHaveBeenCalledWith();
   });
 
-  it('a paying customer is never locked out by a DB blip — the accepted trade-off', async () => {
+  it('a paying customer is never locked out by a DB blip, the accepted trade-off', async () => {
     findById.mockRejectedValue(new Error('connection lost'));
     await subscriptionStatusMiddleware(
       mockRequest({ user: { id: '42', email: 'a@b.c' } } as never),

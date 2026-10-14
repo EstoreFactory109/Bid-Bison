@@ -420,7 +420,7 @@ export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): P
       await scope.check.recordHolds(scope, recorded);
     } catch (err) {
       logger.warn(
-        `ai-check: could not judge earlier changes for master=${scope.masterId} — acting as before: ` +
+        `ai-check: could not judge earlier changes for master=${scope.masterId}, acting as before: ` +
         `${err instanceof Error ? err.message : String(err)}`,
       );
       return new Set<string>();

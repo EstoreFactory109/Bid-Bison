@@ -259,7 +259,7 @@ export const lifecycleSweepService = {
     if (prepared.kind === 'wait') return;
     if (prepared.kind !== 'send') {
       await lifecycleRepository.recordOutcome(entry, prepared.kind, prepared.reason, now);
-      if (prepared.kind === 'held') logger.warn(`lifecycle: held ${email.key} for user ${user.id} — ${prepared.reason}`);
+      if (prepared.kind === 'held') logger.warn(`lifecycle: held ${email.key} for user ${user.id} - ${prepared.reason}`);
       return;
     }
 

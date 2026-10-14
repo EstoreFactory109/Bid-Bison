@@ -20,7 +20,7 @@ async function context(req: Request): Promise<{ dbName: string; marketplaceId: s
 
 function fail(res: Response, err: unknown, where: string): void {
   const bad = err instanceof BadRequest;
-  if (!bad) logger.error(`ai-activity: ${where} failed — ${err instanceof Error ? err.message : String(err)}`);
+  if (!bad) logger.error(`ai-activity: ${where} failed - ${err instanceof Error ? err.message : String(err)}`);
   res.status(bad ? 400 : 500).json({
     success: false,
     message: bad ? (err as Error).message : 'Something went wrong. Please try again.',

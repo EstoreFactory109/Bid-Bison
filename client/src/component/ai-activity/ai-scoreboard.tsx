@@ -105,7 +105,7 @@ export default function AiScoreboard({
           sub="One check every 48 hours"
         />
         <Stat
-          accent="success" label="Changes that worked" count={s.rate != null ? `${s.rate}%` : "—"}
+          accent="success" label="Changes that worked" count={s.rate != null ? `${s.rate}%` : "-"}
           sub={s.rate != null ? `${s.worked} of ${s.total} judged` : `${s.total} of ${s.min_needed} results in`}
         />
       </div>

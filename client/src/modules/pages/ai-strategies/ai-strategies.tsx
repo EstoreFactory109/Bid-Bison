@@ -135,7 +135,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const openBroadcast = (preset) => {
     setBroadcastPreset(preset);
-    setBroadcastInitial(null); // fresh broadcast — use the preset's own defaults
+    setBroadcastInitial(null); // fresh broadcast, use the preset's own defaults
     setBroadcastOpen(true);
   };
 
@@ -433,7 +433,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           "-"
         ) : (
           <span className="text-gray-900">
-            {r?.bid_floor != null ? `${currencySign}${r.bid_floor}` : "—"} – {r?.bid_ceiling != null ? `${currencySign}${r.bid_ceiling}` : "—"}
+            {r?.bid_floor != null ? `${currencySign}${r.bid_floor}` : "-"} – {r?.bid_ceiling != null ? `${currencySign}${r.bid_ceiling}` : "-"}
           </span>
         ),
     },
@@ -533,7 +533,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="d-flex align-items-center gap-2">
           <span
             className="btn btn-icon bg-light btn-active-color-success btn-sm"
-            title="Edit strategy — changes re-broadcast to every client, and apply it to clients that don't have it yet"
+            title="Edit strategy, changes re-broadcast to every client, and apply it to clients that don't have it yet"
             onClick={() => openReBroadcast(r)}
           >
             <i className="ki-outline ki-pencil fs-2 text-success" />

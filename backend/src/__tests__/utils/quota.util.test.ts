@@ -33,7 +33,7 @@ describe('isUnlimited', () => {
   });
 });
 
-describe('checkQuota — unlimited', () => {
+describe('checkQuota, unlimited', () => {
   it('always allows, and reports remaining as the -1 sentinel', () => {
     expect(checkQuota(1_000_000, -1)).toEqual({
       allowed: true,
@@ -50,7 +50,7 @@ describe('checkQuota — unlimited', () => {
   });
 });
 
-describe('checkQuota — status bands', () => {
+describe('checkQuota, status bands', () => {
   it('is ok below 80%', () => {
     const r = checkQuota(79, 100);
     expect(r).toMatchObject({ status: 'ok', allowed: true, remaining: 21, percentage: 79 });
@@ -64,7 +64,7 @@ describe('checkQuota — status bands', () => {
     expect(checkQuota(99, 100)).toMatchObject({ status: 'warning', allowed: true, remaining: 1 });
   });
 
-  it('is exceeded at exactly the limit — the boundary is NOT a free use', () => {
+  it('is exceeded at exactly the limit, the boundary is NOT a free use', () => {
     expect(checkQuota(100, 100)).toMatchObject({
       status: 'exceeded',
       allowed: false,
@@ -82,7 +82,7 @@ describe('checkQuota — status bands', () => {
     });
   });
 
-  it('exceeded outranks warning — the two statuses are mutually exclusive', () => {
+  it('exceeded outranks warning, the two statuses are mutually exclusive', () => {
     // `warning = !exceeded && percentage >= 80`, so 100% is never reported as
     // a warning that a caller might treat as still-allowed.
     const r = checkQuota(100, 100);
@@ -95,8 +95,8 @@ describe('checkQuota — status bands', () => {
   });
 });
 
-describe('checkQuota — limit: 0', () => {
-  it('is EXCEEDED at zero usage — a zero allowance blocks the first use', () => {
+describe('checkQuota, limit: 0', () => {
+  it('is EXCEEDED at zero usage, a zero allowance blocks the first use', () => {
     expect(checkQuota(0, 0)).toMatchObject({ status: 'exceeded', allowed: false, remaining: 0 });
   });
 
@@ -112,7 +112,7 @@ describe('checkQuota — limit: 0', () => {
   });
 });
 
-describe('checkQuota — rounding', () => {
+describe('checkQuota, rounding', () => {
   it('rounds the percentage to a whole number', () => {
     expect(checkQuota(1, 3).percentage).toBe(33);
     expect(checkQuota(2, 3).percentage).toBe(67);

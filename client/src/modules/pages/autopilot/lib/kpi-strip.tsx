@@ -102,7 +102,7 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
         <Tooltip title="Ad spend ÷ ad sales. Lower is better.">
           <div className="border border-gray-300 rounded px-4 py-3 flex-grow-1" style={{ minWidth: 150 }}>
             <div className="text-muted fs-7">ACoS (last 30 days)</div>
-            <div className={`fs-2 fw-bold ${acosVsTarget}`}>{now.acos != null ? `${now.acos}%` : "—"}</div>
+            <div className={`fs-2 fw-bold ${acosVsTarget}`}>{now.acos != null ? `${now.acos}%` : "-"}</div>
             <div className="d-flex flex-column">
               {kpis.target_acos != null && <span className="text-muted fs-8">goal {kpis.target_acos}%</span>}
               <Arrow pct={change(now.acos, before?.acos ?? null)} goodWhenUp={false} noHistory={noHistory} />
@@ -111,7 +111,7 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
         </Tooltip>
         <Tile label="Sales from ads (30 days)" value={fmtMoney(now.sales, c)} help="Sales Amazon credits to your ads."
           sub={<Arrow pct={change(now.sales, before?.sales ?? null)} goodWhenUp noHistory={noHistory} />} />
-        <Tile label="ROAS (30 days)" value={now.roas != null ? `${now.roas}×` : "—"} help="Sales for every 1 spent on ads. Higher is better."
+        <Tile label="ROAS (30 days)" value={now.roas != null ? `${now.roas}×` : "-"} help="Sales for every 1 spent on ads. Higher is better."
           sub={<Arrow pct={change(now.roas, before?.roas ?? null)} goodWhenUp noHistory={noHistory} />} />
         <Tile label="Orders (30 days)" value={now.orders.toLocaleString()} help="Orders that came from your ads."
           sub={<Arrow pct={change(now.orders, before?.orders ?? null)} goodWhenUp noHistory={noHistory} />} />
@@ -141,9 +141,9 @@ function BudgetBar({ budget }: { budget: Budget }) {
   const p = budget.pace;
   const pct = Math.min(100, Math.round((p.spent / budget.cap) * 100));
   const look = p.status === "reached"
-    ? { bar: "bg-danger", tag: "red", text: "Budget used up — paused until the 1st" }
+    ? { bar: "bg-danger", tag: "red", text: "Budget used up, paused until the 1st" }
     : p.status === "ahead"
-      ? { bar: "bg-warning", tag: "orange", text: "Spending a bit fast — slowing down" }
+      ? { bar: "bg-warning", tag: "orange", text: "Spending a bit fast, slowing down" }
       : { bar: "bg-success", tag: "green", text: "On track" };
 
   return (

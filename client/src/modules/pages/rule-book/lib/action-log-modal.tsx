@@ -111,7 +111,7 @@ export default function (props) {
             // went wrong — and from a quiet hold, which is never logged at all.
             : text === "skipped"
             ? "Skipped"
-            : "—";
+            : "-";
         const cls =
           text === "success"
             ? "badge-light-success"

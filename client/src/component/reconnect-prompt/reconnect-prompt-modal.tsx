@@ -39,7 +39,7 @@ const ReconnectPromptModal = () => {
       // sessionStorage, not localStorage: "not now" should last the visit, not forever.
       try {
         if (sessionStorage.getItem(DISMISS_KEY) === "1") return;
-      } catch { /* private window — just show it */ }
+      } catch { /* private window, just show it */ }
 
       const res = (await MakeApiCall("onboarding/status", "get", null, true)) as any;
       const list: NeedsReconnect[] = res?.data?.data?.needsReconnect ?? [];
@@ -91,13 +91,13 @@ const ReconnectPromptModal = () => {
       </p>
 
       <div className="alert alert-warning py-3 px-4 fs-8 mb-4">
-        Until you reconnect, nothing new will sync — no fresh sales or campaign data, and
+        Until you reconnect, nothing new will sync, no fresh sales or campaign data, and
         no rules, bid changes or reports. Everything already synced stays where it is.
       </div>
 
       <p className="text-muted fs-8 mb-0">
         Reconnecting takes a minute and signs you in through Amazon. You can carry on
-        looking around first — we'll ask again next time you sign in.
+        looking around first, we'll ask again next time you sign in.
       </p>
     </Modal>
   );

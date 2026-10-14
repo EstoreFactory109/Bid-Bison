@@ -105,7 +105,7 @@ describe('authorisation', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('403s for the STRING "1" — the comparison is strictly numeric', async () => {
+  it('403s for the STRING "1", the comparison is strictly numeric', async () => {
     // `user.user_type !== USER_TYPE.ROLE_SUPER_ADMIN` with `!==`. mysql2 returns
     // TINYINT/INT as a number, so this holds today; a driver or schema change
     // that produced a string would lock admins out rather than let anyone in,
@@ -161,7 +161,7 @@ describe('failing CLOSED', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('does NOT fail open — a DB error must never grant admin access', async () => {
+  it('does NOT fail open, a DB error must never grant admin access', async () => {
     // The property that distinguishes this middleware from the billing gates.
     // If this ever passes next(), the admin surface is reachable during any DB
     // outage: queue drain, job replay, impersonation-token minting, user CRUD.

@@ -92,7 +92,7 @@ const EVERGREEN_TIPS: Tip[] = [
   {
     key: 'rule_book',
     title: 'Write a rule of your own',
-    body: 'The Rule Book lets you set your own conditions — for example, lower bids on any keyword above your break-even ACoS — and BidBison runs it on schedule.',
+    body: 'The Rule Book lets you set your own conditions, for example, lower bids on any keyword above your break-even ACoS, and BidBison runs it on schedule.',
   },
 ];
 
@@ -266,7 +266,7 @@ export const lifecycleWeeklyService = {
     const report = await this.build(user, activatedAt, monday.date, reportNumber);
     if (report.kind === 'held') {
       await lifecycleRepository.recordOutcome(entry, 'held', report.reason, now);
-      logger.warn(`lifecycle: held weekly report ${key} for user ${user.id} — ${report.reason}`);
+      logger.warn(`lifecycle: held weekly report ${key} for user ${user.id} - ${report.reason}`);
       return;
     }
 
@@ -367,7 +367,7 @@ export const lifecycleWeeklyService = {
       saved_week:      positiveMoney(saved, currency),
       spend:           formatMoney(now.spend, currency),
       sales:           formatMoney(now.sales, currency),
-      acos:            now.acos === null ? '—' : formatPercent(now.acos),
+      acos:            now.acos === null ? '-' : formatPercent(now.acos),
       spend_change:    formatChange(spendChange),
       sales_change:    formatChange(salesChange),
       // For ACoS, down is good; the arrow still shows the direction of the number.

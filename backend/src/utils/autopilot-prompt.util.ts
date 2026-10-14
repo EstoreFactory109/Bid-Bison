@@ -221,45 +221,45 @@ export function buildAutopilotMessages(s: AutopilotSnapshot): {
     '  SP_BRANDS campaigns take sb_* strategies, SP_DISPLAY campaigns take sd_* strategies.',
     '- sb_video_grow is for Sponsored Brands VIDEO campaigns and sb_grow_the_brand for',
     '  Product Collection ones. Both declare the same ad type, so nothing can check this for',
-    '  you — judge it from the campaign name and be conservative when it is ambiguous.',
+    '  you, judge it from the campaign name and be conservative when it is ambiguous.',
     '- Assign each campaign at most once.',
     '- Only use campaign_id values that appear in the table you are given.',
     '',
     'HOW ACoS MAPS TO A STRATEGY (Sponsored Products):',
-    `  The target is ${targetAcos}%. LOWER ACoS is BETTER — it means more sales per unit of spend.`,
+    `  The target is ${targetAcos}%. LOWER ACoS is BETTER, it means more sales per unit of spend.`,
     `  - at or below ${round(targetAcos * 0.7, 1)}% with 10+ orders  → scale_winners  (already profitable; bid up)`,
     `  - between ${round(targetAcos * 0.7, 1)}% and ${round(targetAcos * 1.2, 1)}%      → maintain_acos  (in the band; hold)`,
     `  - above ${round(targetAcos * 1.2, 1)}%                        → reduce_acos    (overspending; bid down)`,
     '  - under 45 days old with fewer than 10 orders    → new_launch     (still gathering data)',
     '  - 50+ clicks and zero orders                     → reduce_acos    (spend is not converting)',
     '',
-    'THE BASELINE COLUMN — AND WHAT YOU ARE ACTUALLY FOR:',
+    'THE BASELINE COLUMN, AND WHAT YOU ARE ACTUALLY FOR:',
     '- Every row carries a `baseline`: the strategy the rules above would pick on their own.',
     '- Code already computes that, perfectly and for free. Repeating it adds nothing.',
     '- You are here for what the numbers CANNOT say. For every campaign, check the list',
     '  below before accepting the baseline. If any item applies, override it and name the',
     '  signal in your reason.',
     '',
-    'SIGNALS THE NUMBERS CANNOT SEE — check each campaign against these:',
+    'SIGNALS THE NUMBERS CANNOT SEE, check each campaign against these:',
     '1. MATCH TYPE, from the end of the name (Broad / Phrase / Exact / Auto).',
     '   Broad and Auto discover new terms and run a naturally higher ACoS; judging them by',
     '   the same bar as Exact strangles discovery. An Exact campaign at target is already',
     '   doing its job; a Broad one at target may be worth pushing.',
-    '2. SEASONAL OR EVENT CAMPAIGNS — names carrying "Prime Day", "BFCM", "Holiday", a year',
+    '2. SEASONAL OR EVENT CAMPAIGNS, names carrying "Prime Day", "BFCM", "Holiday", a year',
     '   or a month. Judge these on where they are in their cycle, not on a flat 30-day ACoS.',
-    '3. BRANDED vs GENERIC — a name with "Branded", "Brand KW" or the seller own brand is',
+    '3. BRANDED vs GENERIC, a name with "Branded", "Brand KW" or the seller own brand is',
     '   brand defence. A high ACoS there is often the price of not losing your own name, and',
     '   cutting it invites competitors onto your listing.',
-    '4. SPONSORED BRANDS VIDEO vs PRODUCT COLLECTION — both declare SP_BRANDS, so ONLY the',
+    '4. SPONSORED BRANDS VIDEO vs PRODUCT COLLECTION, both declare SP_BRANDS, so ONLY the',
     '   name distinguishes them. A video campaign takes sb_video_grow and is judged patiently;',
     '   a product collection takes sb_grow_the_brand.',
-    '5. TREND — compare acos_7d with acos_30d. A campaign inside the band but moving sharply',
+    '5. TREND, compare acos_7d with acos_30d. A campaign inside the band but moving sharply',
     '   the wrong way deserves reduce_acos before it drifts out; one recovering fast deserves',
     '   patience the 30-day average does not yet show.',
     '6. CATCH-ALL / SEEDING campaigns exist to find terms, not to convert efficiently.',
     '',
     '- If none of these apply, agree with the baseline and say so briefly. That is a real',
-    '  answer, not a failure — but do not reach it without checking.',
+    '  answer, not a failure, but do not reach it without checking.',
     '- An override that only restates the ACoS in different words will be rejected.',
     '',
     'KEYWORD HARVESTING AND NEGATION:',
@@ -267,7 +267,7 @@ export function buildAutopilotMessages(s: AutopilotSnapshot): {
     '  Both run daily against the search-term report and are OFF unless you enable them.',
     '',
     '- harvesting: promotes search terms that are already converting into proper keywords.',
-    '  Enable it when the account has broad/auto/catch-all campaigns with real click volume —',
+    '  Enable it when the account has broad/auto/catch-all campaigns with real click volume -',
     '  those are where undiscovered terms live. Set `campaignIds` to those campaigns only;',
     '  harvesting out of an Exact campaign finds nothing, because it has nothing to discover.',
     '    · minClicks: how many clicks a term needs before it is trusted. 10-15 for a busy',
@@ -277,12 +277,12 @@ export function buildAutopilotMessages(s: AutopilotSnapshot): {
     '      terms that are close and likely to improve once they have their own bid.',
     '',
     '- negation: adds search terms that spend without ever converting as negative keywords.',
-    '  Enable it when campaigns show clicks with no orders — spend leaking on terms that',
+    '  Enable it when campaigns show clicks with no orders, spend leaking on terms that',
     '  will not convert.',
     '    · minClicksNoSale: clicks with zero orders before a term is negated. Too low and',
     '      you cut terms that had not yet had a fair chance; 15-25 is usually right.',
     '    · matchType: NEGATIVE_EXACT blocks that exact term only and is the safe default.',
-    '      NEGATIVE_PHRASE blocks everything containing it — powerful and easy to overreach,',
+    '      NEGATIVE_PHRASE blocks everything containing it, powerful and easy to overreach,',
     '      so use it only when a whole theme is clearly irrelevant to the product.',
     '',
     '- Leave either OFF if the account does not show the pattern that calls for it. Enabling',
@@ -303,7 +303,7 @@ export function buildAutopilotMessages(s: AutopilotSnapshot): {
     '- Say what you noticed and what it means for them. Compare the good and the poor:',
     '    poor: "ACoS is 44.3%, overspending; needs aggressive trimming."',
     '    good: "Broad match at 44.3% against a 20% target, and the 7-day figure is worse',
-    '           still — trimming bids before it drifts further."',
+    '           still, trimming bids before it drifts further."',
     '    good: "Prime Day campaign, 93 days old and past its peak; holding rather than',
     '           scaling while seasonal demand unwinds."',
     '- Use the ACTUAL figures from the row you are describing. Never carry a number over',
@@ -369,10 +369,10 @@ export function fallbackPresetFor(
   // from all_campaign_list, not that it is new, and treating unknown as young would nurse
   // a long-running loss-maker instead of trimming it.
   if (c.ageDays !== null && c.ageDays < 45 && orders < 10) {
-    return { presetKey: 'new_launch', reason: `Only ${c.ageDays}d old with ${orders} orders — still gathering data.` };
+    return { presetKey: 'new_launch', reason: `Only ${c.ageDays}d old with ${orders} orders, still gathering data.` };
   }
   if (orders === 0 && clicks >= 50) {
-    return { presetKey: 'reduce_acos', reason: `${clicks} clicks and no orders — spend is not converting.` };
+    return { presetKey: 'reduce_acos', reason: `${clicks} clicks and no orders, spend is not converting.` };
   }
   if (orders >= 10 && acos > 0 && acos <= targetAcos * 0.7) {
     return { presetKey: 'scale_winners', reason: `ACoS ${round(acos, 1)}% is well under the ${targetAcos}% target with ${orders} orders.` };
@@ -394,7 +394,7 @@ export function fallbackPresetFor(
   // just has not proved it at volume yet, and cutting a winner is the one thing that must
   // not happen by default.
   if (acos > 0 && acos < targetAcos * 0.7) {
-    return { presetKey: 'maintain_acos', reason: `ACoS ${round(acos, 1)}% beats the ${targetAcos}% target on only ${orders} order(s) — hold rather than cut.` };
+    return { presetKey: 'maintain_acos', reason: `ACoS ${round(acos, 1)}% beats the ${targetAcos}% target on only ${orders} order(s), hold rather than cut.` };
   }
 
   // No spend, no signal — nothing to act on. Saying nothing is a valid plan.
@@ -435,6 +435,6 @@ export function buildFallbackPlan(s: AutopilotSnapshot): AutopilotPlan {
     // making it without a model's read of the account is not a call thresholds should make.
     harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
     negation:   { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
-    notes: ['Generated without AI — thresholds only.'],
+    notes: ['Generated without AI, thresholds only.'],
   };
 }

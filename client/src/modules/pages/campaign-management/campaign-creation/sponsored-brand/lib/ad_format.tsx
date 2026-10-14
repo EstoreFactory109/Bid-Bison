@@ -156,7 +156,7 @@ const SBAdFormat = (props) => {
                           />
                           <span className="fs-8 text-muted">
                             Paste the Store page this ad should open. Amazon requires the
-                            URL — it is what the ad links to.
+                            URL, it is what the ad links to.
                           </span>
                         </div>
                       </div>

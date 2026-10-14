@@ -81,7 +81,7 @@ describe('raw rule SQL only names columns that exist', () => {
     }
   }
 
-  it('is actually looking at something — the tables resolve to real column sets', () => {
+  it('is actually looking at something, the tables resolve to real column sets', () => {
     // A typo in a table import would make every check above pass vacuously.
     expect(TABLES['master_rule_data']!.size).toBeGreaterThan(10);
     expect(TABLES['rule_management']!.size).toBeGreaterThan(10);

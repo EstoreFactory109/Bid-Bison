@@ -50,7 +50,7 @@ function methodBody(src: string, name: string): string {
   return src.slice(start, next === -1 ? undefined : next);
 }
 
-describe('attribution window — no displayed SP figure is hard-wired to 14 days', () => {
+describe('attribution window, no displayed SP figure is hard-wired to 14 days', () => {
   for (const file of DISPLAY_SQL_FILES) {
     it(`${file} sums no literal 14-day column`, () => {
       expect(read(file).match(SUM_14D) ?? []).toEqual([]);
@@ -58,7 +58,7 @@ describe('attribution window — no displayed SP figure is hard-wired to 14 days
   }
 });
 
-describe('attribution window — report queries follow the toggle', () => {
+describe('attribution window, report queries follow the toggle', () => {
   const repo = read('src/repositories/advertising.repository.ts');
 
   /** Every repository method behind a report page or the dashboard. */
@@ -101,7 +101,7 @@ describe('attribution window — report queries follow the toggle', () => {
   });
 });
 
-describe('attribution window — internal consumers stay on 7 days', () => {
+describe('attribution window, internal consumers stay on 7 days', () => {
   const repo = read('src/repositories/advertising.repository.ts');
 
   // Autopilot, AI, recommendations and lifecycle emails read these; they are not user-toggled.
@@ -114,7 +114,7 @@ describe('attribution window — internal consumers stay on 7 days', () => {
   }
 });
 
-describe('attribution window — the wire contract keeps its names', () => {
+describe('attribution window, the wire contract keeps its names', () => {
   /**
    * The client renders `dataIndex: "sales14d"` on most report tables and sends
    * `sales7d` / `sales14d` as filter and sort keys. Those are keys, not sources:
@@ -131,7 +131,7 @@ describe('attribution window — the wire contract keeps its names', () => {
   });
 });
 
-describe('attribution window — the raw 7d and 14d columns are stored as themselves', () => {
+describe('attribution window, the raw 7d and 14d columns are stored as themselves', () => {
   /**
    * all_targeting_list and all_search_term_list copy each Amazon column into its
    * own column. Filling both from one window (as targeting-sync once did, writing

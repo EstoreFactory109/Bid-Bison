@@ -33,7 +33,7 @@ import { computeNewBid } from '../../utils/rule-engine.util.js';
 const GLOBAL_MIN = 0.02;
 const GLOBAL_MAX = 1000;
 
-describe('enforceBidCap — the global bounds', () => {
+describe('enforceBidCap, the global bounds', () => {
   it('applies the $0.02 global floor when no min is supplied', () => {
     expect(enforceBidCap(0.001)).toBe(GLOBAL_MIN);
     expect(enforceBidCap(0)).toBe(GLOBAL_MIN);
@@ -60,7 +60,7 @@ describe('enforceBidCap — the global bounds', () => {
     expect(enforceBidCap(0.10, 0.50)).toBe(0.50);
   });
 
-  it('a caller min LOOSER than the global floor is ignored — the global floor still holds', () => {
+  it('a caller min LOOSER than the global floor is ignored, the global floor still holds', () => {
     // `Math.max(min ?? GLOBAL_MIN, GLOBAL_MIN)` — a caller cannot opt below
     // Amazon's minimum, which is the point of this function.
     expect(enforceBidCap(0.001, 0.001)).toBe(GLOBAL_MIN);
@@ -86,7 +86,7 @@ describe('enforceBidCap — the global bounds', () => {
     expect(enforceBidCap(1.004)).toBe(1.0);
   });
 
-  it('is NOT reliably half-up at a .005 midpoint — the direction is value-dependent', () => {
+  it('is NOT reliably half-up at a .005 midpoint, the direction is value-dependent', () => {
     // `Math.round(v * 100) / 100` cannot be a consistent half-up rule, because
     // `v * 100` is not exact in binary floating point and lands on either side
     // of the midpoint depending on the value:
@@ -130,7 +130,7 @@ describe('applyPercentageBid', () => {
     expect(applyPercentageBid(1.0, 100, 'decrease')).toBe(GLOBAL_MIN);
   });
 
-  it('has NO decrease-below-floor carve-out — a decrease at the floor is raised to min', () => {
+  it('has NO decrease-below-floor carve-out, a decrease at the floor is raised to min', () => {
     // computeNewBid deliberately skips the clamp in this case; this function
     // does not. The asymmetry is real and is why the two are not interchangeable.
     expect(applyPercentageBid(0.10, 10, 'decrease', 0.50)).toBe(0.50);
@@ -178,7 +178,7 @@ describe('applyDaypartingMultiplier', () => {
     expect(applyDaypartingMultiplier(1.37, 1.0)).toBe(1.37);
   });
 
-  it('a multiplier of 0 is caught by the global floor — day-parting cannot zero a bid', () => {
+  it('a multiplier of 0 is caught by the global floor, day-parting cannot zero a bid', () => {
     // Pausing a campaign is a state change, not a bid of $0; a 0 multiplier
     // must not be a backdoor to an invalid bid Amazon would reject.
     expect(applyDaypartingMultiplier(1.0, 0)).toBe(GLOBAL_MIN);

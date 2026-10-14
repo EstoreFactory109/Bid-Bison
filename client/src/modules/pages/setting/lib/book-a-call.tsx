@@ -72,7 +72,7 @@ export default function BookACall() {
         </div>
 
         <p style={{ margin: '0 0 20px', fontSize: 13, color: 'var(--color-text-muted)', lineHeight: 1.65 }}>
-          Our team is here to help you get the most out of Bid Bison — whether it&#8217;s campaign
+          Our team is here to help you get the most out of Bid Bison, whether it&#8217;s campaign
           setup, bid automation, day-parting, or understanding your performance data.
         </p>
 

@@ -315,7 +315,7 @@ export default function History() {
               description={
                 <span className="fs-6">
                   {when === "pick" && !picked
-                    ? "Pick a day above — for one day, click the same date twice."
+                    ? "Pick a day above, for one day, click the same date twice."
                     : search || who !== "all" || when !== "all"
                     ? "Nothing matches. Try “Everyone” and “All”."
                     : "Nothing has changed yet. When you or Bid Bison change your ads, it shows up here."}

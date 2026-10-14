@@ -83,7 +83,7 @@ beforeEach(() => {
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
 });
 
-describe('isFetchAllowedRow — a seller with no card', () => {
+describe('isFetchAllowedRow, a seller with no card', () => {
   it('fetches normally inside the first 30 days', () => {
     expect(isFetchAllowedRow(seller({ created_at: NOW - 29 * DAY }), NOW)).toBe(true);
   });
@@ -99,7 +99,7 @@ describe('isFetchAllowedRow — a seller with no card', () => {
   });
 
   it.each(['paused', 'past_due', 'canceled', 'incomplete', 'inactive', ''])(
-    'stays stopped with stripe_status=%j — none of these is a live card',
+    'stays stopped with stripe_status=%j, none of these is a live card',
     (status) => {
       expect(isFetchAllowedRow(seller({ stripe_status: status }), NOW)).toBe(false);
     },
@@ -125,7 +125,7 @@ describe('isFetchAllowedRow — a seller with no card', () => {
   });
 });
 
-describe('isFetchAllowedRow — the 90-day no-card trial (collect-card toggle OFF)', () => {
+describe('isFetchAllowedRow, the 90-day no-card trial (collect-card toggle OFF)', () => {
   it('keeps fetching past day 30 while the trial is still running', () => {
     expect(isFetchAllowedRow(seller({ stripe_status: 'trialing', created_at: NOW - 60 * DAY }), NOW)).toBe(true);
   });
@@ -135,7 +135,7 @@ describe('isFetchAllowedRow — the 90-day no-card trial (collect-card toggle OF
   });
 });
 
-describe('isFetchAllowedRow — who keeps fetching regardless of age', () => {
+describe('isFetchAllowedRow, who keeps fetching regardless of age', () => {
   it.each(['trialing', 'active', 'canceling', 'ACTIVE'])('a seller with stripe_status=%j', (status) => {
     expect(isFetchAllowedRow(seller({ stripe_status: status }), NOW)).toBe(true);
   });
@@ -161,7 +161,7 @@ describe('dataFetchGate.isAllowed', () => {
     expect(await dataFetchGate.isAllowed(7)).toBe(false);
   });
 
-  it('fails OPEN on a DB error — a blip must not stop a paying customer', async () => {
+  it('fails OPEN on a DB error, a blip must not stop a paying customer', async () => {
     vi.mocked(userRepository.findFetchGateRow).mockRejectedValue(new Error('ECONNRESET'));
     expect(await dataFetchGate.isAllowed(7)).toBe(true);
   });
@@ -171,7 +171,7 @@ describe('dataFetchGate.isAllowed', () => {
   });
 });
 
-describe('reconcileFetchState — the cut-off', () => {
+describe('reconcileFetchState, the cut-off', () => {
   it('latches data_fetch_paused_at the first time a seller falls outside the window', async () => {
     vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow());
 
@@ -198,7 +198,7 @@ describe('reconcileFetchState — the cut-off', () => {
   });
 });
 
-describe('reconcileFetchState — resuming after a card is added', () => {
+describe('reconcileFetchState, resuming after a card is added', () => {
   const resumed = () => gateRow({
     stripe_status: 'active',
     data_fetch_paused_at: Math.floor(Date.now() / 1000) - 120 * DAY,
@@ -247,7 +247,7 @@ describe('reconcileFetchState — resuming after a card is added', () => {
 });
 
 describe('seeding a paused account', () => {
-  it('seedForUser seeds nothing — a credential reconnect cannot restart fetching', async () => {
+  it('seedForUser seeds nothing, a credential reconnect cannot restart fetching', async () => {
     vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1 }));
 
     expect(await eventSeederService.seedForUser('7', 'esf_db_abc_seller')).toBe(0);

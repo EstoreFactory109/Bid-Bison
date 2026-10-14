@@ -49,7 +49,7 @@ const SYSTEM_CONTEXT = `You are an expert Amazon Advertising optimization assist
 You analyze campaign performance data and provide structured, actionable recommendations.
 Always be specific about KPI values, percentages, and expected outcomes.
 Prioritize highest-impact, lowest-risk optimizations first.
-Return only valid JSON — no markdown, no preamble, no trailing text.`;
+Return only valid JSON, no markdown, no preamble, no trailing text.`;
 
 // ── Prompt builders ───────────────────────────────────────────────────────────
 

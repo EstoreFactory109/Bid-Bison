@@ -31,7 +31,7 @@ import { mockNext, mockRequest, mockResponse } from '../helpers/express.js';
 const errorsOf = (res: ReturnType<typeof mockResponse>) =>
   (res.body as { errors: Array<{ field: string; message: string }> }).errors;
 
-describe('validate — success', () => {
+describe('validate, success', () => {
   it('calls next() and leaves the response untouched', () => {
     const req = mockRequest({ body: { email: 'user@example.com' } });
     const res = mockResponse();
@@ -54,7 +54,7 @@ describe('validate — success', () => {
     expect(typeof req.body.count).toBe('number');
   });
 
-  it('replaces req.query with the coerced data — the Express 5 getter case', () => {
+  it('replaces req.query with the coerced data, the Express 5 getter case', () => {
     // If assigning to req.query ever becomes a no-op, the handler keeps the raw
     // strings and a `LIMIT "50"` reaches MySQL. This is the assertion that
     // catches that.
@@ -77,7 +77,7 @@ describe('validate — success', () => {
     expect(req.query).toEqual({ page: 1, limit: 50 });
   });
 
-  it('STRIPS unknown keys — a Zod object is not passthrough', () => {
+  it('STRIPS unknown keys, a Zod object is not passthrough', () => {
     // Consequence worth knowing: a handler cannot read a field its schema does
     // not declare, so adding a query param means adding it to the schema too.
     const req = mockRequest({ body: { known: 'x', unknown: 'y' } });
@@ -115,7 +115,7 @@ describe('validate — success', () => {
   });
 });
 
-describe('validate — failure', () => {
+describe('validate, failure', () => {
   it('400s with the documented envelope', () => {
     const req = mockRequest({ body: { email: 'not-an-email' } });
     const res = mockResponse();
@@ -224,7 +224,7 @@ describe('PaginationSchema', () => {
     expect(parse({ page: '3', limit: '10' }).data).toEqual({ page: 3, limit: 10 });
   });
 
-  it('rejects page 0 and negatives — positive only', () => {
+  it('rejects page 0 and negatives, positive only', () => {
     expect(parse({ page: '0' }).success).toBe(false);
     expect(parse({ page: '-1' }).success).toBe(false);
   });
@@ -234,7 +234,7 @@ describe('PaginationSchema', () => {
     expect(parse({ limit: '10.5' }).success).toBe(false);
   });
 
-  it('accepts limit 1 and 500 — both boundaries inclusive', () => {
+  it('accepts limit 1 and 500, both boundaries inclusive', () => {
     expect(parse({ limit: '1' }).data?.limit).toBe(1);
     expect(parse({ limit: '500' }).data?.limit).toBe(500);
   });
@@ -290,7 +290,7 @@ describe('DateRangeSchema', () => {
     }
   });
 
-  it('is a SHAPE check only — it accepts an impossible date', () => {
+  it('is a SHAPE check only, it accepts an impossible date', () => {
     // The regex does not know about calendars, so 2026-02-31 and 2026-13-45
     // pass. Downstream SQL treats them as invalid dates. Pinned so nobody
     // assumes this schema guarantees a real day.

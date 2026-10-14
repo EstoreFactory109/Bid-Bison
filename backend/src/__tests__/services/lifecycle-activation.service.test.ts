@@ -67,7 +67,7 @@ describe('activationChanged', () => {
     expect(findById).not.toHaveBeenCalled();
   });
 
-  it('waits until both halves are true — or can be told', async () => {
+  it('waits until both halves are true, or can be told', async () => {
     for (const activated of [false, null]) {
       isActivated.mockResolvedValue(activated);
       await lifecycleActivationService.activationChanged(7);
@@ -88,7 +88,7 @@ describe('activationChanged', () => {
     expect(enterFlow).toHaveBeenCalled();
   });
 
-  it('happens once per account — a reactivated user does not restart flow 3', async () => {
+  it('happens once per account, a reactivated user does not restart flow 3', async () => {
     hasEvent.mockResolvedValue(true);
     await lifecycleActivationService.activationChanged(7);
     expect(isActivated).not.toHaveBeenCalled();

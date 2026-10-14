@@ -94,7 +94,7 @@ export default function OutcomeCards({ marketplaceId, refreshKey }: { marketplac
         empty={!perf?.available}
         value={perf?.available && acosBefore != null && acosAfter != null ? `${acosBefore}% → ${acosAfter}%` : "Not yet"}
         text={perf?.available
-          ? (acosBetter ? "Lower is better — your ads now cost less per sale." : "Other things also move ACoS (prices, season, stock). See the weekly results below.")
+          ? (acosBetter ? "Lower is better, your ads now cost less per sale." : "Other things also move ACoS (prices, season, stock). See the weekly results below.")
           : (perf?.available_on ? `There will be enough days to compare on ${perf.available_on}.` : (perf?.reason ?? "We need a few weeks of changes to compare."))}
       />
     </div>

@@ -125,7 +125,7 @@ describe('purgeForTenant', () => {
   });
 });
 
-describe('run — the nightly sweep', () => {
+describe('run, the nightly sweep', () => {
   // FOUR statements per tenant: the rule-log delete, the two Marketing Stream hourly deletes,
   // then the Autopilot blob strip. These counts assert "every tenant got a full pass".
   const STATEMENTS_PER_TENANT = 4;
@@ -141,7 +141,7 @@ describe('run — the nightly sweep', () => {
     expect(query).toHaveBeenCalledTimes(2 * STATEMENTS_PER_TENANT);
   });
 
-  it('never touches change_events — History is kept forever', async () => {
+  it('never touches change_events, History is kept forever', async () => {
     repo.findActiveWithDb.mockResolvedValue([{ db_name: 'esf_db_a' }]);
     query.mockResolvedValue(deleted(0));
 
@@ -171,7 +171,7 @@ describe('run — the nightly sweep', () => {
       .mockResolvedValueOnce(deleted(0))                            // A: ams traffic
       .mockResolvedValueOnce(deleted(0))                            // A: ams conversion
       .mockResolvedValueOnce(deleted(0))                            // A: autopilot blobs
-      .mockRejectedValueOnce(new Error('Unknown database'))         // B: rule logs — throws
+      .mockRejectedValueOnce(new Error('Unknown database'))         // B: rule logs, throws
       .mockResolvedValueOnce(deleted(7))                            // C: rule logs
       .mockResolvedValueOnce(deleted(0))                            // C: ams traffic
       .mockResolvedValueOnce(deleted(0))                            // C: ams conversion

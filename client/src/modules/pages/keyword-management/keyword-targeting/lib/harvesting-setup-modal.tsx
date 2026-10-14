@@ -72,7 +72,7 @@ const HarvestingSetupModal = ({
     // thresholds on an account that is already running must not demand them again.
     if (!autopilotOn) {
       if (!targetAcos || targetAcos <= 0) {
-        DisplayNotification("error", "Error", "Target ACoS is required — a percentage, e.g. 30 for 30%.");
+        DisplayNotification("error", "Error", "Target ACoS is required, a percentage, e.g. 30 for 30%.");
         return;
       }
       if (!bidFloor || !bidCeiling || bidCeiling <= bidFloor) {
@@ -209,8 +209,8 @@ const HarvestingSetupModal = ({
             <label className="fs-7 fw-bold mb-1 d-block">Match type</label>
             <Select className="w-100" size="large" value={negMatch} onChange={setNegMatch}
               options={[
-                { value: "NEGATIVE_EXACT", label: "Negative exact — blocks only that term" },
-                { value: "NEGATIVE_PHRASE", label: "Negative phrase — blocks it and anything containing it" },
+                { value: "NEGATIVE_EXACT", label: "Negative exact, blocks only that term" },
+                { value: "NEGATIVE_PHRASE", label: "Negative phrase, blocks it and anything containing it" },
               ]} />
           </div>
         </div>

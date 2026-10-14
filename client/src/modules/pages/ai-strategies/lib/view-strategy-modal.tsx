@@ -42,7 +42,7 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
         style={{ background: "var(--color-surface)" }}
       >
         <span className="text-muted fs-7" style={{ minWidth: 110 }}>{label}</span>
-        <span className="fw-semibold fs-7 text-end">{value ?? "—"}</span>
+        <span className="fw-semibold fs-7 text-end">{value ?? "-"}</span>
       </div>
     </div>
   );
@@ -155,7 +155,7 @@ const ViewStrategyModal = ({ show, onHide, data, loading }: Props) => {
             {campaignNames.length === 0 ? (
               <div className="text-muted fs-7">
                 {isTemplate
-                  ? "Broadcast template — campaigns are applied per client account"
+                  ? "Broadcast template, campaigns are applied per client account"
                   : "No campaigns assigned"}
               </div>
             ) : (
@@ -251,8 +251,8 @@ const ViewStrategyModal = ({ show, onHide, data, loading }: Props) => {
                       {(sub.min_bid != null || sub.max_bid != null) && (
                         <span className="ms-2">
                           · Floor{" "}
-                          <strong>${sub.min_bid ?? "—"}</strong> / Ceiling{" "}
-                          <strong>${sub.max_bid ?? "—"}</strong>
+                          <strong>${sub.min_bid ?? "-"}</strong> / Ceiling{" "}
+                          <strong>${sub.max_bid ?? "-"}</strong>
                         </span>
                       )}
                     </div>

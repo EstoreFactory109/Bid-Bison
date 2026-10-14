@@ -569,7 +569,7 @@ export const autopilotService = {
     const turningOff = nextMode === 'off' && (existing?.mode ?? 'off') !== 'off';
     if (turningOff) {
       const stopped = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
-      logger.info(`autopilot: switched off userId=${userId} mkt=${marketplaceId} — deactivated ${stopped} strategy(ies)`);
+      logger.info(`autopilot: switched off userId=${userId} mkt=${marketplaceId}, deactivated ${stopped} strategy(ies)`);
     }
 
     // Day-parting autopilot: switching Autopilot off, or day-parting off, removes its schedules
@@ -862,7 +862,7 @@ export const autopilotService = {
     const expected = await requireDb(userId);
     if (expected.dbName !== dbName) {
       throw new Error(
-        `Refusing to plan: database mismatch for user ${userId} — job says "${dbName}", account is "${expected.dbName}".`,
+        `Refusing to plan: database mismatch for user ${userId}, job says "${dbName}", account is "${expected.dbName}".`,
       );
     }
 
@@ -895,7 +895,7 @@ export const autopilotService = {
     let validated: GuardResult | null = null;
 
     if (!aiProvider.isEnabled()) {
-      aiError = 'AI provider not configured — used rule-based planner.';
+      aiError = 'AI provider not configured, used rule-based planner.';
       planCandidate = buildFallbackPlan(snapshot);
     } else {
       const { systemPrompt, messages, jsonSchema } = buildAutopilotMessages(snapshot);
@@ -937,12 +937,12 @@ export const autopilotService = {
             planCandidate = secondPass.plan;
             validated = secondPass;
           } else {
-            aiError = `AI plan rejected twice (${secondPass.rejections[0]?.detail ?? 'unknown'}) — used rule-based planner.`;
+            aiError = `AI plan rejected twice (${secondPass.rejections[0]?.detail ?? 'unknown'}), used rule-based planner.`;
             planCandidate = buildFallbackPlan(snapshot);
           }
         }
       } catch (err) {
-        aiError = `AI call failed (${err instanceof Error ? err.message : String(err)}) — used rule-based planner.`;
+        aiError = `AI call failed (${err instanceof Error ? err.message : String(err)}), used rule-based planner.`;
         planCandidate = buildFallbackPlan(snapshot);
       }
     }
@@ -1022,7 +1022,7 @@ export const autopilotService = {
           marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
           message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
         });
-        logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} — ${breaker.reason}`);
+        logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
         return { planId, source, status: 'failed', rejections: validated.rejections };
       }
     }
@@ -1398,7 +1398,7 @@ export const autopilotService = {
         status: 'failed',
         error: 'No strategy could be activated; the previous strategies were restored.',
       });
-      logger.error(`autopilot: activation failed entirely plan=${planId} userId=${userId} — restored ${superseded.length} strategy(ies)`);
+      logger.error(`autopilot: activation failed entirely plan=${planId} userId=${userId}, restored ${superseded.length} strategy(ies)`);
       return { id: planId, activated: 0, superseded: 0 };
     }
 
@@ -1521,7 +1521,7 @@ export const autopilotService = {
 
     const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
     await daypartingAutopilotService.removeAll(dbName, marketplaceId);
-    logger.info(`autopilot: paused userId=${userId} mkt=${marketplaceId} deactivated=${deactivated} — ${reason}`);
+    logger.info(`autopilot: paused userId=${userId} mkt=${marketplaceId} deactivated=${deactivated} - ${reason}`);
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: marketplaceId, kind: 'paused',
       message: reason === 'Paused by user' ? 'You paused Autopilot.' : `Autopilot was paused: ${reason}`,

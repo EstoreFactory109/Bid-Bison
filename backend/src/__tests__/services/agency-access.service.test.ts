@@ -46,7 +46,7 @@ beforeEach(() => {
   findById.mockResolvedValue(user());
 });
 
-describe('resolveAccessStateForUser — admins', () => {
+describe('resolveAccessStateForUser, admins', () => {
   it('returns null for a super admin, whatever their status', () => {
     // Admins are never gated. Returning 'active' instead would also let them
     // in, but null is what tells the subscription gate to skip them too.
@@ -67,7 +67,7 @@ describe('resolveAccessStateForUser — admins', () => {
   });
 });
 
-describe('resolveAccessStateForUser — agencies judge themselves', () => {
+describe('resolveAccessStateForUser, agencies judge themselves', () => {
   const agency = (stripe_status: string | null) =>
     user({ user_type: USER_TYPE.ROLE_USER, stripe_status });
 
@@ -109,7 +109,7 @@ describe('resolveAccessStateForUser — agencies judge themselves', () => {
     }
   });
 
-  it('never returns null for an agency — it is always governed by its own status', async () => {
+  it('never returns null for an agency, it is always governed by its own status', async () => {
     for (const status of ['active', 'inactive', null]) {
       await expect(
         agencyAccessService.resolveAccessStateForUser(agency(status)),
@@ -123,7 +123,7 @@ describe('resolveAccessStateForUser — agencies judge themselves', () => {
   });
 });
 
-describe('resolveAccessStateForUser — sellers and organizations', () => {
+describe('resolveAccessStateForUser, sellers and organizations', () => {
   it('returns null when no agency manages the seller', async () => {
     // The self-serve case, and the one the subscription gate depends on.
     getAgencyIdsForSeller.mockResolvedValue([]);

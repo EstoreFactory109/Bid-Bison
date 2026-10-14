@@ -156,8 +156,8 @@ const HarvestTable = (props) => {
       ];
   const PRESET_LABEL = isNegative ? "Wasteful terms" : "Recommended winners";
   const PRESET_WHY = isNegative
-    ? "Terms wasting spend: enough clicks to judge but zero sales — worth blocking."
-    : "Terms proven to sell profitably — worth promoting to their own keyword.";
+    ? "Terms wasting spend: enough clicks to judge but zero sales, worth blocking."
+    : "Terms proven to sell profitably, worth promoting to their own keyword.";
 
   // Human-readable rendering of a metric-filter row (for the caption / active-filter chip).
   const ATTR_LABEL: Record<string, string> = {
@@ -461,7 +461,7 @@ const HarvestTable = (props) => {
     const succeeded = attempted.filter((r) => !failedByText.has(String(r.search_term)));
     if (succeeded.length) setSavedKeys((p) => { const n = new Set(p); succeeded.forEach((r) => n.add(r.uid)); return n; });
     const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded.length}`];
-    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
+    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` - ${firstError}` : ""}`);
     if (reasons?.dupes) parts.push(`${reasons.dupes} skipped (already in that campaign)`);
     if (reasons?.noTarget) parts.push(`${reasons.noTarget} skipped (no target campaign)`);
     if (!reasons && skipped > 0) parts.push(`${skipped} skipped (needs a target campaign)`);
@@ -531,7 +531,7 @@ const HarvestTable = (props) => {
       DisplayNotification("info", "Nothing harvested", skipped > 0
         ? (destEnabled
             ? `All ${skipped} matching terms already exist in that campaign with that match type.`
-            : `All ${skipped} matching terms are auto-sourced — turn on "Send all to one campaign", or pick a manual campaign per row.`)
+            : `All ${skipped} matching terms are auto-sourced, turn on "Send all to one campaign", or pick a manual campaign per row.`)
         : "No matching terms.");
       return;
     }
@@ -543,9 +543,9 @@ const HarvestTable = (props) => {
     const succeeded = ready.length - (failedCount || 0);
     const capped = total > HARVEST_ALL_CAP;
     const parts = [`${isNegative ? "Added" : "Harvested"} ${succeeded}`];
-    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` — ${firstError}` : ""}`);
+    if (failedCount > 0) parts.push(`${failedCount} failed${firstError ? ` - ${firstError}` : ""}`);
     if (skipped > 0) parts.push(`${skipped} skipped (${destEnabled ? "already in that campaign" : "no target campaign"})`);
-    if (capped) parts.push(`first ${HARVEST_ALL_CAP} of ${total} — refine the filter for the rest`);
+    if (capped) parts.push(`first ${HARVEST_ALL_CAP} of ${total}, refine the filter for the rest`);
     DisplayNotification(failedCount > 0 ? "warning" : "success", failedCount > 0 ? "Partially applied" : "Success", parts.join(" · "));
     fetchList({ page: 1 });
   };
@@ -579,8 +579,8 @@ const HarvestTable = (props) => {
             {t}
             {r.is_asin ? (
               <Tooltip title={isNegative
-                ? "A product (ASIN) search term — it is blocked with a negative product target, not a negative keyword."
-                : "A product (ASIN) search term — it is harvested as a product target (asin=\"…\"), not a keyword."}>
+                ? "A product (ASIN) search term, it is blocked with a negative product target, not a negative keyword."
+                : "A product (ASIN) search term, it is harvested as a product target (asin=\"…\"), not a keyword."}>
                 <Tag color="cyan" className="ms-2">ASIN · product target</Tag>
               </Tooltip>
             ) : null}
@@ -622,18 +622,18 @@ const HarvestTable = (props) => {
           />
           {r.asin_unsupported ? (
             <div className="fs-9 text-warning mt-1">
-              Sponsored Brands ASIN — negative product targets can only be added to Sponsored Products here
+              Sponsored Brands ASIN, negative product targets can only be added to Sponsored Products here
             </div>
           ) : r.sb_locked ? (
             <div className="fs-9 text-muted mt-1">
-              Sponsored Brands — blocked in its own campaign
+              Sponsored Brands, blocked in its own campaign
             </div>
           ) : null}
           {r.needs_target && !r.target_campaign_id ? (
             <div className="fs-9 text-warning mt-1">
               {r.is_sb_sourced
-                ? "From Sponsored Brands — pick a Sponsored Products manual campaign"
-                : "Auto-sourced — pick a manual campaign"}
+                ? "From Sponsored Brands, pick a Sponsored Products manual campaign"
+                : "Auto-sourced, pick a manual campaign"}
               , or use "Apply one campaign to all" above
             </div>
           ) : null}
@@ -682,8 +682,8 @@ const HarvestTable = (props) => {
                 "Already a product target" +
                 (r.existing_campaign_name ? ` in "${r.existing_campaign_name}"` : "") +
                 (isDuplicateMatch(r)
-                  ? " — targeting it again in the same campaign would be a duplicate."
-                  : " — targeting it in a different campaign is fine.")
+                  ? ", targeting it again in the same campaign would be a duplicate."
+                  : ", targeting it in a different campaign is fine.")
               }
             >
               <div className={`fs-9 mt-1 ${isDuplicateMatch(r) ? "text-warning" : "text-muted"}`}>
@@ -696,8 +696,8 @@ const HarvestTable = (props) => {
                 `Already exists as ${(r.existing_match_types || []).join(", ")}` +
                 (r.existing_campaign_name ? ` in "${r.existing_campaign_name}"` : "") +
                 (isDuplicateMatch(r)
-                  ? " — harvesting the same match type would be a duplicate. Choose a different match type."
-                  : " — harvesting a different match type is fine.")
+                  ? ", harvesting the same match type would be a duplicate. Choose a different match type."
+                  : ", harvesting a different match type is fine.")
               }
             >
               <div className={`fs-9 mt-1 ${isDuplicateMatch(r) ? "text-warning" : "text-muted"}`}>
@@ -732,7 +732,7 @@ const HarvestTable = (props) => {
       // exists as a keyword on Amazon — either way, harvesting again would just be a duplicate.
       if (r.already_harvested)
         return (
-          <Tooltip title={`Already ${isNegative ? "added" : "harvested"} previously — re-adding would be a duplicate.`}>
+          <Tooltip title={`Already ${isNegative ? "added" : "harvested"} previously, re-adding would be a duplicate.`}>
             <span className="badge badge-light-success">{isNegative ? "Added" : "Harvested"}</span>
           </Tooltip>
         );
@@ -780,7 +780,7 @@ const HarvestTable = (props) => {
           <div className="card card-xxl-stretch mb-5 mb-xl-8" style={{ background: "transparent" }}>
             <div className="d-flex align-items-center gap-2 px-9 pt-4">
               <span className="text-muted fs-8">
-                New feature — bulk actions create real keywords on Amazon. Review results before
+                New feature, bulk actions create real keywords on Amazon. Review results before
                 relying on {isNegative ? '"Add all matching"' : '"Harvest all matching"'}.
               </span>
             </div>
@@ -822,7 +822,7 @@ const HarvestTable = (props) => {
                   </button>
                 ) : null}
                 {/* Everything Bid Bison added (or blocked) here — automatic and by hand from
-                    this page — as a CSV. Independent of the table's filters: it is the record
+                    this page, as a CSV. Independent of the table's filters: it is the record
                     of what was done, not a copy of what is on screen. */}
                 <Tooltip title={isNegative
                   ? "Every search term Bid Bison blocked in the last 60 days, automatic and manual."
@@ -842,7 +842,7 @@ const HarvestTable = (props) => {
               </div>
               {/* Always-visible explanation of what the recommended preset does */}
               <div className="text-muted fs-8 px-2 pb-2">
-                <span className="fw-semibold">{PRESET_LABEL}</span> = {PRESET_DESC} — {PRESET_WHY}
+                <span className="fw-semibold">{PRESET_LABEL}</span> = {PRESET_DESC} - {PRESET_WHY}
               </div>
             </div>
 
@@ -928,7 +928,7 @@ const HarvestTable = (props) => {
                   )}
                   {destComplete ? (
                     <span className="badge badge-light-primary">
-                      Ready — rows filled with {campaignOptions.find((c) => String(c.value) === String(destCampaignId))?.label ?? "campaign"}
+                      Ready, rows filled with {campaignOptions.find((c) => String(c.value) === String(destCampaignId))?.label ?? "campaign"}
                       {` · ${destMatchType}`}{!isNegative && destBid ? ` · ${currency}${destBid}` : ""}
                       {" · nothing sent yet"}
                     </span>
@@ -937,9 +937,9 @@ const HarvestTable = (props) => {
                       {!destCampaignId
                         ? "Choose a campaign."
                         : destAdGroupOptions.length === 0
-                        ? "No ad groups found for this campaign — try another campaign."
+                        ? "No ad groups found for this campaign, try another campaign."
                         : destAdGroupOptions.length > 1 && !destAdGroupId
-                        ? "This campaign has several ad groups — pick one."
+                        ? "This campaign has several ad groups, pick one."
                         : !isNegative && !(destBid != null && Number(destBid) > 0)
                         ? "Enter a bid to apply to all terms."
                         : "Finishing up…"}
@@ -977,7 +977,7 @@ const HarvestTable = (props) => {
                   ) : null}
                 </div>
                 {/* ONE adaptive action. Scope comes from the selection, destination from the
-                    panel / each row — the label always spells out exactly what will happen. */}
+                    panel / each row, the label always spells out exactly what will happen. */}
                 {total > 0 && (
                   <Tooltip title={primaryActionHint}>
                     <button

@@ -117,12 +117,12 @@ const AnnouncementBanner = () => {
         ) : trial.hasPaymentMethod ? (
           <>
             <strong>Your free trial ends {dayLabel}.</strong> Your subscription
-            starts automatically — no action needed.
+            starts automatically, no action needed.
           </>
         ) : (
           <>
             <strong>Your free trial ends {dayLabel}.</strong> Add a payment
-            method to keep your access — nothing is charged until then.
+            method to keep your access, nothing is charged until then.
           </>
         )}
       </span>

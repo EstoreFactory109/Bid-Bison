@@ -17,7 +17,7 @@ function ThemedApp() {
 
   useEffect(() => {
     if (import.meta.env.PROD || import.meta.env.VITE_APP_ENV === "STAGING") {
-      logger.info("Production mode — debug logging suppressed");
+      logger.info("Production mode, debug logging suppressed");
     }
   }, []);
 

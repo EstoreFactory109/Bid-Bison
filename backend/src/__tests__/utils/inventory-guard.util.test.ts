@@ -41,7 +41,7 @@ const skipped = <T extends { ok: boolean }>(r: T): Extract<T, { ok: false }> => 
   return r as Extract<T, { ok: false }>;
 };
 
-describe('computeDaysOfStock — the worked example from the spec', () => {
+describe('computeDaysOfStock, the worked example from the spec', () => {
   // 8, 10, 9, 0(out of stock — skip), 11, 45(real spike — keep), 9, 8, 10, 7, 9, 10, 8, 9
   const units = [8, 10, 9, 0, 11, 45, 9, 8, 10, 7, 9, 10, 8, 9];
   const outOfStockDates = new Set(['2026-01-04']);
@@ -65,7 +65,7 @@ describe('computeDaysOfStock — the worked example from the spec', () => {
     expect(r.explain).toContain('1 out of stock');
   });
 
-  it('would report a slower product — and so a later pause — if the zero day were counted', () => {
+  it('would report a slower product, and so a later pause, if the zero day were counted', () => {
     const withZeroCounted = ok(computeDaysOfStock({ stockQty: 120, dailyUnits: daysFrom(units), windowDays: 14 }));
     const withZeroDropped = ok(computeDaysOfStock({ stockQty: 120, dailyUnits: daysFrom(units), outOfStockDates, windowDays: 14 }));
 
@@ -75,7 +75,7 @@ describe('computeDaysOfStock — the worked example from the spec', () => {
   });
 });
 
-describe('computeDaysOfStock — which zero-sale days count', () => {
+describe('computeDaysOfStock, which zero-sale days count', () => {
   it('keeps an unexplained zero-sale day: that is real demand data', () => {
     const r = ok(computeDaysOfStock({ stockQty: 100, dailyUnits: daysFrom([10, 0, 10, 10]), windowDays: 4 }));
 
@@ -99,7 +99,7 @@ describe('computeDaysOfStock — which zero-sale days count', () => {
     expect(r.explain).toContain('1 ads paused');
   });
 
-  it('KEEPS a day that sold, even when it is marked out of stock — those units really left', () => {
+  it('KEEPS a day that sold, even when it is marked out of stock, those units really left', () => {
     const r = ok(computeDaysOfStock({
       stockQty: 100,
       dailyUnits: daysFrom([10, 6, 10, 10]),
@@ -163,7 +163,7 @@ describe('computeDaysOfStock — which zero-sale days count', () => {
   });
 });
 
-describe('computeDaysOfStock — the cases that must never pause', () => {
+describe('computeDaysOfStock, the cases that must never pause', () => {
   it('reports no_stock_data when there is no inventory record: missing is not zero', () => {
     const r = skipped(computeDaysOfStock({ stockQty: null, dailyUnits: daysFrom([10, 10, 10, 10]), windowDays: 4 }));
 
@@ -228,7 +228,7 @@ describe('computeDaysOfStock — the cases that must never pause', () => {
   });
 });
 
-describe('computeDaysOfStock — zero stock', () => {
+describe('computeDaysOfStock, zero stock', () => {
   it('reports zero days with no sales history at all: out of stock needs no trend', () => {
     const r = ok(computeDaysOfStock({ stockQty: 0, dailyUnits: [], windowDays: 14 }));
 
@@ -252,7 +252,7 @@ describe('computeDaysOfStock — zero stock', () => {
   });
 });
 
-describe('decideGuardAction — two thresholds, and an asymmetric wait', () => {
+describe('decideGuardAction, two thresholds, and an asymmetric wait', () => {
   const notPaused = { consecutiveBelowDays: 0, isPaused: false };
 
   // The usual shape: complementary conditions, e.g. pause under 14 days of cover,
@@ -325,7 +325,7 @@ describe('decideGuardAction — two thresholds, and an asymmetric wait', () => {
     const d = decideGuardAction(notPaused, recovered);
 
     expect(d.action).toBe('hold');
-    expect(d.reason).toContain('not matched — no change');
+    expect(d.reason).toContain('not matched, no change');
   });
 
   /**
@@ -438,7 +438,7 @@ describe('decideGuardAction — two thresholds, and an asymmetric wait', () => {
   });
 });
 
-describe('computeDaysOfStock — the explanation names its source', () => {
+describe('computeDaysOfStock, the explanation names its source', () => {
   /**
    * The log line is the only place a seller can see WHY their ads went off, and
    * "0 fulfillable units" reads very differently depending on which report said
@@ -480,7 +480,7 @@ describe('computeDaysOfStock — the explanation names its source', () => {
     expect(r.explain).toContain('no inventory record found');
   });
 
-  it('works with no source at all — it is explanation only, never a condition', () => {
+  it('works with no source at all, it is explanation only, never a condition', () => {
     const withSource = ok(computeDaysOfStock({ stockQty: 60, stockSource: 'listings report', dailyUnits: daysFrom([10, 10, 10]) }));
     const without = ok(computeDaysOfStock({ stockQty: 60, dailyUnits: daysFrom([10, 10, 10]) }));
 
@@ -489,7 +489,7 @@ describe('computeDaysOfStock — the explanation names its source', () => {
   });
 });
 
-describe('computeDaysOfStock — the explanation names the sales source', () => {
+describe('computeDaysOfStock, the explanation names the sales source', () => {
   /**
    * Demand can come from Amazon's sales & traffic rollup or, when that report is
    * missing for an account, from the all-orders flat file. The two are not equally
@@ -519,7 +519,7 @@ describe('computeDaysOfStock — the explanation names the sales source', () => 
     expect(r.explain).toContain('1 out of stock');
   });
 
-  it('reads the same without a source — it is explanation only', () => {
+  it('reads the same without a source, it is explanation only', () => {
     const withSource = ok(computeDaysOfStock({ stockQty: 90, dailyUnits: daysFrom([10, 10, 10]), salesSource: 'orders report' }));
     const without = ok(computeDaysOfStock({ stockQty: 90, dailyUnits: daysFrom([10, 10, 10]) }));
 
@@ -528,7 +528,7 @@ describe('computeDaysOfStock — the explanation names the sales source', () => 
   });
 });
 
-describe('computeDaysOfStock — a sparse-selling product', () => {
+describe('computeDaysOfStock, a sparse-selling product', () => {
   /**
    * THE ERROR THIS GUARDS AGAINST. Most products do not sell every day. If the
    * average is taken over only the days that HAVE a sales row, a product with 6
@@ -550,7 +550,7 @@ describe('computeDaysOfStock — a sparse-selling product', () => {
     expect(r.daysRemaining).toBeCloseTo(4.65, 1);
   });
 
-  it('reads 3.5x faster — and pauses far too early — if only the selling days are given', () => {
+  it('reads 3.5x faster, and pauses far too early, if only the selling days are given', () => {
     const onlySellingDays = [
       { date: '2026-01-03', units: 2 },
       { date: '2026-01-07', units: 1 },

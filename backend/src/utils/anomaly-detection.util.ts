@@ -198,7 +198,7 @@ function detectImpressionSpike(
     currentValue:  current.impressions,
     baselineValue: baseline.impressions,
     changePercent: Math.round(pct),
-    message:       `Impressions spiked ${Math.round(pct)}% vs baseline — verify targeting hasn't broadened unexpectedly.`,
+    message:       `Impressions spiked ${Math.round(pct)}% vs baseline, verify targeting hasn't broadened unexpectedly.`,
     detectedAt:    new Date().toISOString(),
   };
 }

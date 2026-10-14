@@ -46,7 +46,7 @@ describe('status resolution', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('falls back to err.statusCode — the axios/http-errors spelling', () => {
+  it('falls back to err.statusCode, the axios/http-errors spelling', () => {
     run(Object.assign(new Error('nope'), { statusCode: 422 }));
     expect(res.statusCode).toBe(422);
   });
@@ -94,12 +94,12 @@ describe('message handling', () => {
     expect(serialised).not.toContain('10.0.0.4');
   });
 
-  it('hides the message at exactly 500 — the boundary is >= 500', () => {
+  it('hides the message at exactly 500, the boundary is >= 500', () => {
     run(Object.assign(new Error('detail'), { status: 500 }));
     expect((res.body as { message: string }).message).toBe('Internal server error');
   });
 
-  it('surfaces the message at 499 — just below the boundary', () => {
+  it('surfaces the message at 499, just below the boundary', () => {
     run(Object.assign(new Error('detail'), { status: 499 }));
     expect((res.body as { message: string }).message).toBe('detail');
   });
@@ -201,7 +201,7 @@ describe('non-Error inputs', () => {
     expect((res.body as { message: string }).message).toBe('Already exists');
   });
 
-  it('THROWS on a null/undefined error — unreachable through Express, so acceptable', () => {
+  it('THROWS on a null/undefined error, unreachable through Express, so acceptable', () => {
     // `err.status ?? err.statusCode` dereferences `err` with no guard, so a
     // nullish error is a TypeError rather than a 500.
     //

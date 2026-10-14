@@ -68,7 +68,7 @@ describe('computeAudit', () => {
       worst_keyword: 'kids toys',
       worst_keyword_spend: 310.5,
       worst_keyword_clicks: 120,
-      high_acos_campaigns: 3, // c1 (50%), c3 (no sales), c4 (40%) — not c2 (10%)
+      high_acos_campaigns: 3, // c1 (50%), c3 (no sales), c4 (40%), not c2 (10%)
       target_acos: 30,
       missed_terms: 12,
       monthly_ad_spend: 900,

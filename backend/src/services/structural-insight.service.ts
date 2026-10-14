@@ -140,7 +140,7 @@ function buildInsight(kind: StructuralInsight['kind'], count: number): Structura
         available: true,
         kind,
         headline: `${count} keyword${count === 1 ? '' : 's'} have no bid set`,
-        detail: 'Keywords without a bid won\'t enter the auction — they can\'t deliver impressions or sales until a bid is set.',
+        detail: 'Keywords without a bid won\'t enter the auction, they can\'t deliver impressions or sales until a bid is set.',
         ctaLabel: 'Review keyword bids',
         ctaPath: '/recommendation-alerts',
       };
@@ -149,7 +149,7 @@ function buildInsight(kind: StructuralInsight['kind'], count: number): Structura
         available: true,
         kind,
         headline: `${count} campaign${count === 1 ? '' : 's'} have no budget cap`,
-        detail: 'Campaigns without a budget can spend without a daily ceiling — worth double-checking these are intentional.',
+        detail: 'Campaigns without a budget can spend without a daily ceiling, worth double-checking these are intentional.',
         ctaLabel: 'Review campaigns',
         ctaPath: '/recommendation-alerts',
       };

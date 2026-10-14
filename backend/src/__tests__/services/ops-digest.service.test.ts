@@ -90,7 +90,7 @@ describe('classification', () => {
     expect(payload()['reviewed']).toBe(1);
   });
 
-  it('treats SP-API alone as not connected — one API is not a working product', async () => {
+  it('treats SP-API alone as not connected, one API is not a working product', async () => {
     connectionState.mockResolvedValue(halfConnected);
 
     await opsDigestService.run();
@@ -119,7 +119,7 @@ describe('classification', () => {
   });
 });
 
-describe('row content — what the caller needs on screen', () => {
+describe('row content, what the caller needs on screen', () => {
   it('carries name, email, phone, account type and age', async () => {
     connectionState.mockResolvedValue(halfConnected);
 
@@ -166,7 +166,7 @@ describe('row content — what the caller needs on screen', () => {
 });
 
 describe('ordering and size', () => {
-  it('puts the newest signups first — those are the warm leads', async () => {
+  it('puts the newest signups first, those are the warm leads', async () => {
     findCandidates.mockResolvedValue([
       row({ id: 1, created_at: nowSec() - 20 * DAY }),
       row({ id: 2, created_at: nowSec() - 1 * DAY }),

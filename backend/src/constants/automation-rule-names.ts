@@ -31,12 +31,12 @@ export const STOCK_RULE_NAME = `Stock guard ${AI_RULE_SUFFIX}`;
 /** Current name first — it is the one new rows are written with. */
 export const HARVEST_RULE_NAMES: readonly string[] = [
   HARVEST_RULE_NAME,
-  'Autopilot — keyword harvesting',
+  'Autopilot, keyword harvesting',
 ];
 
 export const STOCK_RULE_NAMES: readonly string[] = [
   STOCK_RULE_NAME,
-  'Stock guard — pause ads when a product runs low',
+  'Stock guard, pause ads when a product runs low',
 ];
 
 /** `name IN (?, ?)` fragment plus its params, for the lookups above. */

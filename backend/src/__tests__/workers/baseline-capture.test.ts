@@ -25,7 +25,7 @@ const row = (over: Partial<LogRow>): LogRow => ({
   ...over,
 } as LogRow);
 
-describe('baselineFromLog — bids', () => {
+describe('baselineFromLog, bids', () => {
   it('records a keyword bid against the keyword id', () => {
     const b = baselineFromLog(row({ keyword_id: 'kw-1', keyword_text: 'jeep top', match_type: 'EXACT', old_bid: 0.31 }));
     expect(b).toMatchObject({ entity_type: 'keyword', entity_id: 'kw-1', original_bid: 0.31 });
@@ -49,18 +49,18 @@ describe('baselineFromLog — bids', () => {
   it('carries the context Undo needs to describe the change', () => {
     const b = baselineFromLog(row({
       keyword_id: 'kw-3', keyword_text: 'roof rack', match_type: 'PHRASE', old_bid: 0.44,
-      campaign_id: 'c-9', campaign_name: 'Racks — SP', ad_group_id: 'ag-2',
+      campaign_id: 'c-9', campaign_name: 'Racks, SP', ad_group_id: 'ag-2',
       advertising_type: 'SPONSORED_PRODUCTS',
     }));
     expect(b).toMatchObject({
-      campaign_id: 'c-9', campaign_name: 'Racks — SP', ad_group_id: 'ag-2',
+      campaign_id: 'c-9', campaign_name: 'Racks, SP', ad_group_id: 'ag-2',
       entity_text: 'roof rack', match_type: 'PHRASE', advertising_type: 'SPONSORED_PRODUCTS',
       feature: 'bid',
     });
   });
 });
 
-describe('baselineFromLog — budgets', () => {
+describe('baselineFromLog, budgets', () => {
   it('records a campaign budget against the campaign id', () => {
     const b = baselineFromLog(row({ rule_type: 'budget', campaign_id: 'c-1', old_budget: 25 }));
     expect(b).toMatchObject({ entity_type: 'campaign_budget', entity_id: 'c-1', original_budget: 25 });
@@ -81,7 +81,7 @@ describe('baselineFromLog — budgets', () => {
   });
 });
 
-describe('baselineFromLog — states', () => {
+describe('baselineFromLog, states', () => {
   it('records a keyword state', () => {
     const b = baselineFromLog(row({ keyword_id: 'kw-4', old_state: 'ENABLED', new_state: 'PAUSED' }));
     expect(b).toMatchObject({ entity_type: 'keyword_state', entity_id: 'kw-4', original_state: 'ENABLED' });
@@ -109,7 +109,7 @@ describe('baselineFromLog — states', () => {
   });
 });
 
-describe('baselineFromLog — nothing to record', () => {
+describe('baselineFromLog, nothing to record', () => {
   it('declines a row with no prior value at all', () => {
     // Inventory-guard rows look like this: a decision, an ASIN and a sentence, with no
     // number that was replaced. The guard keeps its own paused_ads state for its own undo.

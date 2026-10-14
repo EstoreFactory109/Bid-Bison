@@ -165,7 +165,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
         "Success",
         mode === "live"
           ? response?.message
-          : "Preview finished — open Logs to see what it would do."
+          : "Preview finished, open Logs to see what it would do."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);
@@ -220,7 +220,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
         <div>
           <div className="fw-bolder">{row?.name || "-"}</div>
           <div className="text-muted fs-8">
-            {row?.rule_mode === "manual" ? "Manual — runs on demand" : "Checked daily"}
+            {row?.rule_mode === "manual" ? "Manual, runs on demand" : "Checked daily"}
           </div>
         </div>
       ),
@@ -313,7 +313,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             </button>
           </Tooltip>
 
-          <Tooltip title="Preview — works out what it would do, changes nothing">
+          <Tooltip title="Preview, works out what it would do, changes nothing">
             <button
               className="btn btn-icon btn-light-warning btn-sm"
               disabled={runningId === row.id}
@@ -344,7 +344,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
 
           <Popconfirm
             title="Delete this stock rule?"
-            description="Ads it has already paused stay paused — switch them on in Amazon, or resume them before deleting."
+            description="Ads it has already paused stay paused, switch them on in Amazon, or resume them before deleting."
             okText="Delete"
             okButtonProps={{ danger: true }}
             onConfirm={() => remove(row)}
@@ -380,7 +380,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             <h3 className="card-title fw-bolder mb-1">Stock Rules</h3>
             <div className="text-muted fs-8">
               Pause a product's ads before it runs out, and put them back when it is
-              restocked &mdash; across Sponsored Products and Sponsored Display.
+              restocked, across Sponsored Products and Sponsored Display.
             </div>
           </div>
 

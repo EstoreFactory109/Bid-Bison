@@ -49,7 +49,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('CLOSED — normal operation', () => {
+describe('CLOSED, normal operation', () => {
   it('starts CLOSED with no failures', () => {
     expect(make().getStatus()).toMatchObject({
       name: 'test-api',
@@ -147,7 +147,7 @@ describe('CLOSED → OPEN', () => {
   });
 });
 
-describe('OPEN — short-circuiting', () => {
+describe('OPEN, short-circuiting', () => {
   it('does NOT call through', async () => {
     // The only property that actually reduces load on the failing upstream.
     const breaker = make();
@@ -387,7 +387,7 @@ describe('the shipped singletons', () => {
     expect(stripeAfter!.state).toBe('CLOSED');
   });
 
-  it('stripe opens sooner than amazon — a payment failure must surface fast', async () => {
+  it('stripe opens sooner than amazon, a payment failure must surface fast', async () => {
     vi.resetModules();
     const mod = await import('../../utils/circuit-breaker.util.js');
 

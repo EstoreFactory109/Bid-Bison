@@ -491,7 +491,7 @@ const ProductAdsList = (props) => {
       title: "Parent ASIN",
       dataIndex: "parent_asin",
       key: "parent_asin",
-      render: (v) => v || "—",
+      render: (v) => v || "-",
     },
     {
       title: "List Price",
@@ -577,7 +577,7 @@ const ProductAdsList = (props) => {
                             {isEnabled ? "Pause" : "Enable"} in this ad group only
                           </button>
                           <div className="fs-8 text-muted mt-1">
-                            Ad group <b>{record?.ad_group_name || "—"}</b>
+                            Ad group <b>{record?.ad_group_name || "-"}</b>
                             {record?.campaign_name ? (
                               <>
                                 {" "}· campaign <b>{record?.campaign_name}</b>
@@ -641,7 +641,7 @@ const ProductAdsList = (props) => {
                     // No state cached yet and Amazon could not be reached for it. Showing
                     // "—" is the honest answer; a default of ENABLED would invite a user
                     // to "pause" something that is already paused.
-                    <span className="text-muted">—</span>
+                    <span className="text-muted">-</span>
                   )}
 
                   {blockedBy && isEnabled ? (
@@ -1424,7 +1424,7 @@ const ProductAdsList = (props) => {
                   <Alert
                     type="warning"
                     showIcon
-                    message="Each row is one product in one ad group — pausing it does not stop the same SKU running in other ad groups. Use the toggle to choose: this ad group only, or the SKU everywhere."
+                    message="Each row is one product in one ad group, pausing it does not stop the same SKU running in other ad groups. Use the toggle to choose: this ad group only, or the SKU everywhere."
                   />
                 </div>
               ) : null}

@@ -417,7 +417,7 @@ const AdGroupList = (props) => {
                 {text}
               </Tag>
             ) : (
-              <span className="text-muted me-2">—</span>
+              <span className="text-muted me-2">-</span>
             )}{" "}
             <Popover
               title="Update State"
@@ -500,7 +500,7 @@ const AdGroupList = (props) => {
       // from an actual bid of 0.
       render: (value) =>
         value === null || value === undefined ? (
-          <span className="text-muted">—</span>
+          <span className="text-muted">-</span>
         ) : (
           <span>
             {selected_currency_sign} {NumberWithCommas(value)}
@@ -521,7 +521,7 @@ const AdGroupList = (props) => {
       // rather than letting NumberWithCommas turn the missing value into a misleading "$ 0".
       render: (value) =>
         value === null || value === undefined ? (
-          <span className="text-muted">—</span>
+          <span className="text-muted">-</span>
         ) : (
           <span>
             {selected_currency_sign} {NumberWithCommas(value)}

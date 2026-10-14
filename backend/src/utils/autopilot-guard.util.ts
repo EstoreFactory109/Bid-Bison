@@ -105,16 +105,16 @@ export function contradictsMetrics(
   const hasSignal = c.orders >= MIN_ORDERS_FOR_SIGNAL && c.acos > 0;
 
   if (hasSignal && SPEND_CUTTING_PRESETS.has(presetKey) && c.acos <= targetAcos * CLEARLY_UNDER_TARGET) {
-    return `ACoS ${c.acos.toFixed(1)}% is well under the ${targetAcos}% target with ${c.orders} orders — cutting spend here loses sales.`;
+    return `ACoS ${c.acos.toFixed(1)}% is well under the ${targetAcos}% target with ${c.orders} orders, cutting spend here loses sales.`;
   }
 
   if (hasSignal && SPEND_PUSHING_PRESETS.has(presetKey) && c.acos > targetAcos * CLEARLY_OVER_TARGET) {
-    return `ACoS ${c.acos.toFixed(1)}% is well over the ${targetAcos}% target — pushing more spend into it deepens the loss.`;
+    return `ACoS ${c.acos.toFixed(1)}% is well over the ${targetAcos}% target, pushing more spend into it deepens the loss.`;
   }
 
   // Age is a fact, not a judgement call: a campaign running for four months is not a launch.
   if (presetKey === 'new_launch' && c.ageDays !== null && c.ageDays >= CLEARLY_NOT_NEW_DAYS) {
-    return `Campaign is ${c.ageDays} days old — too established to be treated as a new launch.`;
+    return `Campaign is ${c.ageDays} days old, too established to be treated as a new launch.`;
   }
 
   return null;
@@ -226,7 +226,7 @@ export function validateSettings(
   if (!Number.isFinite(s.target_acos ?? NaN) || (s.target_acos ?? 0) <= 0) {
     errors.push('A valid Target ACoS is required (a percentage, e.g. 30 for 30%).');
   } else if ((s.target_acos ?? 0) > 1000) {
-    errors.push('Target ACoS looks wrong — it is a percentage (30 means 30%), not a fraction.');
+    errors.push('Target ACoS looks wrong, it is a percentage (30 means 30%), not a fraction.');
   }
 
   if (s.break_even_acos != null && (!Number.isFinite(s.break_even_acos) || s.break_even_acos <= 0)) {
@@ -423,8 +423,8 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
         code: 'CONTRADICTS_METRICS',
         campaignId: a.campaignId,
         detail: usable
-          ? `"${a.presetKey}" contradicts the numbers — ${contradiction} Replaced with "${fallback}".`
-          : `"${a.presetKey}" contradicts the numbers — ${contradiction} No safe alternative, so the campaign was left alone.`,
+          ? `"${a.presetKey}" contradicts the numbers - ${contradiction} Replaced with "${fallback}".`
+          : `"${a.presetKey}" contradicts the numbers - ${contradiction} No safe alternative, so the campaign was left alone.`,
       });
 
       if (!usable) continue;
@@ -482,7 +482,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       kept.push({
         campaignId: c.campaignId,
         presetKey:  key,
-        reason:     'Covered by the deterministic planner — outside the set the model was shown.',
+        reason:     'Covered by the deterministic planner, outside the set the model was shown.',
         confidence: 'medium',
         source:     'rule_based',
       });

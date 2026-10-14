@@ -308,7 +308,7 @@ export default function AdList(props: {
         <Alert
           type="warning"
           showIcon
-          message="Select one profile only — each marketplace can have a single connected advertising profile."
+          message="Select one profile only, each marketplace can have a single connected advertising profile."
           style={{ textAlign: "left", fontSize: 12 }}
         />
         <div className="d-flex justify-content-end gap-2">

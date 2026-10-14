@@ -106,7 +106,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </h3>
           <p className="text-muted fs-7 mb-5" style={{ maxWidth: 640 }}>
             Autopilot can promote search terms that are already converting into proper
-            keywords, and negate the ones burning clicks without a sale — on a schedule,
+            keywords, and negate the ones burning clicks without a sale, on a schedule,
             without you reading the tables on the other tabs. You stay in control of the
             thresholds, and you can switch it off again at any time.
           </p>
@@ -143,7 +143,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           {live ? (
             <Tag color="success" className="m-0">Running</Tag>
           ) : rule ? (
-            <Tooltip title="The rule is written but not live yet — apply the plan it came from on the Autopilot page.">
+            <Tooltip title="The rule is written but not live yet, apply the plan it came from on the Autopilot page.">
               <Tag color="warning" className="m-0">Ready, not started</Tag>
             </Tooltip>
           ) : (
@@ -162,7 +162,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
             <span className="fw-bold">Your settings are saved, but Autopilot is switched off.</span>
             <span>
               Harvesting runs as part of Autopilot's weekly plan, so nothing happens until it
-              is switched on — on the Autopilot page.
+              is switched on, on the Autopilot page.
             </span>
           </div>
         )}
@@ -178,7 +178,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           <div className="col-md-4">
             <div className="text-muted fs-8">Last run</div>
             <div className="fs-5 fw-bold">
-              {rule?.lastRun ? dayjs(rule.lastRun * 1000).format("MMM DD, YYYY") : "—"}
+              {rule?.lastRun ? dayjs(rule.lastRun * 1000).format("MMM DD, YYYY") : "-"}
             </div>
             <div className="text-muted fs-8 mt-1">Runs daily, early morning</div>
           </div>
@@ -202,7 +202,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
                   {Math.round((settings?.target_acos ?? 0) * (settings?.harvest_max_acos_multiple ?? 1))}%
                 </strong>{" "}
                 <span className="fs-8">
-                  ({settings?.harvest_max_acos_multiple ?? 1}× your {settings?.target_acos ?? "—"}% target)
+                  ({settings?.harvest_max_acos_multiple ?? 1}× your {settings?.target_acos ?? "-"}% target)
                 </span>
               </li>
             </ul>

@@ -68,7 +68,7 @@ export const opsDigestService = {
     });
 
     if (!candidates.length) {
-      logger.info(`ops-digest: no signups in the last ${lookbackDays} days — nothing to review`);
+      logger.info(`ops-digest: no signups in the last ${lookbackDays} days, nothing to review`);
     }
 
     const noAmazon: OpsDigestAccount[] = [];
@@ -123,7 +123,7 @@ export const opsDigestService = {
     });
 
     logger.info(
-      `ops-digest: sent — reviewed=${candidates.length} noAmazon=${noAmazon.length} noCard=${noCard.length}`,
+      `ops-digest: sent, reviewed=${candidates.length} noAmazon=${noAmazon.length} noCard=${noCard.length}`,
     );
   },
 };

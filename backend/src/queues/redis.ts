@@ -40,5 +40,5 @@ redisConnection.on('reconnecting', (delay: number) => {
   logger.warn(`Redis reconnecting in ${delay}ms`);
 });
 redisConnection.on('end', () => {
-  logger.error('Redis connection closed — BullMQ workers will not consume until it is re-established');
+  logger.error('Redis connection closed, BullMQ workers will not consume until it is re-established');
 });

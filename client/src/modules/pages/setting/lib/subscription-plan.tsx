@@ -296,7 +296,7 @@ const SubscriptionPlan = () => {
       const url = (response as any)?.data?.data?.url ?? (response as any)?.data?.url;
       if (response?.status && url) {
         window.location.assign(url);
-        return; // leaving the SPA — keep the button spinning
+        return; // leaving the SPA, keep the button spinning
       }
       DisplayNotification(
         "error",
@@ -610,19 +610,19 @@ const SubscriptionPlan = () => {
                     {isPastDue
                       ? "Your last payment failed"
                       : isPaused
-                      ? "Access paused — add a payment method"
+                      ? "Access paused, add a payment method"
                       : "No payment method on file"}
                   </div>
                   <div className="billing-alert-text">
                     {isPastDue
-                      ? "We couldn't charge the card on file. Update your payment method to restore access — your plan and data are untouched."
+                      ? "We couldn't charge the card on file. Update your payment method to restore access, your plan and data are untouched."
                       : isPaused
                       ? "Your free trial ended without a payment method, so your subscription is paused. Add a card to pick up right where you left off."
                       : `${
                           trialDaysLeft != null
                             ? `Your free trial ends in ${trialDaysLeft} day${trialDaysLeft === 1 ? "" : "s"}. `
                             : "Your free trial is running. "
-                        }Add a card to keep uninterrupted access — without one, your account is paused when the trial ends. Nothing is charged until then.`}
+                        }Add a card to keep uninterrupted access, without one, your account is paused when the trial ends. Nothing is charged until then.`}
                   </div>
                 </div>
                 <button
@@ -701,7 +701,7 @@ const SubscriptionPlan = () => {
                     </h3>
                     <p className="billing-active-meta mb-0">
                       {isLegacyPlan
-                        ? "Legacy plan — no longer offered"
+                        ? "Legacy plan, no longer offered"
                         : activePlanDetails?.description || "Your current plan"}
                     </p>
                   </div>
@@ -752,7 +752,7 @@ const SubscriptionPlan = () => {
                       <span className="billing-label">Marketplaces</span>
                       <span className="billing-value">
                         {marketplaceAllowance == null
-                          ? "—"
+                          ? "-"
                           : marketplaceAllowance.limit === -1
                           ? `${marketplaceAllowance.used} connected · unlimited`
                           : `${marketplaceAllowance.used} of ${marketplaceAllowance.limit} used`}
@@ -799,7 +799,7 @@ const SubscriptionPlan = () => {
                         <div className="billing-alert-text">
                           {isTrialing
                             ? "Pick one of the packages below before your trial ends so your subscription starts on a current plan. Your trial end date doesn't change, and you keep every feature until then."
-                            : "Pick one of the packages below to move across. Nothing is interrupted — your campaigns, rules and history carry over exactly as they are."}
+                            : "Pick one of the packages below to move across. Nothing is interrupted, your campaigns, rules and history carry over exactly as they are."}
                         </div>
                       </div>
                     </div>
@@ -907,7 +907,7 @@ const SubscriptionPlan = () => {
                 })}
               </div>
               <p className="billing-plans-footnote">
-                Every self-serve tier gets the full platform — every
+                Every self-serve tier gets the full platform, every
                 strategy, playbook, and alert. All plans include Sponsored
                 Products, Brands, Display &amp; TV across US · UK · AU · CA.
                 Plans differ only in how many Amazon marketplaces they cover.
@@ -976,7 +976,7 @@ const SubscriptionPlan = () => {
                             ? dayjs(invoice.created * 1000).format(
                                 "MMM DD, YYYY"
                               )
-                            : "—"}
+                            : "-"}
                           {invoice?.number ? ` · ${invoice.number}` : ""}
                         </div>
                       </div>
@@ -989,7 +989,7 @@ const SubscriptionPlan = () => {
                               : ""
                           }`}
                         >
-                          {invoice?.status === "paid" ? "Paid" : invoice?.status || "—"}
+                          {invoice?.status === "paid" ? "Paid" : invoice?.status || "-"}
                         </span>
                       </div>
                       {(invoice?.hosted_invoice_url || invoice?.invoice_pdf) && (

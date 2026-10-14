@@ -219,7 +219,7 @@ beforeEach(() => {
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
-describe('generatePlan — the fallback ladder always writes exactly one plan row', () => {
+describe('generatePlan, the fallback ladder always writes exactly one plan row', () => {
   it('uses the rule-based planner and makes NO network call when the provider is disabled', async () => {
     vi.mocked(aiProvider.isEnabled).mockReturnValue(false);
 
@@ -402,7 +402,7 @@ describe('generatePlan — the fallback ladder always writes exactly one plan ro
  * activated — see the comment block in stagePlan for the three ways the earlier
  * supersede-at-staging design broke an account.
  */
-describe('stagePlan — inert until approved', () => {
+describe('stagePlan, inert until approved', () => {
   it('does NOT deactivate the strategies a campaign is currently running', async () => {
     vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
       records: [
@@ -423,7 +423,7 @@ describe('stagePlan — inert until approved', () => {
     expect(patch?.superseded_master_ids).toBeUndefined();
   });
 
-  it('always stages INACTIVE and defers the run — never applies on the seller behalf here', async () => {
+  it('always stages INACTIVE and defers the run, never applies on the seller behalf here', async () => {
     await autopilotService.stagePlan(USER, DB, 7);
 
     for (const call of vi.mocked(rulePresetService.bulkApplyPreset).mock.calls) {
@@ -463,7 +463,7 @@ describe('stagePlan — inert until approved', () => {
 });
 
 /** Activation is the only moment anything live changes. */
-describe('activatePlan — supersede then activate', () => {
+describe('activatePlan, supersede then activate', () => {
   const stagedPlan = (over: Record<string, unknown> = {}) => ({
     id: 7, marketplace_id: MKT, status: 'staged', source: 'rule_based', trigger: 'manual',
     snapshot: '{}', raw_plan: null,
@@ -663,7 +663,7 @@ describe('regressions found in review', () => {
     expect(order).toContain('setStrategyStatus:333:ACTIVE');
   });
 
-  it('never deletes the masters of an APPLIED plan — those are live', async () => {
+  it('never deletes the masters of an APPLIED plan, those are live', async () => {
     vi.mocked(autopilotRepository.listPlans).mockResolvedValue({
       rows: [{ id: 5, status: 'applied', applied_master_ids: [111], superseded_master_ids: [] }],
       total: 1,
@@ -711,7 +711,7 @@ describe('regressions found in review', () => {
     expect(order.some((o) => o.endsWith(':ACTIVE'))).toBe(false);
   });
 
-  it('getSettings still returns settings when the platform flag is off — only planning is gated', async () => {
+  it('getSettings still returns settings when the platform flag is off, only planning is gated', async () => {
     // The seller must be able to configure Autopilot before it is switched on for them;
     // what they must NOT get is a switch that reports "on" while nothing runs. That is the
     // controller's `platform_enabled` flag, tested at the API level rather than here.
@@ -738,11 +738,11 @@ describe('shouldTripCircuitBreaker', () => {
     expect(shouldTripCircuitBreaker(kpi(200, 40), kpi(100, 20)).trip).toBe(true);
   });
 
-  it('does not trip on a spend spike with improving ACoS — that is growth, not a fault', () => {
+  it('does not trip on a spend spike with improving ACoS, that is growth, not a fault', () => {
     expect(shouldTripCircuitBreaker(kpi(200, 15), kpi(100, 20)).trip).toBe(false);
   });
 
-  it('does not trip on worsening ACoS at flat spend — that is ordinary noise', () => {
+  it('does not trip on worsening ACoS at flat spend, that is ordinary noise', () => {
     expect(shouldTripCircuitBreaker(kpi(100, 40), kpi(100, 20)).trip).toBe(false);
   });
 
@@ -776,7 +776,7 @@ describe('the first-plan latch', () => {
   });
 });
 
-describe('keyword harvesting — the rule that makes it actually happen', () => {
+describe('keyword harvesting, the rule that makes it actually happen', () => {
   // The plan's harvesting block used to be generated, validated, stored, and read by
   // nothing at all: Autopilot reported harvesting as on while no search term was ever
   // promoted. These pin the rule that closed that gap.
@@ -997,7 +997,7 @@ describe('saveSettings', () => {
     expect(autopilotRepository.upsertSettings).toHaveBeenCalled();
   });
 
-  it('enqueues a plan immediately when Autopilot is switched on — the primary trigger', async () => {
+  it('enqueues a plan immediately when Autopilot is switched on, the primary trigger', async () => {
     vi.mocked(autopilotRepository.getSettings).mockResolvedValueOnce(settings({ mode: 'off' }));
     await autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 });
 
@@ -1016,14 +1016,14 @@ describe('saveSettings', () => {
   });
 });
 
-describe('enqueueFirstPlan — the secondary trigger, safe to call blind', () => {
+describe('enqueueFirstPlan, the secondary trigger, safe to call blind', () => {
   it('does nothing when no marketplace has Autopilot on', async () => {
     vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ mode: 'off' })]);
     await autopilotService.enqueueFirstPlan(USER, DB);
     expect(autopilotQueue.add).not.toHaveBeenCalled();
   });
 
-  it('skips a marketplace that has already been planned — its own latch, not the email one', async () => {
+  it('skips a marketplace that has already been planned, its own latch, not the email one', async () => {
     vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ last_planned_at: 1000 })]);
     await autopilotService.enqueueFirstPlan(USER, DB);
     expect(autopilotQueue.add).not.toHaveBeenCalled();
@@ -1045,7 +1045,7 @@ describe('enqueueFirstPlan — the secondary trigger, safe to call blind', () =>
   });
 });
 
-describe('pause — the kill switch', () => {
+describe('pause, the kill switch', () => {
   it('records the pause and deactivates every active Autopilot strategy', async () => {
     vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
       records: [
@@ -1073,7 +1073,7 @@ describe('pause — the kill switch', () => {
  * applications, and an empty autopilot_plans table. Filtering on rule_mode alone, the
  * pause button would have switched all six off.
  */
-describe('ownership — Autopilot must not touch strategies the seller applied by hand', () => {
+describe('ownership, Autopilot must not touch strategies the seller applied by hand', () => {
   it('pause leaves a hand-applied strategy running', async () => {
     vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
       records: [
@@ -1155,7 +1155,7 @@ describe('dateWindow', () => {
   });
 });
 
-describe('saveSettings — bid limits edited while Autopilot is off', () => {
+describe('saveSettings, bid limits edited while Autopilot is off', () => {
   // The limits live on the AI Strategies page now, and that page can be used with the
   // switch still off. A ceiling below the floor accepted silently there would only surface
   // days later, as a refusal to turn Autopilot on that names a form the seller is not

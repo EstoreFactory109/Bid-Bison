@@ -207,7 +207,7 @@ export const salesSnapshotService = {
           updated += 1;
         } catch (err) {
           failed += 1;
-          logger.warn(`sales-snapshot: skipped userId=${tenant.id} — ${(err as Error).message}`);
+          logger.warn(`sales-snapshot: skipped userId=${tenant.id} - ${(err as Error).message}`);
         }
       }
     };

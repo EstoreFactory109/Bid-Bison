@@ -48,7 +48,7 @@ function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
 }
 
 describe('snapshotWindow', () => {
-  it('ends yesterday, never today — today has incomplete report data', () => {
+  it('ends yesterday, never today, today has incomplete report data', () => {
     const now = Date.UTC(2026, 8, 17, 23, 59, 0) / 1000;
     expect(snapshotWindow(now, 30).end).toBe('2026-09-16');
   });
@@ -81,7 +81,7 @@ describe('shouldSkip', () => {
     expect(r.reason).toContain('Circuit breaker');
   });
 
-  it('skips a paused account even though its mode is still auto — the kill switch wins', () => {
+  it('skips a paused account even though its mode is still auto, the kill switch wins', () => {
     expect(shouldSkip(settings({ mode: 'auto', paused_at: 1 })).skip).toBe(true);
   });
 

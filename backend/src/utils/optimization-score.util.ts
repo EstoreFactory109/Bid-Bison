@@ -3,10 +3,10 @@ import { generateRecommendations, prioritizeRecommendations } from './recommenda
 
 // ── Thresholds ────────────────────────────────────────────────────────────────
 
-const ACOS_THRESHOLDS   = { excellent: 20, good: 30, warning: 50 };   // % — lower is better
-const ROAS_THRESHOLDS   = { excellent: 4,  good: 2,  warning: 1 };    // multiplier — higher is better
-const CTR_THRESHOLDS    = { excellent: 0.5, good: 0.2, warning: 0.1 }; // % — higher is better
-const CVR_THRESHOLDS    = { excellent: 10, good: 5,   warning: 2 };   // % — higher is better
+const ACOS_THRESHOLDS   = { excellent: 20, good: 30, warning: 50 };   // %, lower is better
+const ROAS_THRESHOLDS   = { excellent: 4,  good: 2,  warning: 1 };    // multiplier, higher is better
+const CTR_THRESHOLDS    = { excellent: 0.5, good: 0.2, warning: 0.1 }; // %, higher is better
+const CVR_THRESHOLDS    = { excellent: 10, good: 5,   warning: 2 };   // %, higher is better
 
 // ── Weights (must sum to 1) ───────────────────────────────────────────────────
 

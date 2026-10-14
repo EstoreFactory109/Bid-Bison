@@ -101,7 +101,7 @@ function readScenario(): DemoScenario | null {
     try {
       if (next) sessionStorage.setItem(STORAGE_KEY, next);
       else sessionStorage.removeItem(STORAGE_KEY);
-    } catch { /* private window — the URL still governs this page */ }
+    } catch { /* private window, the URL still governs this page */ }
     return next;
   }
 
@@ -160,7 +160,7 @@ export function exitDemoMode(): void {
 const WRITE_METHODS = new Set(["post", "put", "patch", "delete"]);
 
 export const DEMO_WRITE_MESSAGE =
-  "Demo mode — nothing was changed. Remove ?demo=1 from the address to use your own account.";
+  "Demo mode: nothing was changed. Remove ?demo=1 from the address to use your own account.";
 
 /**
  * Answers a request from the fixtures, or explains why it cannot.
@@ -199,7 +199,7 @@ export function demoIntercept(req: {
 
   return {
     status: false,
-    message: `Demo mode — no sample data for "${path}". This screen has not been given fixtures yet.`,
+    message: `Demo mode: no sample data for "${path}". This screen has not been given fixtures yet.`,
   };
 }
 

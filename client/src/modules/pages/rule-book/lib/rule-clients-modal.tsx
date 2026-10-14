@@ -94,7 +94,7 @@ const RuleClientsModal = ({ show, onHide, ruleName }: Props) => {
 
   return (
     <Modal
-      title={ruleName ? `Client Status — ${ruleName}` : "Client Status"}
+      title={ruleName ? `Client Status - ${ruleName}` : "Client Status"}
       open={show}
       onCancel={onHide}
       footer={null}

@@ -27,7 +27,7 @@ import { isRuleDueToday } from '../../utils/rule-schedule.util.js';
 
 const w = (p: Partial<WindowStats> = {}): WindowStats => ({ days: 14, clicks: 40, spend: 20, sales: 100, orders: 5, ...p });
 
-describe('judgeChange — maturity', () => {
+describe('judgeChange, maturity', () => {
   it('waits when fewer than 7 days have passed, whatever the numbers say', () => {
     const j = judgeChange({ direction: 'lower', daysSince: 5, before: w({ spend: 40 }), after: w({ spend: 10, days: 5 }), targetAcos: 30 });
     expect(j.verdict).toBe('measuring');
@@ -47,7 +47,7 @@ describe('judgeChange — maturity', () => {
   });
 });
 
-describe('judgeChange — a lowered bid', () => {
+describe('judgeChange, a lowered bid', () => {
   it('worked: ACoS fell and sales held', () => {
     const j = judgeChange({
       direction: 'lower', daysSince: 8,
@@ -92,7 +92,7 @@ describe('judgeChange — a lowered bid', () => {
   });
 });
 
-describe('judgeChange — a raised bid', () => {
+describe('judgeChange, a raised bid', () => {
   it('worked: sales grew and ACoS stayed near target', () => {
     const j = judgeChange({
       direction: 'raise', daysSince: 8,

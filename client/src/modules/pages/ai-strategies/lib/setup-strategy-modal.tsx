@@ -214,7 +214,7 @@ const SetupStrategyModal = (props) => {
             onChange={(v) => setTargetAcos(v)}
           />
           <div className="text-muted fs-8 mt-1">
-            Required — the automation can't start without it.
+            Required, the automation can't start without it.
           </div>
         </div>
 

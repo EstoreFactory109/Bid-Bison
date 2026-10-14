@@ -92,7 +92,7 @@ function ctxFrom(s: AutopilotSnapshot): GuardContext {
   };
 }
 
-describe('buildAutopilotMessages — vocabulary containment', () => {
+describe('buildAutopilotMessages, vocabulary containment', () => {
   const built = buildAutopilotMessages(snapshot([campaign()]));
 
   it('names every registered preset key, so prompt and guard cannot drift apart', () => {
@@ -173,7 +173,7 @@ describe('buildAutopilotMessages — vocabulary containment', () => {
   });
 });
 
-describe('selectPromptCampaigns — only live campaigns compete for a slot', () => {
+describe('selectPromptCampaigns, only live campaigns compete for a slot', () => {
   // A paused campaign can still carry 30 days of spend from while it was live, so it can
   // outrank a live campaign on the sort. Both layers below would reject it, but by then it
   // has already taken one of the MAX_PROMPT_CAMPAIGNS slots and cost tokens to describe.
@@ -295,7 +295,7 @@ describe('snapshot summarisation', () => {
   });
 });
 
-describe('fallbackPresetFor — the five Sponsored Products thresholds', () => {
+describe('fallbackPresetFor, the five Sponsored Products thresholds', () => {
   const T = 30;
   const cases: Array<[string, Partial<AutopilotCampaignSnapshot>, string]> = [
     ['young with few orders → new_launch',
@@ -389,7 +389,7 @@ describe('fallbackPresetFor — the five Sponsored Products thresholds', () => {
   });
 });
 
-describe('buildFallbackPlan ALWAYS survives the guard — the invariant that makes it a fallback', () => {
+describe('buildFallbackPlan ALWAYS survives the guard, the invariant that makes it a fallback', () => {
   const scenarios: Array<[string, AutopilotSnapshot]> = [
     ['zero campaigns', snapshot([])],
     ['one campaign', snapshot([campaign()])],

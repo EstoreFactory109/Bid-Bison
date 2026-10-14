@@ -88,7 +88,7 @@ describe('statusOf', () => {
     expect(statusOf(input({ platformEnabled: false })).state).toBe('not_available');
   });
 
-  it('says it is waiting for data — the case that left a seller wondering if it started', () => {
+  it('says it is waiting for data, the case that left a seller wondering if it started', () => {
     const s = statusOf(input({
       latestPlan: { id: 1, status: 'pending', error: NO_DATA_ERROR, created_at: 1_760_000_100 },
       dataProgress: { done: 12, total: 40 },

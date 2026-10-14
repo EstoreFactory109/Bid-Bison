@@ -153,7 +153,7 @@ const PlanTabs = ({
       // null is NOT zero. A plan that failed before it validated has no assignments
       // RECORDED, which is a different thing from having looked and found none.
       render: (v: number | null) =>
-        v == null ? <span className="text-muted">—</span> : <span className="fw-semibold">{v}</span>,
+        v == null ? <span className="text-muted">-</span> : <span className="fw-semibold">{v}</span>,
     },
     { title: "Planner", dataIndex: "source", width: 120, render: (v: string) => <PlannerCell v={v} /> },
     {
@@ -202,7 +202,7 @@ const PlanTabs = ({
       title: "Promoting",
       width: 240,
       render: (_: unknown, row: any) => {
-        if (row.harvest_enabled == null) return <span className="text-muted">—</span>;
+        if (row.harvest_enabled == null) return <span className="text-muted">-</span>;
         if (!row.harvest_enabled) return <Tag>Off in this plan</Tag>;
         return (
           <span className="fs-8">
@@ -216,7 +216,7 @@ const PlanTabs = ({
       title: "Negating",
       width: 240,
       render: (_: unknown, row: any) => {
-        if (row.negation_enabled == null) return <span className="text-muted">—</span>;
+        if (row.negation_enabled == null) return <span className="text-muted">-</span>;
         if (!row.negation_enabled) return <Tag>Off in this plan</Tag>;
         return (
           <span className="fs-8">
@@ -230,7 +230,7 @@ const PlanTabs = ({
       title: "Campaigns",
       dataIndex: "harvest_campaigns",
       width: 110,
-      render: (v: number | null) => (v == null ? <span className="text-muted">—</span> : v),
+      render: (v: number | null) => (v == null ? <span className="text-muted">-</span> : v),
     },
     { title: "Action", width: 190, render: actionCell },
   ];
@@ -265,7 +265,7 @@ const PlanTabs = ({
             it, a "Replaced" tag on a plan from an hour ago looks like a fault. */}
         <div className="text-muted fs-8">
           What Autopilot proposed, and what happened to it. Only one plan can be waiting at a
-          time — a newer one <strong>replaces</strong> any you have not applied, so review it
+          time, a newer one <strong>replaces</strong> any you have not applied, so review it
           before then. Plans you already applied are kept as they are.
         </div>
         {canPlan && (
@@ -315,7 +315,7 @@ const PlanTabs = ({
             children: (
               <NothingPlanned
                 title="Stock rules are not re-planned each week"
-                body="A stock rule is one threshold — pause ads below this many days of cover, bring them back above that. It does not change with performance, so there is nothing for the planner to decide. Set it once and it runs."
+                body="A stock rule is one threshold, pause ads below this many days of cover, bring them back above that. It does not change with performance, so there is nothing for the planner to decide. Set it once and it runs."
                 action={{ label: "Set up a stock rule", onClick: onAddStock }}
               />
             ),

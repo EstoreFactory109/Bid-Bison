@@ -360,7 +360,7 @@ async function applyTargetBids(
       keywordId: kw.keywordId,  keywordText: kw.keywordText, matchType: kw.matchType,
       oldBid: kw.currentBid, newBid: targetBid,
       remark: (multiplier === 1.0
-        ? `window end — restored to original bid ${cur}${originalBid.toFixed(2)}`
+        ? `window end, restored to original bid ${cur}${originalBid.toFixed(2)}`
         : `window × ${multiplier} of original ${cur}${originalBid.toFixed(2)}`) + capNote + remarkNote,
     });
     stateEntries.push({
@@ -496,7 +496,7 @@ async function processSchedule(
     const usage = await todaysBudgetUsage(pool, campaignId, timezone, runDate);
     if (usage != null && usage >= PACING_HOLD_PCT) {
       multiplier = 1.0;
-      remarkNote = ` (budget pacing: ${usage.toFixed(0)}% of today's budget spent — boost held)`;
+      remarkNote = ` (budget pacing: ${usage.toFixed(0)}% of today's budget spent, boost held)`;
     }
   }
 
@@ -510,7 +510,7 @@ async function processSchedule(
     s => s.lastRunDate === runDate && s.lastRunHour === runHour && s.appliedMultiplier === multiplier,
   );
   if (alreadyRan) {
-    logger.debug(`dayparting: dpId=${dpId} already ran for ${runDate} ${runHour} ×${multiplier} — skipping`);
+    logger.debug(`dayparting: dpId=${dpId} already ran for ${runDate} ${runHour} ×${multiplier}, skipping`);
     return;
   }
 

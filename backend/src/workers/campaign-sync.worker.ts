@@ -87,7 +87,7 @@ const AD_TYPE_ENTRIES: AdTypeEntry[] = [
 ];
 
 const PAGE_SIZE = 100;
-const MAX_PAGES = 100; // safety cap — 100 pages × 100 = 10,000 campaigns max
+const MAX_PAGES = 100; // safety cap, 100 pages × 100 = 10,000 campaigns max
 
 async function fetchAllCampaigns(
   client: AmazonAdvertisingClient,
@@ -260,7 +260,7 @@ async function ensureAdGroupIdentityIndex(
     return true;
   } catch (err) {
     logger.warn(`campaign-sync: ensureAdGroupIdentityIndex failed for ${dbName}, skipping ad-group sync: ${err instanceof Error ? err.message : String(err)}`);
-    return false; // intentionally not memoized — retried next run
+    return false; // intentionally not memoized, retried next run
   }
 }
 

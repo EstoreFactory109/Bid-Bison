@@ -76,7 +76,7 @@ beforeEach(() => {
   repo.revertNegativeHarvestLogs.mockResolvedValue(undefined);
 });
 
-describe('deleteNegativeTargeting — Amazon first, database second', () => {
+describe('deleteNegativeTargeting, Amazon first, database second', () => {
   it('soft-deletes only the ids Amazon confirmed', async () => {
     repo.getNegativesByIds.mockResolvedValue([
       row({ id: 'k-1', row_id: 1, amazon_id: 'A1' }),
@@ -122,7 +122,7 @@ describe('deleteNegativeTargeting — Amazon first, database second', () => {
   });
 });
 
-describe('deleteNegativeTargeting — routing across the four Amazon resources', () => {
+describe('deleteNegativeTargeting, routing across the four Amazon resources', () => {
   it('splits a mixed selection into one call per (entity, level) pair', async () => {
     repo.getNegativesByIds.mockResolvedValue([
       row({ id: 'k-1', row_id: 1, amazon_id: 'A1', entity: 'keyword', level: 'AD_GROUP' }),
@@ -193,7 +193,7 @@ describe('deleteNegativeTargeting — routing across the four Amazon resources',
   });
 });
 
-describe('deleteNegativeTargeting — input handling', () => {
+describe('deleteNegativeTargeting, input handling', () => {
   it('reports an unresolvable id without blocking the rest of the batch', async () => {
     // A stale id from a tab left open must not cost the user the other 49 deletions.
     repo.getNegativesByIds.mockResolvedValue([row()]);
@@ -230,7 +230,7 @@ describe('deleteNegativeTargeting — input handling', () => {
   });
 });
 
-describe('deleteNegativeTargeting — dry run', () => {
+describe('deleteNegativeTargeting, dry run', () => {
   it('previews without calling Amazon or writing anything', async () => {
     repo.getNegativesByIds.mockResolvedValue([row()]);
 
@@ -243,7 +243,7 @@ describe('deleteNegativeTargeting — dry run', () => {
   });
 });
 
-describe('deleteNegativeTargeting — harvest-table dedupe release', () => {
+describe('deleteNegativeTargeting, harvest-table dedupe release', () => {
   it('releases the "already negated" lock for deleted keywords', async () => {
     // getHarvestedTermsInfo greys out a term that has been negated before. Without this the
     // user could remove a negative and then never re-apply it — the harvest table would keep
@@ -258,7 +258,7 @@ describe('deleteNegativeTargeting — harvest-table dedupe release', () => {
     );
   });
 
-  it('does not touch the harvest log for product targets — they were never harvested terms', async () => {
+  it('does not touch the harvest log for product targets, they were never harvested terms', async () => {
     repo.getNegativesByIds.mockResolvedValue([
       row({ id: 't-1', row_id: 1, entity: 'target', value: 'B00X', match_type: null }),
     ]);
@@ -270,7 +270,7 @@ describe('deleteNegativeTargeting — harvest-table dedupe release', () => {
   });
 });
 
-describe('deleteNegativeTargeting — Sponsored Brands', () => {
+describe('deleteNegativeTargeting, Sponsored Brands', () => {
   it('sends an SB keyword to the SB endpoint and an SP one to the SP endpoint', async () => {
     repo.getNegativesByIds.mockResolvedValue([
       row({ id: 'k-1', row_id: 1, amazon_id: 'SP1', advertising_type: 'SPONSORED_PRODUCTS' }),

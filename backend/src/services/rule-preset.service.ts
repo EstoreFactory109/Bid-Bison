@@ -155,7 +155,7 @@ async function writeTierRules(
 
     await advertisingRepository.createSubRule(dbName, {
       master_rule_id: masterId,
-      rule_name: `${preset.name} — ${tier.code} ${tier.label}`.slice(0, 200),
+      rule_name: `${preset.name} - ${tier.code} ${tier.label}`.slice(0, 200),
       rule_type: 'bid',
       marketplace_id: p.marketplace_id,
       marketplace_name: p.marketplace_name,

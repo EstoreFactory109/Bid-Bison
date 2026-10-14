@@ -30,7 +30,7 @@ const { userManagementService } = await import('../../services/user-management.s
 
 const USER = { id: 7, email: 'old@shop.com', stripe_id: 'cus_1', password: 'x', db_name: 'd', verification_code: null };
 
-describe('userManagementService.updateUser — email change', () => {
+describe('userManagementService.updateUser, email change', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     repo.findById.mockResolvedValue(USER);

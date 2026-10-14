@@ -39,7 +39,7 @@ describe('generateUnsubscribeToken', () => {
     expect(generateUnsubscribeToken(42)).toBe(generateUnsubscribeToken('42'));
   });
 
-  it('is deterministic — the same id always yields the same token', () => {
+  it('is deterministic, the same id always yields the same token', () => {
     // Required: the token appears in already-delivered emails, so it must keep
     // verifying for the life of the account. No nonce, no timestamp.
     expect(generateUnsubscribeToken(7)).toBe(generateUnsubscribeToken(7));
@@ -49,7 +49,7 @@ describe('generateUnsubscribeToken', () => {
     expect(generateUnsubscribeToken(1)).not.toBe(generateUnsubscribeToken(2));
   });
 
-  it('is base64url — safe to drop straight into a query string unencoded', () => {
+  it('is base64url, safe to drop straight into a query string unencoded', () => {
     const token = generateUnsubscribeToken(12345);
     expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(token).not.toContain('+');
@@ -66,7 +66,7 @@ describe('generateUnsubscribeToken', () => {
   });
 });
 
-describe('verifyUnsubscribeToken — tamper resistance', () => {
+describe('verifyUnsubscribeToken, tamper resistance', () => {
   it('rejects a token whose id was swapped, keeping the original signature', () => {
     // The attack this exists to stop: take your own valid link and change the
     // id to unsubscribe someone else.
@@ -131,10 +131,10 @@ describe('verifyUnsubscribeToken — tamper resistance', () => {
   });
 });
 
-describe('verifyUnsubscribeToken — malformed input', () => {
+describe('verifyUnsubscribeToken, malformed input', () => {
   const junk = [
     '', ' ', 'not-a-token', '!!!', 'a.b', '.', '..',
-    'YWJj', // base64url for "abc" — decodes, but no separator
+    'YWJj', // base64url for "abc", decodes, but no separator
     '%%%%', 'null', 'undefined',
   ];
 
@@ -155,7 +155,7 @@ describe('verifyUnsubscribeToken — malformed input', () => {
   });
 });
 
-describe('verifyUnsubscribeToken — accepted id forms', () => {
+describe('verifyUnsubscribeToken, accepted id forms', () => {
   it('accepts an id with surrounding whitespace, because Number() tolerates it', () => {
     // ' 42 ' passes `isNaN(Number(...))` and is returned VERBATIM, whitespace
     // intact. The repository then uses it as a lookup key. MySQL coerces it, so

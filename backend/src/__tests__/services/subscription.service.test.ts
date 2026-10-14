@@ -47,7 +47,7 @@ const ALL_STRIPE_STATUSES = [
   'unpaid',
 ] as const;
 
-describe('mapUserStripeStatus — explicit mappings', () => {
+describe('mapUserStripeStatus, explicit mappings', () => {
   it.each([
     ['active', 'active'],
     ['trialing', 'trialing'],
@@ -59,16 +59,16 @@ describe('mapUserStripeStatus — explicit mappings', () => {
     expect(mapUserStripeStatus(sub(input))).toBe(expected);
   });
 
-  it('collapses incomplete_expired into canceled — both mean "gone"', () => {
+  it('collapses incomplete_expired into canceled, both mean "gone"', () => {
     expect(mapUserStripeStatus(sub('incomplete_expired'))).toBe(mapUserStripeStatus(sub('canceled')));
   });
 
-  it('collapses unpaid into past_due — both mean "payment problem"', () => {
+  it('collapses unpaid into past_due, both mean "payment problem"', () => {
     expect(mapUserStripeStatus(sub('unpaid'))).toBe(mapUserStripeStatus(sub('past_due')));
   });
 });
 
-describe('mapUserStripeStatus — cancel_at_period_end', () => {
+describe('mapUserStripeStatus, cancel_at_period_end', () => {
   it('turns an active subscription into "canceling"', () => {
     expect(mapUserStripeStatus(sub('active', true))).toBe('canceling');
   });
@@ -77,7 +77,7 @@ describe('mapUserStripeStatus — cancel_at_period_end', () => {
     expect(mapUserStripeStatus(sub('trialing', true))).toBe('canceling');
   });
 
-  it('does NOT override past_due — a declined card outranks a scheduled cancel', () => {
+  it('does NOT override past_due, a declined card outranks a scheduled cancel', () => {
     // The remedy differs: a canceling customer needs a reactivate button, a
     // past_due one needs a new card. Reporting 'canceling' here would show the
     // wrong screen.
@@ -90,7 +90,7 @@ describe('mapUserStripeStatus — cancel_at_period_end', () => {
     expect(mapUserStripeStatus(sub('unpaid', true))).toBe('past_due');
   });
 
-  it('is only consulted for active and trialing — the guard is explicit', () => {
+  it('is only consulted for active and trialing, the guard is explicit', () => {
     for (const status of ALL_STRIPE_STATUSES) {
       const withFlag = mapUserStripeStatus(sub(status, true));
       const withoutFlag = mapUserStripeStatus(sub(status, false));
@@ -100,7 +100,7 @@ describe('mapUserStripeStatus — cancel_at_period_end', () => {
   });
 });
 
-describe('mapUserStripeStatus — the default: branch', () => {
+describe('mapUserStripeStatus, the default: branch', () => {
   it('passes "paused" through UNMAPPED', () => {
     // Deliberate: Stripe pauses a trial that ended with no payment method, and
     // the app surfaces 'paused' verbatim so the lockout screen can say "add a
@@ -177,7 +177,7 @@ describe('ACTIVE_SUBSCRIPTION_STATUSES / isSubscriptionActive', () => {
     expect([...ACTIVE_SUBSCRIPTION_STATUSES].sort()).toEqual(['active', 'canceling', 'trialing']);
   });
 
-  it('"canceling" still grants access — the period has not ended yet', () => {
+  it('"canceling" still grants access, the period has not ended yet', () => {
     // A customer who cancelled keeps the product until the period end. Locking
     // them out immediately would be taking away paid-for time.
     expect(isSubscriptionActive('canceling')).toBe(true);
@@ -207,7 +207,7 @@ describe('ACTIVE_SUBSCRIPTION_STATUSES / isSubscriptionActive', () => {
     expect(isSubscriptionActive('')).toBe(false);
   });
 
-  it('does NOT trim — a padded status reads as inactive', () => {
+  it('does NOT trim, a padded status reads as inactive', () => {
     // Fails toward locking out, which is the safe direction for a billing gate,
     // but a manual DB edit with stray whitespace would lock out a paid account.
     expect(isSubscriptionActive(' active ')).toBe(false);

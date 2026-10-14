@@ -39,7 +39,7 @@ const DaypartingSettingsModal = ({
   const save = async () => {
     if (!marketplaceId) return;
     if (enabled && !hasCeiling) {
-      DisplayNotification("error", "Error", "Set your bid floor and ceiling first — day parting never raises a bid above the ceiling.");
+      DisplayNotification("error", "Error", "Set your bid floor and ceiling first, day parting never raises a bid above the ceiling.");
       return;
     }
     if (!minMult || !maxMult || minMult > 1 || maxMult < 1) {
@@ -109,7 +109,7 @@ const DaypartingSettingsModal = ({
 
       {enabled && !hasCeiling && (
         <div className="alert alert-warning py-3 px-4 fs-8 mt-5 mb-0">
-          Set your bid floor and ceiling under <strong>Bid strategies</strong> first — day parting
+          Set your bid floor and ceiling under <strong>Bid strategies</strong> first, day parting
           never cuts a bid below the floor or raises one above the ceiling.
         </div>
       )}

@@ -61,7 +61,7 @@ export default function CancelSubscriptionModal({
   return (
     <Modal
       open={!!user}
-      title={`Cancel subscription — ${user?.name ?? ""}`}
+      title={`Cancel subscription - ${user?.name ?? ""}`}
       onCancel={onClose}
       onOk={submit}
       okText={when === "now" ? "Cancel now" : "Cancel at period end"}

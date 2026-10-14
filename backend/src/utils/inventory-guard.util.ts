@@ -188,7 +188,7 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
         (input.stockUnknownReason
           ? `no usable stock figure: ${input.stockUnknownReason}`
           : 'no inventory record found for this product') +
-        ` — cannot judge days of cover (${sample})`,
+        `, cannot judge days of cover (${sample})`,
     };
   }
 
@@ -205,7 +205,7 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       ...counts,
       explain:
         `out of stock now (0 fulfillable units${input.stockSource ? `, per the ${input.stockSource}` : ''})` +
-        ` — 0 days of cover`,
+        `, 0 days of cover`,
     };
   }
 
@@ -216,7 +216,7 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       ...counts,
       explain:
         `only ${validDays} usable sales day${validDays === 1 ? '' : 's'} of the last ${windowDays} ` +
-        `(minimum ${minValidDays}) — not enough history to judge days of cover${skipped ? `; ${skipped} skipped` : ''}`,
+        `(minimum ${minValidDays}), not enough history to judge days of cover${skipped ? `; ${skipped} skipped` : ''}`,
     };
   }
 
@@ -233,7 +233,7 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
       ...counts,
       explain:
         `${stockQty} units in stock${input.stockSource ? ` (${input.stockSource})` : ''} ` +
-        `with no sales over ${sample} — cover treated as unlimited`,
+        `with no sales over ${sample}, cover treated as unlimited`,
     };
   }
 
@@ -320,7 +320,7 @@ export function decideGuardAction(
       return {
         action: 'resume',
         consecutiveBelowDays: 0,
-        reason: 'stock is back above the resume level — re-enabling the ads this rule paused',
+        reason: 'stock is back above the resume level, re-enabling the ads this rule paused',
       };
     }
     // Still paused. The streak is only ever an input to the transition INTO a
@@ -332,23 +332,23 @@ export function decideGuardAction(
       action: 'hold',
       consecutiveBelowDays: pauseMatched ? needed : 0,
       reason: pauseMatched
-        ? 'still matching the stock condition — ads already paused by this rule'
-        : 'stock has not reached the resume level yet — ads stay paused',
+        ? 'still matching the stock condition, ads already paused by this rule'
+        : 'stock has not reached the resume level yet, ads stay paused',
     };
   }
 
   if (!pauseMatched) {
-    return { action: 'hold', consecutiveBelowDays: 0, reason: 'stock condition not matched — no change' };
+    return { action: 'hold', consecutiveBelowDays: 0, reason: 'stock condition not matched, no change' };
   }
 
   const streak = seen + 1;
   if (streak >= needed) {
-    return { action: 'pause', consecutiveBelowDays: streak, reason: `matched the stock condition for ${streak} consecutive days — pausing the ads` };
+    return { action: 'pause', consecutiveBelowDays: streak, reason: `matched the stock condition for ${streak} consecutive days, pausing the ads` };
   }
 
   return {
     action: 'hold',
     consecutiveBelowDays: streak,
-    reason: `matched the stock condition — day ${streak} of ${needed}, pause pending`,
+    reason: `matched the stock condition, day ${streak} of ${needed}, pause pending`,
   };
 }

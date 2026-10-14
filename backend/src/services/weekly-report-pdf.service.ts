@@ -143,7 +143,7 @@ function chg(
   lowerIsBetter = false,
   fmtCurrency: (n: number) => string = (n) => '$' + n.toFixed(2),
 ): { text: string; color: string } {
-  if (prev === 0) return { text: '—', color: '#94A3B8' };
+  if (prev === 0) return { text: '-', color: '#94A3B8' };
   const diff    = curr - prev;
   const diffPct = (diff / Math.abs(prev)) * 100;
   const isGood  = lowerIsBetter ? diff <= 0 : diff >= 0;
@@ -166,7 +166,7 @@ async function qOverall(pool: Pool, mid: string, dStart: number, dEnd: number): 
   const [orderRows] = await pool.query<RowDataPacket[]>(`
     SELECT ROUND(COALESCE(SUM(item_price), 0), 2) AS order_sales
     FROM (
-      -- Cancellations dropped, duplicate order lines collapsed — see
+      -- Cancellations dropped, duplicate order lines collapsed, see
       -- advertisingRepository.getOrderSales for why both are necessary.
       SELECT amazon_order_id, sku, MAX(item_price) AS item_price
       FROM order_report_data
@@ -476,18 +476,18 @@ export function generateWeeklyAnalysis(data: WeeklyReportData): WeeklyAnalysis {
 
   const steps: string[] = [];
   if (acos > 40)
-    steps.push('Review your top spending campaigns — pause keywords with high ACoS and no conversions.');
+    steps.push('Review your top spending campaigns, pause keywords with high ACoS and no conversions.');
   else if (acos > 0 && acos < 15)
-    steps.push('ACoS is excellent — consider increasing budgets on top-performing campaigns to scale sales.');
+    steps.push('ACoS is excellent, consider increasing budgets on top-performing campaigns to scale sales.');
   if (salesDirection === 'down')
-    steps.push('Sales declined this week — check for campaigns hitting budget caps or listing suppression issues.');
+    steps.push('Sales declined this week, check for campaigns hitting budget caps or listing suppression issues.');
   if (roas > 0 && roas < 2)
-    steps.push('ROAS is below 2x — focus budget on highest-converting keywords and pause poor performers.');
+    steps.push('ROAS is below 2x, focus budget on highest-converting keywords and pause poor performers.');
   const ctr = advertising.impressions > 0 ? advertising.clicks / advertising.impressions : 0;
   if (ctr > 0 && ctr < 0.002)
-    steps.push('Click-through rate is low — consider refreshing ad creatives or reviewing keyword relevance.');
+    steps.push('Click-through rate is low, consider refreshing ad creatives or reviewing keyword relevance.');
   if (steps.length === 0)
-    steps.push('Campaigns are performing well — maintain current strategy and monitor weekly trends.');
+    steps.push('Campaigns are performing well, maintain current strategy and monitor weekly trends.');
 
   const cpc = advertising.clicks > 0 ? advertising.cost / advertising.clicks : 0;
 
@@ -817,8 +817,8 @@ function buildDoc(data: WeeklyReportData, userName: string): any {
               td($c(r.totalSales)),
               td(num(r.orders)),
               td($c(r.adSpend)),
-              td(r.acos > 0 ? pct(r.acos) : '—'),
-              td(r.tacos > 0 ? pct(r.tacos) : '—'),
+              td(r.acos > 0 ? pct(r.acos) : '-'),
+              td(r.tacos > 0 ? pct(r.tacos) : '-'),
             ]),
             ...(data.combinedHistory.length === 0
               ? [[{ text: 'No data available', fontSize: 8, color: '#94A3B8', colSpan: 6, alignment: 'center' }, {}, {}, {}, {}, {}]]

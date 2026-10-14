@@ -45,7 +45,7 @@ const DemoBanner = () => {
       }}
     >
       <span>
-        <strong>Demo mode — showing {what}.</strong> Nothing here is from your account, and
+        <strong>Demo mode: showing {what}.</strong> Nothing here is from your account, and
         nothing you press changes anything. Screens without sample data will look empty or
         broken; that is expected.
       </span>

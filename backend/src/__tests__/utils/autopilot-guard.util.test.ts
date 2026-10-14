@@ -83,7 +83,7 @@ function plan(overrides: Partial<AutopilotPlan> = {}): AutopilotPlan {
 const codes = (r: { rejections: Array<{ code: string }> }) => r.rejections.map((x) => x.code);
 
 describe('PRESET_KEYS is derived, not hardcoded', () => {
-  it('matches the catalog exactly — the regression test for adding a 12th preset', () => {
+  it('matches the catalog exactly, the regression test for adding a 12th preset', () => {
     const fromCatalog = RULE_PRESETS.map((p) => p.key);
     expect([...PRESET_KEYS].sort()).toEqual([...fromCatalog].sort());
     expect(PRESET_KEYS.length).toBe(RULE_PRESETS.length);
@@ -142,7 +142,7 @@ describe('stripJsonFences / parsePlan', () => {
   });
 });
 
-describe('validatePlan — whole-plan rejections', () => {
+describe('validatePlan, whole-plan rejections', () => {
   it('rejects the entire plan on a schema failure', () => {
     const r = validatePlan('not json', ctx());
     expect(r.ok).toBe(false);
@@ -162,7 +162,7 @@ describe('validatePlan — whole-plan rejections', () => {
   });
 });
 
-describe('validatePlan — per-assignment drops', () => {
+describe('validatePlan, per-assignment drops', () => {
   it('drops an unknown campaign', () => {
     const r = validatePlan(plan({ assignments: [{ campaignId: 'ghost', presetKey: 'maintain_acos', reason: '', confidence: 'low' }] }), ctx());
     expect(r.ok).toBe(true);
@@ -272,7 +272,7 @@ describe('validatePlan — per-assignment drops', () => {
  * "high ACoS". The structural guard saw nothing wrong: the shape was perfect, only the
  * judgement was inverted. Cutting bids on those campaigns loses sales.
  */
-describe('validatePlan — semantic check against the campaign own numbers', () => {
+describe('validatePlan, semantic check against the campaign own numbers', () => {
   const T = 25;
 
   it('replaces a spend-cutting preset on a campaign well UNDER target', () => {
@@ -352,7 +352,7 @@ describe('validatePlan — semantic check against the campaign own numbers', () 
     expect(codes(r)).not.toContain('CONTRADICTS_METRICS');
   });
 
-  it('acts on a single order — the three cases that slipped through at five', () => {
+  it('acts on a single order, the three cases that slipped through at five', () => {
     // All three are from the second real plan, where MIN_ORDERS_FOR_SIGNAL was 5.
 
     // Scaling a campaign losing money at 7x the target. The model justified this by citing
@@ -381,7 +381,7 @@ describe('validatePlan — semantic check against the campaign own numbers', () 
   });
 });
 
-describe('contradictsMetrics — the rule in isolation', () => {
+describe('contradictsMetrics, the rule in isolation', () => {
   const T = 25;
   const m = (acos: number, orders: number, ageDays: number | null = 300) => ({ acos, orders, ageDays });
 
@@ -411,7 +411,7 @@ describe('contradictsMetrics — the rule in isolation', () => {
   });
 });
 
-describe('validatePlan — churn guard', () => {
+describe('validatePlan, churn guard', () => {
   const withCurrent = (appliedAt: number) => ctx({
     campaigns: [cc({ currentPresetKey: 'maintain_acos', currentPresetAppliedAt: appliedAt })],
   });
@@ -457,7 +457,7 @@ describe('validatePlan — churn guard', () => {
   });
 });
 
-describe('validatePlan — action cap', () => {
+describe('validatePlan, action cap', () => {
   it('truncates 10,000 assignments to the cap and records how many were dropped', () => {
     const campaigns = Array.from({ length: 10_000 }, (_, i) => ({
       campaignId: `c${i}`, adType: 'SPONSORED_PRODUCTS' as const, state: 'ENABLED', currentPresetKey: null,
@@ -490,7 +490,7 @@ describe('validatePlan — action cap', () => {
   });
 });
 
-describe('validatePlan — clamping is recorded, never silent', () => {
+describe('validatePlan, clamping is recorded, never silent', () => {
   it('clamps minClicks below the floor and records VALUE_CLAMPED', () => {
     const r = validatePlan(plan({ harvesting: { enabled: true, campaignIds: [], minClicks: 1, maxAcosMultiple: 1 } }), ctx());
     expect(r.plan?.harvesting.minClicks).toBe(PLAN_BOUNDS['harvesting.minClicks'][0]);
@@ -523,7 +523,7 @@ describe('validatePlan — clamping is recorded, never silent', () => {
   });
 });
 
-describe('coverage pass — every live campaign gets a strategy', () => {
+describe('coverage pass, every live campaign gets a strategy', () => {
   // The model is only ever shown the top campaigns by spend. Everything below that line
   // used to get nothing at all, silently, so a large account had most of its advertising
   // unmanaged while the UI reported that a plan had been made.

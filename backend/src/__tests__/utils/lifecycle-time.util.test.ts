@@ -39,7 +39,7 @@ describe('zonedTimeToUnix', () => {
   });
 });
 
-describe('localTimeDaysAfter — "+N days at 09:00 local"', () => {
+describe('localTimeDaysAfter, "+N days at 09:00 local"', () => {
   it('uses the local calendar day of the entry event, not UTC', () => {
     // 2026-10-05 22:30 in LA is already 10-06 in UTC; +1 day must still mean 10-06 local.
     const signup = unix('2026-10-06T05:30:00Z');
@@ -52,7 +52,7 @@ describe('localTimeDaysAfter — "+N days at 09:00 local"', () => {
   });
 });
 
-describe('hoursAfterOutsideQuiet — flow 1 email 02', () => {
+describe('hoursAfterOutsideQuiet, flow 1 email 02', () => {
   it('sends exactly +4h when that is daytime', () => {
     const signup = unix('2026-10-05T17:00:00Z'); // 10:00 PDT
     expect(iso(hoursAfterOutsideQuiet(signup, 4, LA))).toBe('2026-10-05T21:00:00.000Z'); // 14:00
@@ -74,7 +74,7 @@ describe('hoursAfterOutsideQuiet — flow 1 email 02', () => {
   });
 });
 
-describe('localDayBounds — the one-email-per-day window', () => {
+describe('localDayBounds, the one-email-per-day window', () => {
   it('returns the local midnight-to-midnight span', () => {
     const b = localDayBounds(unix('2026-10-05T20:00:00Z'), 'Asia/Kolkata'); // 01:30 IST on 10-06
     expect(iso(b.start)).toBe('2026-10-05T18:30:00.000Z');

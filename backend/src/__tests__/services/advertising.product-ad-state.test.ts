@@ -83,7 +83,7 @@ beforeEach(() => {
   listSpProductAds.mockResolvedValue([]);
 });
 
-describe('updateProductAdState — Amazon first, database second', () => {
+describe('updateProductAdState, Amazon first, database second', () => {
   it('writes the new state locally once Amazon confirms it', async () => {
     bulkUpdateProductAdStates.mockResolvedValue([{ code: 'SUCCESS', adId: 'ad-1' }]);
 
@@ -177,7 +177,7 @@ describe('updateProductAdState — Amazon first, database second', () => {
   });
 });
 
-describe('getProductAds — state hydration', () => {
+describe('getProductAds, state hydration', () => {
   it('fetches unseen ads from Amazon, caches them, and puts the state on the row', async () => {
     repo.listProductAds.mockResolvedValue({ rows: [adRow()], total: 1 });
     listSpProductAds.mockResolvedValue([{ adId: 'ad-1', state: 'PAUSED' }]);

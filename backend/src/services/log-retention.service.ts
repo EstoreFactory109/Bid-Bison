@@ -156,7 +156,7 @@ export const logRetentionService = {
 
   async run(days = LOG_RETENTION_DAYS): Promise<void> {
     const tenants = await userRepository.findActiveWithDb().catch((err: unknown) => {
-      logger.error(`log-retention: could not list tenants — ${(err as Error).message}`);
+      logger.error(`log-retention: could not list tenants - ${(err as Error).message}`);
       return [] as Awaited<ReturnType<typeof userRepository.findActiveWithDb>>;
     });
     if (!tenants.length) return;
@@ -172,7 +172,7 @@ export const logRetentionService = {
         // these rows, and rolling up after the delete would hand the rollup a window whose
         // oldest week had just been removed — the one week it was there to preserve.
         await changeHistoryService.rollupForTenant(tenant.db_name).catch((err: unknown) => {
-          logger.warn(`log-retention: change-history rollup failed for ${tenant.db_name} — ${(err as Error).message}`);
+          logger.warn(`log-retention: change-history rollup failed for ${tenant.db_name} - ${(err as Error).message}`);
           return 0;
         });
 
@@ -194,7 +194,7 @@ export const logRetentionService = {
         }
       } catch (err) {
         failed += 1;
-        logger.warn(`log-retention: failed for ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`log-retention: failed for ${tenant.db_name} - ${(err as Error).message}`);
       }
     }
 

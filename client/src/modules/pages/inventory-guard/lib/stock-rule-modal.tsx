@@ -115,7 +115,7 @@ const StockRuleModal = ({
       (Array.isArray(advertisedAsinList) ? advertisedAsinList : []).map((a: any) => {
         const asin = String(a?.asin ?? "").trim().toUpperCase();
         const title = String(a?.title ?? "").trim();
-        return { value: asin, label: title ? `${asin} — ${title}` : asin };
+        return { value: asin, label: title ? `${asin} - ${title}` : asin };
       }),
     [advertisedAsinList]
   );
@@ -223,7 +223,7 @@ const StockRuleModal = ({
           </div>
           Days of stock = units in stock &divide; average units sold per day over the
           last 14 days. Days the product was out of stock, or when this rule had its
-          ads paused, are left out of that average &mdash; those days measure
+          ads paused, are left out of that average, those days measure
           unavailability, not demand.
           <br />
           It runs <strong>once a day</strong> and follows the{" "}
@@ -231,7 +231,7 @@ const StockRuleModal = ({
           is paused across <strong>Sponsored Products and Sponsored Display</strong>,
           in any campaign. Only the ads this rule paused are ever switched back on, so
           anything you paused yourself stays paused. Sponsored Brands is not included
-          &mdash; its ads carry several products in one creative, with no way to
+         , its ads carry several products in one creative, with no way to
           withdraw a single one.
         </div>
 
@@ -295,7 +295,7 @@ const StockRuleModal = ({
               {resumeDays === ""
                 ? "Left empty, ads come back as soon as stock is no longer below the pause level."
                 : overlaps
-                ? `Not above your pause level of ${pauseDays} days, so ads will come back as soon as stock clears that level — set a higher number to make them wait for a real recovery.`
+                ? `Not above your pause level of ${pauseDays} days, so ads will come back as soon as stock clears that level, set a higher number to make them wait for a real recovery.`
                 : `Ads stay off between ${pauseDays} and ${resumeDays} days of stock, so a product hovering on the line will not switch on and off.`}
             </div>
           </div>
@@ -321,7 +321,7 @@ const StockRuleModal = ({
               <Radio value="some" className="d-block">
                 Only these campaigns or ASINs
                 <div className="text-muted fs-8 ms-6">
-                  Campaigns choose <em>which products</em> are watched &mdash; once one
+                  Campaigns choose <em>which products</em> are watched, once one
                   runs low, all of its ads are still paused wherever they run.
                 </div>
               </Radio>
@@ -366,10 +366,10 @@ const StockRuleModal = ({
                   notFoundContent={
                     <div className="text-muted fs-8 px-3 py-2">
                       {asinOptions.length
-                        ? "No advertised product matches that — type it to add it anyway."
+                        ? "No advertised product matches that, type it to add it anyway."
                         : asinListFailed
                         ? "Could not load your advertised products just now. You can still type or paste ASINs."
-                        : "No advertised products found for this marketplace yet — the advertising report may not have synced. You can still type or paste ASINs."}
+                        : "No advertised products found for this marketplace yet, the advertising report may not have synced. You can still type or paste ASINs."}
                     </div>
                   }
                   value={asins}
@@ -381,7 +381,7 @@ const StockRuleModal = ({
                 {!asinOptions.length && (
                   <div className="text-muted fs-8 mt-1">
                     {asinListFailed
-                      ? "Advertised products could not be loaded — typing or pasting ASINs still works."
+                      ? "Advertised products could not be loaded, typing or pasting ASINs still works."
                       : "No advertised products to pick from yet. Type or paste ASINs instead."}
                   </div>
                 )}

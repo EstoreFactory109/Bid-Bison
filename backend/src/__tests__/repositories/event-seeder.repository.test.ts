@@ -86,7 +86,7 @@ beforeEach(() => {
   runnerAffected = 1;
 });
 
-describe('widenRefreshWindow — the statement it issues', () => {
+describe('widenRefreshWindow, the statement it issues', () => {
   it('sets the window and re-activates the rolling update', async () => {
     await eventSeederRepository.widenRefreshWindow(runner(), { eventNames: [ORDERS] }, 30);
 
@@ -140,7 +140,7 @@ describe('widenRefreshWindow — the statement it issues', () => {
   });
 });
 
-describe('widenRefreshWindow — what it returns', () => {
+describe('widenRefreshWindow, what it returns', () => {
   it('reports the number of config rows changed', async () => {
     runnerAffected = 3;
 
@@ -172,7 +172,7 @@ describe('widenRefreshWindow — what it returns', () => {
   });
 });
 
-describe('getExistingEventDates — the three skip rules', () => {
+describe('getExistingEventDates, the three skip rules', () => {
   /**
    * This one query decides whether a date is ever fetched again, so each rule is
    * pinned as SQL rather than as intent. The two pre-existing rules are held
@@ -197,7 +197,7 @@ describe('getExistingEventDates — the three skip rules', () => {
     expect(await filterFor()).toBe(await filterFor('strict'));
   });
 
-  it('attribution blocks in-flight, NO_DATA and permanently-failed — DONE alone reopens', async () => {
+  it('attribution blocks in-flight, NO_DATA and permanently-failed, DONE alone reopens', async () => {
     const sql = await filterFor('attribution');
     expect(sql).toContain("event_status IN ('PENDING','IN_PROGRESS','NO_DATA')");
     expect(sql).toContain("event_status = 'FAILED' AND retry_count >= 3");
@@ -281,7 +281,7 @@ describe('getExistingEventDates — the three skip rules', () => {
   });
 });
 
-describe('widenRefreshWindow — selecting rows by report family', () => {
+describe('widenRefreshWindow, selecting rows by report family', () => {
   /**
    * The advertising family is 22 config rows per profile, far too many to name
    * one by one, so it is selected by event_type instead. The two selectors must

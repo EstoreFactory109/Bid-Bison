@@ -250,7 +250,7 @@ const Dayparting = () => {
       render: (text, record) => (
         <div className="d-flex">
           {record?.source === "autopilot" ? (
-            <Tooltip title="Managed by Autopilot — turn off day-parting in Autopilot settings to edit it by hand.">
+            <Tooltip title="Managed by Autopilot, turn off day-parting in Autopilot settings to edit it by hand.">
               <span className="btn btn-icon bg-light btn-sm me-2 opacity-50" style={{ cursor: "not-allowed" }}>
                 <i className="ki-outline ki-pencil fs-2 text-muted" />
               </span>

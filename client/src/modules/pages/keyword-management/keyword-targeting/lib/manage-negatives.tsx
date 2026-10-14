@@ -255,7 +255,7 @@ const ManageNegatives = (props) => {
       DisplayNotification(
         "success",
         "Refresh started",
-        "Fetching your negatives from Amazon. This takes a minute — reload the list shortly.",
+        "Fetching your negatives from Amazon. This takes a minute, reload the list shortly.",
       );
     } else {
       DisplayNotification("error", "Error", (res as any)?.message);
@@ -314,7 +314,7 @@ const ManageNegatives = (props) => {
       dataIndex: "ad_group_name",
       key: "ad_group_name",
       width: 200,
-      render: (v, r) => (r.level === "CAMPAIGN" ? "—" : v || r.ad_group_id || "-"),
+      render: (v, r) => (r.level === "CAMPAIGN" ? "-" : v || r.ad_group_id || "-"),
     },
     {
       // NOT "Added". Amazon's list endpoints return no creation date for a negative
@@ -420,7 +420,7 @@ const ManageNegatives = (props) => {
             )}
 
             {/* Deletion is irreversible on Amazon, and the count is the one thing worth
-                confirming — selecting across a filter change is easy to get wrong. */}
+                confirming, selecting across a filter change is easy to get wrong. */}
             <Popconfirm
               title={`Remove ${selectedRowKeys.length} negative${selectedRowKeys.length === 1 ? "" : "s"}?`}
               description="They will be deleted on Amazon and stop blocking searches."

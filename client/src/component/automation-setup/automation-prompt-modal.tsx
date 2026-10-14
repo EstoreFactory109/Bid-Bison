@@ -42,7 +42,7 @@ const AutomationPromptModal = () => {
       // bid floor are resolved identically in both places.
       const marketplace = await GetMarketplaceDropdown().catch(() => null);
       const list = marketplace?.marketplace_list || [];
-      if (cancelled || !list.length) return;   // nothing connected yet — nothing to configure
+      if (cancelled || !list.length) return;   // nothing connected yet, nothing to configure
 
       const mkt = getPreferredMarketplaceId(list) ?? "";
       setMarketplaceId(mkt);
@@ -89,7 +89,7 @@ const AutomationPromptModal = () => {
       "Saved",
       choice === "auto"
         ? "Automation is on. Your first plan is being prepared."
-        : "Nothing has changed — you're still managing campaigns yourself.",
+        : "Nothing has changed, you're still managing campaigns yourself.",
     );
     setOpen(false);
   };
@@ -122,7 +122,7 @@ const AutomationPromptModal = () => {
     >
       <p className="text-muted fs-7 mb-6">
         Bid Bison can now manage bids, harvest new keywords and pause ads for products
-        running low on stock — on its own, every week. Set it up below, or carry on exactly
+        running low on stock, on its own, every week. Set it up below, or carry on exactly
         as you are.
       </p>
       {/* The two footer buttons ARE the manual/automate choice, so the form's own switch

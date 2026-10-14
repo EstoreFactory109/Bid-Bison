@@ -53,7 +53,7 @@ const RECOMMENDATION_RULES: RecommendationRule[] = [
     check: m => m.cvr < 5 && m.clicks > 50,
     severity: 'medium',
     priority: 3,
-    description: m => `CVR is ${m.cvr.toFixed(1)}% — clicks are not converting to purchases.`,
+    description: m => `CVR is ${m.cvr.toFixed(1)}%, clicks are not converting to purchases.`,
     suggested_action: 'Review product listing quality, pricing competitiveness, and customer reviews.',
   },
   {

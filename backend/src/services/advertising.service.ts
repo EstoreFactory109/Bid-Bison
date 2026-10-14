@@ -133,7 +133,7 @@ async function syncProductAdStates(
       await advertisingRepository.insertProductAdStates(dbName, entries);
     }
   } catch (err) {
-    logger.warn(`productAdState: sync failed for ${dbName}/${marketplaceId} — ${(err as Error).message}`);
+    logger.warn(`productAdState: sync failed for ${dbName}/${marketplaceId} - ${(err as Error).message}`);
   }
   return out;
 }
@@ -175,7 +175,7 @@ async function attachProductAdStates(
   try {
     known = await advertisingRepository.getProductAdStates(dbName, marketplaceId, adIds);
   } catch (err) {
-    logger.warn(`productAdState: local read failed for ${dbName} — ${(err as Error).message}`);
+    logger.warn(`productAdState: local read failed for ${dbName} - ${(err as Error).message}`);
   }
 
   const now = Math.floor(Date.now() / 1000);
@@ -1705,8 +1705,8 @@ export const advertisingService = {
     return {
       jobId,
       message: mode === 'live'
-        ? 'Rule run started. Matching targets will be updated — check the Action Log shortly.'
-        : 'Test run started. No changes will be applied — check the Action Log shortly.',
+        ? 'Rule run started. Matching targets will be updated, check the Action Log shortly.'
+        : 'Test run started. No changes will be applied, check the Action Log shortly.',
     };
   },
 
@@ -2020,7 +2020,7 @@ export const advertisingService = {
           throw new Error(`Amazon rejected campaign: ${String(first['details'] ?? firstCode)}`);
         }
         campaignId = first['campaignId'] as string | undefined;
-        if (!campaignId) throw new Error('Amazon did not return a campaignId — campaign may be missing required fields');
+        if (!campaignId) throw new Error('Amazon did not return a campaignId, campaign may be missing required fields');
         campEvent.status    = 'applied';
         campEvent.new_value = { campaignId, ...campPayload };
 
@@ -2109,7 +2109,7 @@ export const advertisingService = {
             throw new Error(`Amazon rejected ad group: ${String(agFirst['details'] ?? agCode)}`);
           }
           adGroupId = agFirst['adGroupId'] as string | undefined;
-          if (!adGroupId) throw new Error('Amazon did not return an adGroupId — ad group may be missing required fields');
+          if (!adGroupId) throw new Error('Amazon did not return an adGroupId, ad group may be missing required fields');
           agEvent.status    = 'applied';
           agEvent.new_value = { adGroupId, ...agPayload };
         } catch (err) {
@@ -2162,7 +2162,7 @@ export const advertisingService = {
               history.actions.push(adEvent);
             } else {
               logger.warn(
-                `[createCampaign] SB ad group ${adGroupId} created without a creative — ` +
+                `[createCampaign] SB ad group ${adGroupId} created without a creative, ` +
                 'the campaign will not serve until an ad is added',
               );
             }
@@ -2220,7 +2220,7 @@ export const advertisingService = {
           // a call that is guaranteed to fail.
           const ptList = isSb ? [] : (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
           if (isSb && ((ag['product_targeting'] as unknown[])?.length)) {
-            logger.warn(`[createCampaign] SB product targeting is not supported — ${(ag['product_targeting'] as unknown[]).length} target(s) skipped for ad group ${adGroupId}`);
+            logger.warn(`[createCampaign] SB product targeting is not supported - ${(ag['product_targeting'] as unknown[]).length} target(s) skipped for ad group ${adGroupId}`);
           }
           const manualTargets = ptList.filter(t => t['expression_type'] && t['expression_value']);
           if (manualTargets.length) {
@@ -2515,7 +2515,7 @@ export const advertisingService = {
                 campaign_id: body.campaign_id,
                 state: body.state,
               }]);
-            } catch { /* non-fatal — sync worker will reconcile */ }
+            } catch { /* non-fatal, sync worker will reconcile */ }
           }
         } else {
           // Amazon returned a non-SUCCESS code (e.g. INVALID_ARGUMENT, NOT_FOUND)
@@ -2559,7 +2559,7 @@ export const advertisingService = {
           dbName, body.campaigns.map(c => c.campaign_id),
         );
         for (const row of adTypeRows) adTypeMap.set(row.campaign_id, row.ad_type);
-      } catch { /* fall through — will default to SP */ }
+      } catch { /* fall through, will default to SP */ }
 
       // Group payloads by ad_type
       const groups: Record<string, Array<{ idx: number; payload: typeof payloads[0] }>> = {};
@@ -3138,7 +3138,7 @@ export const advertisingService = {
           await advertisingRepository.upsertNegatives(
             dbName, body.marketplace_id, null, newRows, Math.floor(Date.now() / 1000),
           ).catch((e: unknown) => {
-            logger.warn(`createNegativeKeywords: local write failed — ${(e as Error).message}`);
+            logger.warn(`createNegativeKeywords: local write failed - ${(e as Error).message}`);
             return 0;
           });
         }
@@ -3354,7 +3354,7 @@ export const advertisingService = {
     const ids = [...new Set((body.ids ?? []).map(String).filter(Boolean))];
     if (!ids.length) throw new Error('ids[] is required');
     if (ids.length > NEGATIVE_DELETE_MAX) {
-      throw new Error(`Too many items — delete at most ${NEGATIVE_DELETE_MAX} at a time.`);
+      throw new Error(`Too many items, delete at most ${NEGATIVE_DELETE_MAX} at a time.`);
     }
 
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
@@ -3366,7 +3366,7 @@ export const advertisingService = {
     for (const missing of ids.filter(i => !foundIds.has(i))) {
       const event = createAuditEvent('keyword', missing, 'DELETE_NEGATIVE', null, { id: missing }, mode);
       event.status = 'failed';
-      event.error = 'Not found — it may already have been deleted. Refresh the list.';
+      event.error = 'Not found, it may already have been deleted. Refresh the list.';
       history.actions.push(event);
     }
 
@@ -3767,7 +3767,7 @@ export const advertisingService = {
       const updated = await advertisingRepository.updateProductAdState(dbName, entry);
       if (updated === 0) await advertisingRepository.insertProductAdStates(dbName, [entry]);
     } catch (err) {
-      logger.warn(`productAdState: local write failed for ${productAdId} — ${(err as Error).message}`);
+      logger.warn(`productAdState: local write failed for ${productAdId} - ${(err as Error).message}`);
     }
 
     return { product_ad_id: productAdId, state };
@@ -3904,7 +3904,7 @@ export const advertisingService = {
         const updated = await advertisingRepository.updateProductAdState(dbName, entry);
         if (updated === 0) await advertisingRepository.insertProductAdStates(dbName, [entry]);
       } catch (err) {
-        logger.warn(`skuAdState: local write failed for ${a.ad_id} — ${(err as Error).message}`);
+        logger.warn(`skuAdState: local write failed for ${a.ad_id} - ${(err as Error).message}`);
       }
     }
 

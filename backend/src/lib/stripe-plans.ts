@@ -97,7 +97,7 @@ function buildEnvPlans(): EnvPlan[] {
     const priceId = process.env[def.priceEnv];
     const productId = process.env[def.productEnv];
     if (!priceId || !productId) {
-      logger.warn(`stripe-plans: ${def.priceEnv}/${def.productEnv} not set — "${def.name}" plan unavailable`);
+      logger.warn(`stripe-plans: ${def.priceEnv}/${def.productEnv} not set, "${def.name}" plan unavailable`);
       continue;
     }
     const base = { key: def.key, name: def.name, productId, sortOrder: def.sortOrder, maxMarketplaces: def.maxMarketplaces };
@@ -293,7 +293,7 @@ async function loadFormattedPlan(envPlan: EnvPlan): Promise<FormattedPlan | null
       if (stripeInterval !== interval) {
         logger.error(
           `stripe-plans: ${envPlan.priceId} is billed per ${stripeInterval} in Stripe but configured as ` +
-            `the ${interval}ly "${envPlan.name}" price — check the env vars.`,
+            `the ${interval}ly "${envPlan.name}" price, check the env vars.`,
         );
       }
       const amount = (price.unit_amount ?? 0) / 100;
@@ -551,7 +551,7 @@ async function mirrorDbPlans(): Promise<void> {
       logger.info(`stripe-plans: mirrored ${seeded} env plan(s) into subscription_plans`);
     } else {
       logger.error(
-        `stripe-plans: only ${seeded}/${envPlans.length} plans mirrored — subscriptions on the ` +
+        `stripe-plans: only ${seeded}/${envPlans.length} plans mirrored, subscriptions on the ` +
           'missing plans cannot resolve a plan_id. Will retry on the next call.',
       );
     }

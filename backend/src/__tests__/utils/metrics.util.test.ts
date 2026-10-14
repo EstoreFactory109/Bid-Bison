@@ -31,7 +31,7 @@ import {
   sumColumn,
 } from '../../utils/metrics.util.js';
 
-describe('divisor guards — every ratio returns 0, never NaN or Infinity', () => {
+describe('divisor guards, every ratio returns 0, never NaN or Infinity', () => {
   // [name, fn, numerator-ish arg, the arg that acts as the divisor]
   const cases: Array<[string, (a: number, b: number) => number]> = [
     ['calcAcos (sales)', calcAcos],
@@ -71,7 +71,7 @@ describe('calcAcos', () => {
     expect(calcAcos(10, 3)).toBe(333.33);
   });
 
-  it('can exceed 100% — spending more than you earn is a real state', () => {
+  it('can exceed 100%, spending more than you earn is a real state', () => {
     expect(calcAcos(200, 100)).toBe(200);
   });
 
@@ -119,7 +119,7 @@ describe('calcCpc / calcCtr / calcCpm / calcSpm / calcSpc / calcCvr', () => {
     expect(calcSpc(200, 40)).toBe(5);
   });
 
-  it('calcCvr is purchases per click — a ratio, NOT a percentage', () => {
+  it('calcCvr is purchases per click, a ratio, NOT a percentage', () => {
     // Deliberate asymmetry with calcCtr: CVR is not multiplied by 100 here,
     // while the rule-engine thresholds (kpi-threshold, recommendation) compare
     // cvr against percentage-scale numbers like 5 and 10. Anything feeding this
@@ -167,7 +167,7 @@ describe('ZERO_CAMPAIGN_METRICS', () => {
     expect(Object.isFrozen(ZERO_CAMPAIGN_METRICS)).toBe(true);
   });
 
-  it('every value is the number 0 — not null, not undefined', () => {
+  it('every value is the number 0, not null, not undefined', () => {
     for (const [key, value] of Object.entries(ZERO_CAMPAIGN_METRICS)) {
       expect(value, `${key} must be numeric 0`).toBe(0);
     }

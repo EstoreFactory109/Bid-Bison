@@ -779,4 +779,5 @@ Protected by `adminMiddleware`. Key capabilities:
 - **MakeApiCall response format:** backend sends `res.json({ data })` → frontend gets `response.data.data`. Never double-wrap with `{ status: true, data: { data } }` in controllers.
 - **Routes with specific sub-paths** (like `/country-stats`, `/export`) must be registered BEFORE `/:id` to avoid Express treating them as param values.
 - **Tenant DB names** are validated with `assertSafeDbName()` before any raw SQL — never skip this.
+- **No em dashes (—) in anything a user can read**: UI text, API messages, emails. Use a comma, colon, full stop or plain hyphen. Code comments and log lines are exempt.
 - **No `DROP DATABASE`** exists in the codebase — user deletion is always soft-delete only.

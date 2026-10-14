@@ -382,7 +382,7 @@ export const changeHistoryRepository = {
           -- The id alone is not unique: a campaign can hold a budget baseline AND a state
           -- baseline, written weeks apart by different rules. Matching on the id by itself
           -- would let a budget change pick up a state baseline and restore neither.
-          -- The log row's own shape says which kind it was — a state change is the row with
+          -- The log row's own shape says which kind it was, a state change is the row with
           -- no old_bid and no old_budget.
           AND (
             (l.old_budget IS NOT NULL AND b.entity_type IN ('campaign_budget','portfolio_budget'))

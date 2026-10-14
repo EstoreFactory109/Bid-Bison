@@ -162,7 +162,7 @@ async function processCandidate(u: {
       const claimed = await userRepository.claimIntegrationCompleteEmail(u.id);
       if (claimed) {
         logger.warn(
-          `integration-complete: giving up on userId=${u.id} — ${state.inflight} onboarding event(s) still in flight after ${Math.floor(waitedSeconds / 86_400)} days`,
+          `integration-complete: giving up on userId=${u.id} - ${state.inflight} onboarding event(s) still in flight after ${Math.floor(waitedSeconds / 86_400)} days`,
         );
       }
     }

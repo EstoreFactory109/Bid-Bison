@@ -90,7 +90,7 @@ beforeEach(() => {
   repo.getProductAdStateSources.mockResolvedValue(new Map());
 });
 
-describe('updateSkuAdStates — pausing a whole SKU', () => {
+describe('updateSkuAdStates, pausing a whole SKU', () => {
   it('sends every ad for the ASIN in one bulk call', async () => {
     repo.listProductAdsByAsin.mockResolvedValue(adsForAsin(3));
     bulkUpdateProductAdStates.mockResolvedValue(allSucceed(['ad-1', 'ad-2', 'ad-3']));
@@ -144,7 +144,7 @@ describe('updateSkuAdStates — pausing a whole SKU', () => {
   });
 });
 
-describe('updateSkuAdStates — enabling a whole SKU', () => {
+describe('updateSkuAdStates, enabling a whole SKU', () => {
   it('re-enables only the ads this action paused', async () => {
     repo.listProductAdsByAsin.mockResolvedValue(adsForAsin(4));
     repo.getProductAdStateSources.mockResolvedValue(
@@ -191,7 +191,7 @@ describe('updateSkuAdStates — enabling a whole SKU', () => {
   });
 });
 
-describe('updateSkuAdStates — Amazon first, database second', () => {
+describe('updateSkuAdStates, Amazon first, database second', () => {
   it('writes only the ads Amazon confirmed inside a partial 207', async () => {
     repo.listProductAdsByAsin.mockResolvedValue(adsForAsin(3));
     bulkUpdateProductAdStates.mockResolvedValue([
@@ -233,7 +233,7 @@ describe('updateSkuAdStates — Amazon first, database second', () => {
   });
 });
 
-describe('updateSkuAdStates — refuses bad input before calling Amazon', () => {
+describe('updateSkuAdStates, refuses bad input before calling Amazon', () => {
   beforeEach(() => repo.listProductAdsByAsin.mockResolvedValue(adsForAsin(2)));
 
   it.each(['ARCHIVED', '', 'OFF'])('refuses state %s', async (state) => {
@@ -263,7 +263,7 @@ describe('updateSkuAdStates — refuses bad input before calling Amazon', () => 
   });
 });
 
-describe('getSkuAdScope — what the confirmation is built from', () => {
+describe('getSkuAdScope, what the confirmation is built from', () => {
   it('counts the ads, ad groups and campaigns the action would reach', async () => {
     repo.listProductAdsByAsin.mockResolvedValue([
       { ad_id: 'ad-1', asin: 'B01', sku: 'S', campaign_id: 'c1', ad_group_id: 'g1' },

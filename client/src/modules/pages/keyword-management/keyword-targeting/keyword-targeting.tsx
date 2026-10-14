@@ -138,11 +138,11 @@ const KeywordTargeting = (props) => {
     const rule = autoHarvest.harvest_rule;
     const clicks = autoHarvest.harvest_min_clicks ?? 10;
     if (rule?.status === "ACTIVE") {
-      return `Autopilot is harvesting automatically — search terms with ${clicks}+ clicks and a sale are promoted, and terms burning clicks without one are negated. The rule is called "Autopilot — keyword harvesting" in your rule list.`;
+      return `Autopilot is harvesting automatically, search terms with ${clicks}+ clicks and a sale are promoted, and terms burning clicks without one are negated. The rule is called "Autopilot, keyword harvesting" in your rule list.`;
     }
     // Configured, but nothing has been created yet: harvesting needs campaigns to harvest
     // from, so the rule appears with the first weekly plan.
-    return `Automatic harvesting is switched on and starts with your first Autopilot plan — it needs campaign data before it can promote anything. You can still harvest by hand below in the meantime.`;
+    return `Automatic harvesting is switched on and starts with your first Autopilot plan, it needs campaign data before it can promote anything. You can still harvest by hand below in the meantime.`;
   })();
 
   return (

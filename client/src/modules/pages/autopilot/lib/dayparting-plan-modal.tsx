@@ -41,25 +41,25 @@ const DAY_NAME = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** One line on why an hour ended up where it did. */
 function reasonFor(raw: number, final: number, clicks: number, preset: string): string {
-  if (clicks === 0) return "No clicks in this hour — left at normal";
+  if (clicks === 0) return "No clicks in this hour, left at normal";
   if (final === 1) {
-    if (Math.abs(raw - 1) < 0.025) return clicks < 20 ? "Too few clicks to trust — kept near normal" : "Converts about as well as average";
+    if (Math.abs(raw - 1) < 0.025) return clicks < 20 ? "Too few clicks to trust, kept near normal" : "Converts about as well as average";
     if (raw > 1) return preset === "none" ? "Strategy is 'No day-parting'" : "Better than average, but the strategy only allows cuts";
     return preset === "none" ? "Strategy is 'No day-parting'" : "Worse than average, but the strategy only allows raises";
   }
   const dir = final > 1 ? "Converts better than average" : "Converts worse than average";
-  if (Math.abs(raw - final) > 0.03) return `${dir} — limited by your multiplier range or the weekly ±0.2 step`;
+  if (Math.abs(raw - final) > 0.03) return `${dir}, limited by your multiplier range or the weekly ±0.2 step`;
   return dir;
 }
 
 function hourTitle(label: string, h: number, m: number, prev: number | undefined, ev: Evidence | undefined, dow: number, cur: string): string {
-  const head = `${label} ${String(h).padStart(2, "0")}:00 — ×${m.toFixed(2)}${prev != null ? ` (was ×${prev.toFixed(2)})` : ""}`;
+  const head = `${label} ${String(h).padStart(2, "0")}:00, ×${m.toFixed(2)}${prev != null ? ` (was ×${prev.toFixed(2)})` : ""}`;
   const c = ev?.cells?.[dow]?.[h];
   if (!c) return head;
   const [clicks, spend, sales] = c;
-  const roas = spend > 0 ? (sales / spend).toFixed(2) : "—";
+  const roas = spend > 0 ? (sales / spend).toFixed(2) : "-";
   return `${head}\n${clicks} clicks · ${cur}${spend.toFixed(2)} spend · ${cur}${sales.toFixed(2)} sales` +
-    `\nROAS ${roas} vs campaign ${ev?.campaignRoas ?? "—"} → raw ×${(ev?.raw?.[dow]?.[h] ?? 1).toFixed(2)}` +
+    `\nROAS ${roas} vs campaign ${ev?.campaignRoas ?? "-"} → raw ×${(ev?.raw?.[dow]?.[h] ?? 1).toFixed(2)}` +
     (ev?.pooled ? "\n(low volume: all weekdays / weekend days pooled)" : "");
 }
 
@@ -145,10 +145,10 @@ const EvidenceTable = ({ campaign, currencySign }: { campaign: any; currencySign
           { title: "Clicks", dataIndex: "clicks", width: 70 },
           { title: "Spend", dataIndex: "spend", width: 90, render: money },
           { title: "Sales", dataIndex: "sales", width: 90, render: money },
-          { title: "Hour ROAS", dataIndex: "roas", width: 90, render: (v: number | null) => (v == null ? "—" : v.toFixed(2)) },
+          { title: "Hour ROAS", dataIndex: "roas", width: 90, render: (v: number | null) => (v == null ? "-" : v.toFixed(2)) },
           {
-            title: <Tooltip title={`Hour ROAS ÷ campaign ROAS (${ev.campaignRoas ?? "—"})`}>vs avg</Tooltip>,
-            dataIndex: "vs", width: 80, render: (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(0)}%`),
+            title: <Tooltip title={`Hour ROAS ÷ campaign ROAS (${ev.campaignRoas ?? "-"})`}>vs avg</Tooltip>,
+            dataIndex: "vs", width: 80, render: (v: number | null) => (v == null ? "-" : `${(v * 100).toFixed(0)}%`),
           },
           {
             title: <Tooltip title="Before the strategy, your multiplier range, rounding and the weekly ±0.2 step">Raw ×</Tooltip>,
@@ -263,7 +263,7 @@ const DaypartingPlanModal = ({
                     <Tag color="blue">{PRESET_LABEL[c.preset] ?? c.preset}</Tag>
                     <span className="text-muted fs-8">
                       28d: {c.stats?.clicks ?? 0} clicks · {currencySign}{Number(c.stats?.cost ?? 0).toFixed(2)} spend ·
-                      ACoS {c.stats?.acos == null ? "—" : `${Number(c.stats.acos).toFixed(1)}%`}
+                      ACoS {c.stats?.acos == null ? "-" : `${Number(c.stats.acos).toFixed(1)}%`}
                       {c.stats?.pooled ? " · weekday/weekend pattern (low volume)" : ""}
                     </span>
                   </div>
@@ -285,7 +285,7 @@ const DaypartingPlanModal = ({
               <Tooltip title={rejections.map((r) => `${r.campaignId ?? ""} ${r.detail}`).join("\n")}>
                 <span style={{ textDecoration: "underline dotted" }}>{rejections.length} item(s) filtered out</span>
               </Tooltip>
-              {" "}— campaigns you schedule by hand, or AI suggestions that contradicted the numbers.
+              {" "}- campaigns you schedule by hand, or AI suggestions that contradicted the numbers.
             </div>
           )}
         </div>
