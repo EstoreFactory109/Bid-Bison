@@ -36,6 +36,7 @@ import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { formatTargetingText } from "../../../../utils/targeting-text";
+import AiBadge, { useAiBadges } from "../../../../component/ai-activity/ai-badge";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
@@ -49,6 +50,10 @@ const Keyword = () => {
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [selected_marketplace, set_selected_marketplace] = useState(null);
+  const aiBadges = useAiBadges(
+    selected_marketplace,
+    (list as any[]).map((r) => String(r?.keyword_id ?? "")).filter(Boolean),
+  );
   const [marketplace_list, set_marketplace_list] = useState([]);
   const [currency_list, set_currency_list] = useState({});
   const [selected_currency_sign, set_selected_currency_sign] = useState("");
@@ -403,7 +408,10 @@ const Keyword = () => {
       render: (text, record) => {
         const label = formatTargetingText(text || record?.targeting);
         return label ? (
-          <span className="fw-bold" title={text || record?.targeting}>{label}</span>
+          <div className="d-flex flex-column align-items-start">
+            <span className="fw-bold" title={text || record?.targeting}>{label}</span>
+            <AiBadge info={aiBadges[String(record?.keyword_id ?? "")]} />
+          </div>
         ) : (
           <span className="text-muted">—</span>
         );

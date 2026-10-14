@@ -25,6 +25,7 @@ import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
 import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
 import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
+import CheckReportCard from "../../../component/ai-activity/check-report-card";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -371,6 +372,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
             )}
           </div>
         </div>
+      </div>
+
+      <div className="col-xxl-12">
+        <CheckReportCard marketplaceId={selectedMarketplace} refreshKey={statusKey} />
       </div>
 
       <div className="col-xxl-12">

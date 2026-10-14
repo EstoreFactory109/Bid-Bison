@@ -1,0 +1,68 @@
+import { Tooltip } from "antd";
+import { useContext, useState } from "react";
+import { GlobalContext } from "../../commonContext";
+import CheckDetailsModal from "./check-details-modal";
+import { agoText, inText, useAiSummary } from "./use-ai-summary";
+
+/**
+ * The small "AI is working" pill in the header, on every page. Green dot, when the AI last
+ * checked, when it checks next; the dot pulses while a check is running. Click it to open the
+ * last check keyword by keyword.
+ *
+ * Sellers only, and only when an AI strategy is switched on for the selected marketplace —
+ * a pill that said "active" with nothing running would be the one thing here that is false.
+ */
+
+const PULSE_CSS = `
+@keyframes ai-pill-pulse { 0% { box-shadow: 0 0 0 0 rgba(23,198,83,.55); } 70% { box-shadow: 0 0 0 7px rgba(23,198,83,0); } 100% { box-shadow: 0 0 0 0 rgba(23,198,83,0); } }
+.ai-pill-dot--live { animation: ai-pill-pulse 1.6s infinite; }
+`;
+
+function marketplaceOf(raw: unknown): string | null {
+  try {
+    const acc = JSON.parse(String(raw ?? "null"));
+    return acc?.marketplace_id ? String(acc.marketplace_id) : null;
+  } catch {
+    return null;
+  }
+}
+
+export default function AiPill() {
+  const ctx = useContext(GlobalContext) as any;
+  const userType = String(ctx?.data?.user_type ?? localStorage.getItem("user_type") ?? "");
+  const isSeller = userType === "3" || userType === "4";
+  const marketplaceId = isSeller ? marketplaceOf(ctx?.data?.selected_account ?? localStorage.getItem("selected_account")) : null;
+  const { summary } = useAiSummary(marketplaceId);
+  const [open, setOpen] = useState(false);
+
+  if (!marketplaceId || !summary || !summary.active) return null;
+  const c = summary.last_check;
+
+  const text = summary.running
+    ? "AI is analysing your account…"
+    : c
+      ? `Checked ${agoText(c.at)}${summary.next_check_at ? ` · next ${inText(summary.next_check_at)}` : ""}`
+      : summary.next_check_at ? `First check ${inText(summary.next_check_at)}` : "Watching your campaigns";
+
+  return (
+    <>
+      <style>{PULSE_CSS}</style>
+      <Tooltip title={c ? "See what the AI did in its last check" : "The AI checks your strategies every 48 hours"} placement="bottom">
+        <button
+          type="button"
+          onClick={() => c && setOpen(true)}
+          className="d-flex align-items-center gap-2 border-0 rounded-pill px-4 py-2 bg-light-success text-gray-800 fs-7 fw-semibold"
+          style={{ cursor: c ? "pointer" : "default", whiteSpace: "nowrap" }}
+        >
+          <span
+            className={`rounded-circle flex-shrink-0 ${summary.running ? "ai-pill-dot--live" : ""}`}
+            style={{ width: 9, height: 9, background: "#17c653" }}
+          />
+          <span>AI active</span>
+          <span className="text-gray-600 d-none d-xl-inline">· {text}</span>
+        </button>
+      </Tooltip>
+      <CheckDetailsModal open={open} check={c} marketplaceId={marketplaceId} onClose={() => setOpen(false)} />
+    </>
+  );
+}

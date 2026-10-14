@@ -22,6 +22,7 @@ import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
+import CheckReportCard from "../../../component/ai-activity/check-report-card";
 const getSelectedProfileId = (contextValue: any): string | undefined => {
   try {
     const acc = JSON.parse(contextValue?.data?.selected_account ?? "null");
@@ -529,6 +530,7 @@ const Dashboard = () => {
       className="container-fluid fadeInLeftAllPage"
       id="kt_content_container"
     >
+      <CheckReportCard marketplaceId={all_filter?.marketplace_id} />
       <div className="row gy-5 g-xl-5 mb-5 px-0 mx-0">
         <div className="col-xxl-12 px-0 mx-0">
           <div

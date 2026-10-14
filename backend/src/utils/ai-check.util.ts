@@ -1,0 +1,198 @@
+/**
+ * ai-check.util.ts — the rules the AI's 48-hour check uses to decide whether to touch a
+ * keyword or leave it alone. Pure functions, no database, so every rule is testable.
+ *
+ * THE IDEA. A bid change takes days to show its effect: Amazon reports lag a day or two and
+ * a click's sale keeps landing for up to 14 days. A bid engine that looks again tomorrow and
+ * changes the bid again is reacting to noise, not to its own last move. So for every keyword
+ * the AI changed before, the next check does one of three things:
+ *
+ *   MEASURING — too early to judge (fewer than MATURE_MIN_DAYS days or MATURE_MIN_CLICKS
+ *               clicks since the change). Hands off.
+ *   KEPT      — the change worked (ACoS moved the right way and sales did not fall by more
+ *               than SALES_DROP_LIMIT). Hands off, for up to KEEP_MAX_DAYS after the change,
+ *               after which the normal rules may take the next step.
+ *   ACT       — the change did nothing or made things worse. The normal rules run.
+ *
+ * Every number the seller sees comes out of these functions' inputs; nothing is invented.
+ */
+
+/** The AI checks each strategy every this many days. */
+export const CHECK_EVERY_DAYS = 2;
+/** Full days of data after a change before it can be judged. */
+export const MATURE_MIN_DAYS = 7;
+/** Clicks after a change before it can be judged. */
+export const MATURE_MIN_CLICKS = 20;
+/** A change that worked is left alone for this many days in total; after that the rules may continue. */
+export const KEEP_MAX_DAYS = 14;
+/** Days of data compared on each side of a change. */
+export const COMPARE_WINDOW_DAYS = 14;
+/** Sales per day may fall this much (fraction) and a change still counts as working. */
+export const SALES_DROP_LIMIT = 0.10;
+/** A raised bid "worked" when sales per day grew at least this much (fraction)... */
+export const RAISE_MIN_SALES_GAIN = 0.05;
+/** ...and ACoS stayed within this multiple of the target. */
+export const RAISE_ACOS_TOLERANCE = 1.10;
+/** A raised bid "failed" when ACoS ran past this multiple of the target. */
+export const RAISE_ACOS_FAIL = 1.25;
+/** Changes older than this are never considered again. */
+export const LOOKBACK_DAYS = 21;
+
+export interface WindowStats {
+  /** Calendar days the window covers. */
+  days: number;
+  clicks: number;
+  spend: number;
+  sales: number;
+  orders: number;
+}
+
+export type Direction = 'raise' | 'lower';
+export type Verdict = 'measuring' | 'worked' | 'flat' | 'worse';
+
+export interface JudgeInput {
+  direction: Direction;
+  /** Full days with data after the change (the change day itself is excluded). */
+  daysSince: number;
+  before: WindowStats;
+  after: WindowStats;
+  /** The strategy's target ACoS as a percentage, when it has one. */
+  targetAcos: number | null;
+}
+
+export interface Judgement {
+  verdict: Verdict;
+  /** One plain-words line, written for the seller. */
+  reason: string;
+  acosBefore: number | null;
+  acosAfter: number | null;
+  salesPerDayBefore: number;
+  salesPerDayAfter: number;
+}
+
+const round1 = (n: number): number => Math.round(n * 10) / 10;
+
+export function acosOf(w: Pick<WindowStats, 'spend' | 'sales'>): number | null {
+  return w.sales > 0 ? round1((w.spend / w.sales) * 100) : null;
+}
+
+const perDay = (w: WindowStats): number => (w.days > 0 ? w.sales / w.days : 0);
+
+const pct = (v: number | null): string => (v === null ? 'no sales' : `${v}%`);
+
+/** Judges one earlier bid change from the data on each side of it. */
+export function judgeChange(i: JudgeInput): Judgement {
+  const acosBefore = acosOf(i.before);
+  const acosAfter = acosOf(i.after);
+  const spdBefore = perDay(i.before);
+  const spdAfter = perDay(i.after);
+  const base = { acosBefore, acosAfter, salesPerDayBefore: spdBefore, salesPerDayAfter: spdAfter };
+
+  const lowTraffic = i.after.clicks < MATURE_MIN_CLICKS;
+  if (i.daysSince < MATURE_MIN_DAYS || (lowTraffic && i.daysSince < KEEP_MAX_DAYS)) {
+    return {
+      verdict: 'measuring',
+      reason: `Measuring the last change: ${Math.max(0, i.daysSince)} of ${MATURE_MIN_DAYS} days and ` +
+        `${i.after.clicks} of ${MATURE_MIN_CLICKS} clicks so far.`,
+      ...base,
+    };
+  }
+  if (lowTraffic) {
+    return {
+      verdict: 'flat',
+      reason: `Only ${i.after.clicks} clicks in ${i.daysSince} days since the last change, too few to tell if it helped.`,
+      ...base,
+    };
+  }
+
+  const hadBeforeData = i.before.spend > 0 || i.before.sales > 0;
+  const salesDropped = hadBeforeData && spdBefore > 0 && spdAfter < spdBefore * (1 - SALES_DROP_LIMIT);
+  const lostAllOrders = i.before.orders > 0 && i.after.orders === 0;
+  const target = i.targetAcos && i.targetAcos > 0 ? i.targetAcos : null;
+
+  if (i.direction === 'lower') {
+    const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore);
+    if (acosBetter && !salesDropped && !lostAllOrders) {
+      return { verdict: 'worked', reason: `Lowering the bid worked: ACoS ${pct(acosBefore)} → ${pct(acosAfter)} and sales held.`, ...base };
+    }
+    if (salesDropped || lostAllOrders) {
+      return {
+        verdict: 'worse',
+        reason: `Lowering the bid cost sales (${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day) without a better ACoS.`,
+        ...base,
+      };
+    }
+    return { verdict: 'flat', reason: `Lowering the bid made little difference: ACoS ${pct(acosBefore)} → ${pct(acosAfter)}.`, ...base };
+  }
+
+  // raise
+  const gained = spdBefore <= 0 ? spdAfter > 0 : spdAfter >= spdBefore * (1 + RAISE_MIN_SALES_GAIN);
+  const acosOk = acosAfter !== null && (target === null || acosAfter <= target * RAISE_ACOS_TOLERANCE);
+  if (gained && acosOk) {
+    return { verdict: 'worked', reason: `Raising the bid worked: sales up to ${spdAfter.toFixed(2)} a day with ACoS at ${pct(acosAfter)}.`, ...base };
+  }
+  const overspent = acosAfter === null
+    ? i.after.spend > 0
+    : target !== null && acosAfter > target * RAISE_ACOS_FAIL;
+  if (overspent && !gained) {
+    return { verdict: 'worse', reason: `Raising the bid brought spend without enough sales: ACoS ${pct(acosAfter)}.`, ...base };
+  }
+  return { verdict: 'flat', reason: `Raising the bid made little difference: sales ${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day.`, ...base };
+}
+
+export type EntityPlan =
+  | { action: 'free' }
+  | { action: 'measuring'; reason: string }
+  | { action: 'kept'; reason: string };
+
+/**
+ * Whether the engine may touch a keyword that was changed `daysSince` days ago, given the
+ * judgement on that change. `free` also covers "judged, and it did not work" — the rules
+ * are then allowed to try again.
+ */
+export function planFor(j: Judgement, daysSinceChange: number): EntityPlan {
+  if (j.verdict === 'measuring') return { action: 'measuring', reason: j.reason };
+  if (j.verdict === 'worked' && daysSinceChange < KEEP_MAX_DAYS) return { action: 'kept', reason: j.reason };
+  return { action: 'free' };
+}
+
+/** The same 2-day cadence for every AI strategy, in the shape isRuleDueToday reads. */
+export function aiScheduleOf(master: Record<string, unknown>): Record<string, unknown> {
+  return { ...master, schedule_type: 'custom_schedule', schedule_day: CHECK_EVERY_DAYS, schedule_day_name: 'days' };
+}
+
+export interface CheckCounts {
+  strategies: number;
+  campaigns: number;
+  seen: number;
+  raised: number;
+  lowered: number;
+  measuring: number;
+  kept: number;
+  left_alone: number;
+  judged_worked: number;
+  judged_flat: number;
+  judged_worse: number;
+}
+
+const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+/**
+ * The one-sentence summary of a check. Built only from the counts, so it cannot claim more
+ * than happened. A check that changed nothing says why — that is the sentence sellers trust.
+ */
+export function headlineFor(c: CheckCounts): string {
+  if (c.seen === 0) return 'AI checked your strategies; there were no active keywords to look at yet.';
+  const changed = c.raised + c.lowered;
+  const parts: string[] = [];
+  if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
+  if (changed > 0) parts.push(`${plural(changed, 'bid')} adjusted`);
+  if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
+  if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
+  let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
+  const judged = c.judged_worked + c.judged_flat + c.judged_worse;
+  if (judged > 0) {
+    line += ` Of ${plural(judged, 'earlier change')} with results in, ${c.judged_worked} worked.`;
+  }
+  return line;
+}

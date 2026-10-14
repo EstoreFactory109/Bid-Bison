@@ -18,6 +18,7 @@ import StrategyClientsModal from "./lib/strategy-clients-modal";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
+import CheckReportCard from "../../../component/ai-activity/check-report-card";
 import { DownOutlined } from "@ant-design/icons";
 
 /**
@@ -644,6 +645,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             </div>
           </div>
         </div>
+
+        {!isAgency && (
+          <div className="col-xxl-12">
+            <CheckReportCard marketplaceId={selectedMarketplace} />
+          </div>
+        )}
 
         {/* Active strategies */}
         <div className="col-xxl-12">

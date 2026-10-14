@@ -37,6 +37,11 @@ import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
+import {
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, targetAcosOf,
+} from '../services/ai-check.service.js';
+import { aiScheduleOf } from '../utils/ai-check.util.js';
+import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -219,6 +224,10 @@ async function entitiesToSkip(
     if (a.attemptedToday || failedSinceSuccess >= GIVE_UP_AFTER_FAILED_DAYS) skip.add(id);
   }
   for (const id of await recentlyUndone(pool, marketplaceId, scopeIds)) skip.add(id);
+  // An AI strategy leaves alone what it changed recently and is still measuring, or what the
+  // change already fixed. Only inside an AI check scope; manual Rule Book rules are untouched.
+  const ai = currentAiScope();
+  if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
   return skip;
 }
 
@@ -410,6 +419,9 @@ async function writeLog(
     baseline_entity_type?: BaselineEntityType;
     marketplace_id: string; status: string;
     display_change_text?: string; remark?: string;
+    // The numbers the AI decided on, for its own record (bid_decisions.metrics). Not stored in
+    // the log row.
+    ai_metrics?: Record<string, number>;
   },
 ): Promise<void> {
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
@@ -452,6 +464,8 @@ async function writeLog(
         if (base) await recordBaseline(pool, p.marketplace_id, base);
         const change = changeFromLog(p);
         if (change) await changeEventService.record(pool, [change]);
+        const ai = currentAiScope();
+        if (ai && p.rule_type === 'bid' && p.master_rule_id === ai.masterId) await ai.check.recordChange(ai, p);
       }
       return;
     }
@@ -679,6 +693,7 @@ async function executeBidRule(
   for (const kw of keywords) {
     evaluated++;
     const keywordId = String(kw['keyword_id'] ?? '');
+    aiSeen(keywordId);
     if (applied.has(keywordId)) continue; // already processed today
 
     const metrics = {
@@ -742,6 +757,7 @@ async function executeBidRule(
         old_bid: currentBid, new_bid: newBid,
         display_change_text: displayText,
         marketplace_id: data.marketplaceId,
+        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
       },
     });
   }
@@ -2630,6 +2646,7 @@ async function executeSbBidRule(
 
   for (const kw of keywords) {
     const keywordId = String(kw['keyword_id'] ?? '');
+    if (keywordId) aiSeen(keywordId);
     if (!keywordId || applied.has(keywordId)) continue;
 
     const currentBid = bidByKeyword.get(keywordId);
@@ -2687,6 +2704,7 @@ async function executeSbBidRule(
         old_bid: currentBid, new_bid: newBid,
         display_change_text: displayText,
         marketplace_id: data.marketplaceId,
+        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
       },
     });
   }
@@ -2810,6 +2828,7 @@ async function executeSdBidRule(
   for (const tg of targets) {
     const targetId  = String(tg['targeting_id'] ?? '');
     const campaignId = String(tg['campaign_id'] ?? '');
+    if (targetId) aiSeen(targetId);
     if (!targetId || applied.has(targetId)) continue;
     if (vcpmCampaigns.has(campaignId)) { skippedVcpm++; continue; } // never touch vCPM
     const currentBid = bidByTarget.get(targetId);
@@ -2867,6 +2886,7 @@ async function executeSdBidRule(
         old_bid: baseBid, new_bid: newBid,
         display_change_text: displayText,
         marketplace_id: data.marketplaceId,
+        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
       },
     });
   }
@@ -3004,7 +3024,35 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
   return out;
 }
 
+/** Tenants whose AI check tables were confirmed this process, so the DDL check runs once. */
+const aiTablesReady = new Set<string>();
+
+async function ensureAiTables(dbName: string): Promise<boolean> {
+  if (aiTablesReady.has(dbName)) return true;
+  try {
+    await aiCheckSchemaService.ensureForTenant(dbName);
+    aiTablesReady.add(dbName);
+    return true;
+  } catch (err) {
+    logger.warn(`rule-eval: AI check tables unavailable for ${dbName} — running without a check record: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
 export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
+  const holder: { check: AiCheck | null } = { check: null };
+  try {
+    await runRuleEvaluationBody(data, holder);
+    await holder.check?.finish(true);
+  } catch (err) {
+    await holder.check?.finish(false);
+    throw err;
+  } finally {
+    aiCheckStore.enterWith(undefined);
+  }
+}
+
+async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { check: AiCheck | null }): Promise<void> {
   // Scheduled sweeps delay the window end by 1 day so they don't act on the still-arriving
   // latest day (Amazon report/attribution lag). On-demand "Run now" (masterRuleId set) keeps
   // delayDays=0 — the user explicitly wants the freshest possible data.
@@ -3069,8 +3117,12 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
     // View Rule screen, and read by nothing.
     //
     // An on-demand "Run now" ignores the schedule: the user asked for it today.
+    // Every AI strategy is checked on one fixed 48-hour cadence (CHECK_EVERY_DAYS), whatever
+    // schedule it was created with — the point is a check the seller can rely on.
+    const isAiStrategy = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
+    const schedCfg = isAiStrategy ? aiScheduleOf(master as Record<string, unknown>) : (master as Record<string, unknown>);
     if (!data.masterRuleId) {
-      const verdict = isRuleDueToday(master as Record<string, unknown>, today());
+      const verdict = isRuleDueToday(schedCfg, today());
       if (!verdict.due) {
         logger.info(
           `rule-eval: skipping master=${masterId} today — ${verdict.reason} ` +
@@ -3088,6 +3140,28 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
     const stratRange = adType === 'SPONSORED_PRODUCTS'
       ? { start, end }
       : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']), delayDays);
+
+    // Enter this master's AI check scope (or leave any previous master's). Everything below —
+    // entitiesToSkip, writeLog — finds it through AsyncLocalStorage.
+    if (isAiStrategy) {
+      if (!holder.check && (await ensureAiTables(data.dbName))) {
+        holder.check = await AiCheck.open(pool, {
+          marketplaceId: data.marketplaceId,
+          trigger: data.masterRuleId ? 'manual' : 'schedule',
+          live: data.mode === 'live',
+        });
+      }
+      aiCheckStore.enterWith(
+        holder.check
+          ? holder.check.scopeFor(
+              masterId, AD_TYPE_KEY[adType] ?? 'SP',
+              targetAcosOf((master as Record<string, unknown>)['description']), end,
+            )
+          : undefined,
+      );
+    } else {
+      aiCheckStore.enterWith(undefined);
+    }
 
     // The action class (bid/budget/search_term) lives on the master rule. Preset
     // (AI-Strategy) rules are already in the engine's canonical shape and must be
@@ -3293,7 +3367,7 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
     // next scheduled run back by however long the seller's gap is.
     if (!data.masterRuleId) {
       const ranAt = today();
-      const next = nextDueDate(master as Record<string, unknown>, ranAt);
+      const next = nextDueDate(schedCfg, ranAt);
       await pool.query(
         `UPDATE master_rule_data
          SET previous_execution_time = UNIX_TIMESTAMP(?),

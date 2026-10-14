@@ -1,0 +1,103 @@
+import { useEffect, useState } from "react";
+import { httpClient } from "../../core/api/httpClient";
+
+/**
+ * What the AI's 48-hour checks have done, as the "AI is working" screens show it. Every field
+ * comes from a real check row on the server; `last_check` is null until the first check has
+ * run, and the UI says so rather than showing a number.
+ */
+
+export interface AiCheck {
+  id: number;
+  at: number;
+  trigger: "schedule" | "manual";
+  strategies: number;
+  campaigns: number;
+  seen: number;
+  raised: number;
+  lowered: number;
+  measuring: number;
+  kept: number;
+  left_alone: number;
+  judged_worked: number;
+  judged_flat: number;
+  judged_worse: number;
+  headline: string | null;
+}
+
+export interface AiSummary {
+  active: boolean;
+  active_strategies: number;
+  running: boolean;
+  last_check: AiCheck | null;
+  next_check_at: number | null;
+  total_checks: number;
+  outcomes: { worked: number; flat: number; worse: number };
+}
+
+export interface AiDecision {
+  id: number;
+  action: "raise" | "lower" | "measuring" | "kept";
+  entity_id: string;
+  label: string;
+  match_type: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  old_bid: number | null;
+  new_bid: number | null;
+  reason: string | null;
+}
+
+/** Loads the summary for one marketplace; re-reads when `refreshKey` changes or the tab regains focus. */
+export function useAiSummary(marketplaceId: string | null | undefined, refreshKey = 0): {
+  summary: AiSummary | null;
+  loading: boolean;
+} {
+  const [summary, setSummary] = useState<AiSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!marketplaceId) { setSummary(null); return; }
+    let live = true;
+    const load = async () => {
+      setLoading(true);
+      const res = await httpClient.get<any>("ai-activity/summary", { marketplace_id: marketplaceId }, true);
+      if (!live) return;
+      setSummary(res.status ? ((res.data as any)?.data ?? null) : null);
+      setLoading(false);
+    };
+    void load();
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { live = false; document.removeEventListener("visibilitychange", onVisible); };
+  }, [marketplaceId, refreshKey]);
+
+  return { summary, loading };
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** "3 hours ago", "yesterday", "5 days ago". */
+export function agoText(unix: number, nowMs = Date.now()): string {
+  const s = Math.max(0, Math.floor(nowMs / 1000) - unix);
+  if (s < 90) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${plural(m, "minute")} ago`;
+  const h = Math.round(s / 3600);
+  if (h < 24) return `${plural(h, "hour")} ago`;
+  const d = Math.round(s / 86400);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+}
+
+/** "in 45 hours", "in 2 days", or "due now" once the time has passed. */
+export function inText(unix: number, nowMs = Date.now()): string {
+  const s = unix - Math.floor(nowMs / 1000);
+  if (s <= 0) return "due now";
+  const h = Math.round(s / 3600);
+  if (h < 1) return "in under an hour";
+  if (h < 48) return `in ${plural(h, "hour")}`;
+  return `in ${plural(Math.round(s / 86400), "day")}`;
+}
+
+export const dateTimeText = (unix: number): string =>
+  new Date(unix * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });

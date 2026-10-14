@@ -34,6 +34,7 @@ import { automationBaseline } from '../migration/user_migrations/automation_base
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
+import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
@@ -820,6 +821,9 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
+      await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
+      await applyTable(connection, bidDecisions as unknown as DrizzleTable);
+      await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
       // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
       // backfill that the Autopilot endpoints depend on.
       await backfillChangeEventsFromLogs(connection).catch((err: Error) =>
@@ -880,6 +884,26 @@ export const amsSchemaBackfillService = {
       await applyTable(connection, amsBudgetUsage as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'amsSchemaBackfill');
+    }
+  },
+};
+
+/**
+ * Creates the AI check tables (ai_check_runs, bid_decisions, bid_outcomes) on one tenant.
+ * Called lazily by the rule-evaluation worker and the AI activity endpoints, so a tenant that
+ * existed before these tables shipped still gets them without a sweep of every account.
+ */
+export const aiCheckSchemaService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
+      await applyTable(connection, bidDecisions as unknown as DrizzleTable);
+      await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'aiCheckSchema');
     }
   },
 };

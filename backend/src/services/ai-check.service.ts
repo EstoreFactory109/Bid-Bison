@@ -1,0 +1,432 @@
+/**
+ * ai-check.service.ts — the AI's 48-hour check, as seen by the rule-evaluation worker.
+ *
+ * WHAT THIS ADDS. The rule engine already decides every bid from the numbers. This wraps it
+ * with the three things that were missing:
+ *
+ *   1. MEMORY OF ITS OWN LAST MOVE. Before a keyword is evaluated, the AI looks up the bid
+ *      change it made earlier and judges it (see utils/ai-check.util.ts). A change that is
+ *      still being measured, or that worked, is left alone this check.
+ *   2. A RECORD. Every check is a row in `ai_check_runs`; every raise / lower / hold / keep is
+ *      a row in `bid_decisions`; every judged earlier change is a row in `bid_outcomes`.
+ *   3. SOMETHING TO SHOW. The seller-facing "AI is working" screens read those tables.
+ *
+ * HOW IT HOOKS IN. The worker opens an `AiCheck` once per sweep and, for each AI-strategy
+ * master, enters an AsyncLocalStorage scope. Deep inside the executors, `entitiesToSkip`
+ * asks `aiHoldSet` which keywords to leave alone and `writeLog` tells `recordChange` what was
+ * changed — neither needs a new parameter threaded through the 3,000-line worker.
+ *
+ * EVERYTHING HERE IS BEST-EFFORT. A failure writing the record must never stop a bid change
+ * (or the sweep); a failure reading history makes the AI act as it did before this existed.
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import { logger } from '../utils/logger.js';
+import {
+  COMPARE_WINDOW_DAYS,
+  LOOKBACK_DAYS,
+  headlineFor,
+  judgeChange,
+  planFor,
+  type CheckCounts,
+  type Direction,
+  type Judgement,
+  type WindowStats,
+} from '../utils/ai-check.util.js';
+
+export type AdTypeKey = 'SP' | 'SB' | 'SD';
+
+export const AD_TYPE_KEY: Record<string, AdTypeKey> = {
+  SPONSORED_PRODUCTS: 'SP',
+  SPONSORED_BRANDS: 'SB',
+  SPONSORED_DISPLAY: 'SD',
+};
+const AD_TYPE_NAME: Record<AdTypeKey, string> = {
+  SP: 'SPONSORED_PRODUCTS',
+  SB: 'SPONSORED_BRANDS',
+  SD: 'SPONSORED_DISPLAY',
+};
+
+/** Where each ad type keeps its per-keyword daily numbers, and what the columns are called. */
+const REPORT: Record<AdTypeKey, { table: string; id: string; sales: string; orders: string }> = {
+  SP: { table: 'sp_targeting_report', id: 'keyword_id',   sales: 'sales14d', orders: 'purchases14d' },
+  SB: { table: 'sb_targeting_report', id: 'keyword_id',   sales: 'sales',    orders: 'purchases' },
+  SD: { table: 'sd_targeting_report', id: 'targeting_id', sales: 'sales',    orders: 'purchases' },
+};
+
+const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+
+export function addDaysYmd(date: string, n: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return ymd(d);
+}
+
+export function daysBetweenYmd(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+const chunk = <T>(items: T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+const now = (): number => Math.floor(Date.now() / 1000);
+
+interface PriorChange {
+  entityId: string;
+  date: string;
+  direction: Direction;
+  oldBid: number;
+  newBid: number;
+  label: string;
+  matchType: string;
+  campaignId: string;
+  campaignName: string;
+  masterId: number;
+}
+
+export interface MasterScope {
+  check: AiCheck;
+  masterId: number;
+  adType: AdTypeKey;
+  /** The strategy's target ACoS (percentage), when its metadata carries one. */
+  targetAcos: number | null;
+  /** Last day of data the engine may use this run (the sweep ends a day early). */
+  windowEnd: string;
+  holds: Map<string, Promise<Set<string>>>;
+}
+
+/** Set by the worker around each AI-strategy master; read by entitiesToSkip / writeLog. */
+export const aiCheckStore = new AsyncLocalStorage<MasterScope | undefined>();
+export const currentAiScope = (): MasterScope | undefined => aiCheckStore.getStore();
+
+/** Called by the executors for every keyword/target they look at, once per tier. */
+export function aiSeen(entityId: string): void {
+  currentAiScope()?.check.seen.add(entityId);
+}
+
+/** Reads `target_acos` from a strategy master's description metadata. */
+export function targetAcosOf(description: unknown): number | null {
+  try {
+    const meta = JSON.parse(String(description ?? '')) as Record<string, unknown>;
+    const v = Number(meta['target_acos']);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export class AiCheck {
+  id = 0;
+  readonly seen = new Set<string>();
+  readonly raised = new Set<string>();
+  readonly lowered = new Set<string>();
+  readonly measuring = new Set<string>();
+  readonly kept = new Set<string>();
+  private readonly strategies = new Set<number>();
+  private readonly campaigns = new Set<string>();
+  private judgedWorked = 0;
+  private judgedFlat = 0;
+  private judgedWorse = 0;
+  /** What the AI concluded about each keyword's previous change, for the next reason line. */
+  readonly prior = new Map<string, Judgement & { date: string }>();
+
+  private constructor(
+    private readonly pool: Pool,
+    readonly marketplaceId: string,
+    readonly aiMasterIds: number[],
+  ) {}
+
+  /**
+   * Opens a check. Null when it cannot (preview mode, missing tables…): the engine then runs
+   * exactly as it did before, with no holds and no record.
+   */
+  static async open(
+    pool: Pool,
+    p: { marketplaceId: string; trigger: 'schedule' | 'manual'; live: boolean },
+  ): Promise<AiCheck | null> {
+    try {
+      const [masters] = await pool.query<RowDataPacket[]>(
+        `SELECT id FROM master_rule_data WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY'`,
+        [p.marketplaceId],
+      );
+      const check = new AiCheck(pool, p.marketplaceId, masters.map((m) => Number(m['id'])));
+      if (!p.live) return check; // previews still honour holds, but write nothing
+      const [ins] = await pool.query<ResultSetHeader>(
+        `INSERT INTO ai_check_runs (marketplace_id, status, \`trigger\`, created_at) VALUES (?, 'running', ?, ?)`,
+        [p.marketplaceId, p.trigger, now()],
+      );
+      check.id = ins.insertId;
+      return check;
+    } catch (err) {
+      logger.warn(`ai-check: could not open a check for ${p.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  scopeFor(masterId: number, adType: AdTypeKey, targetAcos: number | null, windowEnd: string): MasterScope {
+    this.strategies.add(masterId);
+    return { check: this, masterId, adType, targetAcos, windowEnd, holds: new Map() };
+  }
+
+  noteCampaigns(ids: string[]): void {
+    for (const id of ids) this.campaigns.add(id);
+  }
+
+  counts(): CheckCounts {
+    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept]);
+    let left = 0;
+    for (const id of this.seen) if (!acted.has(id)) left++;
+    return {
+      strategies: this.strategies.size,
+      campaigns: this.campaigns.size,
+      seen: this.seen.size,
+      raised: this.raised.size,
+      lowered: this.lowered.size,
+      measuring: this.measuring.size,
+      kept: this.kept.size,
+      left_alone: left,
+      judged_worked: this.judgedWorked,
+      judged_flat: this.judgedFlat,
+      judged_worse: this.judgedWorse,
+    };
+  }
+
+  async finish(ok: boolean): Promise<void> {
+    if (!this.id) return;
+    const c = this.counts();
+    try {
+      await this.pool.query(
+        `UPDATE ai_check_runs SET status = ?, strategies = ?, campaigns = ?, seen = ?, raised = ?, lowered = ?,
+                measuring = ?, kept = ?, left_alone = ?, judged_worked = ?, judged_flat = ?, judged_worse = ?,
+                headline = ?, finished_at = ? WHERE id = ?`,
+        [ok ? 'done' : 'failed', c.strategies, c.campaigns, c.seen, c.raised, c.lowered, c.measuring, c.kept,
+         c.left_alone, c.judged_worked, c.judged_flat, c.judged_worse, headlineFor(c).slice(0, 500), now(), this.id],
+      );
+    } catch (err) {
+      logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** The AI left these alone on purpose; one row each so the seller can see why. */
+  async recordHolds(
+    scope: MasterScope,
+    rows: Array<{ change: PriorChange; action: 'measuring' | 'kept'; reason: string }>,
+  ): Promise<void> {
+    for (const r of rows) (r.action === 'measuring' ? this.measuring : this.kept).add(r.change.entityId);
+    if (!this.id || !rows.length) return;
+    try {
+      for (const part of chunk(rows, 400)) {
+        await this.pool.query(
+          `INSERT INTO bid_decisions
+             (check_id, marketplace_id, ad_type, entity_id, entity_label, match_type, campaign_id, campaign_name,
+              action, old_bid, new_bid, reason, master_rule_id, created_at)
+           VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+          part.flatMap(({ change: c, action, reason }) => [
+            this.id, this.marketplaceId, scope.adType, c.entityId, c.label.slice(0, 255), c.matchType, c.campaignId,
+            c.campaignName.slice(0, 255), action, c.oldBid, c.newBid, reason.slice(0, 500), scope.masterId, now(),
+          ]),
+        );
+      }
+    } catch (err) {
+      logger.warn(`ai-check: could not record holds: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Called from writeLog when Amazon accepted a bid change made by an AI strategy. */
+  async recordChange(
+    scope: MasterScope,
+    p: {
+      keyword_id?: string; keyword_text?: string; match_type?: string; campaign_id?: string; campaign_name?: string;
+      old_bid?: number; new_bid?: number; display_change_text?: string; ai_metrics?: Record<string, number>;
+    },
+  ): Promise<void> {
+    const id = String(p.keyword_id ?? '');
+    if (!id || p.old_bid == null || p.new_bid == null || p.old_bid === p.new_bid) return;
+    const up = p.new_bid > p.old_bid;
+    (up ? this.raised : this.lowered).add(id);
+    if (!this.id) return;
+
+    const m = p.ai_metrics;
+    const facts = m
+      ? ` Based on ${m['clicks'] ?? 0} clicks and ${m['orders'] ?? 0} orders` +
+        (m['acos'] ? ` at ${m['acos']}% ACoS.` : '.')
+      : '';
+    const prior = this.prior.get(id);
+    const note = prior && (prior.verdict === 'flat' || prior.verdict === 'worse')
+      ? ` The change on ${prior.date} did not pay off, so the AI is trying again.`
+      : '';
+    const reason = `${p.display_change_text ?? (up ? 'Bid raised' : 'Bid lowered')}.${facts}${note}`;
+
+    try {
+      await this.pool.query(
+        `INSERT INTO bid_decisions
+           (check_id, marketplace_id, ad_type, entity_id, entity_label, match_type, campaign_id, campaign_name,
+            action, old_bid, new_bid, reason, metrics, master_rule_id, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [this.id, this.marketplaceId, scope.adType, id, String(p.keyword_text ?? '').slice(0, 255),
+         p.match_type ?? null, p.campaign_id ?? null, String(p.campaign_name ?? '').slice(0, 255),
+         up ? 'raise' : 'lower', p.old_bid, p.new_bid, reason.slice(0, 500),
+         m ? JSON.stringify(m) : null, scope.masterId, now()],
+      );
+    } catch (err) {
+      logger.warn(`ai-check: could not record change for ${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Writes the verdict on an earlier change, once. True when it was new. */
+  async recordOutcome(scope: MasterScope, c: PriorChange, j: Judgement): Promise<boolean> {
+    if (j.verdict === 'measuring') return false;
+    try {
+      const [res] = await this.pool.query<ResultSetHeader>(
+        `INSERT IGNORE INTO bid_outcomes
+           (marketplace_id, ad_type, entity_id, changed_on, master_rule_id, direction, old_bid, new_bid, verdict,
+            acos_before, acos_after, sales_per_day_before, sales_per_day_after, reason, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [this.marketplaceId, scope.adType, c.entityId, c.date, c.masterId, c.direction, c.oldBid, c.newBid,
+         j.verdict, j.acosBefore, j.acosAfter, j.salesPerDayBefore, j.salesPerDayAfter, j.reason.slice(0, 500), now()],
+      );
+      const fresh = res.affectedRows > 0;
+      if (fresh) {
+        if (j.verdict === 'worked') this.judgedWorked++;
+        else if (j.verdict === 'flat') this.judgedFlat++;
+        else this.judgedWorse++;
+      }
+      return fresh;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** The latest successful AI bid change per keyword/target, within the lookback. */
+async function loadPriorChanges(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<PriorChange[]> {
+  const check = scope.check;
+  if (!check.aiMasterIds.length || !scopeIds.length) return [];
+  const since = addDaysYmd(scope.windowEnd, -LOOKBACK_DAYS);
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT keyword_id, keyword_text, match_type, campaign_id, campaign_name, master_rule_id, old_bid, new_bid,
+            DATE_FORMAT(date, '%Y-%m-%d') AS d
+       FROM adv_applied_rule_logs
+      WHERE marketplace_id = ? AND status = 'success' AND rule_type = 'bid' AND advertising_type = ?
+        AND master_rule_id IN (${check.aiMasterIds.map(() => '?').join(',')})
+        AND date >= ? AND keyword_id IS NOT NULL AND keyword_id <> ''
+        AND campaign_id IN (${scopeIds.map(() => '?').join(',')})
+      ORDER BY date ASC, id ASC`,
+    [check.marketplaceId, AD_TYPE_NAME[scope.adType], ...check.aiMasterIds, since, ...scopeIds],
+  );
+  const last = new Map<string, PriorChange>();
+  for (const r of rows) {
+    const oldBid = Number(r['old_bid']);
+    const newBid = Number(r['new_bid']);
+    if (!Number.isFinite(oldBid) || !Number.isFinite(newBid) || oldBid === newBid) continue;
+    const entityId = String(r['keyword_id']);
+    last.set(entityId, {
+      entityId, date: String(r['d']), direction: newBid > oldBid ? 'raise' : 'lower', oldBid, newBid,
+      label: String(r['keyword_text'] ?? ''), matchType: String(r['match_type'] ?? ''),
+      campaignId: String(r['campaign_id'] ?? ''), campaignName: String(r['campaign_name'] ?? ''),
+      masterId: Number(r['master_rule_id']),
+    });
+  }
+  return [...last.values()];
+}
+
+const EMPTY: WindowStats = { days: 0, clicks: 0, spend: 0, sales: 0, orders: 0 };
+
+/** Before/after numbers for each change, one query per change date (runs are two days apart). */
+async function loadWindows(
+  pool: Pool,
+  scope: MasterScope,
+  changes: PriorChange[],
+): Promise<Map<string, { before: WindowStats; after: WindowStats }>> {
+  const t = REPORT[scope.adType];
+  const out = new Map<string, { before: WindowStats; after: WindowStats }>();
+  const byDate = new Map<string, string[]>();
+  for (const c of changes) byDate.set(c.date, [...(byDate.get(c.date) ?? []), c.entityId]);
+
+  for (const [date, ids] of byDate) {
+    const afterDays = Math.max(0, daysBetweenYmd(date, scope.windowEnd));
+    const from = addDaysYmd(date, -COMPARE_WINDOW_DAYS);
+    for (const part of chunk(ids, 500)) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT ${t.id} AS id,
+                SUM(CASE WHEN report_date < ? THEN clicks ELSE 0 END)          AS b_clicks,
+                SUM(CASE WHEN report_date < ? THEN cost ELSE 0 END)            AS b_spend,
+                SUM(CASE WHEN report_date < ? THEN ${t.sales} ELSE 0 END)      AS b_sales,
+                SUM(CASE WHEN report_date < ? THEN ${t.orders} ELSE 0 END)     AS b_orders,
+                SUM(CASE WHEN report_date > ? THEN clicks ELSE 0 END)          AS a_clicks,
+                SUM(CASE WHEN report_date > ? THEN cost ELSE 0 END)            AS a_spend,
+                SUM(CASE WHEN report_date > ? THEN ${t.sales} ELSE 0 END)      AS a_sales,
+                SUM(CASE WHEN report_date > ? THEN ${t.orders} ELSE 0 END)     AS a_orders
+           FROM ${t.table}
+          WHERE marketplace_id = ? AND ${t.id} IN (${part.map(() => '?').join(',')})
+            AND report_date BETWEEN ? AND ?
+          GROUP BY ${t.id}`,
+        [date, date, date, date, date, date, date, date, scope.check.marketplaceId, ...part, from, scope.windowEnd],
+      );
+      for (const r of rows) {
+        out.set(String(r['id']), {
+          before: {
+            days: COMPARE_WINDOW_DAYS, clicks: Number(r['b_clicks']) || 0, spend: Number(r['b_spend']) || 0,
+            sales: Number(r['b_sales']) || 0, orders: Number(r['b_orders']) || 0,
+          },
+          after: {
+            days: afterDays, clicks: Number(r['a_clicks']) || 0, spend: Number(r['a_spend']) || 0,
+            sales: Number(r['a_sales']) || 0, orders: Number(r['a_orders']) || 0,
+          },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The keywords/targets this master must leave alone this check: changed by the AI recently
+ * and either still being measured or already shown to work. Memoised per scope id list —
+ * a strategy's tiers all ask the same question over the same campaigns.
+ *
+ * Fails open: on any error the set is empty and the engine behaves as it did before.
+ */
+export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<Set<string>> {
+  const key = [...scopeIds].sort().join(',');
+  const cached = scope.holds.get(key);
+  if (cached) return cached;
+  const run = (async (): Promise<Set<string>> => {
+    const holds = new Set<string>();
+    try {
+      scope.check.noteCampaigns(scopeIds);
+      const changes = await loadPriorChanges(pool, scope, scopeIds);
+      if (!changes.length) return holds;
+      const windows = await loadWindows(pool, scope, changes);
+      const recorded: Array<{ change: PriorChange; action: 'measuring' | 'kept'; reason: string }> = [];
+
+      for (const c of changes) {
+        const daysSince = Math.max(0, daysBetweenYmd(c.date, scope.windowEnd));
+        const w = windows.get(c.entityId) ?? { before: EMPTY, after: { ...EMPTY, days: daysSince } };
+        const j = judgeChange({
+          direction: c.direction, daysSince, before: w.before, after: w.after, targetAcos: scope.targetAcos,
+        });
+        const plan = planFor(j, daysSince);
+        scope.check.prior.set(c.entityId, { ...j, date: c.date });
+        if (j.verdict !== 'measuring') await scope.check.recordOutcome(scope, c, j);
+        if (plan.action === 'free') continue;
+        holds.add(c.entityId);
+        recorded.push({ change: c, action: plan.action, reason: plan.reason });
+      }
+      await scope.check.recordHolds(scope, recorded);
+    } catch (err) {
+      logger.warn(
+        `ai-check: could not judge earlier changes for master=${scope.masterId} — acting as before: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+      return new Set<string>();
+    }
+    return holds;
+  })();
+  scope.holds.set(key, run);
+  return run;
+}
