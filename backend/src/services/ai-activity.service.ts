@@ -85,6 +85,25 @@ export interface TimelineItem {
   check_id: number | null;
 }
 
+/**
+ * What the AI has done across the whole account, for the screens a seller sees when they are
+ * about to lose it: the trial banner, the locked screen, the cancel dialog and the emails.
+ * `has_ai` is false until a real check has run, and every screen then says nothing about the AI.
+ */
+export interface Retention {
+  has_ai: boolean;
+  marketplace_id: string | null;
+  currency: string;
+  /** Keywords/targets in the most recent check of each marketplace, summed. */
+  keywords_managed: number;
+  checks: number;
+  decisions: number;
+  saved: { amount: number; terms: number };
+  found: { count: number; sales_since: number };
+  success: { worked: number; total: number; rate: number | null };
+  since: number | null;
+}
+
 export interface Scoreboard {
   currency: string;
   /** Spend the blocked search terms had cost in the 30 days before they were blocked. */
@@ -261,6 +280,43 @@ export const aiActivityService = {
       success: { ...v, total: sr.total, rate: sr.rate, min_needed: MIN_VERDICTS_FOR_RATE },
       since: Number(checks[0][0]?.['first']) || null,
     };
+  },
+
+  /** Whole-account AI results, read-only and cheap enough for a locked screen. */
+  async retention(dbName: string): Promise<Retention> {
+    await ensureAiTables(dbName);
+    const none: Retention = {
+      has_ai: false, marketplace_id: null, currency: '$', keywords_managed: 0, checks: 0, decisions: 0,
+      saved: { amount: 0, terms: 0 }, found: { count: 0, sales_since: 0 },
+      success: { worked: 0, total: 0, rate: null }, since: null,
+    };
+    try {
+      const pool = getTenantPool(dbName);
+      const [perMarket] = await pool.query<RowDataPacket[]>(
+        `SELECT marketplace_id, COUNT(*) AS n, MIN(created_at) AS first, MAX(id) AS last_id
+           FROM ai_check_runs WHERE status = 'done' GROUP BY marketplace_id`);
+      if (!perMarket.length) return none;
+      const top = [...perMarket].sort((a, b) => Number(b['n']) - Number(a['n']))[0]!;
+      const lastIds = perMarket.map((r) => Number(r['last_id']));
+      const [seen] = await pool.query<RowDataPacket[]>(
+        `SELECT COALESCE(SUM(seen), 0) AS n FROM ai_check_runs WHERE id IN (${lastIds.map(() => '?').join(',')})`, lastIds);
+      const board = await this.scoreboard(dbName, String(top['marketplace_id']));
+      return {
+        has_ai: true,
+        marketplace_id: String(top['marketplace_id']),
+        currency: board.currency,
+        keywords_managed: Number(seen[0]?.['n']) || 0,
+        checks: perMarket.reduce((a, r) => a + Number(r['n']), 0),
+        decisions: board.decisions,
+        saved: board.saved,
+        found: board.found,
+        success: { worked: board.success.worked, total: board.success.total, rate: board.success.rate },
+        since: Math.min(...perMarket.map((r) => Number(r['first']))) || null,
+      };
+    } catch (err) {
+      logger.warn(`ai-activity: retention read failed for ${dbName} — ${(err as Error).message}`);
+      return none;
+    }
   },
 
   /** The latest decision per keyword/target, for the badge on the keyword tables. */

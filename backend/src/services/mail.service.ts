@@ -1113,11 +1113,41 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
  * Transactional billing notice — no unsubscribe header, since losing access
  * without warning is worse than an unwanted email.
  */
+/** What the AI has done on the account, as the emails state it. Every field is a real count. */
+export interface AiEmailStats {
+  checks: number;
+  keywordsManaged: number;
+  currency: string;
+  savedAmount: number;
+  savedTerms: number;
+  foundKeywords: number;
+  /** Null until enough results are in to mean something. */
+  successRate: number | null;
+}
+
+/** The "here is what your AI has done so far" panel. Empty string when there is nothing true to say. */
+export function aiResultsBlock(a: AiEmailStats | null | undefined): string {
+  if (!a || a.checks < 1) return '';
+  const rows: string[] = [
+    `<b>${a.checks.toLocaleString('en-US')}</b> check${a.checks === 1 ? '' : 's'} of your account, every 48 hours`,
+  ];
+  if (a.keywordsManaged > 0) rows.push(`<b>${a.keywordsManaged.toLocaleString('en-US')}</b> keywords under watch`);
+  if (a.savedAmount > 0) rows.push(`<b>${a.currency}${Math.round(a.savedAmount).toLocaleString('en-US')}</b> of wasted spend stopped (${a.savedTerms} search term${a.savedTerms === 1 ? '' : 's'} blocked)`);
+  if (a.foundKeywords > 0) rows.push(`<b>${a.foundKeywords}</b> new profitable keyword${a.foundKeywords === 1 ? '' : 's'} found and added`);
+  if (a.successRate != null) rows.push(`<b>${a.successRate}%</b> of its bid changes have worked so far`);
+  return `
+    <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:16px 18px;margin:0 0 24px;">
+      <div style="font-size:11px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:1px;margin-bottom:10px;">What your AI has done so far</div>
+      ${rows.map((r) => `<div style="font-size:14px;color:#14532D;line-height:1.8;">&#10003; ${r}</div>`).join('')}
+    </div>`;
+}
+
 export async function sendTrialEndingEmail(
   email: string,
   name: string,
   daysLeft: number,
   hasPaymentMethod: boolean,
+  ai?: AiEmailStats | null,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const billingUrl = `${appUrl.replace(/\/dashboard\/?$/, '')}/subscription-plan`;
@@ -1127,11 +1157,13 @@ export async function sendTrialEndingEmail(
     ? `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your free trial ends ${dayLabel}</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically — nothing for you to do. You can review or change your plan any time.</p>
+    ${aiResultsBlock(ai)}
     ${ctaButton('Review my plan &#8594;', billingUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Want to change tiers or cancel? You can do both from your billing page.</p>`
     : `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Add a card to keep your access</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out — your data and settings stay exactly where they are, they just go read-only until you pick a plan.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out — your data and settings stay exactly where they are, they just go read-only until you pick a plan.${ai && ai.checks > 0 ? ' Your AI\'s 48-hour checks stop too.' : ''}</p>
+    ${aiResultsBlock(ai)}
     ${ctaButton('Choose a plan &#8594;', billingUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Plans start at $49/month. Cancel or switch any time.</p>`;
 
@@ -1148,6 +1180,45 @@ export async function sendTrialEndingEmail(
     console.log(`[mail] trial-ending sent to ${email} — ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] trial-ending failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── AI's first check (one-shot, to a seller on a trial) ─────────────────────
+
+/**
+ * Marketing-class: carries an unsubscribe link. Says only what that first check did, from its
+ * own counts, so "nothing needed changing" is reported as the decision it was.
+ */
+export async function sendAiFirstCheckEmail(
+  email: string,
+  name: string,
+  check: { seen: number; left_alone: number; adjusted: number; measuring: number },
+  userId: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const appBase = appUrl.replace(/\/dashboard\/?$/, '');
+  const lines: string[] = [`looked at <b>${check.seen.toLocaleString('en-US')}</b> of your keywords`];
+  if (check.left_alone > 0) lines.push(`found <b>${check.left_alone.toLocaleString('en-US')}</b> already on track and left them alone on purpose`);
+  if (check.adjusted > 0) lines.push(`adjusted <b>${check.adjusted.toLocaleString('en-US')}</b> bid${check.adjusted === 1 ? '' : 's'}`);
+  if (check.measuring > 0) lines.push(`is still measuring <b>${check.measuring.toLocaleString('en-US')}</b>`);
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your AI just finished its first check</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your AI ${lines.join(', ')}.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">It checks again every 48 hours. It waits for the result of each change before touching that keyword again, and every check is written up in your account, including the ones that change nothing.</p>
+    ${ctaButton('See the check report &#8594;', `${appBase}/dashboard`)}`;
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      logAs:   'AI first check',
+      subject: 'Your AI just finished its first check',
+      html:    sequenceBase('AI First Check', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
+    });
+    console.log(`[mail] ai-first-check sent to ${email} — ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] ai-first-check failed for ${email}:`, err);
     throw err;
   }
 }

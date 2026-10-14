@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Modal, Radio, Select } from "antd";
 import dayjs from "dayjs";
+import { AiRetentionPanel, useAiRetention } from "../../../../component/ai-activity/ai-retention";
 
 const PAUSE_OPTIONS = [30, 60, 90];
 
@@ -21,6 +22,7 @@ const CancelSubscriptionModal = ({
   pausing = false,
 }) => {
   const [pauseDays, setPauseDays] = useState(30);
+  const ai = useAiRetention(open);
   const canPause = pause?.can_pause === true;
 
   return (
@@ -44,6 +46,16 @@ const CancelSubscriptionModal = ({
       ]}
     >
       <div className="mb-4">
+        {ai && (
+          <div className="mb-5">
+            <AiRetentionPanel data={ai} heading="Before you go: here is what your AI is doing for you" />
+            <div className="text-muted small mt-2">
+              {revokesNow
+                ? "Cancelling ends your trial now, and the AI's 48-hour checks stop."
+                : "The AI keeps checking until the end of your billing period, then its 48-hour checks stop."}
+            </div>
+          </div>
+        )}
         {canPause && (
           <div className="border rounded p-4 mb-5" style={{ background: "var(--bs-light, #f8f9fa)" }}>
             <div className="fw-bold mb-1">Need a break instead?</div>

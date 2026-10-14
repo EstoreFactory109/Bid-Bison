@@ -2,6 +2,7 @@ import React from "react";
 import { useNavigate } from "react-router-dom";
 import { clearSession } from "../../../core/auth/tokenStorage";
 import { safeJsonParse } from "../../../config";
+import { AiRetentionPanel, useAiRetention } from "../../../component/ai-activity/ai-retention";
 
 /**
  * Full-screen lockout shown when a seller's subscription is no longer live —
@@ -14,6 +15,7 @@ import { safeJsonParse } from "../../../config";
 const SubscriptionLocked = () => {
   const navigate = useNavigate();
   const supportEmail = "support@bidbison.com";
+  const ai = useAiRetention();
 
   const userData = safeJsonParse(localStorage.getItem("user_data"));
   const status = String(userData?.stripe_status ?? "").toLowerCase();
@@ -88,6 +90,17 @@ const SubscriptionLocked = () => {
         <p className="mb-2 fs-5" style={{ color: "#444" }}>
           {message}
         </p>
+        {ai && (
+          <div className="my-4">
+            <AiRetentionPanel
+              data={ai}
+              heading={`Don't lose your AI: it was watching ${ai.keywords_managed.toLocaleString("en-US")} keywords for you`}
+            />
+            <div className="fs-8 mt-2" style={{ color: "#777" }}>
+              Its 48-hour checks are paused until you pick a plan. Nothing it learned is deleted.
+            </div>
+          </div>
+        )}
         <p className="mb-5" style={{ color: "#777", fontSize: "0.95rem" }}>
           Plans start at $49/month. Upgrade, downgrade or cancel any time.
         </p>

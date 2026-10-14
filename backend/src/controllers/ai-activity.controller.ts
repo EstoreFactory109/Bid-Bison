@@ -53,6 +53,17 @@ export const aiActivityController = {
     }
   },
 
+  // GET /ai-activity/retention — whole-account results, for the locked screen / banner / cancel dialog.
+  async retention(req: Request, res: Response): Promise<void> {
+    try {
+      const user = await userRepository.findById(Number(req.user!.id));
+      if (!user?.db_name) throw new BadRequest('No data is available for this account yet.');
+      res.json({ success: true, message: 'OK', data: await aiActivityService.retention(user.db_name) });
+    } catch (err) {
+      fail(res, err, 'retention');
+    }
+  },
+
   // GET /ai-activity/timeline — the AI's diary.
   async timeline(req: Request, res: Response): Promise<void> {
     try {

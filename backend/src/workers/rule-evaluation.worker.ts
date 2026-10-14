@@ -41,6 +41,7 @@ import {
   AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, targetAcosOf,
 } from '../services/ai-check.service.js';
 import { aiScheduleOf } from '../utils/ai-check.util.js';
+import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 
@@ -3044,6 +3045,7 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
   try {
     await runRuleEvaluationBody(data, holder);
     await holder.check?.finish(true);
+    if (holder.check) void maybeQueueFirstCheckEmail(String(data.userId), data.dbName, holder.check);
   } catch (err) {
     await holder.check?.finish(false);
     throw err;
