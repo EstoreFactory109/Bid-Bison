@@ -1054,9 +1054,11 @@ const ManageUser = () => {
                     </Tooltip>
                   </div>
 
+                  {/* Admin switches + stream link, side by side in one row (wraps when narrow) */}
+                  <div className="d-flex flex-wrap align-items-center justify-content-between" style={{ columnGap: 16, rowGap: 8 }}>
                   {/* Collect-card-at-checkout toggle (admin-only operational switch, kept as-is) */}
                   <Tooltip title="When ON, checkout collects a card up front and gives a 14-day free trial, then charges automatically when it ends. When OFF, new signups get a 90-day free trial with no card — and their account is locked when it ends unless they add one.">
-                    <div className="d-flex align-items-center justify-content-end gap-2">
+                    <div className="d-flex align-items-center gap-2">
                       <span className="fw-semibold fs-8 text-gray-700">Collect card at checkout</span>
                       <Switch
                         size="small"
@@ -1075,7 +1077,7 @@ const ManageUser = () => {
                       the side effect of a deploy. Takes effect on the next planning tick —
                       the value is read fresh each time, never cached. */}
                   <Tooltip title="Master switch for Autopilot across every account. When OFF, no plans are generated for anyone, whatever an individual seller has configured. Turning it ON only affects sellers who have switched Autopilot on themselves — and, while AUTOPILOT_ALLOWED_USER_IDS is set, only the accounts on that list.">
-                    <div className="d-flex align-items-center justify-content-end gap-2 mt-2">
+                    <div className="d-flex align-items-center gap-2">
                       <span className="fw-semibold fs-8 text-gray-700">Autopilot (all accounts)</span>
                       <Switch
                         size="small"
@@ -1089,16 +1091,15 @@ const ManageUser = () => {
                     </div>
                   </Tooltip>
 
-                  <div className="d-flex justify-content-end mt-2">
-                    <Tooltip title="Hourly data feed for the day-parting autopilot: subscriptions, status and last data received.">
-                      <span
-                        className="fw-semibold fs-8 text-primary"
-                        style={{ cursor: "pointer" }}
-                        onClick={() => setIsAmsOpen(true)}
-                      >
-                        Marketing Stream subscriptions
-                      </span>
-                    </Tooltip>
+                  <Tooltip title="Hourly data feed for the day-parting autopilot: subscriptions, status and last data received.">
+                    <span
+                      className="fw-semibold fs-8 text-primary"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => setIsAmsOpen(true)}
+                    >
+                      Marketing Stream subscriptions
+                    </span>
+                  </Tooltip>
                   </div>
 
                   {/* Filter rows: All types (own row) / joining-date range (own row) / SP-API + Ads-API (own row) */}
