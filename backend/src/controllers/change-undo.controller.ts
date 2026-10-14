@@ -8,6 +8,7 @@
  */
 
 import { historyActivityService } from '../services/history-activity.service.js';
+import { autopilotSchemaBackfillService } from '../services/user-db-migration.service.js';
 import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
 import { changeUndoService, UndoRefused, type UndoChoice } from '../services/change-undo.service.js';
@@ -17,7 +18,30 @@ import { logger } from '../utils/logger.js';
 async function tenantDb(req: Request): Promise<string> {
   const user = await userRepository.findById(Number(req.user!.id));
   if (!user?.db_name) throw new UndoRefused('No data is available for this account yet.');
+  await historyReady(user.db_name);
   return user.db_name;
+}
+
+/**
+ * Brings this account's History up to date before it is read: the table's latest columns,
+ * the import from the old automation log, and the ids that make imported changes undoable.
+ *
+ * The boot-time sweep does the same for every account, but it runs last in a long chain of
+ * all-account backfills and can take a long time to reach a given account after a restart —
+ * meanwhile the seller would see stale, look-only History. Once per account per process;
+ * concurrent requests share one run. Never fails the page: on error the next request retries.
+ */
+const historyReadyRuns = new Map<string, Promise<void>>();
+async function historyReady(dbName: string): Promise<void> {
+  let run = historyReadyRuns.get(dbName);
+  if (!run) {
+    run = autopilotSchemaBackfillService.ensureForTenant(dbName).catch((err: unknown) => {
+      historyReadyRuns.delete(dbName);
+      logger.warn(`history: could not bring History up to date for ${dbName} — ${(err as Error).message}`);
+    });
+    historyReadyRuns.set(dbName, run);
+  }
+  await run;
 }
 
 function fail(res: Response, err: unknown, where: string): void {

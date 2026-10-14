@@ -65,6 +65,8 @@ export const changeEvents = mysqlTable(
     /** On an undone row: the undo row that reversed it. */
     undone_by_id: int('undone_by_id'),
     undone_at:    bigint('undone_at', { mode: 'number' }),
+    /** 1 = copied from the old automation log (backfillChangeEventsFromLogs), 0 = recorded live. */
+    imported:     int('imported').notNull().default(0),
 
     created_at: bigint('created_at', { mode: 'number' }).notNull(),
   },

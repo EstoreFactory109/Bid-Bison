@@ -135,11 +135,13 @@ const UNDOABLE_FIELDS: Record<string, string[]> = {
  */
 export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined): string | null {
   if (row.status === 'undone') return 'Already undone.';
-  if (row.source === 'old_record' || !row.entity_id) {
-    return 'This is an old record from before History was kept. It can only be looked at.';
-  }
   if (row.source === 'stock_guard') {
     return 'Bid Bison switches this back on by itself when your stock comes back.';
+  }
+  if (row.source === 'old_record' || !row.entity_id) {
+    return row.field === 'created'
+      ? "Amazon's id for this wasn't recorded when it was added, so it can't be undone here. You can pause it on the Keywords page."
+      : 'This is an old record from before History was kept. It can only be looked at.';
   }
   if (row.entity_type === 'schedule') {
     return 'Turn schedules on or off on the Day Parting page.';

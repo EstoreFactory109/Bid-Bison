@@ -166,19 +166,106 @@ export function acceptedIds(resp: unknown): Set<string> {
  * the first change recorded live (a row with an entity id) — from that point the live writer
  * owns History, and copying the same change from the old log would show it twice.
  *
- * The copied rows carry NO entity id. That is what makes them look-only: the old log cannot
- * say reliably what a thing was before (state rows have no state columns at all, harvest rows
- * no Amazon id), and an Undo built on a guess is worse than no Undo. The page says so.
+ * Copied rows carry the Amazon id wherever the log has it reliably — the keyword or target of
+ * a bid or on/off change, the campaign of a budget or on/off change — so a change Bid Bison
+ * made can be undone like any other (Undo still re-checks the live value first). Rows with no
+ * reliable id stay look-only: harvested keywords and negatives (the log never stored the new
+ * item's Amazon id) and stock-guard pauses (Bid Bison reverses those itself).
  *
  * Runs on every boot as part of the tenant backfill; the NOT EXISTS guard makes every run
  * after the first a single indexed lookup.
  */
+/**
+ * The Amazon id of the thing a log row changed, where the log has it reliably; NULL otherwise
+ * (which keeps that History row look-only). See backfillChangeEventsFromLogs.
+ */
+const LOG_ENTITY_ID_SQL = `(CASE
+  WHEN l.rule_type = 'search_term' THEN NULL
+  WHEN l.asin IS NOT NULL AND l.asin <> '' THEN NULL
+  WHEN l.new_budget IS NOT NULL THEN NULLIF(l.campaign_id, '')
+  WHEN l.keyword_id IS NOT NULL AND l.keyword_id <> '' THEN l.keyword_id
+  WHEN l.target_id IS NOT NULL AND l.target_id <> '' THEN l.target_id
+  WHEN l.display_change_text LIKE 'Pause%' OR l.display_change_text LIKE 'Re-enable%' OR l.display_change_text LIKE 'Enable%'
+    THEN NULLIF(l.campaign_id, '')
+  ELSE NULL
+END)`;
+
+/**
+ * Gives rows imported before the import carried ids (all of them were look-only) their Amazon
+ * id, so the changes Bid Bison made can be undone.
+ *
+ *  - Campaign budget / on-off rows already hold their campaign id: copied straight across,
+ *    which also covers rows older than the log's sixty-day retention.
+ *  - Keyword / target rows are matched back to the log row they were copied from, on every
+ *    value the import wrote (when, where, what, from, to). Rows whose log row has since been
+ *    purged cannot be matched and stay look-only.
+ *
+ * Idempotent: only touches imported rows still missing an id.
+ */
+export async function upgradeImportedChangeEvents(
+  conn: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+): Promise<void> {
+  await conn.query(
+    `UPDATE change_events
+        SET entity_id = campaign_id
+      WHERE imported = 1 AND entity_id IS NULL AND entity_type = 'campaign' AND field IN ('budget', 'state')
+        AND source IN ('rule', 'you') AND campaign_id IS NOT NULL AND campaign_id <> ''`,
+  );
+
+  await conn.query(
+    `UPDATE change_events ce
+       JOIN (
+         SELECT l.marketplace_id, COALESCE(NULLIF(l.keyword_id, ''), NULLIF(l.target_id, '')) AS eid,
+                l.campaign_id, l.ad_group_id,
+                LEFT(COALESCE(NULLIF(l.keyword_text,''), NULLIF(l.target_text,''), l.campaign_name), 255) AS label,
+                CASE WHEN l.new_bid IS NOT NULL THEN 'bid' ELSE 'state' END AS field,
+                CASE WHEN l.new_bid IS NOT NULL THEN ROUND(l.old_bid, 2)
+                     WHEN l.display_change_text LIKE 'Pause%' THEN 'ENABLED' ELSE 'PAUSED' END AS old_value,
+                CASE WHEN l.new_bid IS NOT NULL THEN ROUND(l.new_bid, 2)
+                     WHEN l.display_change_text LIKE 'Pause%' THEN 'PAUSED' ELSE 'ENABLED' END AS new_value,
+                CASE
+                  WHEN l.created_at BETWEEN 1000000000000 AND 9999999999999 THEN FLOOR(l.created_at / 1000)
+                  WHEN l.created_at BETWEEN 1000000000 AND 9999999999 THEN l.created_at
+                  ELSE UNIX_TIMESTAMP(l.date)
+                END AS created_at
+           FROM adv_applied_rule_logs l
+          WHERE l.status = 'success' AND l.rule_type <> 'search_term'
+            AND (l.asin IS NULL OR l.asin = '') AND l.new_budget IS NULL
+            AND ((l.keyword_id IS NOT NULL AND l.keyword_id <> '') OR (l.target_id IS NOT NULL AND l.target_id <> ''))
+       ) x
+         ON  ce.marketplace_id = x.marketplace_id
+         AND ce.created_at     = x.created_at
+         AND ce.field          = x.field
+         AND ce.campaign_id   <=> x.campaign_id
+         AND ce.ad_group_id   <=> x.ad_group_id
+         AND ce.entity_label  <=> x.label
+         AND ce.old_value      = x.old_value
+         AND ce.new_value      = x.new_value
+        SET ce.entity_id = x.eid
+      WHERE ce.imported = 1 AND ce.entity_id IS NULL AND ce.entity_type IN ('keyword', 'target')
+        AND ce.source IN ('rule', 'you')`,
+  );
+}
+
 export async function backfillChangeEventsFromLogs(
   conn: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
 ): Promise<void> {
+  // Rows imported before the `imported` flag existed: they are exactly the ones with no id
+  // that predate the first change recorded live (the live writer did not exist before then).
+  const [firstLive] = await conn.query(
+    `SELECT MIN(created_at) AS t FROM change_events
+      WHERE imported = 0 AND entity_id IS NOT NULL AND undo_of_id IS NULL`,
+  ) as [Array<{ t: number | string | null }>];
+  const legacyCutoff = firstLive?.[0]?.t != null ? Number(firstLive[0].t) : null;
+  await conn.query(
+    `UPDATE change_events SET imported = 1
+      WHERE imported = 0 AND entity_id IS NULL AND undo_of_id IS NULL${legacyCutoff != null ? ' AND created_at < ?' : ''}`,
+    legacyCutoff != null ? [legacyCutoff] : [],
+  );
+
   const [bounds] = await conn.query(
-    `SELECT (SELECT MAX(created_at) FROM change_events WHERE entity_id IS NULL)     AS copied_up_to,
-            (SELECT MIN(created_at) FROM change_events WHERE entity_id IS NOT NULL) AS live_from`,
+    `SELECT (SELECT MAX(created_at) FROM change_events WHERE imported = 1) AS copied_up_to,
+            (SELECT MIN(created_at) FROM change_events WHERE imported = 0 AND undo_of_id IS NULL) AS live_from`,
   ) as [Array<{ copied_up_to: number | string | null; live_from: number | string | null }>];
   const copiedUpTo = bounds?.[0]?.copied_up_to != null ? Number(bounds[0].copied_up_to) : null;
   const liveFrom   = bounds?.[0]?.live_from    != null ? Number(bounds[0].live_from)    : null;
@@ -197,8 +284,8 @@ export async function backfillChangeEventsFromLogs(
     `INSERT INTO change_events
        (marketplace_id, ad_type, entity_type, entity_id, entity_label, match_type,
         campaign_id, campaign_name, ad_group_id, ad_group_name,
-        field, old_value, new_value, source, source_id, status, created_at)
-     SELECT * FROM (
+        field, old_value, new_value, source, source_id, status, created_at, imported)
+     SELECT x.*, 1 FROM (
        SELECT
          l.marketplace_id,
          CASE WHEN UPPER(COALESCE(l.advertising_type,'')) LIKE '%BRAND%' THEN 'SB'
@@ -214,7 +301,7 @@ export async function backfillChangeEventsFromLogs(
            WHEN l.target_id IS NOT NULL AND l.target_id <> '' THEN 'target'
            ELSE 'campaign'
          END AS entity_type,
-         NULL AS entity_id,
+         ${LOG_ENTITY_ID_SQL} AS entity_id,
          LEFT(COALESCE(NULLIF(l.keyword_text,''), NULLIF(l.target_text,''), NULLIF(l.asin,''), l.campaign_name), 255) AS entity_label,
          l.match_type, l.campaign_id, LEFT(l.campaign_name, 255), l.ad_group_id, LEFT(l.ad_group_name, 255),
          CASE
@@ -252,4 +339,7 @@ export async function backfillChangeEventsFromLogs(
      WHERE x.field IS NOT NULL AND x.created_at IS NOT NULL${windowSql}`,
     windowParams,
   );
+
+  // Rows imported before the import carried ids get theirs now.
+  await upgradeImportedChangeEvents(conn);
 }
