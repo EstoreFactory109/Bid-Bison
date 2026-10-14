@@ -191,6 +191,23 @@ async function getUserRow(userId: string | number): Promise<Record<string, unkno
   return (rows[0] as Record<string, unknown> | undefined) ?? null;
 }
 
+/** Sets or clears users.managed_plan_at (the admin-granted ESF Pro plan). */
+async function setManagedPlanAt(userId: string | number, at: number | null): Promise<void> {
+  const id = parseUserId(userId);
+  if (id === null) return;
+  await db.update(users).set({ managed_plan_at: at }).where(eq(users.id, id));
+}
+
+/** True when the Stripe customer belongs to an account on the admin-granted ESF plan. */
+async function isManagedPlanCustomer(customerId: string): Promise<boolean> {
+  const rows = await db
+    .select({ managed_plan_at: users.managed_plan_at })
+    .from(users)
+    .where(eq(users.stripe_id, customerId))
+    .limit(1);
+  return rows[0]?.managed_plan_at != null;
+}
+
 async function getUserStripeInfo(
   userId: string | number,
 ): Promise<{ stripe_id: string | null; stripe_status: string | null } | null> {
@@ -321,6 +338,27 @@ async function getSubscription(
   if (!result) return null;
   const row = result[0][0];
   return (row as UserSubscriptionRecord) ?? null;
+}
+
+/**
+ * Sets one tenant subscription row's status. `makeCurrent` also moves its created_at to
+ * now: getSubscription reads the newest row, and a re-activated row must win over a
+ * Stripe row written after it was first created.
+ */
+async function setSubscriptionRowStatus(
+  dbName: string,
+  stripeSubscriptionId: string,
+  status: SubscriptionStatus,
+  makeCurrent = false,
+): Promise<void> {
+  await ensureTenantTables(dbName).catch(() => {});
+  const now = Math.floor(Date.now() / 1000);
+  await getTenantPool(dbName).query(
+    `UPDATE user_subscriptions
+        SET status = ?, updated_at = ?${makeCurrent ? ', created_at = ?' : ''}
+      WHERE stripe_subscription_id = ?`,
+    makeCurrent ? [status, now, now, stripeSubscriptionId] : [status, now, stripeSubscriptionId],
+  );
 }
 
 async function upsertSubscription(
@@ -615,6 +653,9 @@ export const subscriptionRepository = {
   // Tenant DB
   getSubscription,
   upsertSubscription,
+  setSubscriptionRowStatus,
+  setManagedPlanAt,
+  isManagedPlanCustomer,
   updateSubscriptionStatus,
   saveInvoice,
   getUsageRows,

@@ -576,9 +576,9 @@ export function routeKey(c: UndoCandidate, kind: RestorePlan['kind']): string | 
   return isTarget ? 'SP_TARGET_STATE' : 'SP_KEYWORD_STATE';
 }
 
-type UpdateResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; adId?: string }>;
+export type UpdateResp = Array<{ code?: string; campaignId?: string; keywordId?: string; targetId?: string; adId?: string }>;
 
-async function sendRestore(
+export async function sendRestore(
   client: AmazonAdvertisingClient,
   key: string,
   batch: UndoCandidate[],

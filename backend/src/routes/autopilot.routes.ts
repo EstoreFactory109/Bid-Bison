@@ -38,6 +38,10 @@ const SettingsSchema = z.object({
   aggressiveness:      z.enum(['conservative', 'balanced', 'aggressive']).optional(),
   max_actions_per_run: z.number().int().min(1).max(10000).optional(),
   excluded_campaigns:  z.array(z.string()).optional(),
+  // "Only these products". Empty array = every product again.
+  included_asins:      z.array(z.string().max(20)).max(500).optional(),
+  // Money per calendar month, or null to remove the cap.
+  monthly_budget_cap:  z.number().positive().max(100_000_000).nullable().optional(),
   harvesting_enabled:  z.boolean().optional(),
   // The thresholds, not just the on/off. Until these were accepted here, onboarding was the
   // only way to set them and the settings screen silently dropped any change to them.
@@ -63,6 +67,14 @@ router.get('/autopilot/settings', authMiddleware, (req, res) =>
 router.put('/autopilot/settings', authMiddleware, validate({ body: SettingsSchema }), (req, res) =>
   autopilotController.saveSettings(req, res),
 );
+
+// The page's read-only answers: is it on, how are my ads doing, what did it do for me, and
+// what happened when.
+router.get('/autopilot/status', authMiddleware, (req, res) => autopilotController.status(req, res));
+router.get('/autopilot/kpis', authMiddleware, (req, res) => autopilotController.kpis(req, res));
+router.get('/autopilot/outcomes', authMiddleware, (req, res) => autopilotController.outcomes(req, res));
+router.get('/autopilot/timeline', authMiddleware, (req, res) => autopilotController.timeline(req, res));
+router.get('/autopilot/budget', authMiddleware, (req, res) => autopilotController.budget(req, res));
 
 // Before '/autopilot/plans/:id' so "automation" is never read as a plan id.
 router.get(

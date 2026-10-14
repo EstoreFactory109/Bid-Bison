@@ -81,6 +81,52 @@ export const rulePresetController = {
     }
   },
 
+  // GET /api/v1/rule-presets/:id/insights
+  async insights(req: Request, res: Response): Promise<void> {
+    try {
+      const masterRuleId = Number(req.params['id']);
+      if (!masterRuleId) { res.status(400).json({ success: false, message: 'Strategy id is required' }); return; }
+      const data = await rulePresetService.getInsights(req.user!.id, masterRuleId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404 : 500;
+      if (status === 500) logger.error(`strategy insights: failed for user ${req.user!.id}: ${msg}`);
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // PUT /api/v1/rule-presets/:id/change
+  async changeStrategy(req: Request, res: Response): Promise<void> {
+    try {
+      const masterRuleId = Number(req.params['id']);
+      const body = req.body as {
+        marketplace_id?: string; preset_key?: string;
+        target_acos?: number; break_even?: number; bid_floor?: number; bid_ceiling?: number;
+      };
+      if (!masterRuleId || !body.preset_key) {
+        res.status(400).json({ success: false, message: 'Strategy id and preset_key are required' });
+        return;
+      }
+      const num = (v: unknown): number | undefined => (v === undefined || v === null || v === '' ? undefined : Number(v));
+      const data = await rulePresetService.changeStrategy(req.user!.id, masterRuleId, {
+        marketplace_id: String(body.marketplace_id ?? ''),
+        preset_key: body.preset_key,
+        target_acos: num(body.target_acos),
+        break_even: num(body.break_even),
+        bid_floor: num(body.bid_floor),
+        bid_ceiling: num(body.bid_ceiling),
+      });
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const status = msg.includes('not found') ? 404
+        : /required|unknown preset|greater than|valid|different kind|already|Autopilot/i.test(msg) ? 400 : 500;
+      if (status === 500) logger.error(`changeStrategy: failed for user ${req.user!.id}: ${msg}`);
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
   // PATCH /api/v1/rule-presets/:id/status
   async setStatus(req: Request, res: Response): Promise<void> {
     try {

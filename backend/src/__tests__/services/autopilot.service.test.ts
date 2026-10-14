@@ -39,6 +39,9 @@ vi.mock('../../repositories/autopilot.repository.js', () => ({
     listPlans: vi.fn(),
     supersedeOpenPlans: vi.fn(),
     listOwnMasterIds: vi.fn(),
+    addEvent: vi.fn(async () => undefined),
+    lastEventOfKind: vi.fn(async () => null),
+    campaignsAdvertising: vi.fn(async () => []),
   },
 }));
 
@@ -124,6 +127,8 @@ function settings(over: Partial<AutopilotSettings> = {}): RunnableSettings {
     last_planned_at: null,
     paused_at: null,
     paused_reason: null,
+    included_asins: [],
+    monthly_budget_cap: null,
     ...over,
   } as RunnableSettings;
 }
@@ -976,12 +981,14 @@ describe('saveSettings', () => {
     expect(patch).toMatchObject({ bid_floor: 0.2, bid_ceiling: 2.5 });
   });
 
-  it('refuses to switch ON while the floor is still blank', async () => {
+  // Starting needs only a target ACoS now: the limits fall back to the marketplace minimum
+  // and ten floors (no clicks yet to take three times the average click cost from).
+  it('fills in safe bid limits when switching ON with only a target ACoS', async () => {
     vi.mocked(autopilotRepository.getSettings).mockResolvedValue(null);
-    await expect(
-      autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 }),
-    ).rejects.toThrow(/bid floor/i);
-    expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
+    await autopilotService.saveSettings(USER, MKT, { mode: 'suggest', target_acos: 30 }).catch(() => null);
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]?.[2];
+    expect(patch?.bid_floor).toBe(0.02);
+    expect(Number(patch?.bid_ceiling)).toBeGreaterThanOrEqual(0.2);
   });
 
   it('lets a seller switch OFF without a valid target ACoS', async () => {
@@ -997,7 +1004,8 @@ describe('saveSettings', () => {
     expect(autopilotQueue.add).toHaveBeenCalledWith(
       'first-plan',
       expect.objectContaining({ marketplaceId: MKT, trigger: 'first' }),
-      expect.objectContaining({ jobId: `autopilot_first_${USER}_${MKT}` }),
+      // A fresh id per request: a fixed one collided with the finished job BullMQ keeps.
+      expect.objectContaining({ jobId: expect.stringMatching(new RegExp(`^autopilot_plan_${USER}_${MKT}_`)) }),
     );
   });
 

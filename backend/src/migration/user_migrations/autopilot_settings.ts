@@ -80,6 +80,12 @@ export const autopilotSettings = mysqlTable(
     dayparting_min_mult: float('dayparting_min_mult').default(0.6),
     dayparting_max_mult: float('dayparting_max_mult').default(1.4),
     dayparting_last_planned_at: bigint('dayparting_last_planned_at', { mode: 'number' }),
+    // JSON array of ASINs. Empty / null = every product. When set, Autopilot only looks after
+    // the campaigns that advertise at least one of these products.
+    included_asins:      text('included_asins'),
+    // CURRENCY. The most the seller wants Autopilot's campaigns to spend in a calendar month.
+    // Null = no cap. The budget pacer spreads it across the month (budget-pacer.service.ts).
+    monthly_budget_cap:  float('monthly_budget_cap'),
     // Autopilot's OWN latch. Never share the first-analysis email's latch: the two features
     // must not be able to suppress each other.
     last_planned_at:     bigint('last_planned_at', { mode: 'number' }),

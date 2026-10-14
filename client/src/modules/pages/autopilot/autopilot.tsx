@@ -1,4 +1,4 @@
-import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
+import { Button, Modal, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import { isDemoMode } from "../../../core/demo/demo-mode";
@@ -11,11 +11,14 @@ import {
   getPreferredMarketplaceId,
   GetMarketplaceList,
 } from "../../../config";
-import SetupCard from "./lib/setup-card";
 import AutomationStatus from "./lib/automation-status";
+import StartWizard, { MODE_LABEL } from "./lib/start-wizard";
+import StatusBanner from "./lib/status-banner";
+import KpiStrip from "./lib/kpi-strip";
+import OutcomeCards from "./lib/outcomes";
+import Timeline from "./lib/timeline";
 import ChangeHistory from "./lib/change-history";
 import PlanTabs from "./lib/plan-tabs";
-import AiSettingsModal from "./lib/ai-settings-modal";
 import PlanReviewModal from "./lib/plan-review-modal";
 import HarvestingSetupModal from "../keyword-management/keyword-targeting/lib/harvesting-setup-modal";
 import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
@@ -64,7 +67,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // Whether this marketplace's plans have been fetched at all, so opening the tab twice
   // does not refetch and switching marketplace does.
   const [plansFetched, setPlansFetched] = useState(false);
-  const [activeTab, setActiveTab] = useState("history");
+  const [activeTab, setActiveTab] = useState("timeline");
+  // "Change settings" opens the same three questions the seller answered to start.
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [turningOff, setTurningOff] = useState(false);
   // Which feature's plans are showing. Lifted out of PlanTabs so a card below can point
   // at its own without the two components having to agree on a ref.
   const [planFeature, setPlanFeature] = useState("bid");
@@ -78,7 +84,6 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [statusKey, setStatusKey] = useState(0);
 
   // The three setup dialogs, opened from the cards rather than navigated to.
-  const [bidOpen, setBidOpen] = useState(false);
   const [harvestOpen, setHarvestOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
   const [dpOpen, setDpOpen] = useState(false);
@@ -170,7 +175,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
     const qs = params.toString();
     window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
 
-    if (want === "bid") setBidOpen(true);
+    if (want === "bid") setWizardOpen(true);
     else if (want === "harvesting") setHarvestOpen(true);
     else if (want === "stock") setStockOpen(true);
     else if (want === "dayparting") setDpOpen(true);
@@ -211,8 +216,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       return;
     }
     const data = (res.data as any)?.data ?? {};
-    DisplayNotification("success", "Success", "Plan generated.");
-    await loadPlans(selectedMarketplace);
+    DisplayNotification("success", "Done", "Autopilot checked your campaigns again.");
+    await refreshAll();
     if (data?.planId && data?.status === "staged") setReviewPlanId(data.planId);
   };
 
@@ -257,7 +262,21 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       DisplayNotification("error", "Error", (res as any)?.message);
       return;
     }
-    DisplayNotification("success", "Autopilot resumed", "Planning will continue on the next cycle.");
+    DisplayNotification("success", "Autopilot resumed", "It is checking your campaigns again now.");
+    await refreshAll();
+  };
+
+  const turnOff = async () => {
+    if (!selectedMarketplace) return;
+    setTurningOff(true);
+    const res = await httpClient.put<any>("autopilot/settings", { marketplace_id: selectedMarketplace, mode: "off" }, true);
+    setTurningOff(false);
+    if (!res.status) {
+      DisplayNotification("error", "Error", (res as any)?.message);
+      return;
+    }
+    DisplayNotification("success", "Autopilot is off", "It has stopped its strategies. Your own rules are untouched.");
+    setSettings((res.data as any)?.data ?? null);
     await refreshAll();
   };
 
@@ -281,8 +300,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
             <div className="card-title flex-column">
               <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
-                Everything Bid Bison does on its own, in one place — what it may do, what it is
-                running, and what it has changed.
+                Bid Bison looks after your ads for you: it moves bids, finds new keywords and blocks
+                wasteful search terms — towards the goal you set.
               </span>
             </div>
             <div className="card-toolbar gap-3">
@@ -293,19 +312,6 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 options={GetMarketplaceList(marketplaceList)}
                 placeholder="Select marketplace"
               />
-              {/* Never hidden behind a subscription check — a locked-out seller must still
-                  be able to stop the automation. The route is un-guarded too. */}
-              {isOn && (
-                <Popconfirm
-                  title="Pause Autopilot?"
-                  description="Autopilot will stop making changes. Bids already sent to Amazon stay as they are."
-                  okText="Pause"
-                  onConfirm={pauseAutopilot}
-                >
-                  <Button danger loading={pausing}>Pause</Button>
-                </Popconfirm>
-              )}
-              {isPaused && <Button type="primary" onClick={resumeAutopilot}>Resume</Button>}
             </div>
           </div>
 
@@ -320,51 +326,73 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
               </div>
             )}
 
-            {isPaused && (
-              <div className="alert alert-warning d-flex flex-column mb-6">
-                <span className="fw-bold">Autopilot is paused.</span>
-                <span className="fs-7">{settings?.paused_reason || "Paused by user."}</span>
-              </div>
-            )}
+            {/* Never hidden behind a subscription check — a locked-out seller must still be
+                able to stop the automation. The pause route is un-guarded too. */}
+            <StatusBanner
+              marketplaceId={selectedMarketplace}
+              refreshKey={statusKey}
+              onReview={setReviewPlanId}
+              onResume={resumeAutopilot}
+              onPause={pauseAutopilot}
+              onCheckNow={generateNow}
+              checking={generating}
+              pausing={pausing}
+            />
 
             {settingsLoading ? (
               <div className="text-center py-10"><Spin /></div>
-            ) : (
-              <SetupCard
+            ) : !(settings?.mode === "suggest" || settings?.mode === "auto") ? (
+              <StartWizard
                 marketplaceId={selectedMarketplace}
                 settings={settings}
-                onOpenTargets={() => setBidOpen(true)}
-                onSaved={(next: any) => {
-                  setSettings(next);
-                  setStatusKey((k) => k + 1);
-                  if (selectedMarketplace) loadPlans(selectedMarketplace);
-                }}
+                currencySign={currencySign}
+                onSaved={(next: any) => { setSettings(next); refreshAll(); }}
               />
+            ) : (
+              <div className="d-flex flex-wrap align-items-center gap-3 border border-gray-300 rounded px-4 py-3">
+                <div className="flex-grow-1 fs-6">
+                  <span className="text-muted">Looking after </span>
+                  <b>{settings?.included_asins?.length ? `${settings.included_asins.length} chosen product(s)` : "all your products"}</b>
+                  <span className="text-muted"> · goal </span><b>ACoS {settings?.target_acos}%</b>
+                  <span className="text-muted"> · monthly budget </span>
+                  <b>{settings?.monthly_budget_cap != null ? `${currencySign}${Number(settings.monthly_budget_cap).toLocaleString()}` : "no limit"}</b>
+                  <span className="text-muted"> · </span><b>{MODE_LABEL[settings?.mode] ?? settings?.mode}</b>
+                </div>
+                <Button onClick={() => setWizardOpen(true)}>Change settings</Button>
+                <Popconfirm
+                  title="Turn Autopilot off?"
+                  description="It stops its strategies. Bids already sent to Amazon stay as they are."
+                  okText="Turn off"
+                  onConfirm={turnOff}
+                >
+                  <Button loading={turningOff}>Turn off</Button>
+                </Popconfirm>
+              </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Between the switch and the record on purpose: this answers "is any of what I just
-          switched on actually doing anything?", which the switch provokes and the history —
-          being about the past — does not. */}
       <div className="col-xxl-12">
-        <AutomationStatus
-          marketplaceId={selectedMarketplace}
-          settings={settings}
-          currencySign={currencySign}
-          refreshKey={statusKey}
-          onSetUpBid={() => setBidOpen(true)}
-          onSetUpHarvest={() => setHarvestOpen(true)}
-          onSetUpStock={() => setStockOpen(true)}
-          dayparting={dpStatus}
-          onSetUpDayparting={() => setDpOpen(true)}
-          onViewPlans={(feature) => {
-            setPlanFeature(feature);
-            setActiveTab("plans");
-            if (!plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
-          }}
-        />
+        <div className="card">
+          <div className="card-header border-0 pt-5">
+            <h3 className="card-title fw-bold">How are your ads doing?</h3>
+          </div>
+          <div className="card-body pt-2">
+            <KpiStrip marketplaceId={selectedMarketplace} refreshKey={statusKey} />
+          </div>
+        </div>
+      </div>
+
+      <div className="col-xxl-12">
+        <div className="card">
+          <div className="card-header border-0 pt-5">
+            <h3 className="card-title fw-bold">What Bid Bison did for you</h3>
+          </div>
+          <div className="card-body pt-2">
+            <OutcomeCards marketplaceId={selectedMarketplace} refreshKey={statusKey} />
+          </div>
+        </div>
       </div>
 
       {/* Plans and history as two tabs of one card, rather than two cards.
@@ -382,7 +410,30 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 if (k === "plans" && !plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
               }}
               items={[
-                { key: "history", label: "History", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
+                { key: "timeline", label: "What happened", children: <Timeline marketplaceId={selectedMarketplace} refreshKey={statusKey} /> },
+                { key: "history", label: "Weekly results", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
+                {
+                  key: "running",
+                  label: "What's running",
+                  children: (
+                    <AutomationStatus
+                      marketplaceId={selectedMarketplace}
+                      settings={settings}
+                      currencySign={currencySign}
+                      refreshKey={statusKey}
+                      onSetUpBid={() => setWizardOpen(true)}
+                      onSetUpHarvest={() => setHarvestOpen(true)}
+                      onSetUpStock={() => setStockOpen(true)}
+                      dayparting={dpStatus}
+                      onSetUpDayparting={() => setDpOpen(true)}
+                      onViewPlans={(feature) => {
+                        setPlanFeature(feature);
+                        setActiveTab("plans");
+                        if (!plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
+                      }}
+                    />
+                  ),
+                },
                 {
                   key: "plans",
                   label: "Plans",
@@ -418,14 +469,24 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         </div>
       </div>
 
-      <AiSettingsModal
-        open={bidOpen}
-        onClose={() => setBidOpen(false)}
-        onSaved={(next: any) => { setSettings(next); refreshAll(); }}
-        marketplaceId={selectedMarketplace}
-        currencySign={currencySign}
-        settings={settings}
-      />
+      <Modal
+        open={wizardOpen}
+        onCancel={() => setWizardOpen(false)}
+        footer={null}
+        width={760}
+        destroyOnHidden
+        title="Change Autopilot settings"
+      >
+        <div className="pt-4">
+          <StartWizard
+            marketplaceId={selectedMarketplace}
+            settings={settings}
+            currencySign={currencySign}
+            onCancel={() => setWizardOpen(false)}
+            onSaved={(next: any) => { setWizardOpen(false); setSettings(next); refreshAll(); }}
+          />
+        </div>
+      </Modal>
 
       <HarvestingSetupModal
         open={harvestOpen}

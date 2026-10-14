@@ -20,6 +20,7 @@ import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { autopilotService } from '../services/autopilot.service.js';
 import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
+import { budgetPacerService } from '../services/budget-pacer.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
@@ -54,6 +55,15 @@ export function shouldSkip(s: AutopilotSettings | null): { skip: boolean; reason
 async function runAutopilot(data: AutopilotJobData): Promise<void> {
   const { userId, dbName, marketplaceId, trigger } = data;
 
+  // The monthly budget pacer rides the same queue. It runs even when Autopilot is off or
+  // paused: that is exactly when it must hand budgets back.
+  if (data.task === 'pace') {
+    if (!(await appSettingsRepository.getAutopilotEnabled())) return;
+    const outcome = await budgetPacerService.run(userId, dbName, marketplaceId);
+    logger.info(`autopilot: budget pacer ${outcome} userId=${userId} mkt=${marketplaceId}`);
+    return;
+  }
+
   // Checked here as well as inside generatePlan, and for a different reason: generatePlan
   // THROWS when the platform switch is off, which is right for a direct API call but wrong
   // for a scheduled sweep. Left to throw, every tenant who enabled Autopilot during beta
@@ -78,7 +88,7 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
   // its weekly run. A strategy failure is still re-thrown afterwards so the job reports it.
   let strategyError: unknown = null;
   try {
-    const result = await autopilotService.generatePlan(userId, dbName, marketplaceId, trigger);
+    const result = await autopilotService.generatePlan(userId, dbName, marketplaceId, trigger, data.attempt ?? 0);
     logger.info(
       `autopilot: plan=${result.planId} status=${result.status} source=${result.source} ` +
       `rejections=${result.rejections.length} userId=${userId} mkt=${marketplaceId}`,

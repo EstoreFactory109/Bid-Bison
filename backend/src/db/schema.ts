@@ -74,6 +74,12 @@ export const users = mysqlTable('users', {
   // forever. Deliberately separate from stripe_status: 'paused' there means "trial
   // ended without a card" and locks the account.
   subscription_paused_until: bigint('subscription_paused_until', { mode: 'number' }),
+  // Unix seconds an admin put this account on the ESF-managed Pro plan (paid to
+  // eStore Factory outside Stripe); null = billed through Stripe as usual. While set,
+  // the account runs on the same synthetic unlimited plan agency clients get, its
+  // Stripe subscription has been cancelled, and every Stripe webhook for its customer
+  // is ignored so nothing from Stripe can overwrite the plan — see grantManagedPlan.
+  managed_plan_at: bigint('managed_plan_at', { mode: 'number' }),
   // ── automation onboarding ────────────────────────────────────────────────
   //
   // Set when the seller answers the "run this yourself, or let Autopilot run it?"

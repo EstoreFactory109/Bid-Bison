@@ -30,6 +30,7 @@ const Keyword = React.lazy(() => import("../modules/pages/targeting-report/keywo
 const KeywordSearchTermsReport = React.lazy(() => import("../modules/pages/targeting-report/keyword-search-term-report"));
 const ProductTargetSearchterm = React.lazy(() => import("../modules/pages/targeting-report/product-target-search-term"));
 const SamplePreview = React.lazy(() => import("../modules/pages/sample-preview"));
+const History = React.lazy(() => import("../modules/pages/history/history"));
 
 export default [
   {
@@ -192,6 +193,11 @@ export default [
   {
     path: "/automation/autopilot",
     component: <Autopilot />,
+    exact: true,
+  },
+  {
+    path: "/history",
+    component: <History />,
     exact: true,
   },
   {

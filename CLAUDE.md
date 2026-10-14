@@ -100,6 +100,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - `integration_complete_email_sent_at` — latch meaning "no integration email is owed": set when the "fully integrated" email is sent, and also set *without* sending for accounts that were already complete when the data-arrived email fired
 - `data_fetch_paused_at` — set when a no-card seller's background fetching is cut off (30 days after signup); cleared, with a gap backfill, when a card-backed subscription goes live
 - `sales_30d` / `sales_30d_usd` / `sales_30d_marketplace_id` / `products_count` / `sales_snapshot_at` — the admin Manage Users "Sales (30d)" column, precomputed by the `sales-snapshot` sweep so the list never queries tenant DBs. Multi-marketplace sellers show their highest-selling marketplace (compared in USD) and that marketplace's product count. Written without touching `updated_at`
+- `managed_plan_at` — set when an admin converts a self-serve seller to the **ESF Pro plan** (paid to eStore Factory outside Stripe); see "ESF Pro plan" in 4.4
 - `subscription_paused_until` — Unix seconds a customer-requested pause ends (mirrors Stripe `pause_collection.resumes_at`); paused only while in the future. Unrelated to `stripe_status = 'paused'`
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:
@@ -331,6 +332,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `OPENAI_API_KEY` | OpenAI (optional; AI features fall back to rule-based analysis if absent) |
 | `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
+| `AUTOPILOT_BUDGET_PACER_LIVE` | `true` lets the monthly budget pacer change budgets/pause campaigns on Amazon. Unset = practice mode (computes and logs only) |
 | `AMS_ENABLED` | `true` turns on Amazon Marketing Stream (subscriptions + SQS poller). Off by default |
 | `AMS_ALLOWED_USER_IDS` | Comma-separated pilot allowlist for AMS; unset = everyone (same semantics as `AUTOPILOT_ALLOWED_USER_IDS`) |
 | `AMS_AWS_ACCESS_KEY_ID/SECRET_ACCESS_KEY` | IAM user that may receive/delete on the AMS SQS queues. Unset → AWS SDK default chain |
@@ -588,6 +590,10 @@ Migration path, in both the trialing and paused states:
 
 **Agency client plan:** `provisionManagedProPlan()` — agency-created clients get a synthetic active subscription on the **`unlimited`** tier (no real Stripe transaction, so they never hit the marketplace cap). Writes `stripe_status = 'active'` directly, creates `user_subscriptions` row with synthetic IDs (`managed_pro_<userId>`).
 
+**ESF Pro plan (admin-granted):** Manage Users → Actions → *Convert to Pro plan* (`POST /admin/users/:id/managed-plan { enabled }`, `subscriptionService.grantManagedPlan` / `revokeManagedPlan`). For a seller/organization (not agency-managed) who paid eStore Factory directly. Grant: latches `users.managed_plan_at` first, cancels every live Stripe subscription immediately (rolls the latch back and changes nothing if Stripe refuses), then runs `provisionManagedProPlan(userId, { source: 'admin', force: true })` — same synthetic `unlimited` plan as agency clients, `stripe_status = 'active'`. While the latch is set, `handleWebhook` ignores **every** Stripe event for that customer (otherwise the `subscription.deleted` the grant itself triggers would mark the account cancelled), and the account is excluded from the no-card team alert and the daily digest. Remove: managed row → `canceled`, `stripe_status = 'canceled'`, latch cleared — the account is locked until the customer subscribes through Stripe again. The list shows a "★ Pro (ESF)" badge.
+
+**Admin menu rule (Manage Users → Actions, sellers/orgs not agency-managed):** a customer on a live plan — `active` / `trialing` / `past_due` / `canceling`, or the ESF Pro plan — gets **Cancel subscription**; everyone else (paused, cancelled, no plan) gets **Convert to Pro plan**. A **trial** gets both (converting cancels its Stripe trial). `grantManagedPlan` refuses paying accounts (`active` / `past_due` / `canceling`) server-side too. Cancel: `POST /admin/users/:id/cancel-subscription { when: 'period_end' | 'now' }` → `adminCancelSubscription`, which runs the customer's own `cancelSubscription` (recorded, team notified, cancel emails, reason "Cancelled by admin"); an ESF Pro plan can only end `now` (`revokeManagedPlan`), and a `canceling` plan only sooner.
+
 **Marketplace cap enforcement:** `subscriptionService.assertCanConnectMarketplace()` runs in `user-setting.service.ts` before inserting a *new* Advertising-API credential; over-cap connections get `403 MARKETPLACE_LIMIT_REACHED`. Reconnecting an already-counted marketplace is never blocked. `GET /subscription/capabilities` returns `limits.max_marketplaces` + `usage.marketplaces_used`.
 
 **Access gating.** Two independent guards, both in the `dataGuard` chain (`app.ts`):
@@ -694,6 +700,45 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
 - **Delivery:** Amazon SNS → our SQS queues → `ams-poller.service.ts` (long-poll inside the backend process, confirms SNS subscriptions) → `ams-ingest` BullMQ queue → `ams-ingest.service.ts` → tenant tables `ams_sp_traffic_hourly`, `ams_sp_conversion_hourly`, `ams_budget_usage`. Upserts on Amazon's `idempotency_id` (revisions replace). Records carry only Amazon's numeric `advertiser_id`; the tenant is LEARNED by matching a record's campaign id against `all_campaign_list`, then stored on `ams_subscriptions.advertiser_id`. Retention 90 days (log-retention worker). Respects the no-card data-fetch cut-off: gated sellers are neither subscribed nor written to.
 - **Day-parting autopilot:** `dayparting-autopilot.service.ts`, gated by `autopilot_settings.dayparting_enabled`, a non-null `bid_ceiling`, and ≥14 days of AMS data. Builds a 7×24 multiplier grid per SP campaign from 28 days of hourly data (`utils/dayparting-profile.util.ts`: local-time bucketing, shrinkage toward 1.0, weekday/weekend pooling when sparse); the AI only picks a preset per campaign (`config/dayparting-presets.ts`). Plans live in tenant `dayparting_autopilot_plans`; staged plans write nothing — activation creates ordinary `day_parting_data` rows with `source='autopilot'` (read-only in the UI) and the existing hourly executor runs them. Runs weekly inside the autopilot worker. Pause / switch-off / revert delete its schedules.
 - **Execution changes:** schedules that stop (off, deleted, re-saved) have their bids restored to `original_bid` by `dayparting-restore.service.ts` (immediately, and at the start of every hourly run). Autopilot schedules carry `adv_day_parting.bid_ceiling` / `bid_floor` (the seller's Autopilot bid limits: boosts stop at the ceiling, cuts at the floor; manual schedules have neither) and get budget pacing: boosts are held at ×1.0 once `budget-usage` reports ≥80% of today's budget spent.
+
+### 4.7a-2 Autopilot page: start, status, results, monthly budget
+
+- **Start:** three questions in `autopilot/lib/start-wizard.tsx`: which products (all, or `autopilot_settings.included_asins`), the goal (target ACoS plus an optional `monthly_budget_cap`), and how (`suggest` = "Ask me first", `auto` = "Do it for me"). The same labels are used everywhere. If the bid floor or ceiling is left blank, `saveSettings` fills it in (`defaultBidLimits`): the floor is the marketplace minimum, the ceiling 3× the average CPC (and at least 10× the floor).
+- **Status:** `GET /autopilot/status` returns one plain sentence (`statusOf` in `services/autopilot-insights.service.ts`). States: running, waiting for data (with report progress), needs approval, paused, nothing to do, failed.
+- **No-data retry:** a plan with no data at all is stored `pending` with `error = NO_DATA_ERROR` and retried every 6h, up to 28 times. Plan jobs get unique ids from `autopilotService.enqueuePlan`. The old fixed `autopilot_first_*` id collided with the completed job BullMQ keeps, so the data-arrived retry was silently dropped. Resume plans immediately when there has been no plan in the last 3 days.
+- **Diary:** tenant table `autopilot_events` (kept forever) records started / paused / waiting / plan ready / applied / nothing to do / budget events. `GET /autopilot/timeline` merges these with a per-day summary from `change_events`.
+- **Other read endpoints:**
+  - `GET /autopilot/kpis`: this month, plus the last 30 days against the 30 before.
+  - `GET /autopilot/outcomes`: wasted spend stopped (the 30-day spend of blocked terms), keywords found and their sales since, bid moves, and the before/after comparison.
+- **Product scope:** `buildSnapshot` keeps only the campaigns advertising an included ASIN (`autopilotRepository.campaignsAdvertising`).
+- **Monthly budget cap:** `services/budget-pacer.service.ts`. It is a daily `budget-pace` job on the autopilot queue at 08:xx UTC (`budgetPacerCronPattern`), and covers only the campaigns Autopilot manages.
+  - Allowed per day = (cap − month-to-date spend − 5%) ÷ days left. The money is split across campaigns weighted by 30-day spend × relative ROAS (`splitBudget`).
+  - When the cap is reached, campaigns are paused until the 1st. When the cap is removed, the original budgets are restored. State lives in `autopilot_budget_state`.
+  - **Practice mode:** it computes and logs only, unless `AUTOPILOT_BUDGET_PACER_LIVE=true`. Live changes go to `change_events` with source `autopilot`.
+- **History:** changes made by rules that Autopilot owns are shown as source `autopilot`, and there is an "Autopilot" filter.
+
+### 4.7a-3 AI Strategies: per-strategy results and Change strategy
+
+- **Results panel:** every strategy row on `/ai-strategies` expands into `lib/strategy-insights.tsx`, fed by `GET /rule-presets/:id/insights` (`services/strategy-insights.service.ts`). It shows:
+  - the strategy's campaigns together, last 30 days against the 30 before;
+  - equal windows before and after it was applied (7–90 days; `compareWindows`);
+  - what it changed, from `change_events` where `source_id` is the master id, falling back to `adv_applied_rule_logs` for older strategies;
+  - its products (ASIN, title and image from `product_report_data`).
+- **Caching:** results are cached for 10 minutes.
+- **Change strategy:** `PUT /rule-presets/:id/change` (`rulePresetService.changeStrategy`).
+  - Keeps the same master id, campaigns and ACTIVE/INACTIVE state, and rewrites the tier sub-rules through the shared `writeTierRules`.
+  - Allowed only within the same ad type. Autopilot-owned strategies are refused.
+  - Records a `change_events` row (`entity_type`/`field` = `strategy`).
+- **History link:** "See every change it made" opens `/history?rule=<id>`, which sends `rule_id` to `GET /history`.
+
+### 4.7b History page (every change, one undo per change)
+
+`/history` (seller route + top-level sidebar item) lists every change to the seller's ads, newest first, with an Undo per row.
+- **Table:** tenant `change_events`, append-only and **kept forever** (never add it to `log-retention.service.ts`). One row per field change; an undo is a NEW row (`undo_of_id`), the original gets `status='undone'`.
+- **Writer:** `changeEventService.record()` (`services/change-event.service.ts`), best-effort, only for changes Amazon confirmed. Called from rule-eval `writeLog` (`changeFromLog`), the harvest worker, and the manual edit paths in `advertising.service.ts` (bids, states, campaigns, ad groups, product ads, portfolios, keyword/negative create, negative delete, day-parting schedule on/off). Day-parting's hourly bid moves are deliberately NOT recorded.
+- **Undo:** `services/change-undo.service.ts`, `GET /history`, `POST /history/:id/undo`. Refused (with a seller-readable reason) when already undone, when a newer change touched the same thing, when a later sync shows a different value, for removed/archived items, stock-guard pauses and schedules. Reuses `routeKey`/`sendRestore` from `change-history.service.ts`. Undoing an added keyword pauses it; undoing an added negative removes it (permanent on Amazon). For bids and budgets the dialog (`GET /history/:id/undo-options`) offers the last value (default), the first known value (earliest History row or `automation_baseline`), or a typed number.
+- **Rule hold:** rule-eval skips anything the seller undid in the last `UNDO_HOLD_DAYS` (7).
+- **Backfill:** on boot, the remaining `adv_applied_rule_logs` rows are copied in once as view-only rows (no `entity_id`).
 
 ### 4.8 Agency Broadcast
 

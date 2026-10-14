@@ -67,6 +67,7 @@ const listColumns = {
   sales_30d_marketplace_id:    users.sales_30d_marketplace_id,
   products_count:              users.products_count,
   sales_snapshot_at:           users.sales_snapshot_at,
+  managed_plan_at:             users.managed_plan_at,
   user_status:                 users.user_status,
   first_analysis_email_sent_at: users.first_analysis_email_sent_at,
   default_marketplace:         users.default_marketplace,

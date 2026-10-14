@@ -40,6 +40,8 @@ function settings(over: Partial<AutopilotSettings> = {}): AutopilotSettings {
     dayparting_last_planned_at: null,
     last_planned_at: null,
     paused_at: null,
+    included_asins: [],
+    monthly_budget_cap: null,
     paused_reason: null,
     ...over,
   };

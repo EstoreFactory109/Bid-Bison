@@ -1,0 +1,142 @@
+/**
+ * The pure pieces behind the redesigned Autopilot page:
+ *   - the monthly budget pacer's arithmetic (paceMonth, splitBudget, minDailyBudget);
+ *   - the one-sentence status (statusOf) — every state a seller can be in has one line,
+ *     and "waiting for data" is never shown as a silent "pending";
+ *   - the timeline's daily wording, the ASIN cleaner and the default bid limits.
+ */
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
+
+import { paceMonth, splitBudget, minDailyBudget } from '../../services/budget-pacer.service.js';
+import { statusOf, dailySummary, nextWeeklyCheck, type StatusInput } from '../../services/autopilot-insights.service.js';
+import { normalizeAsins, defaultBidLimits, NO_DATA_ERROR } from '../../services/autopilot.service.js';
+import type { AutopilotSettings } from '../../types/autopilot.types.js';
+
+describe('paceMonth', () => {
+  it('spreads what is left over the days left, holding back the safety buffer', () => {
+    // 31-day month, the 11th: 21 days left including today. 3000 × 95% = 2850 usable.
+    const p = paceMonth(3000, 1000, new Date(Date.UTC(2026, 9, 11)));
+    expect(p.daysLeft).toBe(21);
+    expect(p.remaining).toBe(1850);
+    expect(p.allowedToday).toBeCloseTo(1850 / 21, 2);
+    expect(p.month).toBe('2026-10');
+  });
+
+  it('says on track, ahead, or reached', () => {
+    const d = new Date(Date.UTC(2026, 9, 16)); // half-way through October
+    expect(paceMonth(3000, 1400, d).status).toBe('on_track');
+    expect(paceMonth(3000, 2200, d).status).toBe('ahead');
+    expect(paceMonth(3000, 2900, d).status).toBe('reached');
+  });
+
+  it('never allows a negative day', () => {
+    const p = paceMonth(100, 500, new Date(Date.UTC(2026, 1, 3)));
+    expect(p.allowedToday).toBe(0);
+    expect(p.status).toBe('reached');
+  });
+});
+
+describe('splitBudget', () => {
+  it('gives more to the campaign that turns spend into sales best, and sums to the day', () => {
+    const out = splitBudget(100, [
+      { id: 'good', spend30: 300, sales30: 1500 },
+      { id: 'poor', spend30: 300, sales30: 300 },
+    ], 1);
+    expect(out.get('good')!).toBeGreaterThan(out.get('poor')!);
+    expect(out.get('good')! + out.get('poor')!).toBeLessThanOrEqual(100);
+  });
+
+  it('never goes below the minimum, and gives a new campaign a starter share', () => {
+    const out = splitBudget(10, [
+      { id: 'a', spend30: 1000, sales30: 3000 },
+      { id: 'new', spend30: 0, sales30: 0 },
+    ], 1);
+    expect(out.get('new')).toBeGreaterThanOrEqual(1);
+  });
+
+  it('is empty with no campaigns', () => {
+    expect(splitBudget(50, [], 1).size).toBe(0);
+  });
+
+  it('uses whole yen in Japan', () => {
+    expect(minDailyBudget('A1VC38T7YXB528')).toBe(100);
+    expect(minDailyBudget('ATVPDKIKX0DER')).toBe(1);
+  });
+});
+
+const settings = (over: Partial<AutopilotSettings> = {}): AutopilotSettings => ({
+  marketplace_id: 'M', mode: 'auto', target_acos: 25, break_even_acos: null, bid_floor: 0.02, bid_ceiling: 1,
+  aggressiveness: 'balanced', max_actions_per_run: 100, max_bid_change_pct: 25, excluded_campaigns: [],
+  harvesting_enabled: true, negation_enabled: true, harvest_min_clicks: null, harvest_max_acos_multiple: null,
+  negation_min_clicks_no_sale: null, negation_match_type: null, dayparting_enabled: false, dayparting_min_mult: 0.6,
+  dayparting_max_mult: 1.4, dayparting_last_planned_at: null, last_planned_at: null, paused_at: null, paused_reason: null,
+  included_asins: [], monthly_budget_cap: null, created_at: 1_760_000_000, ...over,
+});
+
+const input = (over: Partial<StatusInput> = {}): StatusInput => ({
+  platformEnabled: true, settings: settings(), latestPlan: null, activeStrategies: 0,
+  dataProgress: null, changesSoFar: 0, nextCheckAt: null, now: 1_760_100_000, ...over,
+});
+
+describe('statusOf', () => {
+  it('off, paused, not available', () => {
+    expect(statusOf(input({ settings: null })).state).toBe('off');
+    expect(statusOf(input({ settings: settings({ mode: 'off' }) })).state).toBe('off');
+    expect(statusOf(input({ settings: settings({ paused_at: 1_760_050_000 }) })).state).toBe('paused');
+    expect(statusOf(input({ platformEnabled: false })).state).toBe('not_available');
+  });
+
+  it('says it is waiting for data — the case that left a seller wondering if it started', () => {
+    const s = statusOf(input({
+      latestPlan: { id: 1, status: 'pending', error: NO_DATA_ERROR, created_at: 1_760_000_100 },
+      dataProgress: { done: 12, total: 40 },
+    }));
+    expect(s.state).toBe('waiting_data');
+    expect(s.detail).toMatch(/12 of 40 reports/);
+  });
+
+  it('asks for approval, says running, or says nothing to do', () => {
+    expect(statusOf(input({ settings: settings({ mode: 'suggest' }), latestPlan: { id: 2, status: 'staged', error: null, created_at: 1 } })).state)
+      .toBe('needs_approval');
+    const running = statusOf(input({ latestPlan: { id: 3, status: 'applied', error: null, created_at: 1 }, activeStrategies: 3, changesSoFar: 342 }));
+    expect(running.state).toBe('running');
+    expect(running.detail).toMatch(/342 changes/);
+    expect(statusOf(input({ latestPlan: { id: 4, status: 'pending', error: null, created_at: 1 } })).state).toBe('nothing_to_do');
+  });
+
+  it('is "getting ready" before the first plan exists', () => {
+    expect(statusOf(input()).state).toBe('starting');
+  });
+});
+
+describe('nextWeeklyCheck', () => {
+  it('is in the future and at most a week away', () => {
+    const now = 1_760_100_000;
+    const next = nextWeeklyCheck('593', 'A1F83G8C2ARO7P', now);
+    expect(next).toBeGreaterThan(now);
+    expect(next - now).toBeLessThanOrEqual(8 * 86_400);
+  });
+});
+
+describe('dailySummary', () => {
+  it('reads like a sentence', () => {
+    expect(dailySummary({ up: 12, down: 1, budgets: 0, added: 4, blocked: 0, paused: 0, resumed: 0 }))
+      .toBe('Bid Bison raised 12 bids, lowered 1 bid, added 4 keywords.');
+    expect(dailySummary({ up: 0, down: 0, budgets: 0, added: 0, blocked: 0, paused: 0, resumed: 0 })).toBe('');
+  });
+});
+
+describe('normalizeAsins / defaultBidLimits', () => {
+  it('keeps only real ASINs, upper-cased and de-duplicated', () => {
+    expect(normalizeAsins(['b0c1234567', 'B0C1234567', ' bad ', 'B0X'])).toEqual(['B0C1234567']);
+    expect(normalizeAsins('nope')).toEqual([]);
+  });
+
+  it('uses three times the average click cost, never below ten floors', () => {
+    expect(defaultBidLimits(0.8, { minBid: 0.02, decimals: 2 })).toEqual({ bid_floor: 0.02, bid_ceiling: 2.4 });
+    expect(defaultBidLimits(null, { minBid: 0.02, decimals: 2 })).toEqual({ bid_floor: 0.02, bid_ceiling: 0.2 });
+    expect(defaultBidLimits(null, { minBid: 2, decimals: 0 })).toEqual({ bid_floor: 2, bid_ceiling: 20 });
+  });
+});
