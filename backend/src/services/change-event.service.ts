@@ -156,9 +156,15 @@ export function acceptedIds(resp: unknown): Set<string> {
 }
 
 /**
- * One-time copy of the automation log that still exists (`adv_applied_rule_logs`, which is
- * purged after sixty days) into History, so the page does not start empty on the day it
- * ships.
+ * Copies the automation log (`adv_applied_rule_logs`, which is purged after sixty days) into
+ * History, so the page does not start empty on the day it ships.
+ *
+ * INCREMENTAL, not once-ever. Until this code is deployed everywhere, automation keeps
+ * writing to the old log only; a once-ever copy (as this used to be) froze History at the
+ * moment of the first copy and silently lost every change made between then and the deploy.
+ * Each run now copies only log rows newer than the newest copied row, and never at or past
+ * the first change recorded live (a row with an entity id) — from that point the live writer
+ * owns History, and copying the same change from the old log would show it twice.
  *
  * The copied rows carry NO entity id. That is what makes them look-only: the old log cannot
  * say reliably what a thing was before (state rows have no state columns at all, harvest rows
@@ -170,10 +176,22 @@ export function acceptedIds(resp: unknown): Set<string> {
 export async function backfillChangeEventsFromLogs(
   conn: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
 ): Promise<void> {
-  const [rows] = await conn.query(
-    `SELECT 1 FROM change_events WHERE entity_id IS NULL LIMIT 1`,
-  ) as [unknown[]];
-  if (Array.isArray(rows) && rows.length) return;
+  const [bounds] = await conn.query(
+    `SELECT (SELECT MAX(created_at) FROM change_events WHERE entity_id IS NULL)     AS copied_up_to,
+            (SELECT MIN(created_at) FROM change_events WHERE entity_id IS NOT NULL) AS live_from`,
+  ) as [Array<{ copied_up_to: number | string | null; live_from: number | string | null }>];
+  const copiedUpTo = bounds?.[0]?.copied_up_to != null ? Number(bounds[0].copied_up_to) : null;
+  const liveFrom   = bounds?.[0]?.live_from    != null ? Number(bounds[0].live_from)    : null;
+  // Everything before the live writer took over is already copied.
+  if (copiedUpTo != null && liveFrom != null && copiedUpTo >= liveFrom) return;
+
+  const windowSql =
+    (copiedUpTo != null ? ' AND x.created_at > ?' : '') +
+    (liveFrom   != null ? ' AND x.created_at < ?' : '');
+  const windowParams = [
+    ...(copiedUpTo != null ? [copiedUpTo] : []),
+    ...(liveFrom   != null ? [liveFrom]   : []),
+  ];
 
   await conn.query(
     `INSERT INTO change_events
@@ -231,6 +249,7 @@ export async function backfillChangeEventsFromLogs(
        FROM adv_applied_rule_logs l
        WHERE l.status = 'success' AND l.marketplace_id IS NOT NULL AND l.marketplace_id <> ''
      ) x
-     WHERE x.field IS NOT NULL AND x.created_at IS NOT NULL`,
+     WHERE x.field IS NOT NULL AND x.created_at IS NOT NULL${windowSql}`,
+    windowParams,
   );
 }

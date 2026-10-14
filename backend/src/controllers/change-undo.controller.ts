@@ -7,6 +7,7 @@
  * later…") — the page shows it as-is.
  */
 
+import { historyActivityService } from '../services/history-activity.service.js';
 import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
 import { changeUndoService, UndoRefused, type UndoChoice } from '../services/change-undo.service.js';
@@ -53,6 +54,24 @@ export const changeUndoController = {
       res.json({ success: true, message: 'OK', data });
     } catch (err) {
       fail(res, err, 'list');
+    }
+  },
+
+  // GET /history/activity — what Bid Bison did on the account (shown when there are no changes).
+  async activity(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) throw new UndoRefused('marketplace_id is required.');
+      const sinceRaw = Number(req.query['since']);
+      const untilRaw = Number(req.query['until']);
+      const data = await historyActivityService.list(await tenantDb(req), {
+        marketplaceId,
+        since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : null,
+        until: Number.isFinite(untilRaw) && untilRaw > 0 ? Math.floor(untilRaw) : null,
+      });
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) {
+      fail(res, err, 'activity');
     }
   },
 

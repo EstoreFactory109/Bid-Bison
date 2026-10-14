@@ -29,6 +29,7 @@ import {
 import { DEMO_MARKETPLACE } from "../autopilot/lib/demo";
 import { dayHeading, describe, type ChangeKind, type HistoryItem } from "./lib/describe";
 import UndoModal from "./lib/undo-modal";
+import AccountActivity, { type ActivityItem } from "./lib/account-activity";
 
 /**
  * History — every change to the seller's ads, newest first, with one Undo per change.
@@ -128,6 +129,8 @@ export default function History() {
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [confirming, setConfirming] = useState<HistoryItem | null>(null);
+  // Shown in place of the empty list: what Bid Bison did on the account in the same period.
+  const [activity, setActivity] = useState<{ items: ActivityItem[]; hasActiveStrategy: boolean } | null>(null);
 
   // Responses can come back out of order when the seller clicks quickly; only the newest
   // request is allowed to fill the list.
@@ -176,6 +179,27 @@ export default function History() {
       setHasMore(Boolean(data.has_more));
       setCurrency(data.currency || "$");
       setPage(nextPage);
+
+      // No changes at all for the plain view: show the account's activity instead. Not for a
+      // narrowed view (a search, "Me" only, one strategy) — there "nothing matches" is the answer.
+      if (nextPage === 1) {
+        const plainView = !rows.length && who === "all" && !search && !ruleFilter && !isDemoMode()
+          && !(when === "pick" && !picked);
+        if (!plainView) {
+          setActivity(null);
+        } else {
+          const act = await httpClient.get<any>("history/activity", {
+            marketplace_id: marketplaceId,
+            ...(win.since != null ? { since: win.since } : {}),
+            ...(win.until != null ? { until: win.until } : {}),
+          }, true);
+          if (seq !== requestSeq.current) return;
+          const a = act.status ? (act.data as any)?.data : null;
+          setActivity(a
+            ? { items: Array.isArray(a.items) ? a.items : [], hasActiveStrategy: Boolean(a.has_active_strategy) }
+            : null);
+        }
+      }
     } else {
       DisplayNotification("error", "Could not load History", (res as any)?.message || "Please try again.");
       if (nextPage === 1) setItems([]);
@@ -283,6 +307,8 @@ export default function History() {
 
           {loading ? (
             <Skeleton active paragraph={{ rows: 6 }} />
+          ) : !items.length && activity ? (
+            <AccountActivity items={activity.items} hasActiveStrategy={activity.hasActiveStrategy} />
           ) : !items.length ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
