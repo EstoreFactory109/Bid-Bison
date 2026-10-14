@@ -53,6 +53,30 @@ export const aiActivityController = {
     }
   },
 
+  // GET /ai-activity/timeline — the AI's diary.
+  async timeline(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      const limit = Number(req.query['limit']);
+      res.json({
+        success: true, message: 'OK',
+        data: await aiActivityService.timeline(dbName, marketplaceId, Number.isFinite(limit) && limit > 0 ? limit : 40),
+      });
+    } catch (err) {
+      fail(res, err, 'timeline');
+    }
+  },
+
+  // GET /ai-activity/scoreboard — saved money, found keywords, before/after, success rate.
+  async scoreboard(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      res.json({ success: true, message: 'OK', data: await aiActivityService.scoreboard(dbName, marketplaceId) });
+    } catch (err) {
+      fail(res, err, 'scoreboard');
+    }
+  },
+
   // GET /ai-activity/checks/:id — one check, keyword by keyword.
   async check(req: Request, res: Response): Promise<void> {
     try {

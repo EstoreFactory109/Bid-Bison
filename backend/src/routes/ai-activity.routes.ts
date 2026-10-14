@@ -14,6 +14,8 @@ const router = Router();
 
 router.get('/ai-activity/summary', authMiddleware, (req, res) => aiActivityController.summary(req, res));
 router.get('/ai-activity/entities', authMiddleware, (req, res) => aiActivityController.entities(req, res));
+router.get('/ai-activity/timeline', authMiddleware, (req, res) => aiActivityController.timeline(req, res));
+router.get('/ai-activity/scoreboard', authMiddleware, (req, res) => aiActivityController.scoreboard(req, res));
 router.get('/ai-activity/checks', authMiddleware, (req, res) => aiActivityController.checks(req, res));
 router.get('/ai-activity/checks/:id', authMiddleware, (req, res) => aiActivityController.check(req, res));
 

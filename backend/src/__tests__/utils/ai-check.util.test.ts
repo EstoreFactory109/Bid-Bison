@@ -14,6 +14,9 @@ import {
   CHECK_EVERY_DAYS,
   KEEP_MAX_DAYS,
   aiScheduleOf,
+  checkLine,
+  resultsLine,
+  successRate,
   headlineFor,
   judgeChange,
   planFor,
@@ -188,5 +191,32 @@ describe('headlineFor', () => {
   it('never claims a result when none came in, and handles an empty account', () => {
     expect(headlineFor({ ...base, judged_worked: 0, judged_flat: 0, judged_worse: 0 })).not.toContain('earlier change');
     expect(headlineFor({ ...base, seen: 0 })).toContain('no active keywords');
+  });
+});
+
+describe('successRate', () => {
+  it('stays hidden until there are enough verdicts, so one lucky result is not "100%"', () => {
+    expect(successRate({ worked: 1, flat: 0, worse: 0 })).toEqual({ total: 1, rate: null });
+    expect(successRate({ worked: 3, flat: 1, worse: 0 }).rate).toBeNull();
+  });
+
+  it('is the share that worked once there are MIN_VERDICTS_FOR_RATE', () => {
+    expect(successRate({ worked: 4, flat: 1, worse: 0 })).toEqual({ total: 5, rate: 80 });
+    expect(successRate({ worked: 12, flat: 2, worse: 1 }).rate).toBe(80);
+  });
+});
+
+describe('timeline lines', () => {
+  it('describes a check from its counts only', () => {
+    expect(checkLine({ n: 14, seen: 312, raised: 11, lowered: 7, measuring: 48, kept: 6, left_alone: 240 }))
+      .toBe('Check #14 · 312 keywords checked · 18 bids adjusted · 240 left alone · 6 kept · 48 measuring');
+    expect(checkLine({ n: 2, seen: 1, raised: 0, lowered: 0, measuring: 0, kept: 0, left_alone: 1 }))
+      .toBe('Check #2 · 1 keyword checked · 1 left alone');
+  });
+
+  it('describes results coming in, naming the ones that did not help', () => {
+    expect(resultsLine({ worked: 9, flat: 2, worse: 1 }))
+      .toBe('Results are in for 12 earlier changes: 9 worked, 2 made little difference, 1 did not help and will be tried again.');
+    expect(resultsLine({ worked: 1, flat: 0, worse: 0 })).toBe('Results are in for 1 earlier change: 1 worked.');
   });
 });

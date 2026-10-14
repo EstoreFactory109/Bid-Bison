@@ -41,12 +41,14 @@ export default function CheckDetailsModal({
   open, check, marketplaceId, initialTab, onClose,
 }: {
   open: boolean;
-  check: AiCheck | null;
+  /** Only `id` is required; the full check is read back from the server. */
+  check: (Pick<AiCheck, "id"> & Partial<AiCheck>) | null;
   marketplaceId: string | null;
   initialTab?: Tab;
   onClose: () => void;
 }) {
   const [decisions, setDecisions] = useState<AiDecision[] | null>(null);
+  const [full, setFull] = useState<AiCheck | null>(null);
   const [tab, setTab] = useState<Tab>(initialTab ?? "changed");
 
   useEffect(() => { if (open) setTab(initialTab ?? "changed"); }, [open, initialTab]);
@@ -55,17 +57,22 @@ export default function CheckDetailsModal({
     if (!open || !check || !marketplaceId) return;
     let live = true;
     setDecisions(null);
+    setFull(null);
     (async () => {
       const res = await httpClient.get<any>(`ai-activity/checks/${check.id}`, { marketplace_id: marketplaceId }, true);
-      if (live) setDecisions(res.status ? ((res.data as any)?.data?.decisions ?? []) : []);
+      if (!live) return;
+      setDecisions(res.status ? ((res.data as any)?.data?.decisions ?? []) : []);
+      setFull(res.status ? ((res.data as any)?.data?.check ?? null) : null);
     })();
     return () => { live = false; };
-  }, [open, check, marketplaceId]);
+  }, [open, check?.id, marketplaceId]);
+
+  const shown = full ?? (check as AiCheck | null);
 
   const counts: Record<Tab, number> = {
-    changed: check ? check.raised + check.lowered : 0,
-    kept: check?.kept ?? 0,
-    measuring: check?.measuring ?? 0,
+    changed: shown ? (shown.raised ?? 0) + (shown.lowered ?? 0) : 0,
+    kept: shown?.kept ?? 0,
+    measuring: shown?.measuring ?? 0,
   };
 
   return (
@@ -74,12 +81,12 @@ export default function CheckDetailsModal({
       onCancel={onClose}
       footer={null}
       width={760}
-      title={check ? `AI check · ${dateTimeText(check.at)}` : "AI check"}
+      title={shown?.at ? `AI check · ${dateTimeText(shown.at)}` : "AI check"}
     >
-      {check?.headline && <div className="text-gray-700 fs-6 mb-4">{check.headline}</div>}
-      {check && check.left_alone > 0 && (
+      {shown?.headline && <div className="text-gray-700 fs-6 mb-4">{shown.headline}</div>}
+      {shown && (shown.left_alone ?? 0) > 0 && (
         <div className="bg-light-success rounded px-4 py-3 mb-4 fs-7 text-gray-800">
-          ✅ <b>{check.left_alone.toLocaleString("en-US")}</b> keywords were already on track, so the AI looked and left them alone on purpose.
+          ✅ <b>{(shown.left_alone ?? 0).toLocaleString("en-US")}</b> keywords were already on track, so the AI looked and left them alone on purpose.
         </div>
       )}
       <Tabs

@@ -1,0 +1,105 @@
+/**
+ * The seller-facing AI numbers: the diary and the scoreboard.
+ *
+ * THE RULES THESE PIN. Every line is built from rows that exist — a day with no results
+ * produces no "results are in" line. The success rate stays hidden until there are enough
+ * verdicts. And a broken read degrades to "nothing yet", never to an error page or an
+ * invented figure.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+
+const query = vi.fn();
+vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: () => ({ query }) }));
+vi.mock('../../services/user-db-migration.service.js', () => ({
+  aiCheckSchemaService: { ensureForTenant: vi.fn(async () => undefined) },
+}));
+const outcomes = vi.fn();
+vi.mock('../../services/autopilot-insights.service.js', () => ({ autopilotInsightsService: { outcomes } }));
+
+const { aiActivityService } = await import('../../services/ai-activity.service.js');
+
+type Handler = [needle: string, rows: unknown[]];
+function answer(handlers: Handler[]): void {
+  query.mockReset();
+  query.mockImplementation(async (sql: string) => {
+    for (const [needle, rows] of handlers) if (sql.includes(needle)) return [rows, null];
+    return [[], null];
+  });
+}
+
+describe('timeline', () => {
+  it('merges checks, results and discoveries newest first, numbering checks from the total', async () => {
+    answer([
+      ['SELECT * FROM ai_check_runs', [
+        { id: 9, created_at: 3000, seen: 100, raised: 2, lowered: 1, measuring: 4, kept: 0, left_alone: 93 },
+        { id: 8, created_at: 1000, seen: 90, raised: 0, lowered: 0, measuring: 0, kept: 0, left_alone: 90 },
+      ]],
+      ['COUNT(*) AS n FROM ai_check_runs', [{ n: 14 }]],
+      ['FROM bid_outcomes', [{ d: '2026-10-12', at: 2000, worked: 3, flat: 1, worse: 0 }]],
+      ['FROM change_events', [{ d: '2026-10-11', at: 2500, added: 2, blocked: 0 }]],
+    ]);
+    const items = await aiActivityService.timeline('esf_db_x', 'MP1', 40);
+    expect(items.map((i) => i.kind)).toEqual(['check', 'found', 'results', 'check']);
+    expect(items[0]!.title).toBe('Check #14 · 100 keywords checked · 3 bids adjusted · 93 left alone · 4 measuring');
+    expect(items[0]!.check_id).toBe(9);
+    expect(items[3]!.title.startsWith('Check #13')).toBe(true);
+    expect(items[1]!.title).toBe('Found 2 new profitable keywords and added them to your campaigns.');
+  });
+
+  it('writes no line for a day with nothing in it', async () => {
+    answer([
+      ['FROM bid_outcomes', [{ d: '2026-10-12', at: 2000, worked: 0, flat: 0, worse: 0 }]],
+      ['FROM change_events', [{ d: '2026-10-11', at: 2500, added: 0, blocked: 0 }]],
+    ]);
+    expect(await aiActivityService.timeline('esf_db_x', 'MP1', 40)).toEqual([]);
+  });
+
+  it('is empty rather than an error when every read fails', async () => {
+    query.mockReset();
+    query.mockRejectedValue(new Error('db down'));
+    expect(await aiActivityService.timeline('esf_db_x', 'MP1', 40)).toEqual([]);
+  });
+});
+
+describe('scoreboard', () => {
+  const base = {
+    currency: '£',
+    wasted_spend_stopped: { amount: 342.5, terms: 12 },
+    keywords_found: { count: 4, sales_since: 1280, orders_since: 30 },
+    bids: { lowered: 0, raised: 0, avg_cut_pct: null },
+    performance: { available: false, reason: 'Not enough days yet.' },
+  };
+
+  it('hides the success rate until there are enough verdicts', async () => {
+    outcomes.mockResolvedValue(base);
+    answer([
+      ['COUNT(*) AS n, MIN(created_at)', [{ n: 3, first: 1000 }]],
+      ["action IN ('raise','lower')", [{ n: 41 }]],
+      ['GROUP BY verdict', [{ verdict: 'worked', n: 2 }, { verdict: 'flat', n: 1 }]],
+    ]);
+    const s = await aiActivityService.scoreboard('esf_db_x', 'MP1');
+    expect(s.success).toMatchObject({ worked: 2, flat: 1, worse: 0, total: 3, rate: null, min_needed: 5 });
+    expect(s).toMatchObject({ currency: '£', checks: 3, decisions: 41, since: 1000 });
+    expect(s.saved).toEqual({ amount: 342.5, terms: 12 });
+    expect(s.found).toEqual({ count: 4, sales_since: 1280 });
+  });
+
+  it('shows the rate once enough results are in', async () => {
+    outcomes.mockResolvedValue(base);
+    answer([
+      ['COUNT(*) AS n, MIN(created_at)', [{ n: 9, first: 1000 }]],
+      ['GROUP BY verdict', [{ verdict: 'worked', n: 8 }, { verdict: 'flat', n: 1 }, { verdict: 'worse', n: 1 }]],
+    ]);
+    expect((await aiActivityService.scoreboard('esf_db_x', 'MP1')).success.rate).toBe(80);
+  });
+
+  it('reports zeros and no start date for an account with no checks, instead of failing', async () => {
+    outcomes.mockResolvedValue(base);
+    query.mockReset();
+    query.mockRejectedValue(new Error('no table'));
+    const s = await aiActivityService.scoreboard('esf_db_x', 'MP1');
+    expect(s).toMatchObject({ checks: 0, decisions: 0, since: null });
+    expect(s.success.rate).toBeNull();
+  });
+});

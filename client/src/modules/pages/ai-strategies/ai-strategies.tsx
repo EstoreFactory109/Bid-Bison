@@ -19,6 +19,8 @@ import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
+import AiScoreboard from "../../../component/ai-activity/ai-scoreboard";
+import { AiTimelineCard } from "../../../component/ai-activity/ai-timeline";
 import { DownOutlined } from "@ant-design/icons";
 
 /**
@@ -649,6 +651,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         {!isAgency && (
           <div className="col-xxl-12">
             <CheckReportCard marketplaceId={selectedMarketplace} />
+            <AiScoreboard marketplaceId={selectedMarketplace} />
+            <AiTimelineCard marketplaceId={selectedMarketplace} />
           </div>
         )}
 

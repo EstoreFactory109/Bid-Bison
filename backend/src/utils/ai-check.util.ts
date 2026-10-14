@@ -196,3 +196,32 @@ export function headlineFor(c: CheckCounts): string {
   }
   return line;
 }
+
+/** Verdicts needed before a success rate is shown: one lucky result must not read as "100%". */
+export const MIN_VERDICTS_FOR_RATE = 5;
+
+/** The share of judged changes that worked; `rate` stays null until there are enough to mean something. */
+export function successRate(o: { worked: number; flat: number; worse: number }): { total: number; rate: number | null } {
+  const total = o.worked + o.flat + o.worse;
+  return { total, rate: total >= MIN_VERDICTS_FOR_RATE ? Math.round((o.worked / total) * 100) : null };
+}
+
+/** One timeline line for a finished check. */
+export function checkLine(c: { n: number; seen: number; raised: number; lowered: number; measuring: number; kept: number; left_alone: number }): string {
+  const changed = c.raised + c.lowered;
+  const bits = [`${plural(c.seen, 'keyword')} checked`];
+  if (changed) bits.push(`${plural(changed, 'bid')} adjusted`);
+  if (c.left_alone) bits.push(`${c.left_alone.toLocaleString('en-US')} left alone`);
+  if (c.kept) bits.push(`${c.kept.toLocaleString('en-US')} kept`);
+  if (c.measuring) bits.push(`${c.measuring.toLocaleString('en-US')} measuring`);
+  return `Check #${c.n} · ${bits.join(' · ')}`;
+}
+
+/** One timeline line for a day on which results for earlier changes came in. */
+export function resultsLine(o: { worked: number; flat: number; worse: number }): string {
+  const total = o.worked + o.flat + o.worse;
+  let line = `Results are in for ${plural(total, 'earlier change')}: ${o.worked} worked`;
+  if (o.flat) line += `, ${o.flat} made little difference`;
+  if (o.worse) line += `, ${o.worse} did not help and will be tried again`;
+  return `${line}.`;
+}

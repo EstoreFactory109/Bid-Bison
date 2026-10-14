@@ -9,7 +9,8 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
-import { CHECK_EVERY_DAYS } from '../utils/ai-check.util.js';
+import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, resultsLine, successRate } from '../utils/ai-check.util.js';
+import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { logger } from '../utils/logger.js';
 
 const ready = new Map<string, Promise<void>>();
@@ -73,6 +74,31 @@ export interface DecisionRow {
 }
 
 const RUNNING_STALE_SECONDS = 2 * 3600;
+const DAY = 86_400;
+/** Automated History rows: everything Bid Bison did, not the seller. */
+const AUTO_SOURCES = `source IN ('rule','autopilot','harvest','stock_guard')`;
+
+export interface TimelineItem {
+  at: number;
+  kind: 'check' | 'results' | 'found' | 'blocked';
+  title: string;
+  check_id: number | null;
+}
+
+export interface Scoreboard {
+  currency: string;
+  /** Spend the blocked search terms had cost in the 30 days before they were blocked. */
+  saved: { amount: number; terms: number };
+  /** Keywords the AI added, and the sales they have made since. */
+  found: { count: number; sales_since: number };
+  /** Before/after totals around the day the AI first made a change; null until there is enough data. */
+  performance: Awaited<ReturnType<typeof autopilotInsightsService.outcomes>>['performance'];
+  checks: number;
+  /** Bid changes the AI made across all checks. */
+  decisions: number;
+  success: { worked: number; flat: number; worse: number; total: number; rate: number | null; min_needed: number };
+  since: number | null;
+}
 
 function toCheck(r: RowDataPacket): CheckSummary {
   const n = (k: string): number => Number(r[k]) || 0;
@@ -155,6 +181,86 @@ export const aiActivityService = {
       [id],
     ).catch(() => [[] as RowDataPacket[]]);
     return { check: toCheck(runs[0]), decisions: rows.map(toDecision) };
+  },
+
+  /** The AI's diary, newest first: its checks, results coming in, and what it found or blocked. */
+  async timeline(dbName: string, marketplaceId: string, limit: number): Promise<TimelineItem[]> {
+    await ensureAiTables(dbName);
+    const pool = getTenantPool(dbName);
+    const lim = Math.min(Math.max(limit, 1), 100);
+    const since = Math.floor(Date.now() / 1000) - 90 * DAY;
+    const empty = [[] as RowDataPacket[]] as unknown as [RowDataPacket[]];
+    const [checks, total, results, found] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT * FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done' ORDER BY id DESC LIMIT ?`, [marketplaceId, lim]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done'`, [marketplaceId]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT DATE(FROM_UNIXTIME(created_at)) AS d, MAX(created_at) AS at,
+                SUM(verdict = 'worked') AS worked, SUM(verdict = 'flat') AS flat, SUM(verdict = 'worse') AS worse
+           FROM bid_outcomes WHERE marketplace_id = ? AND created_at >= ?
+          GROUP BY DATE(FROM_UNIXTIME(created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT DATE(FROM_UNIXTIME(created_at)) AS d, MAX(created_at) AS at,
+                SUM(field = 'created' AND entity_type IN ('keyword','target')) AS added,
+                SUM(field = 'created' AND entity_type LIKE 'negative%') AS blocked
+           FROM change_events WHERE marketplace_id = ? AND ${AUTO_SOURCES} AND created_at >= ?
+          GROUP BY DATE(FROM_UNIXTIME(created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
+    ]);
+
+    const items: TimelineItem[] = [];
+    const n = Number(total[0][0]?.['n']) || 0;
+    checks[0].forEach((r, i) => {
+      const num = (k: string): number => Number(r[k]) || 0;
+      items.push({
+        at: num('created_at'), kind: 'check', check_id: num('id'),
+        title: checkLine({
+          n: n - i, seen: num('seen'), raised: num('raised'), lowered: num('lowered'),
+          measuring: num('measuring'), kept: num('kept'), left_alone: num('left_alone'),
+        }),
+      });
+    });
+    for (const r of results[0]) {
+      const o = { worked: Number(r['worked']) || 0, flat: Number(r['flat']) || 0, worse: Number(r['worse']) || 0 };
+      if (o.worked + o.flat + o.worse > 0) items.push({ at: Number(r['at']), kind: 'results', check_id: null, title: resultsLine(o) });
+    }
+    for (const r of found[0]) {
+      const added = Number(r['added']) || 0;
+      const blocked = Number(r['blocked']) || 0;
+      if (added) items.push({ at: Number(r['at']), kind: 'found', check_id: null, title: `Found ${added} new profitable keyword${added === 1 ? '' : 's'} and added ${added === 1 ? 'it' : 'them'} to your campaigns.` });
+      if (blocked) items.push({ at: Number(r['at']), kind: 'blocked', check_id: null, title: `Blocked ${blocked} search term${blocked === 1 ? '' : 's'} that kept spending without selling.` });
+    }
+    return items.sort((a, b) => b.at - a.at).slice(0, lim);
+  },
+
+  /** The money-and-results card: all figures from earlier checks, change history and reports. */
+  async scoreboard(dbName: string, marketplaceId: string): Promise<Scoreboard> {
+    await ensureAiTables(dbName);
+    const pool = getTenantPool(dbName);
+    const empty = [[] as RowDataPacket[]] as unknown as [RowDataPacket[]];
+    const [outcomes, checks, decisions, verdicts] = await Promise.all([
+      autopilotInsightsService.outcomes(dbName, marketplaceId),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n, MIN(created_at) AS first FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done'`, [marketplaceId]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM bid_decisions WHERE marketplace_id = ? AND action IN ('raise','lower')`, [marketplaceId]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT verdict, COUNT(*) AS n FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict`, [marketplaceId]).catch(() => empty),
+    ]);
+    const by: Record<string, number> = {};
+    for (const r of verdicts[0]) by[String(r['verdict'])] = Number(r['n']) || 0;
+    const v = { worked: by['worked'] ?? 0, flat: by['flat'] ?? 0, worse: by['worse'] ?? 0 };
+    const sr = successRate(v);
+    return {
+      currency: outcomes.currency,
+      saved: { amount: outcomes.wasted_spend_stopped.amount, terms: outcomes.wasted_spend_stopped.terms },
+      found: { count: outcomes.keywords_found.count, sales_since: outcomes.keywords_found.sales_since },
+      performance: outcomes.performance,
+      checks: Number(checks[0][0]?.['n']) || 0,
+      decisions: Number(decisions[0][0]?.['n']) || 0,
+      success: { ...v, total: sr.total, rate: sr.rate, min_needed: MIN_VERDICTS_FOR_RATE },
+      since: Number(checks[0][0]?.['first']) || null,
+    };
   },
 
   /** The latest decision per keyword/target, for the badge on the keyword tables. */

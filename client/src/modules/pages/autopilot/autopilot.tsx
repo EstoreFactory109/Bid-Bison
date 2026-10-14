@@ -26,6 +26,7 @@ import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
 import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
+import AiTimeline from "../../../component/ai-activity/ai-timeline";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -415,7 +416,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 if (k === "plans" && !plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
               }}
               items={[
-                { key: "timeline", label: "What happened", children: <Timeline marketplaceId={selectedMarketplace} refreshKey={statusKey} /> },
+                { key: "timeline", label: "What happened", children: (
+                  <>
+                    <div className="fw-bold fs-5 text-gray-900 mb-3">AI checks</div>
+                    <div className="mb-8"><AiTimeline marketplaceId={selectedMarketplace} refreshKey={statusKey} limit={20} /></div>
+                    <div className="fw-bold fs-5 text-gray-900 mb-3">Everything else</div>
+                    <Timeline marketplaceId={selectedMarketplace} refreshKey={statusKey} />
+                  </>
+                ) },
                 { key: "history", label: "Weekly results", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
                 {
                   key: "running",
