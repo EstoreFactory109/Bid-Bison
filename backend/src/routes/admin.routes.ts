@@ -50,6 +50,8 @@ router.post('/admin/ams/subscribe',                              ...auth, (req, 
 router.post('/admin/ams/reconcile',                              ...auth, (req, res) => adminController.reconcileAms(req, res));
 
 router.get('/admin/users/connection-status',                     ...auth, (req, res) => adminController.getUserConnectionStatus(req, res));
+router.post('/admin/users/:id/cancel-subscription',               ...auth, (req, res) => adminController.cancelUserSubscription(req, res));
+router.post('/admin/users/:id/managed-plan',                       ...auth, (req, res) => adminController.setManagedPlan(req, res));
 router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
 
 export default router;

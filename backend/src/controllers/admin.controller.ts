@@ -7,6 +7,8 @@ import { userRepository } from "../repositories/user.repository.js";
 import { userManagementRepository } from "../repositories/user-management.repository.js";
 import { stripeClient } from "../lib/stripe.client.js";
 import { logger } from "../utils/logger.js";
+import { subscriptionService, ManagedPlanError } from "../services/subscription.service.js";
+import { invalidateAdminUsersList } from "../utils/cache.util.js";
 import type { AdminSyncTriggerRequest } from "../types/advertising.types.js";
 import { amsSubscriptionRepository } from "../repositories/ams-subscription.repository.js";
 import { amsSubscriptionService } from "../services/ams-subscription.service.js";
@@ -441,6 +443,61 @@ export class AdminController {
         req.correlationId,
       );
       res.status(500).json({ error: "Failed to retrieve connection status" });
+    }
+  }
+
+  // POST /api/v1/admin/users/:id/managed-plan  { enabled: boolean }
+  // Puts a seller on (or takes them off) the ESF-managed Pro plan.
+  async setManagedPlan(req: Request, res: Response): Promise<void> {
+    const id = String(req.params["id"]);
+    const enabled = (req.body as { enabled?: unknown })?.enabled;
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ success: false, message: "enabled (boolean) is required" });
+      return;
+    }
+    try {
+      if (enabled) await subscriptionService.grantManagedPlan(id);
+      else await subscriptionService.revokeManagedPlan(id);
+      void invalidateAdminUsersList();
+      res.json({
+        status: true,
+        message: enabled ? "Account converted to the Pro plan." : "Pro plan removed from this account.",
+      });
+    } catch (err) {
+      if (err instanceof ManagedPlanError) {
+        res.status(400).json({ success: false, message: err.message });
+        return;
+      }
+      logger.error("admin: setManagedPlan failed", { userId: id, enabled, error: String(err) }, req.correlationId);
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : "Failed to update the plan" });
+    }
+  }
+
+  // POST /api/v1/admin/users/:id/cancel-subscription  { when: 'period_end' | 'now' }
+  async cancelUserSubscription(req: Request, res: Response): Promise<void> {
+    const id = String(req.params["id"]);
+    const when = (req.body as { when?: unknown })?.when;
+    if (when !== "period_end" && when !== "now") {
+      res.status(400).json({ success: false, message: "when must be 'period_end' or 'now'" });
+      return;
+    }
+    try {
+      await subscriptionService.adminCancelSubscription(id, when);
+      void invalidateAdminUsersList();
+      res.json({
+        status: true,
+        message: when === "now"
+          ? "Subscription cancelled. The account no longer has access."
+          : "Subscription will end at the end of the current billing period.",
+      });
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      if (err instanceof ManagedPlanError || (statusCode && statusCode < 500)) {
+        res.status(statusCode && statusCode < 500 ? statusCode : 400).json({ success: false, message: (err as Error).message });
+        return;
+      }
+      logger.error("admin: cancelUserSubscription failed", { userId: id, when, error: String(err) }, req.correlationId);
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : "Failed to cancel the subscription" });
     }
   }
 

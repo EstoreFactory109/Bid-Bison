@@ -24,6 +24,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Input, Popconfirm, Switch, Tooltip, message } from "antd";
 import AddUser from "./lib/add-user";
 import AmsModal from "./lib/ams-modal";
+import CancelSubscriptionModal from "./lib/cancel-subscription-modal";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { Wrapper } from "./style";
@@ -156,6 +157,8 @@ const ManageUser = () => {
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
   // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
   const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
+  // Row whose "Cancel subscription" dialog is open.
+  const [cancelTarget, setCancelTarget] = useState<any | null>(null);
   // Joining-date range filter UI state (YYYY-MM-DD, for the <input type="date"> value).
   // The actual filtering happens server-side via all_filters.date_from/date_to (unix seconds).
   const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>(() => ({
@@ -538,6 +541,31 @@ const ManageUser = () => {
     }
   };
 
+  // ESF Pro plan: for a customer who paid eStore Factory directly. Converting cancels
+  // their Stripe subscription (so the card is never charged) and gives them the
+  // unlimited plan; removing it puts them back on Stripe with no plan.
+  // A live plan = a paying customer: Paid, Trial, Past due, already ending, or the ESF Pro
+  // plan. They get "Cancel subscription"; everyone else gets "Convert to Pro plan".
+  const hasLivePlan = (u: any) =>
+    !!u?.managed_plan_at || ["active", "trialing", "past_due", "canceling"].includes(u?.stripe_status);
+
+  // Convert: anyone not already paying. A trial gets both actions — converting cancels
+  // its Stripe trial, so nothing is ever charged.
+  const canConvert = (u: any) => !u?.managed_plan_at && (!hasLivePlan(u) || u?.stripe_status === "trialing");
+
+  const SetManagedPlan = async (id: number, enabled: boolean) => {
+    message.loading(enabled ? "Converting to Pro plan…" : "Removing Pro plan…", 0);
+    const response = await MakeApiCall(`admin/users/${id}/managed-plan`, "post", { enabled }, true);
+    message.destroy();
+    if (response?.status) {
+      setLoading(true);
+      GetUserList(filtersRef.current);
+      DisplayNotification("success", "Success", response?.message);
+    } else {
+      DisplayNotification("error", "Error", response?.message);
+    }
+  };
+
   const DeleteUser = async (id: number) => {
     const response = await MakeApiCall(`user/${id}`, "delete", null, true);
     if (response?.status) {
@@ -681,7 +709,11 @@ const ManageUser = () => {
     const onOutsideClick = (event: MouseEvent) => {
       const wraps = document.querySelectorAll('.action-menu-wrap');
       const inside = Array.from(wraps).some(w => w.contains(event.target as Node));
-      if (!inside) setOpenActionMenu(null);
+      // A menu item's Popconfirm renders in a portal on <body>, outside the wrap. Closing
+      // the menu on mousedown there unmounts the Popconfirm before the click lands, so
+      // its OK button (Convert / Delete) silently did nothing.
+      const inPopconfirm = (event.target as Element | null)?.closest?.('.ant-popover');
+      if (!inside && !inPopconfirm) setOpenActionMenu(null);
     };
     document.addEventListener("mousedown", onOutsideClick);
     return () => document.removeEventListener("mousedown", onOutsideClick);
@@ -1552,6 +1584,13 @@ const ManageUser = () => {
                                 {/* Status (plan status) */}
                                 <td>
                                   {(() => {
+                                    if (d?.managed_plan_at) {
+                                      return (
+                                        <Tooltip title={`Pro plan, paid to ESF — converted ${moment(d.managed_plan_at * 1000).format("MMM D, YYYY")}`}>
+                                          <span className="badge" style={{ background: "#ede9fe", color: "#6d28d9", fontWeight: 600, fontSize: 12 }}>★ Pro (ESF)</span>
+                                        </Tooltip>
+                                      );
+                                    }
                                     const ps = PLAN_STATUS_MAP[d?.stripe_status ?? ""];
                                     if (!ps) return <span className="text-muted" style={{ fontSize: 12 }}>{d?.stripe_status || "-"}</span>;
                                     return <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span>;
@@ -1635,6 +1674,39 @@ const ManageUser = () => {
                                           >
                                             <i className="ki-outline ki-pencil fs-4 text-success me-2" /> Edit
                                           </button>
+                                          {(d?.user_type === 3 || d?.user_type === 4) && !d?.parent && hasLivePlan(d) && (
+                                            // Paying or trialing customers (through the app, or the ESF Pro plan).
+                                            <button
+                                              type="button"
+                                              className="plan-filter-option"
+                                              onClick={() => { setOpenActionMenu(null); setCancelTarget(d); }}
+                                            >
+                                              <i className="ki-outline ki-cross-circle fs-4 text-danger me-2" /> Cancel subscription
+                                            </button>
+                                          )}
+                                          {(d?.user_type === 3 || d?.user_type === 4) && !d?.parent && canConvert(d) && (
+                                            <Popconfirm
+                                              title="Convert to Pro plan"
+                                              description={
+                                                <div style={{ maxWidth: 300 }}>
+                                                  For a customer who paid ESF directly. They get the full Pro plan with no
+                                                  expiry, and Stripe never charges their card.
+                                                  {d?.stripe_status === "trialing" && " Their Stripe trial is cancelled now."}
+                                                </div>
+                                              }
+                                              onConfirm={() => {
+                                                setOpenActionMenu(null);
+                                                SetManagedPlan(d?.id, true);
+                                              }}
+                                              onCancel={() => setOpenActionMenu(null)}
+                                              okText="Convert"
+                                              cancelText="Cancel"
+                                            >
+                                              <button type="button" className="plan-filter-option">
+                                                <i className="ki-outline ki-crown fs-4 text-warning me-2" /> Convert to Pro plan
+                                              </button>
+                                            </Popconfirm>
+                                          )}
                                           <Popconfirm
                                             title="Delete User"
                                             description="Are you sure to delete this user?"
@@ -1760,6 +1832,15 @@ const ManageUser = () => {
       </Wrapper>
 
       <AmsModal open={isAmsOpen} onClose={() => setIsAmsOpen(false)} />
+      <CancelSubscriptionModal
+        user={cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        onDone={() => {
+          setCancelTarget(null);
+          setLoading(true);
+          GetUserList(filtersRef.current);
+        }}
+      />
 
       {isOpenUserModal && (
         <AddUser

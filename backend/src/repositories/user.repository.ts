@@ -289,6 +289,7 @@ export const userRepository = {
         country_code: users.country_code,
         user_type: users.user_type,
         parent: users.parent,
+        managed_plan_at: users.managed_plan_at,
         stripe_id: users.stripe_id,
         stripe_status: users.stripe_status,
         db_name: users.db_name,
@@ -305,7 +306,10 @@ export const userRepository = {
       )
       .orderBy(desc(users.created_at));
     // `parent` is 0 for a self-serve account and the agency id for a managed one.
-    return rows.filter((r) => !r.parent).map(({ parent: _parent, ...rest }) => rest);
+    // managed_plan_at: pays eStore Factory directly — no card or follow-up is owed.
+    return rows
+      .filter((r) => !r.parent && r.managed_plan_at == null)
+      .map(({ parent: _parent, managed_plan_at: _managed, ...rest }) => rest);
   },
 
   /** Set numeric OTP and bump `updated_at` (used as OTP issue time for TTL). */

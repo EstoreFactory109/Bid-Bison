@@ -37,6 +37,7 @@ import {
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { logger } from '../utils/logger.js';
+import { USER_TYPE } from '../constants/user-types.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { lifecycleCancelService } from './lifecycle-cancel.service.js';
 import type Stripe from 'stripe';
@@ -395,7 +396,10 @@ async function startTrialIfNoCardMode(
  * missing, the account is still marked active and the caller's flow is never
  * blocked.
  */
-async function provisionManagedProPlan(userId: string): Promise<void> {
+async function provisionManagedProPlan(
+  userId: string,
+  opts: { source?: 'agency' | 'admin'; force?: boolean } = {},
+): Promise<void> {
   // Always mark active so the client can use the app immediately.
   await subscriptionRepository.updateUserStripeStatus(userId, 'active');
 
@@ -419,9 +423,10 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
   }
   const planId = dbPlan.id;
 
-  // Don't double-provision an already-live subscription.
+  // Don't double-provision an already-live subscription. `force` is the admin grant,
+  // which has just cancelled the Stripe subscription itself and must replace it.
   const existing = await subscriptionRepository.getSubscription(dbName, userId);
-  if (existing && (existing.status === 'active' || existing.status === 'trialing')) {
+  if (!opts.force && existing && (existing.status === 'active' || existing.status === 'trialing')) {
     return;
   }
 
@@ -442,8 +447,12 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
     billing_interval: 'year',
     amount: '0',
     currency: 'usd',
-    metadata: JSON.stringify({ managed: true, source: 'agency' }),
+    metadata: JSON.stringify({ managed: true, source: opts.source ?? 'agency' }),
   });
+  // A re-grant updates the row left from an earlier one; make it the current row again.
+  if (opts.force) {
+    await subscriptionRepository.setSubscriptionRowStatus(dbName, `managed_pro_${userId}`, 'active', true);
+  }
 
   // Seed usage rows for the tier's limits so metering works from day one.
   const limits = getPlanLimits(plan.key);
@@ -463,6 +472,141 @@ async function provisionManagedProPlan(userId: string): Promise<void> {
   }
 
   logger.info(`managed-plan: provisioned internal plan for userId=${userId} plan=${plan.key}`);
+}
+
+// ── Admin-granted ESF Pro plan ─────────────────────────────────────────────────
+
+/** Thrown for a request the admin can fix (wrong account type); mapped to 400. */
+export class ManagedPlanError extends Error {}
+
+/**
+ * Admin: put a self-serve seller on the ESF-managed Pro plan — for a customer who pays
+ * eStore Factory directly rather than through Stripe.
+ *
+ * Order matters:
+ *  1. Latch users.managed_plan_at FIRST, so the webhooks the cancellation below fires
+ *     (subscription.deleted, …) are ignored instead of marking the account cancelled
+ *     and telling the team the customer churned.
+ *  2. Cancel every live Stripe subscription now, so the card is never charged on top of
+ *     what was paid to ESF. If Stripe refuses, the latch is rolled back and nothing has
+ *     changed — never leave an account "Pro" while Stripe can still bill it.
+ *  3. Provision the same synthetic unlimited plan agency clients get.
+ */
+async function grantManagedPlan(userId: string): Promise<void> {
+  const user = await subscriptionRepository.getUserRow(userId);
+  if (!user || user['deleted_at']) throw new ManagedPlanError('User not found.');
+  const userType = Number(user['user_type']);
+  if (userType !== USER_TYPE.ROLE_SELLER && userType !== USER_TYPE.ROLE_ORGANIZATION) {
+    throw new ManagedPlanError('Only seller and organization accounts can be put on the Pro plan.');
+  }
+  if (Number(user['parent'] ?? 0) !== 0) {
+    throw new ManagedPlanError('This account is managed by an agency and already has the Pro plan.');
+  }
+  if (user['managed_plan_at'] != null) return;
+  // A customer already paying through the app is cancelled first (adminCancelSubscription).
+  // A trial has paid nothing yet, so it converts directly: its Stripe trial is cancelled below.
+  if (PAYING_STATUSES.has(String(user['stripe_status'] ?? '').toLowerCase())) {
+    throw new ManagedPlanError('This customer already has a live plan. Cancel their subscription first, then convert.');
+  }
+
+  await subscriptionRepository.setManagedPlanAt(userId, nowUnix());
+
+  const customerId = (user['stripe_id'] as string | null) ?? null;
+  const dbName = (user['db_name'] as string | null) ?? null;
+  const cancelled: string[] = [];
+  try {
+    if (customerId) {
+      for (const sub of await stripeClient.listSubscriptions(customerId)) {
+        if (!LIVE_SUBSCRIPTION_STATUSES.has(sub.status)) continue;
+        await stripeClient.cancelSubscription(sub.id, false);
+        cancelled.push(sub.id);
+      }
+    }
+  } catch (err) {
+    await subscriptionRepository.setManagedPlanAt(userId, null);
+    logger.error(
+      `managed-plan: Stripe cancellation failed for userId=${userId} — grant rolled back` +
+        (cancelled.length ? ` (already cancelled: ${cancelled.join(', ')})` : '') +
+        `: ${String(err)}`,
+    );
+    throw new Error('Could not cancel the Stripe subscription, so the Pro plan was not applied. Try again.');
+  }
+
+  // The deleted webhooks are now ignored, so mirror the cancellation locally.
+  if (dbName) {
+    for (const id of cancelled) {
+      await subscriptionRepository.setSubscriptionRowStatus(dbName, id, 'canceled');
+    }
+  }
+  await provisionManagedProPlan(userId, { source: 'admin', force: true });
+  await subscriptionRepository.setUserPausedUntil(userId, null);
+  void eventSeederService.reconcileFetchState(userId);
+
+  logger.info(
+    `managed-plan: admin granted ESF Pro plan userId=${userId}` +
+      (cancelled.length ? `, cancelled Stripe ${cancelled.join(', ')}` : ''),
+  );
+}
+
+/** Statuses on which the admin list offers "Cancel subscription" (and refuses Convert). */
+const ADMIN_CANCELLABLE_STATUSES = new Set(['active', 'trialing', 'past_due', 'canceling']);
+
+/** Paying through the app: Convert is refused until the subscription is cancelled. */
+const PAYING_STATUSES = new Set(['active', 'past_due', 'canceling']);
+
+/**
+ * Admin: cancel a customer's plan from Manage Users.
+ *
+ * Stripe-billed plans go through the same cancelSubscription the customer's own
+ * cancel button uses — so it is recorded, the team is notified and the cancel emails
+ * start exactly as for a self-service cancel — tagged as done by an admin.
+ * `period_end` keeps access until the paid period ends; `now` ends it immediately.
+ *
+ * An ESF Pro plan has no billing period, so it can only end now (revokeManagedPlan).
+ */
+async function adminCancelSubscription(userId: string, when: 'period_end' | 'now'): Promise<void> {
+  const user = await subscriptionRepository.getUserRow(userId);
+  if (!user || user['deleted_at']) throw new ManagedPlanError('User not found.');
+
+  if (user['managed_plan_at'] != null) {
+    if (when !== 'now') throw new ManagedPlanError('The ESF Pro plan has no billing period — it can only be ended now.');
+    await revokeManagedPlan(userId);
+    return;
+  }
+
+  const status = String(user['stripe_status'] ?? '').toLowerCase();
+  if (!ADMIN_CANCELLABLE_STATUSES.has(status)) {
+    throw new ManagedPlanError('This account has no live subscription to cancel.');
+  }
+  if (status === 'canceling' && when === 'period_end') {
+    throw new ManagedPlanError('This subscription is already set to end at the end of its billing period.');
+  }
+  const dbName = (user['db_name'] as string | null) ?? null;
+  if (!dbName) throw new ManagedPlanError('This account has no subscription record.');
+
+  await cancelSubscription(userId, dbName, when === 'period_end', 'Cancelled by admin');
+  logger.info(`admin-cancel: userId=${userId} when=${when} (was ${status})`);
+}
+
+/**
+ * Admin: take an account off the ESF-managed Pro plan. It goes back to Stripe billing
+ * with no subscription (its Stripe one was cancelled at grant time), so it is locked
+ * on "Choose a plan" until the customer subscribes again.
+ */
+async function revokeManagedPlan(userId: string): Promise<void> {
+  const user = await subscriptionRepository.getUserRow(userId);
+  if (!user || user['deleted_at']) throw new ManagedPlanError('User not found.');
+  if (user['managed_plan_at'] == null) return;
+
+  const dbName = (user['db_name'] as string | null) ?? null;
+  if (dbName) {
+    await subscriptionRepository.setSubscriptionRowStatus(dbName, `managed_pro_${userId}`, 'canceled');
+  }
+  await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
+  await subscriptionRepository.setManagedPlanAt(userId, null);
+  void eventSeederService.reconcileFetchState(userId);
+
+  logger.info(`managed-plan: admin removed ESF Pro plan userId=${userId}`);
 }
 
 // ── Add a payment method to an existing subscription ──────────────────────────
@@ -993,6 +1137,16 @@ async function handleWebhook(payload: Buffer, signature: string): Promise<void> 
   }
 
   logger.info(`webhook: received ${event.type} id=${event.id}`);
+
+  // Accounts on the admin-granted ESF plan are not billed by Stripe. Ignore everything
+  // Stripe says about them — above all the subscription.deleted that grantManagedPlan
+  // itself triggers, which would otherwise mark the account cancelled.
+  const eventCustomer = (event.data.object as { customer?: string | { id: string } | null }).customer;
+  const eventCustomerId = typeof eventCustomer === 'string' ? eventCustomer : eventCustomer?.id;
+  if (eventCustomerId && (await subscriptionRepository.isManagedPlanCustomer(eventCustomerId))) {
+    logger.info(`webhook: ignored ${event.type} for customer=${eventCustomerId} (ESF-managed plan)`);
+    return;
+  }
 
   try {
     switch (event.type) {
@@ -1945,6 +2099,9 @@ export const subscriptionService = {
   createPaymentMethodSession,
   startTrialIfNoCardMode,
   provisionManagedProPlan,
+  grantManagedPlan,
+  revokeManagedPlan,
+  adminCancelSubscription,
   createBillingPortalSession,
   getSubscriptionStatus,
   getSubscriptionDetails,

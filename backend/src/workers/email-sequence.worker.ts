@@ -557,6 +557,11 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         logger.info(`email-worker: skipping card-not-connected for userId=${userId} (agency-managed)`);
         return;
       }
+      // Pays eStore Factory directly; an admin put it on the ESF Pro plan.
+      if (user.managed_plan_at != null) {
+        logger.info(`email-worker: skipping card-not-connected for userId=${userId} (ESF-managed plan)`);
+        return;
+      }
       // A cancellation already sent its own, better-targeted notification.
       if (user.stripe_status === 'canceled' || user.stripe_status === 'inactive') {
         logger.info(`email-worker: skipping card-not-connected for userId=${userId} (status=${user.stripe_status})`);
