@@ -1225,11 +1225,45 @@ export async function sendAiFirstCheckEmail(
 
 // ─── Data arrived (sent to user after first sync completes) ──────────────────
 
+/**
+ * "Your next step": set up AI Autopilot. Says only what Autopilot actually does. The link opens
+ * the Autopilot page with its setup dialog (`?setup=1`); a signed-out seller is brought back
+ * to it after signing in.
+ */
+function autopilotNextStep(): string {
+  const appBase = appUrl.replace(/\/dashboard\/?$/, '');
+  const setupUrl = `${appBase}/automation/autopilot?setup=1`;
+  const point = (title: string, text: string) => `
+      <tr><td style="padding:6px 0;vertical-align:top;width:22px;font-size:14px;color:#2563EB;">&#10003;</td>
+          <td style="padding:6px 0;font-size:14px;color:#334155;line-height:1.6;"><b style="color:#0F1923;">${title}</b> ${text}</td></tr>`;
+  return `
+    <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:12px;padding:22px 22px 6px;margin:0 0 20px;">
+      <div style="font-size:11px;font-weight:700;color:#2563EB;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Your next step</div>
+      <div style="font-size:20px;font-weight:700;color:#0F1923;margin-bottom:8px;">Let AI Autopilot grow your profit</div>
+      <p style="margin:0 0 12px;font-size:14px;color:#475569;line-height:1.7;">Your data is in, so the AI has everything it needs. Tell it your goal and it takes it from there:</p>
+      <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
+        ${point('Smarter bids.', 'Checks every keyword every 48 hours and moves bids toward your target ACoS.')}
+        ${point('Less wasted spend.', 'Blocks search terms that keep costing you without selling.')}
+        ${point('New winners.', 'Finds search terms that already sell and turns them into keywords.')}
+        ${point('No ads on empty shelves.', 'Pauses ads when a product is about to run out, and brings them back when it is restocked.')}
+      </table>
+      ${ctaButton('Set up Autopilot &#8594;', setupUrl)}
+      <p style="margin:12px 0 16px;font-size:12px;color:#64748B;text-align:center;">Takes about 2 minutes. You can choose to approve every change first.</p>
+    </div>
+    <p style="margin:0 0 24px;font-size:13px;color:#64748B;text-align:center;">Or <a href="${appUrl}" style="color:#2563EB;font-weight:600;">view your dashboard</a> first.</p>`;
+}
+
 export async function sendDataArrivedEmail(
   email: string,
   name: string,
   metrics?: import('../workers/email-sequence.worker.js').DataArrivedMetrics | null,
   userId?: string | number,
+  /**
+   * True when this seller can switch Autopilot on and has not set it up yet. The email then
+   * leads with that as the next step: Autopilot used to be a step in the onboarding wizard,
+   * and is asked here instead, once there is data for it to work with.
+   */
+  offerAutopilot = false,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
 
@@ -1303,7 +1337,7 @@ export async function sendDataArrivedEmail(
     <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations, your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
     <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
     ${metricsSection}
-    ${ctaButton('View Your Dashboard &#8594;', appUrl)}
+    ${offerAutopilot ? autopilotNextStep() : ctaButton('View Your Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
     const info = await send({

@@ -24,7 +24,7 @@
  */
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
-import { autopilotService } from './autopilot.service.js';
+import { autopilotService, defaultBidLimits, normalizeAsins } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { STOCK_RULE_NAME, STOCK_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
@@ -46,6 +46,16 @@ export interface AutomationChoiceInput {
   choice: 'auto' | 'manual';
   marketplace_id?: string;
   accepted_beta_terms?: boolean;
+  /**
+   * How Autopilot runs once on: 'auto' changes bids itself, 'suggest' prepares a plan and
+   * waits for the seller's OK. Defaults to 'auto'. The Autopilot setup dialog offers both,
+   * and says plainly which one needs an approval.
+   */
+  mode?: 'auto' | 'suggest';
+  /** Products to manage (ASINs); empty or absent means every product. */
+  included_asins?: string[] | null;
+  /** Most Autopilot's campaigns may spend per calendar month, marketplace currency. Null = no limit. */
+  monthly_budget_cap?: number | null;
 
   /** Autopilot — percent and marketplace currency. */
   target_acos?: number | null;
@@ -146,16 +156,35 @@ export const onboardingAutomationService = {
       bid_floor:       input.bid_floor ?? null,
       bid_ceiling:     input.bid_ceiling ?? null,
     };
-    const check = validateSettings(merged, getBidLimits(marketplaceId));
-    if (!check.ok) throw new Error(check.errors.join(' '));
+    if (input.monthly_budget_cap != null && !(Number(input.monthly_budget_cap) > 0)) {
+      throw new Error('The monthly budget must be greater than 0.');
+    }
+    const includedAsins = Array.isArray(input.included_asins) ? normalizeAsins(input.included_asins) : [];
+    if (Array.isArray(input.included_asins) && input.included_asins.length > 0 && includedAsins.length === 0) {
+      throw new Error('Those do not look like Amazon ASINs. An ASIN has 10 letters and numbers, like B0C1234567.');
+    }
 
     const { dbName } = await autopilotService.resolveDb(userId);
+
+    // "Let the AI set my bid limits": a blank floor or ceiling gets the same default the
+    // Autopilot page uses (marketplace minimum, and three times the account's own average
+    // click cost). A limit the seller did type is kept exactly as typed.
+    if (merged.bid_floor == null || merged.bid_ceiling == null) {
+      const avgCpc = await autopilotService.averageCpc(dbName, marketplaceId).catch(() => null);
+      const d = defaultBidLimits(avgCpc, getBidLimits(marketplaceId));
+      if (merged.bid_floor == null) merged.bid_floor = d.bid_floor;
+      if (merged.bid_ceiling == null) merged.bid_ceiling = Math.max(d.bid_ceiling, merged.bid_floor * 2);
+    }
+    const check = validateSettings(merged, getBidLimits(marketplaceId));
+    if (!check.ok) throw new Error(check.errors.join(' '));
 
     // Settings first. If the stock rule fails afterwards the account still has working bid
     // automation and a warning, rather than an answer recorded against nothing.
     await autopilotRepository.upsertSettings(dbName, marketplaceId, {
-      mode: 'auto',
+      mode: input.mode === 'suggest' ? 'suggest' : 'auto',
       ...merged,
+      included_asins: includedAsins,
+      monthly_budget_cap: input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap),
       ...(input.aggressiveness ? { aggressiveness: input.aggressiveness } : {}),
       harvesting_enabled: input.harvesting_enabled ?? true,
       negation_enabled:   input.negation_enabled ?? true,

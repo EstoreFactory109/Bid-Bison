@@ -27,6 +27,7 @@ import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
 import AiTimeline from "../../../component/ai-activity/ai-timeline";
+import AutopilotSetupModal from "./lib/setup-modal";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -72,6 +73,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const [activeTab, setActiveTab] = useState("timeline");
   // "Change settings" opens the same three questions the seller answered to start.
   const [wizardOpen, setWizardOpen] = useState(false);
+  // The step-by-step setup dialog. Opened by the button below, or straight away when the
+  // seller arrives from the "your data has arrived" email (/automation/autopilot?setup=1).
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupRequested] = useState(() => new URLSearchParams(window.location.search).get("setup") === "1");
   const [turningOff, setTurningOff] = useState(false);
   // Which feature's plans are showing. Lifted out of PlanTabs so a card below can point
   // at its own without the two components having to agree on a ref.
@@ -98,6 +103,17 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const stockLists = useStockRuleLists(selectedMarketplace, stockOpen);
 
   // ── Data ───────────────────────────────────────────────────────────────────
+
+  const modeOn = settings?.mode === "suggest" || settings?.mode === "auto";
+
+  // Arrived from the email: open setup once the settings are known, unless it is already on.
+  // The ?setup=1 is removed straight away so a reload does not reopen it.
+  useEffect(() => {
+    if (!setupRequested || settingsLoading || !selectedMarketplace) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    if (!modeOn) setSetupOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setupRequested, settingsLoading, selectedMarketplace]);
 
   const loadSettings = async (marketplaceId: string) => {
     setSettingsLoading(true);
@@ -343,13 +359,18 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
             {settingsLoading ? (
               <div className="text-center py-10"><Spin /></div>
-            ) : !(settings?.mode === "suggest" || settings?.mode === "auto") ? (
-              <StartWizard
-                marketplaceId={selectedMarketplace}
-                settings={settings}
-                currencySign={currencySign}
-                onSaved={(next: any) => { setSettings(next); refreshAll(); }}
-              />
+            ) : !modeOn ? (
+              <div className="rounded border border-primary border-dashed bg-light-primary px-6 py-6 d-flex flex-wrap align-items-center gap-5">
+                <div className="flex-grow-1" style={{ minWidth: 260 }}>
+                  <div className="fs-4 fw-bold text-gray-900 mb-1">Let AI Autopilot run your ads</div>
+                  <div className="text-gray-700 fs-6">
+                    It checks every keyword every 48 hours, moves bids toward your target ACoS, adds keywords that
+                    sell, blocks search terms that waste money and pauses ads before a product runs out. Set it up
+                    in four short steps; you can choose to approve every change first.
+                  </div>
+                </div>
+                <Button type="primary" size="large" onClick={() => setSetupOpen(true)}>Set up Autopilot</Button>
+              </div>
             ) : (
               <div className="d-flex flex-wrap align-items-center gap-3 border border-gray-300 rounded px-4 py-3">
                 <div className="flex-grow-1 fs-6">
@@ -481,6 +502,19 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
         </div>
       </div>
+
+      <AutopilotSetupModal
+        open={setupOpen}
+        marketplaceId={selectedMarketplace}
+        currencySign={currencySign}
+        onClose={() => {
+          setSetupOpen(false);
+          // Not an answer, just "not now": the data-arrived email and this page stop
+          // asking for a day. A failed snooze only means it asks again sooner.
+          httpClient.post("onboarding/automation/snooze", {}, true).catch(() => undefined);
+        }}
+        onDone={() => { setSetupOpen(false); refreshAll(); }}
+      />
 
       <Modal
         open={wizardOpen}

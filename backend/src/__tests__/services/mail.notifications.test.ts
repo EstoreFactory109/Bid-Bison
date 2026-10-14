@@ -28,6 +28,7 @@ const {
   sendOpsDailyDigest,
   sendCardNotConnectedNotification,
   sendIntegrationCompleteEmail,
+  sendDataArrivedEmail,
 } = await import('../../services/mail.service.js');
 
 const sent = (): Record<string, any> => sendMail.mock.calls[0]?.[0];
@@ -205,5 +206,26 @@ describe('integration-complete email', () => {
 
     expect(sent()['html']).toContain('Report Files Integrated');
     expect(sent()['html']).not.toContain('Data Coverage');
+  });
+});
+
+
+describe('data-arrived email', () => {
+  beforeEach(() => sendMail.mockClear());
+
+  it('leads with setting up Autopilot when the seller can, linking to its setup dialog', async () => {
+    await sendDataArrivedEmail('jane@example.com', 'Jane Seller', null, 7, true);
+    const html = String(sent()['html']);
+    expect(html).toContain('Your next step');
+    expect(html).toContain('https://members.bidbison.com/automation/autopilot?setup=1');
+    expect(html).toContain('view your dashboard');
+    expect(html).not.toContain('View Your Dashboard &#8594;');
+  });
+
+  it('keeps the plain dashboard button otherwise', async () => {
+    await sendDataArrivedEmail('jane@example.com', 'Jane Seller', null, 7);
+    const html = String(sent()['html']);
+    expect(html).not.toContain('autopilot?setup=1');
+    expect(html).toContain('View Your Dashboard &#8594;');
   });
 });
