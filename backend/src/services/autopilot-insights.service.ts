@@ -21,6 +21,7 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { changeHistoryService } from './change-history.service.js';
 import { flattenBuckets, sumKpi, NO_DATA_ERROR } from './autopilot.service.js';
 import { budgetPacerService } from './budget-pacer.service.js';
+import { daysWithData, hasCoverage, latestReportDate } from './strategy-insights.service.js';
 import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
@@ -147,7 +148,9 @@ export interface KpiBlock {
   monthly_budget_cap: number | null;
   this_month: { spend: number; sales: number; orders: number; acos: number | null; roas: number | null; from: string; to: string };
   last_30: KpiPeriod;
-  prev_30: KpiPeriod;
+  /** Null when the account has too little history before the last 30 days to compare. */
+  prev_30: KpiPeriod | null;
+  data_through: string | null;
 }
 interface KpiPeriod { spend: number; sales: number; orders: number; acos: number | null; roas: number | null }
 
@@ -239,8 +242,10 @@ export const autopilotInsightsService = {
         .catch(() => ({ sp: [], sb: [], sd: [] }));
       return sumKpi([...flattenBuckets(buckets as never).values()].map((v) => v.kpi));
     };
-    const [month, last30, prev30] = await Promise.all([
+    const [month, last30, prev30, prevDays, dataThrough] = await Promise.all([
       totals(monthStart, yesterday), totals(day(30), yesterday), totals(day(60), day(31)),
+      daysWithData(dbName, marketplaceId, day(60), day(31)),
+      latestReportDate(dbName, marketplaceId),
     ]);
     return {
       currency: currencySymbolFor(marketplaceId),
@@ -248,7 +253,8 @@ export const autopilotInsightsService = {
       monthly_budget_cap: settings?.monthly_budget_cap ?? null,
       this_month: { ...period(month), from: monthStart, to: yesterday },
       last_30: period(last30),
-      prev_30: period(prev30),
+      prev_30: hasCoverage(prevDays, 30) ? period(prev30) : null,
+      data_through: dataThrough,
     };
   },
 

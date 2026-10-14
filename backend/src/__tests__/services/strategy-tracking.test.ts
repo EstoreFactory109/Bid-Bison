@@ -31,7 +31,7 @@ vi.mock('../../services/lifecycle-activation.service.js', () => ({
   lifecycleActivationService: { activationChanged: vi.fn() },
 }));
 
-import { compareWindows, totalsForCampaigns } from '../../services/strategy-insights.service.js';
+import { compareWindows, totalsForCampaigns, hasCoverage } from '../../services/strategy-insights.service.js';
 import { rulePresetService } from '../../services/rule-preset.service.js';
 import { advertisingRepository } from '../../repositories/advertising.repository.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
@@ -57,6 +57,16 @@ describe('compareWindows', () => {
 
   it('never compares more than 90 days', () => {
     expect(compareWindows(Date.UTC(2026, 0, 1) / 1000, today).days).toBe(90);
+  });
+});
+
+describe('hasCoverage', () => {
+  it('only compares against a window that really has data', () => {
+    // A new account: 5 days of history inside a 30-day "before" window is not a comparison.
+    expect(hasCoverage(5, 30)).toBe(false);
+    expect(hasCoverage(27, 30)).toBe(true);
+    expect(hasCoverage(30, 30)).toBe(true);
+    expect(hasCoverage(0, 0)).toBe(false);
   });
 });
 

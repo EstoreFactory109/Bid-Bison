@@ -18,7 +18,9 @@ interface Kpis {
   monthly_budget_cap: number | null;
   this_month: Period;
   last_30: Period;
-  prev_30: Period;
+  /** Null when the account has too little history before the last 30 days. */
+  prev_30: Period | null;
+  data_through: string | null;
 }
 interface Budget {
   enabled: boolean;
@@ -37,7 +39,8 @@ function change(now: number | null, before: number | null): number | null {
   return Math.round(((now - before) / Math.abs(before)) * 100);
 }
 
-const Arrow = ({ pct, goodWhenUp }: { pct: number | null; goodWhenUp: boolean | null }) => {
+const Arrow = ({ pct, goodWhenUp, noHistory }: { pct: number | null; goodWhenUp: boolean | null; noHistory?: boolean }) => {
+  if (noHistory) return <span className="text-muted fs-8">not enough history to compare yet</span>;
   if (pct == null || pct === 0) return <span className="text-muted fs-8">same as before</span>;
   const up = pct > 0;
   const tone = goodWhenUp == null ? "text-gray-600" : up === goodWhenUp ? "text-success" : "text-danger";
@@ -84,6 +87,7 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
   const c = kpis.currency;
   const now = kpis.last_30;
   const before = kpis.prev_30;
+  const noHistory = before == null;
   const acosVsTarget = kpis.target_acos != null && now.acos != null
     ? (now.acos <= kpis.target_acos ? "text-success" : "text-danger") : "text-gray-900";
 
@@ -101,18 +105,24 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
             <div className={`fs-2 fw-bold ${acosVsTarget}`}>{now.acos != null ? `${now.acos}%` : "—"}</div>
             <div className="d-flex flex-column">
               {kpis.target_acos != null && <span className="text-muted fs-8">goal {kpis.target_acos}%</span>}
-              <Arrow pct={change(now.acos, before.acos)} goodWhenUp={false} />
+              <Arrow pct={change(now.acos, before?.acos ?? null)} goodWhenUp={false} noHistory={noHistory} />
             </div>
           </div>
         </Tooltip>
         <Tile label="Sales from ads (30 days)" value={fmtMoney(now.sales, c)} help="Sales Amazon credits to your ads."
-          sub={<Arrow pct={change(now.sales, before.sales)} goodWhenUp />} />
+          sub={<Arrow pct={change(now.sales, before?.sales ?? null)} goodWhenUp noHistory={noHistory} />} />
         <Tile label="ROAS (30 days)" value={now.roas != null ? `${now.roas}×` : "—"} help="Sales for every 1 spent on ads. Higher is better."
-          sub={<Arrow pct={change(now.roas, before.roas)} goodWhenUp />} />
+          sub={<Arrow pct={change(now.roas, before?.roas ?? null)} goodWhenUp noHistory={noHistory} />} />
         <Tile label="Orders (30 days)" value={now.orders.toLocaleString()} help="Orders that came from your ads."
-          sub={<Arrow pct={change(now.orders, before.orders)} goodWhenUp />} />
+          sub={<Arrow pct={change(now.orders, before?.orders ?? null)} goodWhenUp noHistory={noHistory} />} />
       </div>
 
+      {kpis.data_through && (
+        <div className="text-muted fs-8 mt-2">
+          Data up to {new Date(`${kpis.data_through}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })}.
+          Amazon's reports arrive about a day late.
+        </div>
+      )}
       {budget?.enabled && <BudgetBar budget={budget} />}
     </div>
   );

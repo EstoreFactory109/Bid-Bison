@@ -421,6 +421,7 @@ function answer(req: DemoRequest) {
           this_month: { spend: 2384.1, sales: 9120.4, orders: 301, acos: 26.1, roas: 3.83 },
           last_30: { spend: 5602.4, sales: 21480.9, orders: 712, acos: 26.1, roas: 3.83 },
           prev_30: { spend: 5710.2, sales: 17208.3, orders: 588, acos: 33.2, roas: 3.01 },
+          data_through: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
         });
   }
   if (req.path === "autopilot/budget") {

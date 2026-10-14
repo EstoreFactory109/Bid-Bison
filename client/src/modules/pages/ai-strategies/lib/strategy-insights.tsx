@@ -20,10 +20,11 @@ interface Insights {
   currency: string;
   campaigns: number;
   target_acos: number | null;
-  kpis: { last_30: Totals; prev_30: Totals };
+  data_through: string | null;
+  kpis: { last_30: Totals; prev_30: Totals | null };
   compare: {
     available: boolean; days: number; applied_on: string; available_on: string | null;
-    before_totals: Totals | null; after_totals: Totals | null;
+    before_totals: Totals | null; after_totals: Totals | null; not_enough_history?: boolean;
   };
   changes: {
     total: number; bids_raised: number; bids_lowered: number; avg_raise_pct: number | null; avg_cut_pct: number | null;
@@ -84,7 +85,10 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
 
   const c = data.currency;
   const now = data.kpis.last_30;
-  const before = data.kpis.prev_30;
+  // Null when the account has too little history before these 30 days: no arrows then,
+  // rather than "+585%" against the five days that happen to exist.
+  const before: Totals | null = data.kpis.prev_30;
+  const p = (a: number | null, b: number | null | undefined): number | null => (before ? pct(a, b ?? null) : null);
   const ch = data.changes;
   const cmp = data.compare;
   const goalMet = data.target_acos != null && now.acos != null ? now.acos <= data.target_acos : null;
@@ -94,19 +98,24 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
     <div className="px-4 py-4 bg-light rounded">
       <Block title={`How it's doing — last 30 days, ${data.campaigns} campaign(s) together`}>
         <div className="d-flex flex-wrap gap-5 fs-6">
-          <span>Spend <b>{money(now.spend, c)}</b><Change p={pct(now.spend, before.spend)} goodWhenUp={null} /></span>
-          <span>Sales <b>{money(now.sales, c)}</b><Change p={pct(now.sales, before.sales)} goodWhenUp /></span>
+          <span>Spend <b>{money(now.spend, c)}</b><Change p={p(now.spend, before?.spend)} goodWhenUp={null} /></span>
+          <span>Sales <b>{money(now.sales, c)}</b><Change p={p(now.sales, before?.sales)} goodWhenUp /></span>
           <Tooltip title="Ad spend ÷ ad sales. Lower is better.">
             <span>
               ACoS <b className={goalMet == null ? "" : goalMet ? "text-success" : "text-danger"}>{now.acos != null ? `${now.acos}%` : "—"}</b>
               {data.target_acos != null && <span className="text-muted fs-8"> (goal {data.target_acos}%{goalMet ? " ✓" : ""})</span>}
-              <Change p={pct(now.acos, before.acos)} goodWhenUp={false} />
+              <Change p={p(now.acos, before?.acos)} goodWhenUp={false} />
             </span>
           </Tooltip>
-          <span>ROAS <b>{now.roas != null ? `${now.roas}×` : "—"}</b><Change p={pct(now.roas, before.roas)} goodWhenUp /></span>
-          <span>Orders <b>{now.orders.toLocaleString()}</b><Change p={pct(now.orders, before.orders)} goodWhenUp /></span>
+          <span>ROAS <b>{now.roas != null ? `${now.roas}×` : "—"}</b><Change p={p(now.roas, before?.roas)} goodWhenUp /></span>
+          <span>Orders <b>{now.orders.toLocaleString()}</b><Change p={p(now.orders, before?.orders)} goodWhenUp /></span>
         </div>
-        <div className="text-muted fs-8 mt-1">Arrows compare with the 30 days before.</div>
+        <div className="text-muted fs-8 mt-1">
+          {before
+            ? "Arrows compare with the 30 days before."
+            : "Not enough history before these 30 days to compare yet."}
+          {data.data_through && <> · Data up to {date(data.data_through)} (Amazon's reports arrive about a day late).</>}
+        </div>
       </Block>
 
       <Block title={`Since you applied it (${date(cmp.applied_on)})`}>
@@ -121,7 +130,9 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
           </div>
         ) : (
           <div className="text-muted fs-7">
-            It needs a week of results to compare.{cmp.available_on ? ` Check back on ${date(cmp.available_on)}.` : ""}
+            {cmp.not_enough_history
+              ? "Your account's data does not go back far enough before this strategy started to compare fairly."
+              : <>It needs a week of results to compare.{cmp.available_on ? ` Check back on ${date(cmp.available_on)}.` : ""}</>}
           </div>
         )}
       </Block>

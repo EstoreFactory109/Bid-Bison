@@ -18,6 +18,7 @@ import StrategyClientsModal from "./lib/strategy-clients-modal";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
+import { DownOutlined } from "@ant-design/icons";
 
 /**
  * AI Strategies page.
@@ -665,6 +666,20 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                   expandedRowRender: (r: any) => <StrategyInsights strategyId={Number(r?.id)} name={String(r?.name ?? "")} />,
                   rowExpandable: (r: any) => Boolean(r?.id),
                   expandRowByClick: false,
+                  // A down arrow that turns over when open — clearer than antd's +/- box.
+                  expandIcon: ({ expanded, onExpand, record }: any) => (
+                    <Tooltip title={expanded ? "Hide results" : "See results"}>
+                      <span
+                        role="button"
+                        aria-label={expanded ? "Hide results" : "See results"}
+                        onClick={(e) => onExpand(record, e)}
+                        className="d-inline-flex align-items-center justify-content-center rounded-circle bg-light-primary text-primary"
+                        style={{ width: 28, height: 28, cursor: "pointer" }}
+                      >
+                        <DownOutlined style={{ transition: "transform .2s", transform: expanded ? "rotate(180deg)" : "none" }} />
+                      </span>
+                    </Tooltip>
+                  ),
                   columnTitle: <Tooltip title="Open a strategy to see its results">Results</Tooltip>,
                 }}
                 pagination={{

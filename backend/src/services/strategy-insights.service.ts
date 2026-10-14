@@ -24,7 +24,17 @@ const DAY = 86_400;
 const MIN_COMPARE_DAYS = 7;
 const MAX_COMPARE_DAYS = 90;
 const MAX_PRODUCTS = 100;
-const CACHE_MS = 10 * 60 * 1000;
+/**
+ * Short on purpose: the page should show the latest numbers. This only stops one seller
+ * opening and closing the same row from re-running the same queries within a minute.
+ */
+const CACHE_MS = 60 * 1000;
+/**
+ * A comparison window counts only when report data exists for at least this share of its
+ * days. A brand-new account has a few weeks of history; comparing 30 full days against the
+ * 5 days that happen to exist before them produced "+585%" arrows that meant nothing.
+ */
+export const MIN_COVERAGE = 0.9;
 
 const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 const addDays = (s: string, n: number): string => ymd(new Date(Date.parse(`${s}T00:00:00Z`) + n * DAY * 1000));
@@ -78,12 +88,52 @@ export function totalsForCampaigns(
   };
 }
 
+/** Days in [start, end] that have any advertising report data at all, for the marketplace. */
+export async function daysWithData(dbName: string, marketplaceId: string, start: string, end: string): Promise<number> {
+  const pool = getTenantPool(dbName);
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(DISTINCT d) AS n FROM (
+       SELECT report_date AS d FROM sp_campaigns_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?
+       UNION SELECT report_date FROM sb_campaigns_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?
+       UNION SELECT report_date FROM sd_campaigns_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?
+     ) x`,
+    [marketplaceId, start, end, marketplaceId, start, end, marketplaceId, start, end],
+  ).catch(() => [[{ n: 0 }] as RowDataPacket[], null] as const);
+  return Number((rows as RowDataPacket[])[0]?.['n'] ?? 0);
+}
+
+/** The newest day any advertising report has for the marketplace — "data up to". */
+export async function latestReportDate(dbName: string, marketplaceId: string): Promise<string | null> {
+  const pool = getTenantPool(dbName);
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT GREATEST(
+       COALESCE((SELECT MAX(report_date) FROM sp_campaigns_report WHERE marketplace_id = ?), '1970-01-01'),
+       COALESCE((SELECT MAX(report_date) FROM sb_campaigns_report WHERE marketplace_id = ?), '1970-01-01'),
+       COALESCE((SELECT MAX(report_date) FROM sd_campaigns_report WHERE marketplace_id = ?), '1970-01-01')
+     ) AS d`,
+    [marketplaceId, marketplaceId, marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  const d = (rows as RowDataPacket[])[0]?.['d'];
+  if (!d) return null;
+  const s = d instanceof Date ? ymd(d) : String(d).slice(0, 10);
+  return s === '1970-01-01' ? null : s;
+}
+
+/** Whether a window has enough days of data to be compared against. Pure, for the tests. */
+export function hasCoverage(daysWithDataIn: number, windowDays: number): boolean {
+  return windowDays > 0 && daysWithDataIn / windowDays >= MIN_COVERAGE;
+}
+
 export interface StrategyInsights {
   currency: string;
   campaigns: number;
   target_acos: number | null;
-  kpis: { last_30: Totals; prev_30: Totals };
-  compare: CompareWindows & { before_totals: Totals | null; after_totals: Totals | null };
+  /** The newest day of report data — Amazon's reports run about a day behind. */
+  data_through: string | null;
+  /** prev_30 is null when there are not enough days of history before the last 30 to compare. */
+  kpis: { last_30: Totals; prev_30: Totals | null };
+  /** `not_enough_history`: the strategy is old enough, but the account's data does not reach back far enough before it. */
+  compare: CompareWindows & { before_totals: Totals | null; after_totals: Totals | null; not_enough_history: boolean };
   changes: {
     total: number;
     bids_raised: number; bids_lowered: number;
@@ -119,22 +169,39 @@ export const strategyInsightsService = {
       return totalsForCampaigns(buckets as never, ids);
     };
 
-    const cmp = compareWindows(master.created_at, today);
-    const [last30, prev30, before, after, changes, products] = await Promise.all([
+    let cmp = compareWindows(master.created_at, today);
+    const prevStart = addDays(yesterday, -59);
+    const prevEnd = addDays(yesterday, -30);
+    const [last30, prev30, prevDays, beforeDays, before, after, changes, products, dataThrough] = await Promise.all([
       windowTotals(addDays(yesterday, -29), yesterday),
-      windowTotals(addDays(yesterday, -59), addDays(yesterday, -30)),
+      windowTotals(prevStart, prevEnd),
+      daysWithData(dbName, mkt, prevStart, prevEnd),
+      cmp.before ? daysWithData(dbName, mkt, cmp.before.start, cmp.before.end) : Promise.resolve(0),
       cmp.before ? windowTotals(cmp.before.start, cmp.before.end) : Promise.resolve(null),
       cmp.after ? windowTotals(cmp.after.start, cmp.after.end) : Promise.resolve(null),
       this.changes(dbName, mkt, master.id),
       this.products(dbName, mkt, [...ids]),
+      latestReportDate(dbName, mkt),
     ]);
+
+    // Before/after is only fair when the "before" days actually have data.
+    const beforeOk = cmp.available && hasCoverage(beforeDays, cmp.days);
+    if (cmp.available && !beforeOk) {
+      cmp = { ...cmp, available: false, available_on: null };
+    }
 
     const data: StrategyInsights = {
       currency: currencySymbolFor(mkt),
       campaigns: ids.size,
       target_acos: master.target_acos,
-      kpis: { last_30: last30, prev_30: prev30 },
-      compare: { ...cmp, before_totals: before, after_totals: after },
+      data_through: dataThrough,
+      kpis: { last_30: last30, prev_30: hasCoverage(prevDays, 30) ? prev30 : null },
+      compare: {
+        ...cmp,
+        before_totals: beforeOk ? before : null,
+        after_totals: beforeOk ? after : null,
+        not_enough_history: cmp.before != null && !beforeOk,
+      },
       changes,
       products,
     };
