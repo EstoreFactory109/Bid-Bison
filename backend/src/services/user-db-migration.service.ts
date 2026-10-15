@@ -6,6 +6,7 @@ import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
   subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
+  bmateConversations, bmateMessages, bmateActions,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
@@ -925,6 +926,9 @@ export const mainDbMigrationService = {
         lifecycleEmailLog as unknown as DrizzleTable,
         amsSubscriptions as unknown as DrizzleTable,
         emailLogs as unknown as DrizzleTable,
+        bmateConversations as unknown as DrizzleTable,
+        bmateMessages as unknown as DrizzleTable,
+        bmateActions as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);

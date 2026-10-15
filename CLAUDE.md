@@ -755,6 +755,14 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
 - **Emails.** Not one per check. (1) `ai-first-check`: once per seller on a live trial, queued by `maybeQueueFirstCheckEmail` after the first finished check (jobId `email-ai-first-check-<userId>`), skipped when unsubscribed or the check saw nothing. (2) the existing `trial-ending` notice now carries `aiResultsBlock` when the AI has results. The weekly AI digest is unchanged.
 - **Not built yet:** AI-chosen bid floor/ceiling, `ai_memory` and the feedback loop into the Autopilot prompt.
 
+### 4.7d B Mate (admin-only AI assistant)
+
+`/b-mate` (admin route + sidebar item). An admin picks a seller account and marketplace and chats with B Mate, which answers from the account's real data and proposes changes.
+- **Backend:** `services/bmate.service.ts` (conversation loop, at most 8 tool steps per message, stored in main-DB `bmate_conversations` / `bmate_messages` for audit) and `services/bmate-tools.service.ts` (tools). Routes under `/admin/bmate/*` (`adminMiddleware`). It uses OpenAI tool calling through `aiProvider.chatWithTools`.
+- **Read tools:** `account_overview`, `list_campaigns`, `list_keywords`, `list_search_terms`, `list_products`, `list_ad_groups`, `recent_changes`.
+- **Write tools only propose:** `prepare()` checks the request against the account (real ids, minimum bid, SKUs for products, no more than 5× a bid in one step) and stores a `pending` row in `bmate_actions` with a plain-words summary. The change runs only on `POST /admin/bmate/actions/:id/confirm` (claimed atomically, refused after 1 hour), through the same `advertisingService` methods the app uses, so History records it. Tools: `change_keyword_bids`, `pause_or_enable_keywords`, `change_campaign`, `create_sp_campaign`, `add_keywords`, `add_negative_keywords`.
+- The system prompt makes it ask follow-up questions from the account data before proposing, never invent numbers, and never use em dashes.
+
 ### 4.8 Agency Broadcast
 
 `POST /api/v1/agency/broadcast/*` — applies a rule, AI strategy, or day-parting config to all agency clients simultaneously. `agency-broadcast.service.ts` iterates `agency_seller_mapping`, applies config to each client's tenant DB. Returns per-client success/failure summary.

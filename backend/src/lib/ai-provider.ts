@@ -200,6 +200,72 @@ class AiProvider {
     throw lastError;
   }
 
+  /**
+   * One chat turn with tools (OpenAI function calling), for B Mate.
+   *
+   * Takes raw chat messages, including earlier assistant tool calls and `tool` results,
+   * because a tool conversation cannot be squeezed into the plain {role, content} shape the
+   * other methods use. Returns the assistant message: text, tool calls, or both.
+   */
+  async chatWithTools(
+    messages: Array<Record<string, unknown>>,
+    tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+    opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
+  ): Promise<{
+    content: string;
+    toolCalls: Array<{ id: string; name: string; arguments: string }>;
+    model: string;
+    usage: { inputTokens: number; outputTokens: number };
+  }> {
+    if (!this.enabled) {
+      throw new Error('AI provider is not configured. Set OPENAI_API_KEY to enable AI features.');
+    }
+    let lastError: Error = new Error('Unknown error');
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      if (attempt > 0) await sleep(500 * attempt);
+      try {
+        const body: Record<string, unknown> = {
+          model: this.model,
+          max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+          messages,
+          ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' } : {}),
+          ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+        };
+        const response = await withTimeout(
+          fetch(OPENAI_API_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+            body: JSON.stringify(body),
+          }),
+          opts.timeoutMs ?? 60_000,
+        );
+        if (!response.ok) {
+          const errBody = (await response.json().catch(() => ({}))) as OpenAiErrorBody;
+          const msg = errBody.error?.message ?? `HTTP ${response.status}`;
+          if (response.status >= 500 || response.status === 429) { lastError = new Error(`OpenAI API error: ${msg}`); continue; }
+          throw new NonRetryableAiError(`OpenAI API error: ${msg}`);
+        }
+        const data = (await response.json()) as {
+          model: string;
+          choices: Array<{ message: { content: string | null; refusal?: string | null; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }>;
+          usage?: { prompt_tokens: number; completion_tokens: number };
+        };
+        const msg = data.choices?.[0]?.message;
+        if (msg?.refusal) throw new NonRetryableAiError(`OpenAI refused the request: ${msg.refusal}`);
+        return {
+          content: msg?.content ?? '',
+          toolCalls: (msg?.tool_calls ?? []).map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments })),
+          model: data.model,
+          usage: { inputTokens: data.usage?.prompt_tokens ?? 0, outputTokens: data.usage?.completion_tokens ?? 0 },
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (err instanceof NonRetryableAiError) throw lastError;
+      }
+    }
+    throw lastError;
+  }
+
   async completeJson<T>(
     messages: AiMessage[],
     opts: AiCompletionOptions = {},

@@ -1,0 +1,293 @@
+/**
+ * bmate.service.ts
+ *
+ * B Mate: an AI assistant for Bid Bison ADMINS, working on one seller account at a time.
+ * It answers questions from the account's real numbers (read tools) and proposes changes
+ * (write tools). A proposed change is only a `pending` row in `bmate_actions`; it runs on
+ * Amazon when an admin presses Confirm, never because the model said so.
+ *
+ * Every turn is stored (bmate_conversations / bmate_messages), because these are admins
+ * acting on customers' accounts and that must be auditable.
+ */
+
+import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import { pool } from '../config/db.js';
+import { aiProvider } from '../lib/ai-provider.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
+import { logger } from '../utils/logger.js';
+import {
+  BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, ToolRefused, type ToolContext,
+} from './bmate-tools.service.js';
+
+const MAX_STEPS = 8;
+const HISTORY_TURNS = 40;
+const MAX_TOOL_RESULT_CHARS = 14_000;
+/** A plan older than this is refused at Confirm: the numbers behind it may have moved. */
+const ACTION_TTL_SECONDS = 60 * 60;
+
+const nowSec = (): number => Math.floor(Date.now() / 1000);
+
+/** A request the admin is told "no" to, with a reason meant for them. */
+export class BmateRefused extends Error {}
+
+export interface BmateAccount { user_id: number; name: string | null; seller_name: string | null; email: string | null }
+
+function systemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
+  return [
+    `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to a Bid Bison ADMIN (staff), helping them look after one seller's account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. Today is ${ctx.today}. Report data runs to yesterday.`,
+    '',
+    'How you work:',
+    '- Every number you give must come from a tool result in this conversation. Never guess or invent numbers, ids, products or keywords. If a tool returns nothing, say so.',
+    '- Use the tools to look things up before answering. Call account_overview first when you need context.',
+    '- To change anything (bids, budgets, pausing, new campaigns, keywords, negatives) call the matching change tool. It does NOT change anything: it puts a confirmation card in front of the admin. Never say a change is done until a later message says the admin confirmed it and shows the result.',
+    '- Before proposing a change, ask short follow-up questions when something important is missing or unclear, based on what you see in this account. For example: which campaign or products, how much budget, which keywords and match types, how big a bid change, should it be paused or lowered. Offer concrete options from the account data (e.g. "These 3 campaigns spend the most: ..., which one?"). Ask at most 3 questions at a time.',
+    '- When the request is clear, propose it in one go and explain in one or two sentences why.',
+    '- Be careful with money: prefer small, reversible steps (bid changes of 10 to 30 percent, pausing instead of deleting). Point out risks.',
+    '- If a change tool refuses, explain the reason in plain words and suggest what to do.',
+    '',
+    'How you write:',
+    '- Short and plain. Use simple bullet points and small tables in plain text when they help. Put money with the currency symbol and ACoS as a percent.',
+    '- Never use the em dash or en dash character. Use a comma, colon or a plain hyphen instead.',
+  ].join('\n');
+}
+
+// ─── storage ─────────────────────────────────────────────────────────────────
+
+async function addMessage(conversationId: number, m: { role: string; content?: string | null; tool_calls?: unknown; tool_call_id?: string | null }): Promise<number> {
+  const [res] = await pool.query<ResultSetHeader>(
+    `INSERT INTO bmate_messages (conversation_id, role, content, tool_calls, tool_call_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    [conversationId, m.role, m.content ?? null, m.tool_calls ? JSON.stringify(m.tool_calls) : null, m.tool_call_id ?? null, nowSec()],
+  );
+  await pool.query('UPDATE bmate_conversations SET updated_at = ? WHERE id = ?', [nowSec(), conversationId]);
+  return res.insertId;
+}
+
+async function loadConversation(id: number): Promise<RowDataPacket | null> {
+  const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM bmate_conversations WHERE id = ? LIMIT 1', [id]);
+  return (rows as RowDataPacket[])[0] ?? null;
+}
+
+/** The stored turns as chat messages, oldest first, with tool turns kept intact. */
+async function chatHistory(conversationId: number): Promise<Array<Record<string, unknown>>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT * FROM (SELECT * FROM bmate_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) x ORDER BY id ASC`,
+    [conversationId, HISTORY_TURNS * 4],
+  );
+  const out: Array<Record<string, unknown>> = [];
+  for (const r of rows as RowDataPacket[]) {
+    if (r['role'] === 'tool') {
+      out.push({ role: 'tool', tool_call_id: r['tool_call_id'], content: String(r['content'] ?? '') });
+    } else if (r['role'] === 'assistant') {
+      const calls = r['tool_calls'] ? JSON.parse(String(r['tool_calls'])) as Array<{ id: string; name: string; arguments: string }> : [];
+      out.push({
+        role: 'assistant', content: r['content'] ?? '',
+        ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })) } : {}),
+      });
+    } else {
+      out.push({ role: 'user', content: String(r['content'] ?? '') });
+    }
+  }
+  // A window that starts in the middle of a tool exchange would be rejected by the API.
+  while (out.length && (out[0]!['role'] === 'tool')) out.shift();
+  return out;
+}
+
+async function accountContext(userId: number, marketplaceId: string): Promise<{ ctx: ToolContext; sellerName: string }> {
+  const user = await userRepository.findById(String(userId));
+  const u = (user ?? {}) as Record<string, unknown>;
+  if (!user || !u['db_name']) throw new BmateRefused('That seller account has no data yet.');
+  if (![3, 4].includes(Number(u['user_type']))) throw new BmateRefused('B Mate works on seller accounts only.');
+  return {
+    ctx: { userId: String(userId), dbName: String(u['db_name']), marketplaceId },
+    sellerName: String(u['seller_name'] || u['name'] || `account ${userId}`),
+  };
+}
+
+// ─── the service ─────────────────────────────────────────────────────────────
+
+export const bmateService = {
+  /** Seller accounts an admin can open B Mate on, by name, shop name or email. */
+  async searchAccounts(q: string): Promise<BmateAccount[]> {
+    const like = `%${q.trim().replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, seller_name, email FROM users
+        WHERE user_type IN (3, 4) AND deleted_at IS NULL AND db_name IS NOT NULL AND db_name <> ''
+          ${q.trim() ? 'AND (name LIKE ? OR seller_name LIKE ? OR email LIKE ? OR id = ?)' : ''}
+        ORDER BY last_active_at DESC, id DESC LIMIT 25`,
+      q.trim() ? [like, like, like, Number(q) || 0] : [],
+    );
+    return (rows as RowDataPacket[]).map((r) => ({ user_id: Number(r['id']), name: r['name'] ?? null, seller_name: r['seller_name'] ?? null, email: r['email'] ?? null }));
+  },
+
+  async marketplaces(userId: number): Promise<Array<{ marketplace_id: string; name: string | null; currency: string }>> {
+    const { ctx } = await accountContext(userId, '');
+    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT marketplace_id FROM user_credentials WHERE credential_type = 'Advertising-API' AND deleted_at IS NULL AND marketplace_id IS NOT NULL`,
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    return (rows as RowDataPacket[]).map((r) => ({
+      marketplace_id: String(r['marketplace_id']),
+      name: getMarketplaceById(String(r['marketplace_id']))?.name ?? null,
+      currency: currencySymbolFor(String(r['marketplace_id'])),
+    }));
+  },
+
+  async listConversations(userId: number): Promise<RowDataPacket[]> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, admin_id, user_id, marketplace_id, title, created_at, updated_at FROM bmate_conversations
+        WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`,
+      [userId],
+    );
+    return rows as RowDataPacket[];
+  },
+
+  /** What the chat screen shows: the readable turns and every proposed change. */
+  async getConversation(id: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; actions: unknown[] }> {
+    const conv = await loadConversation(id);
+    if (!conv) throw new BmateRefused('That conversation was not found.');
+    const [msgs] = await pool.query<RowDataPacket[]>(
+      `SELECT id, role, content, created_at FROM bmate_messages
+        WHERE conversation_id = ? AND role IN ('user','assistant') AND content IS NOT NULL AND content <> ''
+        ORDER BY id ASC`,
+      [id],
+    );
+    const [acts] = await pool.query<RowDataPacket[]>(
+      'SELECT id, tool, summary, status, result, created_at, decided_at FROM bmate_actions WHERE conversation_id = ? ORDER BY id ASC',
+      [id],
+    );
+    return {
+      conversation: conv,
+      messages: msgs as RowDataPacket[],
+      actions: (acts as RowDataPacket[]).map((a) => ({ ...a, result: a['result'] ? JSON.parse(String(a['result'])) : null })),
+    };
+  },
+
+  /** One admin message in, B Mate's answer (and any proposed changes) out. */
+  async chat(adminId: number, input: { conversation_id?: number | null; user_id: number; marketplace_id: string; message: string }): Promise<{ conversation_id: number }> {
+    if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs an OpenAI key (OPENAI_API_KEY) on the server.');
+    const text = input.message.trim().slice(0, 4000);
+    if (!text) throw new BmateRefused('Type a message.');
+
+    let conversationId = input.conversation_id ?? null;
+    let conv: RowDataPacket | null = conversationId ? await loadConversation(conversationId) : null;
+    if (conversationId && !conv) throw new BmateRefused('That conversation was not found.');
+    if (conv && (Number(conv['user_id']) !== input.user_id || String(conv['marketplace_id']) !== input.marketplace_id)) {
+      throw new BmateRefused('That conversation is about a different account or marketplace. Start a new one.');
+    }
+    const { ctx, sellerName } = await accountContext(input.user_id, input.marketplace_id);
+
+    if (!conv) {
+      const [res] = await pool.query<ResultSetHeader>(
+        `INSERT INTO bmate_conversations (admin_id, user_id, marketplace_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        [adminId, input.user_id, input.marketplace_id, text.slice(0, 120), nowSec(), nowSec()],
+      );
+      conversationId = res.insertId;
+      conv = await loadConversation(conversationId);
+    }
+    const cid = Number(conversationId);
+    await addMessage(cid, { role: 'user', content: text });
+
+    const sys = systemPrompt({
+      sellerName,
+      marketplaceName: getMarketplaceById(input.marketplace_id)?.name ?? input.marketplace_id,
+      currency: currencySymbolFor(input.marketplace_id),
+      today: new Date().toISOString().slice(0, 10),
+    });
+    const tools = BMATE_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters }));
+
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const history = await chatHistory(cid);
+      const reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
+      await addMessage(cid, {
+        role: 'assistant',
+        content: reply.content || null,
+        tool_calls: reply.toolCalls.length ? reply.toolCalls : null,
+      });
+      if (!reply.toolCalls.length) break;
+
+      for (const call of reply.toolCalls) {
+        let result: unknown;
+        try {
+          const args = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
+          const kind = toolKind(call.name);
+          if (kind === 'read') {
+            result = await bmateReadTools[call.name]!(ctx, args);
+          } else if (kind === 'write') {
+            const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
+            const [res] = await pool.query<ResultSetHeader>(
+              `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+              [cid, adminId, input.user_id, input.marketplace_id, call.name, JSON.stringify(prepared.args), prepared.summary, nowSec()],
+            );
+            result = {
+              status: 'waiting_for_admin_confirmation',
+              action_id: res.insertId,
+              summary: prepared.summary,
+              note: 'Nothing has changed yet. Tell the admin what you proposed and that they can press Confirm or Cancel on the card.',
+            };
+          } else {
+            result = { error: `Unknown tool ${call.name}.` };
+          }
+        } catch (err) {
+          result = err instanceof ToolRefused
+            ? { refused: err.message }
+            : { error: 'The lookup failed. Tell the admin and try a different way.' };
+          if (!(err instanceof ToolRefused)) logger.warn(`bmate: tool ${call.name} failed — ${(err as Error).message}`);
+        }
+        let content = JSON.stringify(result);
+        if (content.length > MAX_TOOL_RESULT_CHARS) content = `${content.slice(0, MAX_TOOL_RESULT_CHARS)}... (cut, ask for fewer rows)`;
+        await addMessage(cid, { role: 'tool', tool_call_id: call.id, content });
+      }
+    }
+    return { conversation_id: cid };
+  },
+
+  /** The admin pressed Confirm or Cancel on a proposed change. */
+  async decide(adminId: number, actionId: number, approve: boolean): Promise<{ status: string; text: string }> {
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM bmate_actions WHERE id = ? LIMIT 1', [actionId]);
+    const a = (rows as RowDataPacket[])[0];
+    if (!a) throw new BmateRefused('That change was not found.');
+    if (a['status'] !== 'pending') throw new BmateRefused(`That change is already ${a['status']}.`);
+    const cid = Number(a['conversation_id']);
+
+    // Claimed first, so a double click cannot run it twice.
+    const [claim] = await pool.query<ResultSetHeader>(
+      `UPDATE bmate_actions SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`,
+      [approve ? 'running' : 'cancelled', nowSec(), actionId],
+    );
+    if (!claim.affectedRows) throw new BmateRefused('That change was already handled.');
+
+    if (!approve) {
+      await addMessage(cid, { role: 'assistant', content: `Cancelled. Nothing was changed:\n${a['summary']}` });
+      return { status: 'cancelled', text: 'Cancelled. Nothing was changed.' };
+    }
+    if (nowSec() - Number(a['created_at']) > ACTION_TTL_SECONDS) {
+      await pool.query(`UPDATE bmate_actions SET status = 'cancelled', result = ? WHERE id = ?`, [JSON.stringify({ reason: 'expired' }), actionId]);
+      throw new BmateRefused('This plan is over an hour old, so the numbers may have moved. Ask B Mate again for a fresh one.');
+    }
+
+    const tool = bmateWriteTools[String(a['tool'])];
+    let status = 'failed';
+    let text = 'It could not be done.';
+    let result: unknown = null;
+    try {
+      const { ctx } = await accountContext(Number(a['user_id']), String(a['marketplace_id']));
+      if (!tool) throw new Error(`Unknown change ${a['tool']}`);
+      result = await tool.execute(ctx, JSON.parse(String(a['args'])) as Record<string, unknown>);
+      const o = outcomeLine(result);
+      status = o.ok ? 'done' : 'failed';
+      text = o.text;
+    } catch (err) {
+      text = `It could not be done: ${(err as Error).message}`;
+      result = { error: (err as Error).message };
+    }
+    await pool.query('UPDATE bmate_actions SET status = ?, result = ? WHERE id = ?', [status, JSON.stringify(result), actionId]);
+    await addMessage(cid, {
+      role: 'assistant',
+      content: `${status === 'done' ? 'Confirmed by the admin and applied' : 'Confirmed by the admin but it failed'}:\n${a['summary']}\nResult: ${text}`,
+    });
+    logger.info(`bmate: action ${actionId} (${a['tool']}) ${status} by admin ${adminId} on user ${a['user_id']}`);
+    return { status, text };
+  },
+};
