@@ -11,7 +11,7 @@ import { historyActivityService } from '../services/history-activity.service.js'
 import { autopilotSchemaBackfillService } from '../services/user-db-migration.service.js';
 import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
-import { changeUndoService, UndoRefused, type UndoChoice } from '../services/change-undo.service.js';
+import { changeUndoService, UndoRefused } from '../services/change-undo.service.js';
 import type { HistoryWho } from '../repositories/change-event.repository.js';
 import { logger } from '../utils/logger.js';
 
@@ -99,15 +99,18 @@ export const changeUndoController = {
     }
   },
 
-  async undoOptions(req: Request, res: Response): Promise<void> {
+  // GET /history/group — "View older changes" for one thing and kind.
+  async group(req: Request, res: Response): Promise<void> {
     try {
-      const id = Number(req.params['id']);
       const marketplaceId = String(req.query['marketplace_id'] ?? '');
-      if (!Number.isInteger(id) || id <= 0 || !marketplaceId) throw new UndoRefused('That change was not found.');
-      const data = await changeUndoService.undoOptions(await tenantDb(req), marketplaceId, id);
+      const entityType = String(req.query['entity_type'] ?? '');
+      const entityId = String(req.query['entity_id'] ?? '');
+      const field = String(req.query['field'] ?? '');
+      if (!marketplaceId || !entityType || !entityId || !field) throw new UndoRefused('That change was not found.');
+      const data = await changeUndoService.group(await tenantDb(req), { marketplaceId, entityType, entityId, field });
       res.json({ success: true, message: 'OK', data });
     } catch (err) {
-      fail(res, err, 'undo-options');
+      fail(res, err, 'group');
     }
   },
 
@@ -117,12 +120,8 @@ export const changeUndoController = {
       if (!Number.isInteger(id) || id <= 0) throw new UndoRefused('That change was not found.');
       const marketplaceId = String(req.body?.marketplace_id ?? '');
       if (!marketplaceId) throw new UndoRefused('marketplace_id is required.');
-      const mode = String(req.body?.mode ?? 'last');
-      const choice: UndoChoice = {
-        mode: mode === 'first' || mode === 'custom' ? mode : 'last',
-        ...(req.body?.value !== undefined ? { value: Number(req.body.value) } : {}),
-      };
-      const data = await changeUndoService.undo(await tenantDb(req), String(req.user!.id), marketplaceId, id, choice);
+      // Always one step back: the value just before this change.
+      const data = await changeUndoService.undo(await tenantDb(req), String(req.user!.id), marketplaceId, id);
       res.json({ success: true, message: data.message, data });
     } catch (err) {
       fail(res, err, 'undo');

@@ -6,7 +6,8 @@
  * someone relies on them, so every refusal reason and every routing case is pinned.
  */
 import { describe, it, expect } from 'vitest';
-import { cantUndoReason, asCandidate, doneMessage, resolveUndoValue, UndoRefused } from '../../services/change-undo.service.js';
+import { cantUndoReason, asCandidate, doneMessage } from '../../services/change-undo.service.js';
+import { afterWindow } from '../../services/change-effect.service.js';
 import { routeKey } from '../../services/change-history.service.js';
 import { timelineKey, type ChangeEventRow } from '../../repositories/change-event.repository.js';
 
@@ -131,33 +132,26 @@ describe('doneMessage', () => {
   });
 });
 
-describe('resolveUndoValue, first / last / typed', () => {
-  const limits = { min: 0.02, decimals: 2 };
-  const bid = { field: 'bid', old_value: '0.5' };
+describe('undo is one step back', () => {
+  it('always names the value from just before the change', () => {
+    expect(doneMessage(row({}), '$')).toBe('Done! The bid is $0.50 again.');
+  });
+});
 
-  it('last is the value just before this change', () => {
-    expect(resolveUndoValue(bid, { mode: 'last' }, '0.3', limits)).toBe('0.5');
+describe('afterWindow, the days a change is measured over', () => {
+  const today = new Date(Date.UTC(2026, 9, 15));
+  const at = (y: number, m: number, d: number) => Date.UTC(y, m, d, 10) / 1000;
+
+  it('runs from the day after the change to yesterday for the newest change', () => {
+    expect(afterWindow(at(2026, 9, 5), null, today)).toEqual({ from: '2026-10-06', to: '2026-10-14', days: 9 });
   });
 
-  it('first is the very first known value', () => {
-    expect(resolveUndoValue(bid, { mode: 'first' }, '0.3', limits)).toBe('0.3');
-    expect(() => resolveUndoValue(bid, { mode: 'first' }, null, limits)).toThrow(UndoRefused);
+  it('stops the day before the next change, so a later change is never credited to this one', () => {
+    expect(afterWindow(at(2026, 9, 1), at(2026, 9, 8), today)).toEqual({ from: '2026-10-02', to: '2026-10-07', days: 6 });
   });
 
-  it('a typed value is rounded to the currency and checked', () => {
-    expect(resolveUndoValue(bid, { mode: 'custom', value: 0.456 }, null, limits)).toBe('0.46');
-    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 0 }, null, limits)).toThrow(/bigger than 0/);
-    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 0.01 }, null, limits)).toThrow(/lower than/);
-    expect(() => resolveUndoValue(bid, { mode: 'custom', value: 5000 }, null, limits)).toThrow(/too big/);
-    expect(() => resolveUndoValue({ field: 'budget', old_value: '20' }, { mode: 'custom', value: 0.5 }, null, limits)).toThrow(/lower than 1/);
-  });
-
-  it('on/off changes ignore the choice', () => {
-    expect(resolveUndoValue({ field: 'state', old_value: 'ENABLED' }, { mode: 'custom', value: 3 }, null, limits)).toBe('ENABLED');
-  });
-
-  it('says "now" for a chosen value and "again" for the old one', () => {
-    expect(doneMessage(row({}), '$', '0.30')).toBe('Done! The bid is now $0.30.');
-    expect(doneMessage(row({}), '$', '0.5')).toBe('Done! The bid is $0.50 again.');
+  it('has no days for a change made today or yesterday', () => {
+    expect(afterWindow(at(2026, 9, 14), null, today).days).toBe(0);
+    expect(afterWindow(at(2026, 9, 15), null, today).days).toBe(0);
   });
 });

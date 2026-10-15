@@ -27,6 +27,63 @@ export interface HistoryItem {
   created_at: number;
   can_undo: boolean;
   cant_undo_reason: string | null;
+  /** How many older changes of the same thing and kind there are ("View older changes (N)"). */
+  older_count?: number;
+  /** What the change did, when there are numbers to say it with. */
+  effect?: ChangeEffect | null;
+}
+
+export interface EffectStats { days: number; clicks: number; spend: number; sales: number; orders: number; acos: number | null }
+
+export interface ChangeEffect {
+  kind: "bid" | "added" | "blocked" | "campaign";
+  days: number;
+  before: EffectStats | null;
+  after: EffectStats | null;
+  verdict: "measuring" | "worked" | "flat" | "worse" | null;
+  reason: string | null;
+  too_soon: boolean;
+}
+
+/** The verdict as a small coloured tag. Same words the AI check uses. */
+export const VERDICT_LOOK: Record<string, { label: string; color: string }> = {
+  worked: { label: "Worked", color: "green" },
+  flat: { label: "No real change", color: "default" },
+  worse: { label: "Made it worse", color: "red" },
+  measuring: { label: "Still measuring", color: "blue" },
+};
+
+/**
+ * "What did this change do?" as one short line. Pure, for the tests.
+ *
+ * Numbers per day for sales, so a 3-day "after" is fairly compared with a 14-day "before".
+ * Never a claim the numbers do not make: a change from today says it is too soon.
+ */
+export function effectLine(e: ChangeEffect | null | undefined, currency: string): string | null {
+  if (!e) return null;
+  const money = (n: number): string => `${currency}${n.toLocaleString(undefined, { maximumFractionDigits: n < 100 ? 2 : 0 })}`;
+  const perDay = (s: EffectStats): number => (s.days > 0 ? s.sales / s.days : 0);
+  const acos = (s: EffectStats | null): string => (s?.acos != null ? `${s.acos}%` : "no sales");
+  const days = (n: number): string => `${n} day${n === 1 ? "" : "s"}`;
+
+  if (e.kind === "blocked") {
+    const b = e.before;
+    if (!b || (b.spend === 0 && b.clicks === 0)) return "It had no spend in the month before it was blocked.";
+    return `In the month before it was blocked it cost ${money(b.spend)} for ${b.orders} order${b.orders === 1 ? "" : "s"}. It costs nothing now.`;
+  }
+  if (e.too_soon || !e.after) return "Too soon to tell. The results show up from tomorrow.";
+  const a = e.after;
+  if (e.kind === "added") {
+    if (a.clicks === 0) return `No clicks yet in ${days(a.days)} since it was added.`;
+    return `In ${days(a.days)} since it was added: ${a.clicks} clicks, ${a.orders} orders, ${money(a.sales)} sales, ACoS ${acos(a)}.`;
+  }
+  const b = e.before;
+  if (!b) return null;
+  if (e.kind === "campaign") {
+    return `In ${days(a.days)} since: spend ${money(b.spend / Math.max(1, b.days))} → ${money(a.spend / Math.max(1, a.days))} a day, ` +
+      `sales ${money(perDay(b))} → ${money(perDay(a))} a day, ACoS ${acos(b)} → ${acos(a)}.`;
+  }
+  return `In ${days(a.days)} since: ACoS ${acos(b)} → ${acos(a)}, sales ${money(perDay(b))} → ${money(perDay(a))} a day, ${a.clicks} clicks.`;
 }
 
 /** What kind of change it was — picks the icon and its colour. */

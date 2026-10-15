@@ -1,5 +1,5 @@
 import { describe as suite, it, expect } from "vitest";
-import { describe, undoQuestion, dayHeading, whoDidIt, type HistoryItem } from "../../modules/pages/history/lib/describe";
+import { describe, undoQuestion, dayHeading, whoDidIt, effectLine, type HistoryItem } from "../../modules/pages/history/lib/describe";
 
 const item = (over: Partial<HistoryItem>): HistoryItem => ({
   id: 1, ad_type: "SP", entity_type: "keyword", entity_id: "k1", entity_label: "running shoes",
@@ -64,5 +64,21 @@ suite("History wording", () => {
     expect(dayHeading(at(new Date(2026, 9, 13, 1, 0)), now)).toBe("Today");
     expect(dayHeading(at(new Date(2026, 9, 12, 23, 0)), now)).toBe("Yesterday");
     expect(dayHeading(at(new Date(2026, 9, 6, 9, 0)), now)).not.toMatch(/Today|Yesterday/);
+  });
+
+  it("says what a change did, per day, with no em dashes", () => {
+    const st = (days: number, clicks: number, spend: number, sales: number, orders: number, acos: number | null) =>
+      ({ days, clicks, spend, sales, orders, acos });
+    const bid = effectLine({ kind: "bid", days: 7, verdict: "worked", reason: null, too_soon: false,
+      before: st(14, 200, 140, 280, 10, 50), after: st(7, 90, 49, 210, 7, 23.33) }, "$");
+    expect(bid).toBe("In 7 days since: ACoS 50% → 23.33%, sales $20 → $30 a day, 90 clicks.");
+    expect(effectLine({ kind: "bid", days: 0, verdict: "measuring", reason: null, too_soon: true, before: null, after: null }, "$"))
+      .toMatch(/Too soon/);
+    expect(effectLine({ kind: "blocked", days: 0, verdict: null, reason: null, too_soon: false, after: null,
+      before: st(30, 60, 41.6, 0, 0, null) }, "£")).toBe("In the month before it was blocked it cost £41.6 for 0 orders. It costs nothing now.");
+    expect(effectLine({ kind: "added", days: 3, verdict: null, reason: null, too_soon: false, before: null,
+      after: st(3, 0, 0, 0, 0, null) }, "$")).toBe("No clicks yet in 3 days since it was added.");
+    expect(effectLine(null, "$")).toBeNull();
+    for (const t of [bid]) expect(t).not.toMatch(/—/);
   });
 });
