@@ -103,7 +103,7 @@ export const dataFetchGate = {
    */
   async shouldSkip(userId: string | number, jobLabel: string): Promise<boolean> {
     if (await this.isAllowed(userId)) return false;
-    logger.debug(`${jobLabel}: skipped userId=${userId} — no card, data fetching paused`);
+    logger.debug(`${jobLabel}: skipped userId=${userId}, no card, data fetching paused`);
     return true;
   },
 };

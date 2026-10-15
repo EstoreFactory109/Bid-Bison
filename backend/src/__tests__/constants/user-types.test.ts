@@ -36,7 +36,7 @@ describe('USER_TYPE', () => {
   });
 });
 
-describe('userTypeFromBody — numeric strings', () => {
+describe('userTypeFromBody, numeric strings', () => {
   it.each([
     ['1', USER_TYPE.ROLE_SUPER_ADMIN],
     ['2', USER_TYPE.ROLE_USER],
@@ -56,7 +56,7 @@ describe('userTypeFromBody — numeric strings', () => {
     expect(userTypeFromBody('11')).toBe(USER_TYPE.ROLE_SELLER);
   });
 
-  it('a leading-zero "01" is NOT read as 1 — it falls back to seller', () => {
+  it('a leading-zero "01" is NOT read as 1, it falls back to seller', () => {
     // Important: '01' matches the digit regex but misses the map key, so it
     // cannot be used to smuggle an admin role past a naive equality check.
     expect(userTypeFromBody('01')).toBe(USER_TYPE.ROLE_SELLER);
@@ -71,7 +71,7 @@ describe('userTypeFromBody — numeric strings', () => {
   });
 });
 
-describe('userTypeFromBody — string aliases', () => {
+describe('userTypeFromBody, string aliases', () => {
   it.each([
     ['user', USER_TYPE.ROLE_USER],
     ['agency', USER_TYPE.ROLE_USER],
@@ -81,7 +81,7 @@ describe('userTypeFromBody — string aliases', () => {
     expect(userTypeFromBody(input)).toBe(expected);
   });
 
-  it('user and agency are the same role — the UI calls type 2 "Agency"', () => {
+  it('user and agency are the same role, the UI calls type 2 "Agency"', () => {
     expect(userTypeFromBody('user')).toBe(userTypeFromBody('agency'));
   });
 
@@ -96,14 +96,14 @@ describe('userTypeFromBody — string aliases', () => {
     expect(userTypeFromBody('\tseller\n')).toBe(USER_TYPE.ROLE_SELLER);
   });
 
-  it('there is NO alias for admin — the role is reachable only via the literal "1"', () => {
+  it('there is NO alias for admin, the role is reachable only via the literal "1"', () => {
     for (const attempt of ['admin', 'superadmin', 'super_admin', 'super admin', 'root', 'owner']) {
       expect(userTypeFromBody(attempt), attempt).toBe(USER_TYPE.ROLE_SELLER);
     }
   });
 });
 
-describe('userTypeFromBody — absent input', () => {
+describe('userTypeFromBody, absent input', () => {
   it('defaults to seller when omitted', () => {
     expect(userTypeFromBody()).toBe(USER_TYPE.ROLE_SELLER);
     expect(userTypeFromBody(undefined)).toBe(USER_TYPE.ROLE_SELLER);
@@ -124,7 +124,7 @@ describe('userTypeFromBody — absent input', () => {
  */
 const PROTO_LEAK_KEYS = ['constructor', '__proto__'];
 
-describe('userTypeFromBody — SECURITY: nothing escalates to admin', () => {
+describe('userTypeFromBody, SECURITY: nothing escalates to admin', () => {
   // Deliberately excludes ' 1 ' and '1\n': the key is trimmed before lookup, so
   // whitespace-padded "1" IS a valid admin request. That is asserted separately
   // below as the full, intended extent of the escalation surface.
@@ -213,7 +213,7 @@ describe('isAgencyUserType', () => {
     expect(isAgencyUserType(Number.NaN)).toBe(false);
   });
 
-  it('is strict about type — the string "2" is not an agency', () => {
+  it('is strict about type, the string "2" is not an agency', () => {
     // `===` on a number. A DB driver returning user_type as a string would
     // make every agency read as a non-agency, so callers must coerce first.
     expect(isAgencyUserType('2' as never)).toBe(false);

@@ -55,7 +55,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('ai-provider — disabled state', () => {
+describe('ai-provider, disabled state', () => {
   it('is disabled when OPENAI_API_KEY is absent', async () => {
     const provider = await loadProvider({ OPENAI_API_KEY: undefined });
     expect(provider.isEnabled()).toBe(false);
@@ -72,7 +72,7 @@ describe('ai-provider — disabled state', () => {
   });
 });
 
-describe('ai-provider — response mapping', () => {
+describe('ai-provider, response mapping', () => {
   it('maps prompt_tokens/completion_tokens onto inputTokens/outputTokens', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okResponse(SUCCESS_BODY));
     vi.stubGlobal('fetch', fetchMock);
@@ -142,7 +142,7 @@ describe('ai-provider — response mapping', () => {
   });
 });
 
-describe('ai-provider — retry policy', () => {
+describe('ai-provider, retry policy', () => {
   it('retries a 429 and succeeds on the follow-up attempt', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(errResponse(429, 'rate limited'))
@@ -169,7 +169,7 @@ describe('ai-provider — retry policy', () => {
     expect(result.usage?.inputTokens).toBe(120);
   });
 
-  it('does NOT retry a 400 — a bad request is our bug, and retrying only burns quota', async () => {
+  it('does NOT retry a 400, a bad request is our bug, and retrying only burns quota', async () => {
     const fetchMock = vi.fn().mockResolvedValue(errResponse(400, 'invalid schema'));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -188,7 +188,7 @@ describe('ai-provider — retry policy', () => {
   });
 });
 
-describe('ai-provider — completeJson', () => {
+describe('ai-provider, completeJson', () => {
   it('parses a fenced ```json block', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okResponse({
       ...SUCCESS_BODY,

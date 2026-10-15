@@ -1444,8 +1444,8 @@ export interface AdminSyncTriggerRequest {
   dbName:        string;
   syncType:      'campaign' | 'token' | 'report' | 'recommendation' | 'rule';
   profile_id?:   string;   // Advertising-API profile to target (omit = all profiles)
-  start_date?:   string;   // YYYY-MM-DD — report date range start (omit = yesterday)
-  end_date?:     string;   // YYYY-MM-DD — report date range end   (omit = yesterday)
+  start_date?:   string;   // YYYY-MM-DD, report date range start (omit = yesterday)
+  end_date?:     string;   // YYYY-MM-DD, report date range end   (omit = yesterday)
 }
 
 export interface AdminTenantHealth {

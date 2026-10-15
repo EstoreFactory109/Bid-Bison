@@ -13,7 +13,7 @@ if (!secret) {
     // Loud warning in dev/test so it never gets silently shipped
     console.warn(
       '[WARN] JWT_SECRET is not set. ' +
-      'Using insecure placeholder — set JWT_SECRET before deploying.',
+      'Using insecure placeholder, set JWT_SECRET before deploying.',
     );
   }
 }

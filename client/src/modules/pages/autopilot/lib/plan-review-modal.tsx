@@ -186,7 +186,7 @@ const PlanReviewModal = ({
 
           <div className="fw-bold fs-7 mt-6 mb-2">
             Bid changes this would make{" "}
-            <span className="text-muted fw-normal">— dry run only, nothing has been sent to Amazon</span>
+            <span className="text-muted fw-normal">- dry run only, nothing has been sent to Amazon</span>
           </div>
           <Table
             rowKey={(r: any, i?: number) => String(r?.id ?? i)}

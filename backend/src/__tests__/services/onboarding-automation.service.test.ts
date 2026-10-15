@@ -65,7 +65,7 @@ beforeEach(() => {
   } as never);
 });
 
-describe('manual — "I will do it myself" is a complete answer', () => {
+describe('manual, "I will do it myself" is a complete answer', () => {
   it('records the choice and configures nothing', async () => {
     const r = await onboardingAutomationService.apply(USER, { choice: 'manual' });
 
@@ -81,7 +81,7 @@ describe('manual — "I will do it myself" is a complete answer', () => {
   });
 });
 
-describe('auto — the guards that run before anything is written', () => {
+describe('auto, the guards that run before anything is written', () => {
   it('refuses without the beta terms', async () => {
     await expect(onboardingAutomationService.apply(USER, autoInput({ accepted_beta_terms: false })))
       .rejects.toThrow(/beta terms/i);
@@ -109,7 +109,7 @@ describe('auto — the guards that run before anything is written', () => {
   });
 });
 
-describe('auto — what it writes', () => {
+describe('auto, what it writes', () => {
   it('switches Autopilot on in auto mode, never suggest', async () => {
     // The wizard offers two answers. A seller who chose "automate it" and silently got a
     // mode where nothing reaches Amazon until they approve it was not given what they asked
@@ -156,7 +156,7 @@ describe('auto — what it writes', () => {
   });
 });
 
-describe('auto — the stock rule', () => {
+describe('auto, the stock rule', () => {
   it('is not created unless asked for', async () => {
     const r = await onboardingAutomationService.apply(USER, autoInput());
     expect(r.stock_rule_id).toBeNull();
@@ -255,7 +255,7 @@ describe('needsPrompt', () => {
     expect(await onboardingAutomationService.needsPrompt(USER)).toBe(true);
   });
 
-  it('an ANSWER outranks a snooze — it never comes back', async () => {
+  it('an ANSWER outranks a snooze, it never comes back', async () => {
     const now = Math.floor(Date.now() / 1000);
     vi.mocked(userRepository.findById).mockResolvedValue({
       user_type: 3, parent: 0, automation_prompted_at: now - 10_000_000,

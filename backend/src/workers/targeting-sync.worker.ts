@@ -62,7 +62,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       portfolio_id = VALUES(portfolio_id),
       -- keyword_bid deliberately NOT refreshed here. The report's keyword_bid is a
       -- snapshot taken when Amazon generated the report, and re-downloading an older
-      -- report date re-stamps it with the bid current at download time — so this column
+      -- report date re-stamps it with the bid current at download time, so this column
       -- is not a reliable view of the live bid. bid-sync reads the live entity from the
       -- Advertising API and owns this value; overwriting it here clobbered authoritative
       -- bids with stale ones every 4 hours (observed reverting a completed bid
@@ -113,7 +113,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
       ad_group_name = VALUES(ad_group_name), ad_group_id = VALUES(ad_group_id),
       -- keyword_bid deliberately NOT refreshed here. The report's keyword_bid is a
       -- snapshot taken when Amazon generated the report, and re-downloading an older
-      -- report date re-stamps it with the bid current at download time — so this column
+      -- report date re-stamps it with the bid current at download time, so this column
       -- is not a reliable view of the live bid. bid-sync reads the live entity from the
       -- Advertising API and owns this value; overwriting it here clobbered authoritative
       -- bids with stale ones every 4 hours (observed reverting a completed bid

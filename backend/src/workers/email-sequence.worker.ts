@@ -5,6 +5,7 @@ import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/emai
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { aiWeeklyDigestService } from '../services/ai-weekly-digest.service.js';
+import { aiActivityService } from '../services/ai-activity.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
@@ -20,6 +21,8 @@ import {
   sendConnectedInsightEmail,
   sendInactiveLoginEmail,
   sendTrialEndingEmail,
+  sendAiFirstCheckEmail,
+  type AiEmailStats,
   sendDataArrivedEmail,
   sendReconnectRequiredEmail,
   sendWeeklyReportEmail,
@@ -168,7 +171,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       if (NOTIFY_EMAILS[0]) {
-        const note = isConnected ? 'next-step email sent — Amazon connected' : 'next-step email sent — Amazon not yet connected';
+        const note = isConnected ? 'next-step email sent, Amazon connected' : 'next-step email sent, Amazon not yet connected';
         await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, note).catch(
           (err: Error) => logger.warn(`email-worker: admin next-step notification failed: ${err.message}`),
         );
@@ -359,7 +362,35 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
-      await sendTrialEndingEmail(userEmail, userName, trialDaysLeft ?? 3, hasPaymentMethod === true);
+      // What the AI has done so far, when it has done anything. Best-effort: a failed read
+      // sends the plain notice, never none.
+      let ai: AiEmailStats | null = null;
+      if (user?.db_name) {
+        const r = await aiActivityService.retention(user.db_name).catch(() => null);
+        if (r?.has_ai) {
+          ai = {
+            checks: r.checks, keywordsManaged: r.keywords_managed, currency: r.currency,
+            savedAmount: r.saved.amount, savedTerms: r.saved.terms, foundKeywords: r.found.count,
+            successRate: r.success.rate,
+          };
+        }
+      }
+      await sendTrialEndingEmail(userEmail, userName, trialDaysLeft ?? 3, hasPaymentMethod === true, ai);
+      break;
+    }
+
+    case 'ai-first-check': {
+      const user = await userRepository.findById(userId);
+      if (user?.email_subscribed === 0) {
+        logger.info(`email-worker: skipping ai-first-check for userId=${userId} (unsubscribed)`);
+        return;
+      }
+      // Only a live trial: after that the trial banner and weekly emails carry the story.
+      if (user?.stripe_status !== 'trialing' || !job.data.aiCheck) {
+        logger.info(`email-worker: skipping ai-first-check for userId=${userId} (status=${user?.stripe_status})`);
+        return;
+      }
+      await sendAiFirstCheckEmail(user.email ?? email, user.name ?? name, job.data.aiCheck, userId);
       break;
     }
 
@@ -429,7 +460,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         .filter(Boolean);
 
       if (marketplaceIds.length === 0) {
-        logger.warn(`email-worker: weekly-performance userId=${userId} — no active marketplaces, skipping`);
+        logger.warn(`email-worker: weekly-performance userId=${userId}, no active marketplaces, skipping`);
         return;
       }
 
@@ -450,7 +481,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       try {
         onAi = await aiWeeklyDigestService.isOnAiAutomation(user.db_name);
       } catch (err) {
-        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation — ${String(err)}`);
+        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation - ${String(err)}`);
       }
 
       if (onAi) {
@@ -509,7 +540,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       const userName  = user?.name  ?? name;
       await sendOtpReminderEmail(userEmail, userName, userId);
       if (NOTIFY_EMAILS[0]) {
-        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent — email not yet verified').catch(
+        await sendNextStepAdminNotification(NOTIFY_EMAILS[0], userName, userEmail, 'OTP reminder sent, email not yet verified').catch(
           (err: Error) => logger.warn(`email-worker: admin otp-reminder notification failed: ${err.message}`),
         );
       }

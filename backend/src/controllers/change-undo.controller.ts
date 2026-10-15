@@ -37,7 +37,7 @@ async function historyReady(dbName: string): Promise<void> {
   if (!run) {
     run = autopilotSchemaBackfillService.ensureForTenant(dbName).catch((err: unknown) => {
       historyReadyRuns.delete(dbName);
-      logger.warn(`history: could not bring History up to date for ${dbName} — ${(err as Error).message}`);
+      logger.warn(`history: could not bring History up to date for ${dbName} - ${(err as Error).message}`);
     });
     historyReadyRuns.set(dbName, run);
   }
@@ -47,7 +47,7 @@ async function historyReady(dbName: string): Promise<void> {
 function fail(res: Response, err: unknown, where: string): void {
   const message = err instanceof Error ? err.message : String(err);
   const forSeller = err instanceof UndoRefused || /amazon did not/i.test(message);
-  if (!forSeller) logger.error(`history: ${where} failed — ${message}`);
+  if (!forSeller) logger.error(`history: ${where} failed - ${message}`);
   res.status(forSeller ? 400 : 500).json({
     success: false,
     message: forSeller ? message : 'Something went wrong. Please try again.',

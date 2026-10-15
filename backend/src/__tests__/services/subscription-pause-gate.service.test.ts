@@ -23,7 +23,7 @@ describe('subscriptionPauseGate', () => {
     expect(await subscriptionPauseGate.shouldSkip(1, 'rule-evaluation')).toBe(true);
   });
 
-  it('is not paused once the end has passed — a missed webhook cannot pause anyone forever', async () => {
+  it('is not paused once the end has passed, a missed webhook cannot pause anyone forever', async () => {
     limit.mockResolvedValue([{ paused_until: NOW - 1 }]);
     expect(await subscriptionPauseGate.isPaused(1)).toBe(false);
   });

@@ -114,7 +114,7 @@ export function describe(i: HistoryItem, currency: string): Described {
 
   if (i.field === "created") {
     if (i.entity_type.startsWith("negative")) {
-      return { ...base, kind: "blocked", title: `${capital(thing)} was blocked — your ads won't show for it`, fromTo: null };
+      return { ...base, kind: "blocked", title: `${capital(thing)} was blocked, your ads won't show for it`, fromTo: null };
     }
     const kind = i.entity_type === "target" ? "product target" : "keyword";
     const bid = i.new_value != null ? ` at ${money(i.new_value, currency)}` : "";

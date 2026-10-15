@@ -61,7 +61,7 @@ export type PresetAdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORE
 
 export interface RulePreset {
   key: string;                  // 'maintain_acos'
-  name: string;                 // 'Maintain ACoS — Set the Cruise Control'
+  name: string;                 // 'Maintain ACoS, Set the Cruise Control'
   tagline: string;              // short card subtitle
   description: string;          // longer card body
   adType?: PresetAdType;        // defaults to SPONSORED_PRODUCTS when omitted
@@ -76,7 +76,7 @@ export const RULE_PRESETS: RulePreset[] = [
   // ── 1. New Launch ──────────────────────────────────────────────────────────
   {
     key: 'new_launch',
-    name: 'New Launch — Get Found Fast',
+    name: 'New Launch, Get Found Fast',
     tagline: 'For brand-new products (first 4–8 weeks).',
     description:
       'Chases impressions, clicks, early sales and rank. Tolerates a high ACoS on purpose, ' +
@@ -116,7 +116,7 @@ export const RULE_PRESETS: RulePreset[] = [
   // ── 2. Scale Winners ───────────────────────────────────────────────────────
   {
     key: 'scale_winners',
-    name: 'Scale Winners — Pour Fuel on What Works',
+    name: 'Scale Winners, Pour Fuel on What Works',
     tagline: 'Already profitable and want top-line growth.',
     description:
       'Pushes profitable keywords hard while still trimming the worst performers. ' +
@@ -164,10 +164,10 @@ export const RULE_PRESETS: RulePreset[] = [
   // ── 3. Maintain ACoS (recommended default) ─────────────────────────────────
   {
     key: 'maintain_acos',
-    name: 'Maintain ACoS — Set the Cruise Control',
+    name: 'Maintain ACoS, Set the Cruise Control',
     tagline: 'The workhorse for steady-state products.',
     description:
-      'Nudges bids toward a band around your target and — critically — does nothing inside ' +
+      'Nudges bids toward a band around your target and, critically, does nothing inside ' +
       'the acceptable band so bids stop oscillating. The safe default for most products.',
     recommended: true,
     runEveryDays: 7,
@@ -213,7 +213,7 @@ export const RULE_PRESETS: RulePreset[] = [
   // ── 4. Reduce ACoS / Protect Profit ────────────────────────────────────────
   {
     key: 'reduce_acos',
-    name: 'Reduce ACoS — Tighten the Belt',
+    name: 'Reduce ACoS, Tighten the Belt',
     tagline: 'For mature products or when budget is tightening.',
     description:
       'Aggressive on waste, defends margin, and keeps only the clearly cheap winners. ' +
@@ -261,7 +261,7 @@ export const RULE_PRESETS: RulePreset[] = [
   // ── 5. Liquidate / Clear Stock ─────────────────────────────────────────────
   {
     key: 'liquidate',
-    name: 'Liquidate / Clear Stock — Move It',
+    name: 'Liquidate / Clear Stock, Move It',
     tagline: 'Velocity over profit. Clear aging or overstocked inventory.',
     description:
       'Prioritises sales velocity; ACoS is secondary. Requires your Break-even ACoS so it ' +
@@ -307,7 +307,7 @@ export const RULE_PRESETS: RulePreset[] = [
   {
     key: 'sb_grow_the_brand',
     name: 'SB · Grow the Brand',
-    tagline: 'Default for most Sponsored Brands campaigns — a growth/awareness play.',
+    tagline: 'Default for most Sponsored Brands campaigns, a growth/awareness play.',
     description:
       'Leans into reach and new customers: pushes efficient winners and high new-to-brand ' +
       'terms, while trimming laggards and cutting dead weight.',
@@ -471,8 +471,8 @@ export const RULE_PRESETS: RulePreset[] = [
     name: 'SB Video · Grow the Brand (patient)',
     tagline: 'A more patient Grow-the-Brand for Sponsored Brands Video campaigns.',
     description:
-      'Same growth logic as SB Grow the Brand, but more patient — a 45-day window and ' +
-      'higher click thresholds before cutting — because video runs high impressions and ' +
+      'Same growth logic as SB Grow the Brand, but more patient, a 45-day window and ' +
+      'higher click thresholds before cutting, because video runs high impressions and ' +
       'lower direct conversion.',
     adType: 'SPONSORED_BRANDS',
     runEveryDays: 4,
@@ -525,7 +525,7 @@ export const RULE_PRESETS: RulePreset[] = [
   {
     key: 'sd_contextual',
     name: 'SD · Contextual Targeting',
-    tagline: 'Sponsored Display product/category targeting — the closest thing to SP.',
+    tagline: 'Sponsored Display product/category targeting, the closest thing to SP.',
     description:
       'Same logic as Sponsored Products with looser guards and a longer window: pushes ' +
       'winners, trims laggards, and cuts waste on contextual (product/category) targets.',
@@ -578,7 +578,7 @@ export const RULE_PRESETS: RulePreset[] = [
   {
     key: 'sd_audiences',
     name: 'SD · Audiences / Remarketing',
-    tagline: 'For Sponsored Display audience/remarketing — patient, last-click-aware.',
+    tagline: 'For Sponsored Display audience/remarketing, patient, last-click-aware.',
     description:
       'Remarketing assists conversions you do not see on last click, so it judges against ' +
       'a relaxed working target (1.4× your ACoS) and only cuts egregious waste.',

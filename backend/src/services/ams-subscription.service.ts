@@ -53,7 +53,7 @@ export const amsSubscriptionService = {
       const region = (cred.region ?? 'na') as AdsRegion;
       const regionDestinations = getAmsDestinations()[region];
       if (!regionDestinations) {
-        logger.warn(`ams: no destinations configured for Ads region "${region}" — userId=${uid} profile=${profileId} not subscribed`);
+        logger.warn(`ams: no destinations configured for Ads region "${region}", userId=${uid} profile=${profileId} not subscribed`);
         return;
       }
 

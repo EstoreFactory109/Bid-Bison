@@ -30,7 +30,7 @@ beforeEach(() => {
 /** mysql2 hands back [rows, fields]; only rows are read. */
 const rows = (r: unknown[]) => [r, []];
 
-describe('listPlans — the derived digest', () => {
+describe('listPlans, the derived digest', () => {
   it('reads booleans that arrive as the strings "true" and "false"', async () => {
     query
       .mockResolvedValueOnce(rows([{ total: 1 }]))

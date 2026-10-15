@@ -43,7 +43,7 @@ beforeEach(() => {
   findById.mockResolvedValue({ id: 7, email: 'asha@example.com', email_subscribed: 1, weekly_report_subscribed: 1 });
 });
 
-describe('POST /unsubscribe — one-click from the mailbox provider', () => {
+describe('POST /unsubscribe, one-click from the mailbox provider', () => {
   it('unsubscribes the token\'s user and answers 200', async () => {
     const res = mockRes();
     await emailPreferenceController.oneClickUnsubscribe(
@@ -71,7 +71,7 @@ describe('POST /unsubscribe — one-click from the mailbox provider', () => {
   });
 });
 
-describe('GET /unsubscribe — the footer link', () => {
+describe('GET /unsubscribe, the footer link', () => {
   it('still unsubscribes and shows the confirmation page', async () => {
     const res = mockRes();
     await emailPreferenceController.unsubscribe({ query: { token: generateUnsubscribeToken(7) } } as never, res as never);

@@ -65,7 +65,7 @@ const AutomationNote = ({
           bundle to reach a route the router already has.
 
           Styled explicitly rather than with .btn-primary, which the theme paints in its own
-          blue — against an amber ground that reads as two unrelated things stuck together. */}
+          blue, against an amber ground that reads as two unrelated things stuck together. */}
       <button
         type="button"
         onClick={() => navigate(`/automation/autopilot?setup=${target}`)}

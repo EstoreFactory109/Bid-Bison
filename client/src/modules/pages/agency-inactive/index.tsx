@@ -56,7 +56,7 @@ const AgencyInactive = () => {
           Please contact support to activate your agency account.
         </p>
         <p className="mb-5" style={{ color: "#777", fontSize: "0.95rem" }}>
-          Your agency portal — and all of its client accounts — are temporarily
+          Your agency portal, and all of its client accounts, are temporarily
           locked. Once your account is reactivated, sign in again to restore full
           access.
         </p>

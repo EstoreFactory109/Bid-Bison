@@ -29,7 +29,7 @@ const repo = vi.mocked(advertisingRepository.listHarvestedForExport);
 const row = (over: Record<string, unknown> = {}) => ({
   date: '2026-10-01', created_at: 0, remark: null, status: 'success',
   rule_name: 'Keyword harvesting (by Bid Bison AI)',
-  campaign_id: 'c1', campaign_name: 'Jeep — SP', ad_group_id: 'ag1', ad_group_name: 'Tops',
+  campaign_id: 'c1', campaign_name: 'Jeep, SP', ad_group_id: 'ag1', ad_group_name: 'Tops',
   keyword_text: 'jeep soft top', match_type: 'EXACT', new_bid: 0.45, ...over,
 });
 

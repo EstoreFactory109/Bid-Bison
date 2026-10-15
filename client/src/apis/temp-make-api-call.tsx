@@ -44,7 +44,7 @@ export const TempMakeApiCall = async (
     const axiosError = error as { response?: { status?: number } };
     if (axiosError?.response?.status === 401) {
       // Temp-token expired — caller is responsible for redirecting
-      console.warn("[TempMakeApiCall] 401 Unauthorized — temp token may have expired");
+      console.warn("[TempMakeApiCall] 401 Unauthorized, temp token may have expired");
     }
     return { status: false, message: "Something went wrong" };
   }

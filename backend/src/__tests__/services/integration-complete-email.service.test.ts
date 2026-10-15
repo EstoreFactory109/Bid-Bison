@@ -85,7 +85,7 @@ beforeEach(() => {
   queueAdd.mockResolvedValue({ id: 'job-1' });
 });
 
-describe('run — the backlog has drained', () => {
+describe('run, the backlog has drained', () => {
   it('claims the latch and enqueues the email exactly once', async () => {
     await integrationCompleteEmailService.run();
 
@@ -127,7 +127,7 @@ describe('run — the backlog has drained', () => {
   });
 });
 
-describe('run — the backlog is still draining', () => {
+describe('run, the backlog is still draining', () => {
   it('leaves the latch open so the next sweep re-checks', async () => {
     query.mockResolvedValue(backlog(37, 90));
 
@@ -137,7 +137,7 @@ describe('run — the backlog is still draining', () => {
     expect(queueAdd).not.toHaveBeenCalled();
   });
 
-  it('gives up after 21 days — claims the latch WITHOUT sending', async () => {
+  it('gives up after 21 days, claims the latch WITHOUT sending', async () => {
     // Something is wedged. Telling a seller their integration finished when it
     // did not is worse than telling them nothing, so this exit is silent.
     findCandidates.mockResolvedValue([candidate({ first_analysis_email_sent_at: nowSec() - 22 * DAY })]);
@@ -159,7 +159,7 @@ describe('run — the backlog is still draining', () => {
   });
 });
 
-describe('run — accounts with nothing to announce', () => {
+describe('run, accounts with nothing to announce', () => {
   it('skips a half-connected account', async () => {
     connectionState.mockResolvedValue({ spApi: true, advertisingApi: false, both: false });
 
@@ -169,7 +169,7 @@ describe('run — accounts with nothing to announce', () => {
     expect(claimIntegration).not.toHaveBeenCalled();
   });
 
-  it('skips — without claiming — when the tenant DB could not be read', async () => {
+  it('skips, without claiming, when the tenant DB could not be read', async () => {
     // null is "unknown", not "disconnected". Claiming here would cancel an
     // email the account may well still be owed once the DB comes back.
     connectionState.mockResolvedValue(null);
@@ -211,7 +211,7 @@ describe('run — accounts with nothing to announce', () => {
   });
 });
 
-describe('run — one bad tenant does not stop the sweep', () => {
+describe('run, one bad tenant does not stop the sweep', () => {
   it('keeps processing after a per-candidate failure', async () => {
     findCandidates.mockResolvedValue([
       candidate({ id: 1, db_name: 'db_one' }),
@@ -254,7 +254,7 @@ describe('fetchIntegrationSummary', () => {
   });
 });
 
-describe('backfillExistingUsers — the rollout latch', () => {
+describe('backfillExistingUsers, the rollout latch', () => {
   it('closes the latch for pre-existing users on the first run', async () => {
     getValue.mockResolvedValue(null);
     markForExisting.mockResolvedValue(1_284);
@@ -265,7 +265,7 @@ describe('backfillExistingUsers — the rollout latch', () => {
     expect(setValue).toHaveBeenCalledWith('integration_complete_email_backfill_done', 'true');
   });
 
-  it('never runs twice — a restart must not disqualify a live candidate', async () => {
+  it('never runs twice, a restart must not disqualify a live candidate', async () => {
     // An account mid-backfill right now has first_analysis set and the latch
     // open; re-running the backfill would mark it handled and eat its email.
     getValue.mockResolvedValue('true');

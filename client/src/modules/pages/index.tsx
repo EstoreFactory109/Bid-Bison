@@ -358,7 +358,7 @@ const PageIndex = () => {
 
               <PageRouter key={selectedAccountKey} />
               {/* Asks accounts that signed up before the onboarding step existed. It
-                  decides for itself whether to open — and stays shut once an answer,
+                  decides for itself whether to open, and stays shut once an answer,
                   including a decline, has been recorded. */}
               <AutomationPromptModal />
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign

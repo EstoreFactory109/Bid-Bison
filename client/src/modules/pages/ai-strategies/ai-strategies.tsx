@@ -1,4 +1,4 @@
-import { Button, Popconfirm, Select, Table, Tag, Tooltip } from "antd";
+import { Button, Dropdown, Modal, Popconfirm, Segmented, Table, Tag, Tooltip } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { httpClient } from "../../../core/api/httpClient";
@@ -7,7 +7,6 @@ import {
   DisplayNotification,
   GetMarketplaceDropdown,
   getPreferredMarketplaceId,
-  GetMarketplaceList,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
 import AutomationNote from "../../../component/automation-note";
@@ -18,7 +17,8 @@ import StrategyClientsModal from "./lib/strategy-clients-modal";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
-import { DownOutlined } from "@ant-design/icons";
+import AiOverviewCard from "../../../component/ai-activity/ai-overview-card";
+import { DownOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
 
 /**
  * AI Strategies page.
@@ -49,6 +49,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   const [strategiesPageSize, setStrategiesPageSize] = useState(10);
 
   const [setupOpen, setSetupOpen] = useState(false);
+  // Which ad type's presets are showing in "Start a new strategy".
+  const [presetType, setPresetType] = useState<string>("SPONSORED_PRODUCTS");
   // The strategy whose preset is being switched ("Change strategy"), or null.
   const [changing, setChanging] = useState<any>(null);
   const [selectedPreset, setSelectedPreset] = useState(null);
@@ -133,7 +135,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   const openBroadcast = (preset) => {
     setBroadcastPreset(preset);
-    setBroadcastInitial(null); // fresh broadcast — use the preset's own defaults
+    setBroadcastInitial(null); // fresh broadcast, use the preset's own defaults
     setBroadcastOpen(true);
   };
 
@@ -365,137 +367,106 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     setClientsModalOpen(true);
   };
 
+  const campaignNames = (cl: unknown): string[] => {
+    try {
+      const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
+      return Object.values(obj || {}) as string[];
+    } catch {
+      return [];
+    }
+  };
+
+  const confirmDelete = (r: any) =>
+    Modal.confirm({
+      title: `Delete "${r?.name ?? "this strategy"}"?`,
+      content: "It stops managing its campaigns. Bids already sent to Amazon stay as they are.",
+      okText: "Delete",
+      okButtonProps: { danger: true },
+      onOk: () => deleteStrategy(r?.id),
+    });
+
+  // Seller view: one column per question a seller asks — what is it, is it on, what is it
+  // aiming for, what may it bid, and what can I do with it. Details live behind the expand
+  // arrow (results) and the ⋯ menu (rules, log, delete).
   const strategyColumns = [
     {
       title: "Strategy",
       dataIndex: "name",
-      render: (t) => (
-        <div className="fw-semibold">{t || "-"}</div>
-      ),
+      render: (t, r) => {
+        const names = campaignNames(r?.campaign_list);
+        return (
+          <div className="d-flex flex-column">
+            <span className="fw-bold text-gray-900">{t || "-"}</span>
+            {names.length > 0 && (
+              <Tooltip title={names.join(", ")}>
+                <span className="text-muted fs-7" style={{ cursor: "default" }}>
+                  {names.length} campaign{names.length !== 1 ? "s" : ""}
+                </span>
+              </Tooltip>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: "Status",
       dataIndex: "rule_status",
+      width: 110,
       render: (t) =>
-        t === "ACTIVE" ? (
-          <Tag color="green">Active</Tag>
+        t === "ACTIVE" ? <Tag color="green" className="m-0">Active</Tag> : <Tag className="m-0">Paused</Tag>,
+    },
+    {
+      title: "Goal",
+      dataIndex: "target_acos",
+      render: (t, r) => (
+        <div className="d-flex flex-column">
+          <span className="text-gray-900">{t === null || t === undefined ? "-" : `ACoS ${t}%`}</span>
+          {r?.break_even != null && <span className="text-muted fs-7">Break-even {r.break_even}%</span>}
+        </div>
+      ),
+    },
+    {
+      title: "Bid range",
+      dataIndex: "bid_floor",
+      render: (_t, r) =>
+        r?.bid_floor == null && r?.bid_ceiling == null ? (
+          "-"
         ) : (
-          <Tag color="default">Paused</Tag>
+          <span className="text-gray-900">
+            {r?.bid_floor != null ? `${currencySign}${r.bid_floor}` : "-"} – {r?.bid_ceiling != null ? `${currencySign}${r.bid_ceiling}` : "-"}
+          </span>
         ),
     },
     {
-      title: "Target ACoS",
-      dataIndex: "target_acos",
-      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
-    },
-    {
-      title: "Break-even",
-      dataIndex: "break_even",
-      render: (t) => (t === null || t === undefined ? "-" : `${t}%`),
-    },
-    {
-      title: "Bid Floor",
-      dataIndex: "bid_floor",
-      render: (t) => (t === null || t === undefined ? "-" : `${currencySign}${t}`),
-    },
-    {
-      title: "Bid Ceiling",
-      dataIndex: "bid_ceiling",
-      render: (t) => (t === null || t === undefined ? "-" : `${currencySign}${t}`),
-    },
-    {
-      title: "Campaigns",
-      dataIndex: "campaign_list",
-      render: (cl, r) => {
-        try {
-          const obj = typeof cl === "string" ? JSON.parse(cl) : cl || {};
-          const names = Object.values(obj || {}) as string[];
-          if (!names.length) return "-";
-          return (
-            <Tooltip title={names.join(", ")}>
-              <span style={{ cursor: "default" }}>
-                {names.length} campaign{names.length !== 1 ? "s" : ""}
-              </span>
-            </Tooltip>
-          );
-        } catch {
-          return "-";
-        }
-      },
-    },
-    {
-      title: "View",
-      width: 56,
+      title: "",
+      key: "actions",
+      align: "right" as const,
       render: (_t, r) => (
-        <Tooltip title="View strategy details">
-          <span style={{ cursor: "pointer" }} onClick={() => openStrategyView(r?.id)}>
-            <i className="fas fa-eye text-primary fs-3" />
-          </span>
-        </Tooltip>
-      ),
-    },
-    ...(isAgency
-      ? [
-          {
-            title: "Clients",
-            width: 70,
-            render: (_t, r) => (
-              <Tooltip title="View per-client status">
-                <span style={{ cursor: "pointer" }} onClick={() => openClientsModal(r)}>
-                  <i className="fas fa-users text-info fs-3" />
-                </span>
-              </Tooltip>
-            ),
-          },
-        ]
-      : []),
-    {
-      title: "Logs",
-      width: 60,
-      render: (_t, r) => (
-        <Tooltip title="View automation log">
-          <span
-            style={{ cursor: "pointer" }}
-            onClick={() => {
-              setSelectedActionLog(r);
-              setActionLogOpen(true);
+        <div className="d-flex gap-2 justify-content-end align-items-center">
+          {r?.rule_status === "ACTIVE" ? (
+            <Button size="small" onClick={() => setStatus(r?.id, "INACTIVE")}>Pause</Button>
+          ) : (
+            <Button size="small" type="primary" onClick={() => setStatus(r?.id, "ACTIVE")}>Activate</Button>
+          )}
+          <Button size="small" onClick={() => setChanging(r)}>Change</Button>
+          <Dropdown
+            trigger={["click"]}
+            menu={{
+              items: [
+                { key: "view", label: "View rules" },
+                { key: "log", label: "Automation log" },
+                { type: "divider" },
+                { key: "delete", label: <span className="text-danger">Delete</span> },
+              ],
+              onClick: ({ key }) => {
+                if (key === "view") openStrategyView(r?.id);
+                else if (key === "log") { setSelectedActionLog(r); setActionLogOpen(true); }
+                else if (key === "delete") confirmDelete(r);
+              },
             }}
           >
-            <i className="fas fa-history text-primary fs-3" />
-          </span>
-        </Tooltip>
-      ),
-    },
-    {
-      title: "Actions",
-      render: (_t, r) => (
-        <div className="d-flex gap-2 flex-wrap">
-          <Button size="small" onClick={() => setChanging(r)}>
-            Change strategy
-          </Button>
-          {r?.rule_status === "ACTIVE" ? (
-            <Button size="small" onClick={() => setStatus(r?.id, "INACTIVE")}>
-              Pause
-            </Button>
-          ) : (
-            <Button
-              size="small"
-              type="primary"
-              onClick={() => setStatus(r?.id, "ACTIVE")}
-            >
-              Activate
-            </Button>
-          )}
-          <Popconfirm
-            title="Delete this strategy?"
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => deleteStrategy(r?.id)}
-          >
-            <Button size="small" danger>
-              Delete
-            </Button>
-          </Popconfirm>
+            <Button size="small" icon={<MoreOutlined />} aria-label="More actions" />
+          </Dropdown>
         </div>
       ),
     },
@@ -562,7 +533,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="d-flex align-items-center gap-2">
           <span
             className="btn btn-icon bg-light btn-active-color-success btn-sm"
-            title="Edit strategy — changes re-broadcast to every client, and apply it to clients that don't have it yet"
+            title="Edit strategy, changes re-broadcast to every client, and apply it to clients that don't have it yet"
             onClick={() => openReBroadcast(r)}
           >
             <i className="ki-outline ki-pencil fs-2 text-success" />
@@ -627,20 +598,26 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                     : "Pick a goal, enter your target ACoS, and let Bid Bison manage your bids."}
                 </span>
               </div>
-              {!isAgency && (
-                <div className="card-toolbar">
-                  <Select
-                    className="w-250px"
-                    size="large"
-                    placeholder="Select marketplace"
-                    options={GetMarketplaceList(marketplaceList)}
-                    value={selectedMarketplace}
-                    open={false}
-                    suffixIcon={null}
-                    style={{ pointerEvents: 'none' }}
-                  />
-                </div>
-              )}
+              <div className="card-toolbar d-flex align-items-center gap-3">
+                {!isAgency && selectedMarketplace && (
+                  <span className="d-flex align-items-center gap-2 border border-gray-300 rounded px-3 py-2 fs-7 text-gray-800">
+                    <img
+                      src={`/assets/media/domainImage/${selectedMarketplace}.png`}
+                      alt=""
+                      style={{ width: 18, height: 18, objectFit: "contain" }}
+                      onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+                    />
+                    {marketplaceName || selectedMarketplace}
+                  </span>
+                )}
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => document.getElementById("strategy-presets")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                >
+                  New strategy
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -649,7 +626,10 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="col-xxl-12">
           <div className="card">
             <div className="card-header border-0 flex-column align-items-stretch pt-5">
-              <div className="card-title fw-bold fs-4 mb-4">Your strategies</div>
+              <div className="card-title d-flex align-items-baseline gap-2 mb-4">
+                <span className="fw-bold fs-4">Your strategies</span>
+                {strategies.length > 0 && <span className="text-muted fs-7">{strategies.length}</span>}
+              </div>
               {/* The only addition to this page. Someone picking presets by hand has no way
                   to discover that the same thing can be done for them. */}
               <AutomationNote target="bid" what="strategies" />
@@ -712,65 +692,75 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
         </div>
 
-        {/* Strategy cards — grouped by ad type */}
-        <div className="col-xxl-12">
-          <div className="fs-3 fw-bold text-gray-900 mb-4">AI Strategy Presets</div>
-          {presetsLoading ? (
-            <div className="text-center py-10">
-              <div className="spinner-border text-primary" role="status" />
+        {!isAgency && (
+          <div className="col-xxl-12">
+            <AiOverviewCard marketplaceId={selectedMarketplace} />
+          </div>
+        )}
+
+        {/* Start a new strategy — one ad type at a time */}
+        <div className="col-xxl-12" id="strategy-presets">
+          <div className="card">
+            <div className="card-header border-0 pt-5 align-items-center flex-wrap gap-3">
+              <div className="card-title d-flex flex-column m-0">
+                <span className="fw-bold fs-4">Start a new strategy</span>
+                <span className="text-muted fs-7">
+                  {isAgency ? "Pick a goal and apply it to every client." : "Pick the goal that fits your product; you set the target ACoS next."}
+                </span>
+              </div>
+              {adTypeGroups.length > 1 && (
+                <Segmented
+                  value={adTypeGroups.some((g) => g.type === presetType) ? presetType : adTypeGroups[0]?.type}
+                  onChange={(v) => setPresetType(String(v))}
+                  options={adTypeGroups.map((g) => ({ label: g.label, value: g.type }))}
+                />
+              )}
             </div>
-          ) : (
-            adTypeGroups.map((group) => (
-              <div className="mb-8" key={group.type}>
-                <div className="fs-5 fw-bold text-gray-800 mb-3">
-                  {group.label}
+            <div className="card-body pt-2">
+              {presetsLoading ? (
+                <div className="text-center py-10">
+                  <div className="spinner-border text-primary" role="status" />
                 </div>
-                <div className="row g-5">
-                  {group.items.map((p) => (
+              ) : (
+                <div className="row g-4">
+                  {(adTypeGroups.find((g) => g.type === presetType) ?? adTypeGroups[0])?.items.map((p) => (
                     <div className="col-md-6 col-xl-4" key={p?.key}>
-                      <div className="card h-100 border">
-                        <div className="card-body d-flex flex-column">
-                          <div className="d-flex align-items-center justify-content-between mb-2">
-                            <span className="fs-4 fw-bold">{p?.name}</span>
-                            {p?.recommended && <Tag color="gold">Recommended</Tag>}
-                          </div>
-                          <div className="fw-semibold text-gray-700 mb-2">
-                            {p?.tagline}
-                          </div>
-                          <div className="text-muted fs-7 mb-4 flex-grow-1">
+                      <div
+                        className={`h-100 rounded border ${p?.recommended ? "border-primary" : "border-gray-300"} p-5 d-flex flex-column`}
+                        style={{ transition: "box-shadow .15s" }}
+                        onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.boxShadow = "0 4px 16px rgba(0,0,0,.06)"; }}
+                        onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.boxShadow = "none"; }}
+                      >
+                        <div className="d-flex align-items-start justify-content-between gap-2 mb-1">
+                          <span className="fs-5 fw-bold text-gray-900">{p?.name}</span>
+                          {p?.recommended && <Tag color="blue" className="m-0">Recommended</Tag>}
+                        </div>
+                        <div className="fw-semibold text-gray-700 fs-7 mb-2">{p?.tagline}</div>
+                        <Tooltip title={p?.description} placement="bottom" mouseEnterDelay={0.6}>
+                          <div
+                            className="text-muted fs-7 mb-4 flex-grow-1"
+                            style={{ display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}
+                          >
                             {p?.description}
                           </div>
-                          <div className="d-flex align-items-center justify-content-between">
-                            <span className="text-muted fs-8">
-                              {p?.tiers?.length || 0} rules ·{" "}
-                              {p?.needs_break_even
-                                ? "needs break-even ACoS"
-                                : "needs target ACoS"}
-                            </span>
-                            {isAgency ? (
-                              <button
-                                className="btn btn-sm btn-primary fw-bold"
-                                onClick={() => openBroadcast(p)}
-                              >
-                                Apply to All Clients
-                              </button>
-                            ) : (
-                              <button
-                                className="btn btn-sm btn-primary fw-bold"
-                                onClick={() => openSetup(p)}
-                              >
-                                Set up
-                              </button>
-                            )}
-                          </div>
+                        </Tooltip>
+                        <div className="d-flex align-items-center justify-content-between gap-2">
+                          <span className="text-muted fs-8">
+                            {p?.needs_break_even ? "Needs break-even ACoS" : "Needs target ACoS"}
+                          </span>
+                          {isAgency ? (
+                            <Button type="primary" size="small" onClick={() => openBroadcast(p)}>Apply to all clients</Button>
+                          ) : (
+                            <Button type="primary" size="small" onClick={() => openSetup(p)}>Set up</Button>
+                          )}
                         </div>
                       </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            ))
-          )}
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

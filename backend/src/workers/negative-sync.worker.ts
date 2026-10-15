@@ -131,7 +131,7 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
     if (!entityClean[entity]) {
       logger.warn(
         `negative-sync: skipping ${entity} reconcile userId=${userId} marketplace=${marketplaceId} ` +
-        `— a listing failed this run, so absent rows cannot be distinguished from removed ones`,
+        `- a listing failed this run, so absent rows cannot be distinguished from removed ones`,
       );
       continue;
     }

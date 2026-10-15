@@ -147,7 +147,7 @@ const SponsoredBrand = (props) => {
         // group there is nowhere to put it and the campaign launches unable to serve.
         step: "step2",
         message: !all_data?.ad_group?.length
-          ? "Add an ad group on the Add Ad Group step — the ad and its creative live inside it"
+          ? "Add an ad group on the Add Ad Group step, the ad and its creative live inside it"
           : "",
       },
       {
@@ -164,7 +164,7 @@ const SponsoredBrand = (props) => {
         // Amazon rejects an SB campaign that is not scoped to a Brand Registry brand.
         step: "step5",
         message: !all_data?.brand_entity_id
-          ? "Select a brand on the Create an Ad step — Sponsored Brands campaigns require one"
+          ? "Select a brand on the Create an Ad step, Sponsored Brands campaigns require one"
           : "",
       },
       {
@@ -180,7 +180,7 @@ const SponsoredBrand = (props) => {
         // stranded without an ad.
         step: "step5",
         message: !all_data?.brand_logo_asset_id
-          ? "Upload a brand logo on the Create an Ad step — Amazon rejects a Sponsored Brands ad without one"
+          ? "Upload a brand logo on the Create an Ad step, Amazon rejects a Sponsored Brands ad without one"
           : "",
       },
       {
@@ -256,7 +256,7 @@ const SponsoredBrand = (props) => {
       <Spin
         spinning={loading}
         fullscreen
-        tip="Creating your campaign on Amazon — this can take a few seconds."
+        tip="Creating your campaign on Amazon, this can take a few seconds."
       />
       <div
         className="stepper stepper-pills stepper-column d-flex flex-column flex-lg-row align-items-start"
@@ -345,8 +345,8 @@ const SponsoredBrand = (props) => {
 
             <div>
               {/* Launch only on the final step. It used to render on every step, so the
-                  campaign could be submitted before the ad — the brand, headline and
-                  products — had been filled in at all. */}
+                  campaign could be submitted before the ad, the brand, headline and
+                  products, had been filled in at all. */}
               {isLastStep ? (
                 <button
                   type="button"

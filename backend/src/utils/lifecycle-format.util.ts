@@ -58,7 +58,7 @@ export const positivePercent = (n: unknown): string | null => (isPositive(n) ? f
  * spec's "▲ 6%" / "▼ 3%". An em dash when there is nothing to compare against.
  */
 export function formatChange(pct: number | null): string {
-  if (pct === null || !Number.isFinite(pct)) return '—';
+  if (pct === null || !Number.isFinite(pct)) return '-';
   if (Math.abs(pct) < 0.5) return '0%';
   return `${pct > 0 ? '▲' : '▼'} ${Math.round(Math.abs(pct))}%`;
 }

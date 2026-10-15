@@ -71,7 +71,7 @@ describe('flow 2 schedule and conditions', () => {
     expect(at('flow2_email07')).toBe('2026-10-19T16:00:00.000Z');
   });
 
-  it('has seven emails — the real-case-study 04 is not sent — and only 06 from Jimi', () => {
+  it('has seven emails, the real-case-study 04 is not sent, and only 06 from Jimi', () => {
     expect(flow2.emails.map((e) => e.file)).not.toContain('flow-2/04-case-study-real-version.html');
     expect(flow2.emails).toHaveLength(7);
     expect(flow2.emails.filter((e) => e.sender === 'jimi').map((e) => e.key)).toEqual(['flow2_email06']);
@@ -180,7 +180,7 @@ describe('flow 4 schedule and conditions', () => {
     expect(at('flow4_email06', { cancel_date: CANCEL })).toBe('2026-12-19T17:00:00.000Z');
   });
 
-  it('sends each 03 only for its own reason — none for "other" or no answer', () => {
+  it('sends each 03 only for its own reason, none for "other" or no answer', () => {
     // 03a is the annual offer, hidden for now even for its own reason.
     expect(by['flow4_email03a']!.skipIf!({ cancel_reason_key: 'price' })).toContain('hidden until');
     expect(by['flow4_email03a']!.skipIf!({ cancel_reason_key: 'other' })).toBe('cancel reason is not "price"');

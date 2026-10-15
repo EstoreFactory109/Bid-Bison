@@ -50,7 +50,7 @@ describe('isLifecycleAccount', () => {
   });
 });
 
-describe('isActivated — card on file AND automation on', () => {
+describe('isActivated, card on file AND automation on', () => {
   const user = { stripe_id: 'cus_1', db_name: 'esf_db_x' };
 
   it('is false without a Stripe customer, without asking anyone', async () => {
@@ -75,7 +75,7 @@ describe('isActivated — card on file AND automation on', () => {
     expect(await account.isActivated(user)).toBe(false);
   });
 
-  it('is unknown — not false — when Stripe or the tenant DB cannot answer', async () => {
+  it('is unknown, not false, when Stripe or the tenant DB cannot answer', async () => {
     hasPaymentMethodOrUnknown.mockResolvedValue(null);
     query.mockResolvedValue([[{ 1: 1 }]]);
     expect(await account.isActivated(user)).toBeNull();

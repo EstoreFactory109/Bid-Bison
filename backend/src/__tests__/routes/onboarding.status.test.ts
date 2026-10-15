@@ -18,7 +18,7 @@ describe('resolveSpMarketplace', () => {
     ])).toEqual({ id: 'A1F83G8C2ARO7P', name: 'United Kingdom' });
   });
 
-  it('ignores Advertising-API rows — the wizard is keyed on the SP marketplace', () => {
+  it('ignores Advertising-API rows, the wizard is keyed on the SP marketplace', () => {
     expect(resolveSpMarketplace([
       { credential_type: 'Advertising-API', marketplace_id: 'ATVPDKIKX0DER', marketplace: 'USA' },
       { credential_type: 'SP-API', marketplace_id: 'A1F83G8C2ARO7P', marketplace: 'United Kingdom' },

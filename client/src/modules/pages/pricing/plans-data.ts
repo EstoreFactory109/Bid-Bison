@@ -146,7 +146,7 @@ export function mergePlans(
       ...copy,
       live,
       // The static fallback is a monthly amount, so it is never shown as yearly.
-      displayPrice: live?.formatted_price ?? (interval === "month" ? copy.price : "—"),
+      displayPrice: live?.formatted_price ?? (interval === "month" ? copy.price : "-"),
     };
   });
 }

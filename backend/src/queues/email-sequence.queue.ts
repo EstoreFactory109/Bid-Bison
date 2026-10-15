@@ -29,6 +29,8 @@ export type EmailJobData = {
     | 'otp-reminder'
     // Billing: fired from the Stripe customer.subscription.trial_will_end webhook
     | 'trial-ending'
+    // One-shot, to a seller on a trial, after the AI's first finished check.
+    | 'ai-first-check'
     // Sent to the user once the whole onboarding backfill has landed — the
     // follow-up to data-arrived for accounts too large to finish in one pass.
     | 'integration-complete'
@@ -50,6 +52,8 @@ export type EmailJobData = {
   trialDaysLeft?: number;
   /** trial-ending: whether a card is already on file (changes the copy + subject). */
   hasPaymentMethod?: boolean;
+  /** ai-first-check: counts from that first check, as the email states them. */
+  aiCheck?: { seen: number; left_alone: number; adjusted: number; measuring: number };
 };
 
 export const emailSequenceQueue = new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {

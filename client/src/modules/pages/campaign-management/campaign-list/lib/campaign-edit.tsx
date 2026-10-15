@@ -390,7 +390,7 @@ export default function ({
           <button type="button" className="btn btn-light-danger fs-7" onClick={onHide}>
             Close
           </button>
-          <Tooltip title={isPaused ? "Only status will be updated — other fields are locked while paused." : ""}>
+          <Tooltip title={isPaused ? "Only status will be updated, other fields are locked while paused." : ""}>
             <span>
               <button
                 type="button"

@@ -1478,7 +1478,7 @@ const DaypartingConfiguration = (props) => {
                 : ` Slots from ${fmtHr(startHour, startMinute)} to ${fmtHr(endHour, endMinute)} (inclusive) will be updated.`}
               {todaySel && (
                 <span>
-                  {" "}Today is <strong>{todayKey}</strong> — hours before <strong>{fmtCurHr(curHour)}</strong> are not selectable for today.
+                  {" "}Today is <strong>{todayKey}</strong>, hours before <strong>{fmtCurHr(curHour)}</strong> are not selectable for today.
                 </span>
               )}
             </div>

@@ -73,7 +73,7 @@ describe('roundBidForMarketplace', () => {
     expect(roundBidForMarketplace(1.2349, US)).toBe(1.23);
   });
 
-  it('rounds to whole yen — a fractional yen is not a bid Amazon accepts', () => {
+  it('rounds to whole yen, a fractional yen is not a bid Amazon accepts', () => {
     expect(roundBidForMarketplace(12.34, JP)).toBe(12);
     expect(roundBidForMarketplace(12.6, JP)).toBe(13);
   });

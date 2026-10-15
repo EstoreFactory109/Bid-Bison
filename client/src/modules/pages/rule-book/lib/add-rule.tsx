@@ -116,7 +116,7 @@ function AddRuleBookModal(props) {
   const [details, setDetails] = useState({
     marketplace_id: selectedMarketplace,
     name: "",
-    advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD — single for normal users
+    advertising_type: "SPONSORED_PRODUCTS", // SP (default) | SB | SD, single for normal users
     // Default to SP-only even for agency broadcast — pre-selecting all three ad types locked
     // Rule Type to "Bid" from the moment the modal opened (see hasNonSp below), making the field
     // look unclickable. Agencies can still opt into SB/SD explicitly via the Ad Type field.
@@ -175,7 +175,7 @@ function AddRuleBookModal(props) {
 
     if (unit === "days") {
       if (!n || n <= 1) return "Runs once a day.";
-      return `Runs once every ${n} days — counted from its last run.`;
+      return `Runs once every ${n} days, counted from its last run.`;
     }
     if (unit === "weeks") {
       const days = (details?.schedule_week_days as string[] | null) || [];
@@ -184,7 +184,7 @@ function AddRuleBookModal(props) {
         .map((day) => String(day).charAt(0).toUpperCase() + String(day).slice(1))
         .join(", ");
       if (!n || n <= 1) return `Runs on ${named}, every week.`;
-      return `Runs on ${named}, every ${n} weeks — counted from the week the rule is created.`;
+      return `Runs on ${named}, every ${n} weeks, counted from the week the rule is created.`;
     }
     return "";
   };
@@ -529,7 +529,7 @@ function AddRuleBookModal(props) {
         const response = await MakeApiCall("agency/broadcast/rule", "post", broadcastPayload, true);
         if (response?.status) {
           const summary = (response?.data as any)?.data ?? response?.data;
-          const msg = `Broadcast complete — ${summary?.applied ?? 0} clients updated, ${summary?.failed ?? 0} failed, ${summary?.no_campaigns ?? 0} had no campaigns.`;
+          const msg = `Broadcast complete - ${summary?.applied ?? 0} clients updated, ${summary?.failed ?? 0} failed, ${summary?.no_campaigns ?? 0} had no campaigns.`;
           DisplayNotification("success", "Broadcast Successful", msg);
           onSuccess();
           onHide();
@@ -1284,7 +1284,7 @@ function AddRuleBookModal(props) {
                           <div className="alert alert-warning py-2 px-4 mt-2 mb-0 fs-8" style={{ borderRadius: 6 }}>
                             <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
                             This sub-rule's scope decides which selected campaign types it
-                            runs on — <strong>Keywords</strong> also applies to Sponsored
+                            runs on, <strong>Keywords</strong> also applies to Sponsored
                             Brands, <strong>Targets</strong> also applies to Sponsored
                             Display, and <strong>Campaigns/Portfolios/Products</strong> apply
                             to Sponsored Products only. It's automatically skipped for any
@@ -2336,7 +2336,7 @@ function AddRuleBookModal(props) {
                                 options={[
                                   { label: "No", value: "no" },
                                   {
-                                    label: "Yes — block wasteful terms",
+                                    label: "Yes, block wasteful terms",
                                     value: "yes",
                                   },
                                 ]}
@@ -2652,7 +2652,7 @@ function AddRuleBookModal(props) {
                                     <strong>Min Bid Floor:</strong> Keywords
                                     whose current bid is already at or below the
                                     min value will be{" "}
-                                    <strong>skipped</strong> — the rule will
+                                    <strong>skipped</strong>, the rule will
                                     never raise a bid.
                                   </>
                                 }

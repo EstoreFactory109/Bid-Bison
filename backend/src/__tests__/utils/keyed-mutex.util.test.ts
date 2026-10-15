@@ -39,7 +39,7 @@ function deferred<T = void>() {
 const flush = () => new Promise<void>((r) => setImmediate(r));
 
 describe('mutual exclusion on the same key', () => {
-  it('serialises two callers — the second waits for the first to settle', async () => {
+  it('serialises two callers, the second waits for the first to settle', async () => {
     const order: string[] = [];
     const first = deferred();
 
@@ -232,7 +232,7 @@ describe('return-value transparency', () => {
   });
 });
 
-describe('activeLockCount — the map does not grow without bound', () => {
+describe('activeLockCount, the map does not grow without bound', () => {
   it('returns to 0 once all work settles', async () => {
     // The `chains.delete` on the tail is what prevents an unbounded Map keyed
     // by every tenant DB name the process has ever seen.
@@ -300,7 +300,7 @@ describe('activeLockCount — the map does not grow without bound', () => {
 });
 
 describe('process-local scope', () => {
-  it('is documented as process-local — a second process would NOT be excluded', () => {
+  it('is documented as process-local, a second process would NOT be excluded', () => {
     // Recorded as an assertion because the module header calls it out: if the
     // backend is ever scaled to multiple containers this must become a Redis
     // lock. A process-local mutex cannot see writers in another process, so the

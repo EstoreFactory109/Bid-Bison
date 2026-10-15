@@ -19,7 +19,7 @@ import {
 } from '../../utils/autopilot-access.util.js';
 
 describe('parseAllowedUserIds', () => {
-  it('returns null when unset — unrestricted, not "allow nobody"', () => {
+  it('returns null when unset, unrestricted, not "allow nobody"', () => {
     expect(parseAllowedUserIds(undefined)).toBeNull();
   });
 

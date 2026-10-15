@@ -70,7 +70,7 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
   // would produce a failed job every week, burn both retries, and bury real failures in
   // the admin queue dashboard. A disabled platform is an expected state, not an error.
   if (!(await appSettingsRepository.getAutopilotEnabled())) {
-    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — disabled platform-wide`);
+    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId}, disabled platform-wide`);
     return;
   }
 
@@ -80,7 +80,7 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
   const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
   const verdict = shouldSkip(settings);
   if (verdict.skip) {
-    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} — ${verdict.reason}`);
+    logger.info(`autopilot: skipping userId=${userId} mkt=${marketplaceId} - ${verdict.reason}`);
     return;
   }
 

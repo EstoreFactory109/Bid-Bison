@@ -40,7 +40,7 @@ beforeEach(() => {
   delete process.env['TENANT_DB_POOL_LIMIT'];
 });
 
-describe('assertSafeDbName — accepted', () => {
+describe('assertSafeDbName, accepted', () => {
   const valid = [
     'esf_db_a1b2c3d4e5_john_smith',
     'esf',
@@ -57,7 +57,7 @@ describe('assertSafeDbName — accepted', () => {
   });
 });
 
-describe('assertSafeDbName — rejected', () => {
+describe('assertSafeDbName, rejected', () => {
   const injection = [
     ['a backtick, which could close the SQL quoting', 'esf`db'],
     ['a semicolon', 'esf;DROP DATABASE x'],
@@ -91,14 +91,14 @@ describe('assertSafeDbName — rejected', () => {
     expect(() => assertSafeDbName('BAD-NAME')).toThrow('Unsafe tenant database name: BAD-NAME');
   });
 
-  it('is anchored — a valid substring does not rescue an invalid name', () => {
+  it('is anchored, a valid substring does not rescue an invalid name', () => {
     expect(() => assertSafeDbName('esf_db_valid; DROP DATABASE x')).toThrow();
     expect(() => assertSafeDbName('!esf_db_valid')).toThrow();
     expect(() => assertSafeDbName('esf_db_valid!')).toThrow();
   });
 });
 
-describe('getTenantPool — guarding and caching', () => {
+describe('getTenantPool, guarding and caching', () => {
   it('refuses an unsafe name BEFORE creating any pool', () => {
     expect(() => getTenantPool('BAD-NAME')).toThrow(/Unsafe tenant database name/);
     expect(createPool).not.toHaveBeenCalled();
@@ -147,7 +147,7 @@ describe('getTenantPool — guarding and caching', () => {
   });
 });
 
-describe('getTenantPool — TENANT_DB_POOL_LIMIT', () => {
+describe('getTenantPool, TENANT_DB_POOL_LIMIT', () => {
   const limitOf = () => {
     getTenantPool(freshName());
     return (createPool.mock.calls.at(-1)?.[0] as { connectionLimit: number }).connectionLimit;
@@ -194,7 +194,7 @@ describe('getTenantPool — TENANT_DB_POOL_LIMIT', () => {
     const before = (createPool.mock.calls.at(-1)?.[0] as { connectionLimit: number }).connectionLimit;
 
     process.env['TENANT_DB_POOL_LIMIT'] = '20';
-    getTenantPool(name); // cached — not recreated
+    getTenantPool(name); // cached, not recreated
     expect((createPool.mock.calls.at(-1)?.[0] as { connectionLimit: number }).connectionLimit).toBe(before);
   });
 });
@@ -219,7 +219,7 @@ describe('evictTenantPool', () => {
     await expect(evictTenantPool('esf_db_never_created')).resolves.toBeUndefined();
   });
 
-  it('swallows an error from pool.end() — the pool may already be broken', async () => {
+  it('swallows an error from pool.end(), the pool may already be broken', async () => {
     // Eviction is called precisely when the pool is in a bad state, so a
     // throwing end() must not propagate and abort the caller's recovery.
     const name = freshName();
@@ -240,7 +240,7 @@ describe('evictTenantPool', () => {
     expect(getTenantPool(name)).not.toBe(first);
   });
 
-  it('does not validate the name — eviction of a bad name is harmless', async () => {
+  it('does not validate the name, eviction of a bad name is harmless', async () => {
     await expect(evictTenantPool('BAD-NAME')).resolves.toBeUndefined();
   });
 });

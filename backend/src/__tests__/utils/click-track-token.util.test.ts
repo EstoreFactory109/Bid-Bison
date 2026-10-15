@@ -50,7 +50,7 @@ describe('generateClickToken', () => {
     );
   });
 
-  it('is deterministic — the token in a delivered email keeps working', () => {
+  it('is deterministic, the token in a delivered email keeps working', () => {
     expect(generateClickToken(1, 'connect', 'email1')).toBe(
       generateClickToken(1, 'connect', 'email1'),
     );
@@ -71,7 +71,7 @@ describe('generateClickToken', () => {
     expect(sig).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('does NOT encode the destination URL — that is the open-redirect guarantee', () => {
+  it('does NOT encode the destination URL, that is the open-redirect guarantee', () => {
     const token = generateClickToken(42, 'connect', 'email1');
     expect(Object.keys(payloadOf(token)).sort()).toEqual(['linkType', 'sourceEmail', 'userId']);
     expect(token).not.toMatch(/http/i);
@@ -84,7 +84,7 @@ describe('generateClickToken', () => {
   });
 });
 
-describe('verifyClickToken — tamper resistance', () => {
+describe('verifyClickToken, tamper resistance', () => {
   it('rejects a payload swapped onto a valid signature', () => {
     // The attack: take your own tracking link and rewrite the userId so
     // someone else's first_click_at is stamped.
@@ -150,7 +150,7 @@ describe('verifyClickToken — tamper resistance', () => {
   });
 });
 
-describe('verifyClickToken — payload validation', () => {
+describe('verifyClickToken, payload validation', () => {
   /** Sign an arbitrary payload with the real test secret. */
   const signed = (obj: unknown): string => {
     const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -158,7 +158,7 @@ describe('verifyClickToken — payload validation', () => {
     return `${payload}.${sig}`;
   };
 
-  it('rejects an unrecognised linkType — the allowlist is exhaustive', () => {
+  it('rejects an unrecognised linkType, the allowlist is exhaustive', () => {
     // Second half of the open-redirect guarantee: the endpoint maps linkType to
     // a fixed URL, so an unknown type must never be handed back.
     for (const linkType of ['admin', 'logout', 'http://evil.test', '', 'CONNECT', 'connect ']) {
@@ -182,7 +182,7 @@ describe('verifyClickToken — payload validation', () => {
     expect(verifyClickToken(signed({ userId: null, linkType: 'connect', sourceEmail: 'email1' }))).toBeNull();
   });
 
-  it('rejects a missing sourceEmail — the click audit row requires it', () => {
+  it('rejects a missing sourceEmail, the click audit row requires it', () => {
     expect(verifyClickToken(signed({ userId: '1', linkType: 'connect' }))).toBeNull();
     expect(verifyClickToken(signed({ userId: '1', linkType: 'connect', sourceEmail: '' }))).toBeNull();
   });
@@ -202,7 +202,7 @@ describe('verifyClickToken — payload validation', () => {
     }
   });
 
-  it('accepts any sourceEmail label — it is not validated against a list', () => {
+  it('accepts any sourceEmail label, it is not validated against a list', () => {
     // email1..email4 in practice, but nothing enforces that. Documented so a
     // caller does not assume the value is constrained.
     expect(verifyClickToken(signed({ userId: '1', linkType: 'connect', sourceEmail: 'anything' }))).toEqual({
@@ -213,7 +213,7 @@ describe('verifyClickToken — payload validation', () => {
   });
 });
 
-describe('verifyClickToken — malformed input', () => {
+describe('verifyClickToken, malformed input', () => {
   const junk = ['', ' ', '.', '..', 'a.b', 'YWJj', '%%%', 'null', 'undefined'];
 
   it.each(junk)('returns null for %j without throwing', (token) => {

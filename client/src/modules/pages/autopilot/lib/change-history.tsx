@@ -136,13 +136,13 @@ const PerformanceBlock = ({ marketplaceId }: { marketplaceId: string | null }) =
     const good = lowerIsBetter ? v < 0 : v > 0;
     return good ? "text-success" : "text-danger";
   };
-  const pct = (v: number | null): string => (v == null ? "—" : `${v > 0 ? "+" : ""}${v}%`);
+  const pct = (v: number | null): string => (v == null ? "-" : `${v > 0 ? "+" : ""}${v}%`);
 
   const cards = [
-    { title: "ACoS",  before: data.before.acos == null ? "—" : `${data.before.acos}%`, after: data.after.acos == null ? "—" : `${data.after.acos}%`, change: data.change.acos, lowerIsBetter: true },
+    { title: "ACoS",  before: data.before.acos == null ? "-" : `${data.before.acos}%`, after: data.after.acos == null ? "-" : `${data.after.acos}%`, change: data.change.acos, lowerIsBetter: true },
     { title: "Sales", before: n(data.before.sales), after: n(data.after.sales), change: data.change.sales, lowerIsBetter: false },
     { title: "Spend", before: n(data.before.spend), after: n(data.after.spend), change: data.change.spend, lowerIsBetter: true },
-    { title: "ROAS",  before: data.before.roas ?? "—", after: data.after.roas ?? "—", change: data.change.roas, lowerIsBetter: false },
+    { title: "ROAS",  before: data.before.roas ?? "-", after: data.after.roas ?? "-", change: data.change.roas, lowerIsBetter: false },
   ];
 
   return (
@@ -333,7 +333,7 @@ const RuleSummary = ({
                 three months ago. */}
             <div className="alert alert-warning py-3 px-4 fs-8 mb-4">
               This restores the value each one had <strong>before automation first
-              touched it</strong> — not last week's value. For something managed since
+              touched it</strong>, not last week's value. For something managed since
               {" "}{dayjs(preview.week_start).format("MMMM")}, that is the bid you set
               yourself.
             </div>
@@ -374,7 +374,7 @@ const RuleSummary = ({
                     {preview.sample.map((s: any, i: number) => (
                       <tr key={i}>
                         <td className="text-truncate" style={{ maxWidth: 180 }}>{s.label}</td>
-                        <td className="text-truncate text-muted" style={{ maxWidth: 180 }}>{s.campaign_name ?? "—"}</td>
+                        <td className="text-truncate text-muted" style={{ maxWidth: 180 }}>{s.campaign_name ?? "-"}</td>
                         <td className="text-end">{s.current}</td>
                         <td className="text-end fw-bold">{s.original}</td>
                       </tr>

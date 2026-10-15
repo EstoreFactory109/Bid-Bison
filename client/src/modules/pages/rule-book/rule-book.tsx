@@ -506,7 +506,7 @@ const RuleBook = () => {
         return (
           <span className="fw-bolder text-gray-900">
             {text?.name || "-"}
-            <span className="text-muted fw-normal"> — {getAdTypeLabel(text?.description)}</span>
+            <span className="text-muted fw-normal"> - {getAdTypeLabel(text?.description)}</span>
           </span>
         );
       },
@@ -589,7 +589,7 @@ const RuleBook = () => {
           return (
             <button
               type="button"
-              title="Run now — applies real bid changes to matched keywords (asks for confirmation)."
+              title="Run now, applies real bid changes to matched keywords (asks for confirmation)."
               disabled={busy}
               className="btn btn-sm btn-primary d-inline-flex align-items-center"
               onClick={() => {
@@ -855,7 +855,7 @@ const RuleBook = () => {
         <>
           <span
             className="btn btn-icon bg-light btn-active-color-success btn-sm me-2"
-            title="Edit rule — changes re-broadcast to every client that has it"
+            title="Edit rule, changes re-broadcast to every client that has it"
             onClick={() => GetAgencyRuleDetails(text?.name, "edit")}
           >
             <i className="ki-outline ki-pencil fs-2 text-success" />

@@ -109,7 +109,7 @@ const SbCreative = (props) => {
       DisplayNotification(
         "error",
         "Error",
-        "This campaign has no brand on record yet — run a campaign sync before replacing the logo."
+        "This campaign has no brand on record yet, run a campaign sync before replacing the logo."
       );
       return false;
     }
@@ -320,7 +320,7 @@ const SbCreative = (props) => {
                 <h3 className="fw-bold m-0">Creative</h3>
                 <span className="text-muted fs-7">
                   Ad design for {selctedCampaignData?.campaign_name ?? "this campaign"}
-                  {creative?.source === "amazon" && " — fetched live from Amazon"}
+                  {creative?.source === "amazon" && ", fetched live from Amazon"}
                 </span>
               </div>
               <Button onClick={GetCreative} disabled={loading}>
@@ -347,7 +347,7 @@ const SbCreative = (props) => {
                       No creative found for this campaign.
                       <br />
                       <span className="fs-8 text-muted">
-                        Sponsored Brands creative is read from Amazon's ad API — if this
+                        Sponsored Brands creative is read from Amazon's ad API, if this
                         campaign was just created, run a campaign sync and check back.
                       </span>
                     </span>

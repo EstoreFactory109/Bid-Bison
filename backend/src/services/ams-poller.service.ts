@@ -135,7 +135,7 @@ export const amsPollerService = {
     if (controller || !isAmsEnabled()) return;
     const targets = listTargets();
     if (!targets.length) {
-      logger.warn('ams-poller: AMS_ENABLED but no AMS_DESTINATIONS configured — not polling');
+      logger.warn('ams-poller: AMS_ENABLED but no AMS_DESTINATIONS configured, not polling');
       return;
     }
     controller = new AbortController();

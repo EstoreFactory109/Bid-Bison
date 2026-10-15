@@ -184,7 +184,7 @@ describe('accepting the request', () => {
   });
 });
 
-describe('req.impersonated — the admin Switch Account flag', () => {
+describe('req.impersonated, the admin Switch Account flag', () => {
   it('is false for an ordinary login token', () => {
     const req = mockRequest({ headers: bearer(sign({ id: '1', email: 'a@b.c' })) });
     authMiddleware(req, res as never, next);

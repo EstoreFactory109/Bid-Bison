@@ -175,12 +175,12 @@ export const daypartingAutopilotService = {
           settings.target_acos,
         );
         rejections.push(...v.rejections);
-        if (v.usable) { choices = v.choices; source = 'ai'; } else { aiError = 'AI reply unusable — used rule-based presets.'; }
+        if (v.usable) { choices = v.choices; source = 'ai'; } else { aiError = 'AI reply unusable, used rule-based presets.'; }
       } catch (err) {
-        aiError = `AI call failed (${(err as Error).message}) — used rule-based presets.`;
+        aiError = `AI call failed (${(err as Error).message}), used rule-based presets.`;
       }
     } else if (candidates.length) {
-      aiError = 'AI provider not configured — used rule-based presets.';
+      aiError = 'AI provider not configured, used rule-based presets.';
     }
 
     // ── grids ──
@@ -222,7 +222,7 @@ export const daypartingAutopilotService = {
         await daypartingAutopilotRepository.update(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Day-parting circuit breaker: ${breaker.reason}`);
         await this.removeAll(dbName, marketplaceId);
-        logger.warn(`dayparting-autopilot: circuit breaker tripped plan=${planId} userId=${userId} — ${breaker.reason}`);
+        logger.warn(`dayparting-autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
         return { planId, status: 'failed', campaigns: planCampaigns.length, rejections };
       }
     }

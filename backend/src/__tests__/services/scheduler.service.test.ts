@@ -34,7 +34,7 @@ import {
 } from '../../services/scheduler.service.js';
 import { makeMarketplaceJobId } from '../../utils/job-id.util.js';
 
-describe('jitterMinute — range and determinism', () => {
+describe('jitterMinute, range and determinism', () => {
   it('always lands in [0, 59], so it is a valid cron minute', () => {
     for (let i = 0; i < 2000; i++) {
       const minute = jitterMinute(`user-${i}:ATVPDKIKX0DER`);
@@ -43,7 +43,7 @@ describe('jitterMinute — range and determinism', () => {
     }
   });
 
-  it('returns an integer — a fractional cron minute is invalid', () => {
+  it('returns an integer, a fractional cron minute is invalid', () => {
     for (let i = 0; i < 100; i++) {
       expect(Number.isInteger(jitterMinute(`user-${i}`))).toBe(true);
     }
@@ -86,7 +86,7 @@ describe('jitterMinute — range and determinism', () => {
   });
 });
 
-describe('jitterMinute — the offset argument', () => {
+describe('jitterMinute, the offset argument', () => {
   it('shifts by the offset, modulo 60', () => {
     const base = jitterMinute('seed');
     expect(jitterMinute('seed', 30)).toBe((base + 30) % 60);
@@ -123,7 +123,7 @@ describe('jitterMinute — the offset argument', () => {
   });
 });
 
-describe('jitterMinute — distribution', () => {
+describe('jitterMinute, distribution', () => {
   it('spreads realistic tenant seeds across the whole hour', () => {
     // The point of the exercise. If most tenants hashed to a handful of minutes
     // the thundering herd would survive the change.
@@ -156,7 +156,7 @@ describe('jitterMinute — distribution', () => {
   });
 });
 
-describe('Group A — targetingBidSyncMinute', () => {
+describe('Group A, targetingBidSyncMinute', () => {
   it('is keyed on the user ID ALONE', () => {
     // targeting-sync runs per user, not per marketplace, so bid-sync must use
     // the same per-user minute for every one of that user's marketplaces.
@@ -190,7 +190,7 @@ describe('Group A — targetingBidSyncMinute', () => {
   });
 });
 
-describe('Group B — campaignReportRuleMinute', () => {
+describe('Group B, campaignReportRuleMinute', () => {
   it('is keyed on user AND marketplace', () => {
     expect(campaignReportRuleMinute('42', 'ATVPDKIKX0DER')).toBe(
       jitterMinute('42:ATVPDKIKX0DER'),
@@ -241,7 +241,7 @@ describe('the two groups are independent', () => {
 });
 
 describe('the hash itself', () => {
-  it('matches the documented algorithm — imul(31, h) + charCode, coerced to int32', () => {
+  it('matches the documented algorithm, imul(31, h) + charCode, coerced to int32', () => {
     // Reimplemented independently so a change to the hash is caught rather
     // than silently rescheduling every tenant in production (which would leave
     // a stale repeatable behind for each one).

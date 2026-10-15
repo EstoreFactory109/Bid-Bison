@@ -113,7 +113,7 @@ function planKeyFor(plan: { stripe_price_id?: string | null; name?: string | nul
 
   if (plan?.stripe_price_id) {
     logger.warn(
-      `plan-resolution: unrecognized price ${plan.stripe_price_id} ("${plan.name ?? ''}") — ` +
+      `plan-resolution: unrecognized price ${plan.stripe_price_id} ("${plan.name ?? ''}"), ` +
         'treating as grandfathered (unlimited). Add it to STRIPE_LEGACY_PRICE_IDS.',
     );
   }
@@ -341,11 +341,11 @@ async function startTrialIfNoCardMode(
   name: string,
 ): Promise<boolean> {
   const collectCard = await appSettingsRepository.getStripeCollectCard();
-  if (collectCard) return false; // normal flow — nothing to auto-provision
+  if (collectCard) return false; // normal flow, nothing to auto-provision
 
   const plan = getEnvPlanByKey(DEFAULT_TRIAL_PLAN_KEY);
   if (!plan) {
-    logger.warn(`no-card-trial: ${DEFAULT_TRIAL_PLAN_KEY} plan not configured — skipping auto-trial`);
+    logger.warn(`no-card-trial: ${DEFAULT_TRIAL_PLAN_KEY} plan not configured, skipping auto-trial`);
     return false;
   }
 
@@ -406,19 +406,19 @@ async function provisionManagedProPlan(
   const userRow = await subscriptionRepository.getUserRow(userId);
   const dbName = (userRow?.['db_name'] as string | null) ?? null;
   if (!dbName) {
-    logger.warn(`managed-plan: no db_name for userId=${userId} — marked active only`);
+    logger.warn(`managed-plan: no db_name for userId=${userId}, marked active only`);
     return;
   }
 
   await ensureDbPlans();
   const plan = getEnvPlanByKey(MANAGED_PLAN_KEY);
   if (!plan) {
-    logger.warn(`managed-plan: ${MANAGED_PLAN_KEY} plan not configured — marked active only`);
+    logger.warn(`managed-plan: ${MANAGED_PLAN_KEY} plan not configured, marked active only`);
     return;
   }
   const dbPlan = await subscriptionRepository.getPlanByStripePrice(plan.priceId);
   if (!dbPlan) {
-    logger.warn(`managed-plan: no subscription_plans row for ${plan.priceId} — marked active only`);
+    logger.warn(`managed-plan: no subscription_plans row for ${plan.priceId}, marked active only`);
     return;
   }
   const planId = dbPlan.id;
@@ -525,7 +525,7 @@ async function grantManagedPlan(userId: string): Promise<void> {
   } catch (err) {
     await subscriptionRepository.setManagedPlanAt(userId, null);
     logger.error(
-      `managed-plan: Stripe cancellation failed for userId=${userId} — grant rolled back` +
+      `managed-plan: Stripe cancellation failed for userId=${userId}, grant rolled back` +
         (cancelled.length ? ` (already cancelled: ${cancelled.join(', ')})` : '') +
         `: ${String(err)}`,
     );
@@ -569,7 +569,7 @@ async function adminCancelSubscription(userId: string, when: 'period_end' | 'now
   if (!user || user['deleted_at']) throw new ManagedPlanError('User not found.');
 
   if (user['managed_plan_at'] != null) {
-    if (when !== 'now') throw new ManagedPlanError('The ESF Pro plan has no billing period — it can only be ended now.');
+    if (when !== 'now') throw new ManagedPlanError('The ESF Pro plan has no billing period, it can only be ended now.');
     await revokeManagedPlan(userId);
     return;
   }
@@ -1368,7 +1368,7 @@ async function syncSubscriptionFromStripe(
   const planId = plan?.id ?? 0;
   if (!plan) {
     logger.warn(
-      `sync: no subscription_plans row for price ${priceId} (userId=${ctx.userId}) — ` +
+      `sync: no subscription_plans row for price ${priceId} (userId=${ctx.userId}), ` +
         'storing plan_id=0. The plan catalogue failed to mirror; see ensureDbPlans errors.',
     );
   }
@@ -1576,7 +1576,7 @@ async function notifyCancellationFromWebhook(
     email,
     userId,
     plan: wasTrialing ? 'Trial' : planName,
-    reason: 'Not selected — cancelled outside the app (Stripe portal or dashboard)',
+    reason: 'Not selected, cancelled outside the app (Stripe portal or dashboard)',
     wasTrialing,
     // Stripe has already deleted the subscription: access is gone now.
     immediate: true,

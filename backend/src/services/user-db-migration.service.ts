@@ -34,6 +34,7 @@ import { automationBaseline } from '../migration/user_migrations/automation_base
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
+import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
@@ -109,7 +110,7 @@ export async function releaseOnMainDb(
     connection.release();
   } catch (err) {
     logger.error(
-      `${label}: could not restore a pooled connection to ${mainDb} — destroying it ` +
+      `${label}: could not restore a pooled connection to ${mainDb}, destroying it ` +
       `rather than returning it to the pool: ${(err as Error).message}`,
     );
     // Swallowed on purpose. This runs in a `finally` inside a loop over every
@@ -305,7 +306,7 @@ async function enforceCredentialUniqueness(connection: PoolConnection): Promise<
          AND uc.id <> dup.keep_id`
     )
     .catch((err: unknown) => {
-      logger.warn(`enforceCredentialUniqueness: dedup step failed — ${(err as Error).message}`);
+      logger.warn(`enforceCredentialUniqueness: dedup step failed - ${(err as Error).message}`);
     });
 
   // 2. Add the soft-delete-aware generated column if it doesn't exist yet.
@@ -460,7 +461,7 @@ export const userDbMigrationService = {
       // now would be a concurrent write for no gain.
       if (!opts.skipCore) {
         await enforceCredentialUniqueness(connection).catch((err: unknown) => {
-          logger.warn(`migrateDatabase: enforceCredentialUniqueness failed for ${dbName} — ${(err as Error).message}`);
+          logger.warn(`migrateDatabase: enforceCredentialUniqueness failed for ${dbName} - ${(err as Error).message}`);
         });
       }
     } finally {
@@ -517,7 +518,7 @@ export const credentialConstraintService = {
         await applyTable(connection, userCredentials as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
-        logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`credentialConstraint: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'credentialConstraint');
       }
@@ -589,7 +590,7 @@ export const schemaIndexBackfillService = {
         }
         applied += 1;
       } catch (err) {
-        logger.warn(`schemaIndexBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`schemaIndexBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'schemaIndexBackfill');
       }
@@ -632,7 +633,7 @@ export const negativeCriteriaBackfillService = {
           skipped += 1;
         }
       } catch (err) {
-        logger.warn(`negativeCriteriaBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`negativeCriteriaBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'negativeCriteriaBackfill');
       }
@@ -670,7 +671,7 @@ export const dayPartingBroadcastMarkerBackfillService = {
         await applyTable(connection, dayPartingData as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
-        logger.warn(`dayPartingBroadcastMarkerBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`dayPartingBroadcastMarkerBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'dayPartingBroadcastMarkerBackfill');
       }
@@ -715,7 +716,7 @@ export const dayPartingBidStateBackfillService = {
         await applyTable(connection, advDayParting as unknown as DrizzleTable);
         applied += 1;
       } catch (err) {
-        logger.warn(`dayPartingBidStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`dayPartingBidStateBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'dayPartingBidStateBackfill');
       }
@@ -765,10 +766,10 @@ export const inventoryGuardStateBackfillService = {
         // tenant the state table above, which the guard cannot run without.
         await applyTable(connection, fbaFulfilledInventory as unknown as DrizzleTable)
           .catch((err: Error) => logger.warn(
-            `inventoryGuardStateBackfill: fba_fulfilled_inventory index skipped for ${tenant.db_name} — ${err.message}`,
+            `inventoryGuardStateBackfill: fba_fulfilled_inventory index skipped for ${tenant.db_name} - ${err.message}`,
           ));
       } catch (err) {
-        logger.warn(`inventoryGuardStateBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`inventoryGuardStateBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       } finally {
         await releaseOnMainDb(connection, mainDb, 'inventoryGuardStateBackfill');
       }
@@ -820,6 +821,9 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
+      await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
+      await applyTable(connection, bidDecisions as unknown as DrizzleTable);
+      await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
       // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
       // backfill that the Autopilot endpoints depend on.
       await backfillChangeEventsFromLogs(connection).catch((err: Error) =>
@@ -857,7 +861,7 @@ export const autopilotSchemaBackfillService = {
         await this.ensureForTenant(tenant.db_name);
         applied += 1;
       } catch (err) {
-        logger.warn(`autopilotSchemaBackfill: failed for tenant ${tenant.db_name} — ${(err as Error).message}`);
+        logger.warn(`autopilotSchemaBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
       }
     }
     logger.info(`autopilotSchemaBackfill: ensured for ${applied}/${tenants.length} tenants`);
@@ -880,6 +884,26 @@ export const amsSchemaBackfillService = {
       await applyTable(connection, amsBudgetUsage as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'amsSchemaBackfill');
+    }
+  },
+};
+
+/**
+ * Creates the AI check tables (ai_check_runs, bid_decisions, bid_outcomes) on one tenant.
+ * Called lazily by the rule-evaluation worker and the AI activity endpoints, so a tenant that
+ * existed before these tables shipped still gets them without a sweep of every account.
+ */
+export const aiCheckSchemaService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
+      await applyTable(connection, bidDecisions as unknown as DrizzleTable);
+      await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'aiCheckSchema');
     }
   },
 };
@@ -928,7 +952,7 @@ export const mainDbMigrationService = {
 export const migrationReconcileService = {
   async run(): Promise<void> {
     const stuck = await userRepository.findIncompleteMigrations().catch((err: unknown) => {
-      logger.error(`migrationReconcile: could not list incomplete migrations — ${(err as Error).message}`);
+      logger.error(`migrationReconcile: could not list incomplete migrations - ${(err as Error).message}`);
       return [] as Awaited<ReturnType<typeof userRepository.findIncompleteMigrations>>;
     });
     if (!stuck.length) return;
@@ -943,7 +967,7 @@ export const migrationReconcileService = {
           await userRepository.updateCoreMigrationStatus(tenant.id, 1);
           coreRepaired += 1;
         } catch (err) {
-          logger.warn(`migrationReconcile: core repair failed for userId=${tenant.id} — ${(err as Error).message}`);
+          logger.warn(`migrationReconcile: core repair failed for userId=${tenant.id} - ${(err as Error).message}`);
           continue;
         }
       }
@@ -961,12 +985,12 @@ export const migrationReconcileService = {
         );
         requeued += 1;
       } catch (err) {
-        logger.warn(`migrationReconcile: re-enqueue failed for userId=${tenant.id} — ${(err as Error).message}`);
+        logger.warn(`migrationReconcile: re-enqueue failed for userId=${tenant.id} - ${(err as Error).message}`);
       }
     }
 
     logger.info(
-      `migrationReconcile: ${stuck.length} incomplete tenant(s) — ${coreRepaired} core repaired, ${requeued} re-queued`,
+      `migrationReconcile: ${stuck.length} incomplete tenant(s) - ${coreRepaired} core repaired, ${requeued} re-queued`,
     );
   },
 };

@@ -151,7 +151,7 @@ describe('no-card alert', () => {
       amazonConnected: true,
     });
 
-    expect(sent()['subject']).toBe('No card on file after 2 days — Jane Seller (jane@example.com)');
+    expect(sent()['subject']).toBe('No card on file after 2 days - Jane Seller (jane@example.com)');
     expect(sent()['to']).toEqual(['ops@bidbison.com', 'sales@bidbison.com']);
   });
 

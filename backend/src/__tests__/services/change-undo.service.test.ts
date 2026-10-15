@@ -131,7 +131,7 @@ describe('doneMessage', () => {
   });
 });
 
-describe('resolveUndoValue — first / last / typed', () => {
+describe('resolveUndoValue, first / last / typed', () => {
   const limits = { min: 0.02, decimals: 2 };
   const bid = { field: 'bid', old_value: '0.5' };
 

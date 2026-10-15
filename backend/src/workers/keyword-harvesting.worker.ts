@@ -293,7 +293,7 @@ function asinOutcome(
     .filter((r) => !r || String(r.code ?? '').toUpperCase() !== 'SUCCESS')
     .map((r) => (r ? `${r.code}${r.details ? `: ${r.details}` : ''}` : 'NO_RESPONSE'));
   if (!failures.length) return { status: 'success' };
-  const remark = `${failures.length}/${idx.length} rejected by Amazon — ${failures[0]}`.slice(0, 250);
+  const remark = `${failures.length}/${idx.length} rejected by Amazon - ${failures[0]}`.slice(0, 250);
   return failures.length === idx.length ? { status: 'failed', remark } : { status: 'success', remark };
 }
 
@@ -405,7 +405,7 @@ export async function executeHarvestRule(
     }
     return hit;
   };
-  const harvestedKeys = new Set<string>(); // terms promoted this run — never negate these
+  const harvestedKeys = new Set<string>(); // terms promoted this run, never negate these
   // For History: what Amazon accepted, written once the answers are in.
   const historyRows: ChangeEventInput[] = [];
   const campaignNames = new Map<string, string>();
@@ -730,7 +730,7 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       const verdict = isRuleDueToday(master as Record<string, unknown>, today());
       if (!verdict.due) {
         logger.info(
-          `keyword-harvest: skipping master=${masterId} today — ${verdict.reason} ` +
+          `keyword-harvest: skipping master=${masterId} today - ${verdict.reason} ` +
           `(userId=${data.userId} marketplace=${data.marketplaceId})`,
         );
         continue;

@@ -151,15 +151,15 @@ describe('lookbackRange', () => {
   });
 });
 
-describe('resolveSubRuleRange — falling back', () => {
+describe('resolveSubRuleRange, falling back', () => {
   const fallback = { start: '2026-01-01', end: '2026-01-31' };
 
-  it('falls back for null and undefined — an unset rule keeps working', () => {
+  it('falls back for null and undefined, an unset rule keeps working', () => {
     expect(resolveSubRuleRange(null, fallback)).toEqual(fallback);
     expect(resolveSubRuleRange(undefined, fallback)).toEqual(fallback);
   });
 
-  it('falls back for an EMPTY ARRAY — which is what AI strategies store', () => {
+  it('falls back for an EMPTY ARRAY, which is what AI strategies store', () => {
     // Load-bearing: every AI-strategy sub-rule stores `[]` for time_periods.
     // Treating that as a config error would break every AI strategy at once.
     expect(resolveSubRuleRange([], fallback)).toEqual(fallback);
@@ -205,7 +205,7 @@ describe('resolveSubRuleRange — falling back', () => {
   });
 });
 
-describe('resolveSubRuleRange — lookback_period', () => {
+describe('resolveSubRuleRange, lookback_period', () => {
   const fallback = { start: '2026-01-01', end: '2026-01-31' };
 
   it('delegates to lookbackRange with the configured days', () => {
@@ -225,7 +225,7 @@ describe('resolveSubRuleRange — lookback_period', () => {
     );
   });
 
-  it('FLOORS days at 1 — a zero or negative window is impossible', () => {
+  it('FLOORS days at 1, a zero or negative window is impossible', () => {
     // `Math.max(1, ...)`. Without it, days: 0 would produce an INVERTED range
     // (start after end), and the SQL BETWEEN would match nothing — a rule that
     // silently stops firing.
@@ -236,7 +236,7 @@ describe('resolveSubRuleRange — lookback_period', () => {
     }
   });
 
-  it('FLOORS delay_days at 0 — a negative delay cannot reach into the future', () => {
+  it('FLOORS delay_days at 0, a negative delay cannot reach into the future', () => {
     // Without the clamp, delay_days: -1 would set end to TODAY, reading a
     // partial day of data.
     expect(resolveSubRuleRange('{"type":"lookback_period","delay_days":-3}', fallback)).toEqual(
@@ -268,7 +268,7 @@ describe('resolveSubRuleRange — lookback_period', () => {
   });
 });
 
-describe('resolveSubRuleRange — date_range', () => {
+describe('resolveSubRuleRange, date_range', () => {
   const fallback = { start: '2026-01-01', end: '2026-01-31' };
 
   it('uses an explicit plain-date range verbatim', () => {
@@ -311,7 +311,7 @@ describe('resolveSubRuleRange — date_range', () => {
     ).toEqual(fallback);
   });
 
-  it('accepts a FUTURE range verbatim — it is not clamped to yesterday', () => {
+  it('accepts a FUTURE range verbatim, it is not clamped to yesterday', () => {
     // Documented rather than endorsed: a user-picked future range simply
     // matches no rows. Nothing here validates it against the present.
     expect(
@@ -319,7 +319,7 @@ describe('resolveSubRuleRange — date_range', () => {
     ).toEqual({ start: '2030-01-01', end: '2030-01-31' });
   });
 
-  it('does NOT validate calendar plausibility — the comparison is lexical', () => {
+  it('does NOT validate calendar plausibility, the comparison is lexical', () => {
     // '2026-02-31' <= '2026-02-31' passes the ordering check, so an impossible
     // date reaches SQL. Same class as DateRangeSchema's shape-only regex.
     expect(
@@ -328,7 +328,7 @@ describe('resolveSubRuleRange — date_range', () => {
   });
 });
 
-describe('resolveSubRuleRange — month_to_date', () => {
+describe('resolveSubRuleRange, month_to_date', () => {
   const fallback = { start: '2026-01-01', end: '2026-01-31' };
 
   it('runs from the 1st of the current month to yesterday', () => {
@@ -402,7 +402,7 @@ describe('resolveSubRuleRange — month_to_date', () => {
   });
 });
 
-describe('resolveSubRuleRange — week_to_date', () => {
+describe('resolveSubRuleRange, week_to_date', () => {
   const fallback = { start: '2026-01-01', end: '2026-01-31' };
 
   it('runs from ISO Monday to yesterday', () => {
@@ -413,7 +413,7 @@ describe('resolveSubRuleRange — week_to_date', () => {
     });
   });
 
-  it('uses ISO week numbering — Monday is the first day, not Sunday', () => {
+  it('uses ISO week numbering, Monday is the first day, not Sunday', () => {
     // `(getDay() + 6) % 7` maps Sunday(0)→6, Monday(1)→0. On a Thursday the
     // week starts three days back.
     vi.setSystemTime(new Date('2026-09-17T10:00:00Z')); // Thursday
@@ -423,7 +423,7 @@ describe('resolveSubRuleRange — week_to_date', () => {
     });
   });
 
-  it('on SUNDAY, Monday is six days back — not the next day', () => {
+  it('on SUNDAY, Monday is six days back, not the next day', () => {
     // The case a `getDay()` implementation without the +6 offset gets wrong,
     // producing a start AFTER the end.
     vi.setSystemTime(new Date('2026-09-20T10:00:00Z')); // Sunday
@@ -519,7 +519,7 @@ describe('toYmd', () => {
     }
   });
 
-  it('always returns YYYY-MM-DD or undefined — never a partial string', () => {
+  it('always returns YYYY-MM-DD or undefined, never a partial string', () => {
     for (const v of ['2026-09-15', new Date(), '2026-09-15T10:00:00Z', 'junk', null, '']) {
       const out = toYmd(v);
       expect(out === undefined || /^\d{4}-\d{2}-\d{2}$/.test(out)).toBe(true);

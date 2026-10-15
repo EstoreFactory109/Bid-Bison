@@ -917,7 +917,7 @@ const ManageUser = () => {
   const renderSales = (u: any) => {
     // No live SP-API connection (never connected, or disconnected since): nothing to show.
     if (u?.sales_30d == null && u?.products_count == null) {
-      return <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)", marginTop: 2 }}>—</span>;
+      return <span style={{ fontSize: 11, color: "var(--color-text-muted, #888)", marginTop: 2 }}>-</span>;
     }
     const amount = Number(u?.sales_30d ?? 0);
     let sales: string;
@@ -1057,7 +1057,7 @@ const ManageUser = () => {
                   {/* Admin switches + stream link, side by side in one row (wraps when narrow) */}
                   <div className="d-flex flex-wrap align-items-center justify-content-between" style={{ columnGap: 16, rowGap: 8 }}>
                   {/* Collect-card-at-checkout toggle (admin-only operational switch, kept as-is) */}
-                  <Tooltip title="When ON, checkout collects a card up front and gives a 14-day free trial, then charges automatically when it ends. When OFF, new signups get a 90-day free trial with no card — and their account is locked when it ends unless they add one.">
+                  <Tooltip title="When ON, checkout collects a card up front and gives a 14-day free trial, then charges automatically when it ends. When OFF, new signups get a 90-day free trial with no card, and their account is locked when it ends unless they add one.">
                     <div className="d-flex align-items-center gap-2">
                       <span className="fw-semibold fs-8 text-gray-700">Collect card at checkout</span>
                       <Switch
@@ -1074,9 +1074,9 @@ const ManageUser = () => {
 
                   {/* Autopilot platform switch. Off by default: Autopilot spends real ad
                       budget unattended, so turning it on must be a deliberate act, never
-                      the side effect of a deploy. Takes effect on the next planning tick —
+                      the side effect of a deploy. Takes effect on the next planning tick,
                       the value is read fresh each time, never cached. */}
-                  <Tooltip title="Master switch for Autopilot across every account. When OFF, no plans are generated for anyone, whatever an individual seller has configured. Turning it ON only affects sellers who have switched Autopilot on themselves — and, while AUTOPILOT_ALLOWED_USER_IDS is set, only the accounts on that list.">
+                  <Tooltip title="Master switch for Autopilot across every account. When OFF, no plans are generated for anyone, whatever an individual seller has configured. Turning it ON only affects sellers who have switched Autopilot on themselves, and, while AUTOPILOT_ALLOWED_USER_IDS is set, only the accounts on that list.">
                     <div className="d-flex align-items-center gap-2">
                       <span className="fw-semibold fs-8 text-gray-700">Autopilot (all accounts)</span>
                       <Switch
@@ -1242,7 +1242,7 @@ const ManageUser = () => {
                       <span className="stat-pill-label">Trial</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.trialing}</span>
                     </button>
-                    <button type="button" className={`stat-pill expired${planStatusFilter === "expired" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("expired")} title="Filter by Expired — plan lapsed due to non-payment">
+                    <button type="button" className={`stat-pill expired${planStatusFilter === "expired" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("expired")} title="Filter by Expired, plan lapsed due to non-payment">
                       <span className="stat-pill-label">Expired</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.expired ?? 0}</span>
                     </button>
@@ -1587,7 +1587,7 @@ const ManageUser = () => {
                                   {(() => {
                                     if (d?.managed_plan_at) {
                                       return (
-                                        <Tooltip title={`Pro plan, paid to ESF — converted ${moment(d.managed_plan_at * 1000).format("MMM D, YYYY")}`}>
+                                        <Tooltip title={`Pro plan, paid to ESF, converted ${moment(d.managed_plan_at * 1000).format("MMM D, YYYY")}`}>
                                           <span className="badge" style={{ background: "#ede9fe", color: "#6d28d9", fontWeight: 600, fontSize: 12 }}>★ Pro (ESF)</span>
                                         </Tooltip>
                                       );

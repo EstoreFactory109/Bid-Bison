@@ -35,12 +35,12 @@ type State = "live" | "staged" | "pending" | "none";
 const StateTag = ({ state }: { state: State }) => {
   if (state === "live") return <Tag color="success" className="m-0">Running</Tag>;
   if (state === "staged") return (
-    <Tooltip title="The rule exists but is not live yet — apply the plan it came from to start it.">
+    <Tooltip title="The rule exists but is not live yet, apply the plan it came from to start it.">
       <Tag color="warning" className="m-0">Ready, not started</Tag>
     </Tooltip>
   );
   if (state === "pending") return (
-    <Tooltip title="Your settings are saved. The rule is written with the next plan — prepared weekly, or whenever you press Plan now.">
+    <Tooltip title="Your settings are saved. The rule is written with the next plan, prepared weekly, or whenever you press Plan now.">
       <Tag color="processing" className="m-0">Rules will appear shortly</Tag>
     </Tooltip>
   );
@@ -188,7 +188,7 @@ const AutomationStatus = ({
         : "Nothing yet"
     : harvestConfigured
       ? "Starts with your first plan"
-      : "—";
+      : "-";
 
   // ── Stock rules ────────────────────────────────────────────────────────────
   const stockState: State = stock ? (stock.status === "ACTIVE" ? "live" : "staged") : "none";
@@ -205,7 +205,7 @@ const AutomationStatus = ({
     ? "none"
     : dpPlan?.status === "applied" ? "live" : dpPlan?.status === "staged" ? "staged" : "pending";
   const dpResult = !dp?.dayparting_enabled
-    ? "—"
+    ? "-"
     : dpState === "live"
       ? `${dpCampaigns} campaign schedule${dpCampaigns === 1 ? "" : "s"} live`
       : dpState === "staged"
@@ -239,7 +239,7 @@ const AutomationStatus = ({
             result={
               data.strategies.active > 0
                 ? `${data.strategies.active} strateg${data.strategies.active === 1 ? "y" : "ies"} live`
-                : bidConfigured ? "Starts with your next plan" : "—"
+                : bidConfigured ? "Starts with your next plan" : "-"
             }
             onViewPlans={() => onViewPlans("bid")}
             onSetUp={onSetUpBid}

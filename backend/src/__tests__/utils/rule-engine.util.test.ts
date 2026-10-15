@@ -34,7 +34,7 @@ const rule = (over: Partial<Parameters<typeof computeNewBid>[1]> = {}) =>
     typeof computeNewBid
   >[1];
 
-describe('computeNewBid — PERCENTAGE', () => {
+describe('computeNewBid, PERCENTAGE', () => {
   it('increases by the given percentage', () => {
     expect(computeNewBid(1.0, rule({ bid_change_type: 'INCREASE', bid_value: 20, bid_value_type: 'PERCENTAGE' }))).toBe(1.2);
   });
@@ -63,7 +63,7 @@ describe('computeNewBid — PERCENTAGE', () => {
   });
 });
 
-describe('computeNewBid — currency precision', () => {
+describe('computeNewBid, currency precision', () => {
   // JPY has no minor unit. Rounding a yen bid to 2 decimal places produces ¥120.75, a
   // quantity that does not exist in the currency the bid is denominated in. Every caller
   // that knows its marketplace passes getBidLimits(marketplaceId).decimals.
@@ -100,7 +100,7 @@ describe('computeNewBid — currency precision', () => {
   });
 });
 
-describe('budget maths — currency precision', () => {
+describe('budget maths, currency precision', () => {
   // A budget is money in the same currency as the bids on it, so it needs the same
   // precision. ¥1,000.50 is no more a budget than ¥1.50 is a bid.
   it('rounds a campaign budget to whole units when the currency has no minor unit', () => {
@@ -121,7 +121,7 @@ describe('budget maths — currency precision', () => {
   });
 });
 
-describe('computeNewBid — FIXED', () => {
+describe('computeNewBid, FIXED', () => {
   it('adds the fixed amount on INCREASE', () => {
     expect(computeNewBid(1.0, rule({ bid_change_type: 'INCREASE', bid_value: 0.25 }))).toBe(1.25);
   });
@@ -149,8 +149,8 @@ describe('computeNewBid — FIXED', () => {
   });
 });
 
-describe('computeNewBid — DECREASE vs min_bid (the carve-out)', () => {
-  it('does NOT raise a bid already below the floor — a decrease rule must never increase', () => {
+describe('computeNewBid, DECREASE vs min_bid (the carve-out)', () => {
+  it('does NOT raise a bid already below the floor, a decrease rule must never increase', () => {
     // Naive "clamp to min" would return 0.50 here, quietly raising spend.
     expect(
       computeNewBid(0.10, rule({ bid_change_type: 'DECREASE', bid_value: 10, bid_value_type: 'PERCENTAGE', min_bid: 0.50 })),
@@ -197,12 +197,12 @@ describe('computeNewBid — DECREASE vs min_bid (the carve-out)', () => {
   });
 });
 
-describe('computeNewBid — clamp precedence', () => {
+describe('computeNewBid, clamp precedence', () => {
   it('max_bid caps an increase', () => {
     expect(computeNewBid(1.0, rule({ bid_change_type: 'INCREASE', bid_value: 100, bid_value_type: 'PERCENTAGE', max_bid: 1.5 }))).toBe(1.5);
   });
 
-  it('max_afford_bid caps below max_bid — it is applied last and wins', () => {
+  it('max_afford_bid caps below max_bid, it is applied last and wins', () => {
     expect(
       computeNewBid(1.0, rule({ bid_change_type: 'SET_TO', bid_value: 10, max_bid: 5, max_afford_bid: 2 })),
     ).toBe(2);
@@ -228,7 +228,7 @@ describe('computeNewBid — clamp precedence', () => {
   });
 });
 
-describe('computeNewBid — rounding and non-negativity', () => {
+describe('computeNewBid, rounding and non-negativity', () => {
   it('rounds to 2 decimals, because Amazon rejects sub-cent bids', () => {
     // 0.333 + 10% = 0.3663 → 0.37
     expect(computeNewBid(0.333, rule({ bid_change_type: 'INCREASE', bid_value: 10, bid_value_type: 'PERCENTAGE' }))).toBe(0.37);
@@ -243,7 +243,7 @@ describe('computeNewBid — rounding and non-negativity', () => {
     expect(computeNewBid(0.5, rule({ bid_change_type: 'SET_TO', bid_value: -5 }))).toBe(0);
   });
 
-  it('does NOT impose a global floor — that is enforceBidCap\'s job, not this module\'s', () => {
+  it('does NOT impose a global floor, that is enforceBidCap\'s job, not this module\'s', () => {
     // The rule engine can emit $0.005 → rounds to $0.01, which is below
     // Amazon's own $0.02 minimum. Whatever calls this must pass a min_bid or
     // route the result through enforceBidCap; this test documents that gap
@@ -272,7 +272,7 @@ describe('computeNewBudget', () => {
     expect(computeNewBudget(100, 20, 0)).toBe(120);
   });
 
-  it('a NEGATIVE fixed amount also falls through to the percentage — it does not decrease', () => {
+  it('a NEGATIVE fixed amount also falls through to the percentage, it does not decrease', () => {
     // This is the sharp edge: `computeNewBudget` is increase-only. A caller
     // passing -50 to cut a budget silently gets a +20% INCREASE instead.
     // Budget decreases must go through computeNewPortfolioBudget.
@@ -312,7 +312,7 @@ describe('computeNewPortfolioBudget', () => {
     expect(computeNewPortfolioBudget(100, 'INCREASE', 'PERCENTAGE', 90, { max_cap: 150 })).toBe(150);
   });
 
-  it('unlike computeNewBid it has NO decrease carve-out — a decrease below min_cap is clamped up', () => {
+  it('unlike computeNewBid it has NO decrease carve-out, a decrease below min_cap is clamped up', () => {
     // Deliberate asymmetry with computeNewBid, which skips the clamp in this
     // situation. Pinned so the two are not "harmonised" without a decision.
     expect(computeNewPortfolioBudget(10, 'DECREASE', 'PERCENTAGE', 10, { min_cap: 50 })).toBe(50);

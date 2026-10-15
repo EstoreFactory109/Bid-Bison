@@ -113,7 +113,7 @@ describe('chunk arithmetic', () => {
     expect(batchSizes()).toEqual([50]);
   });
 
-  it('sends exactly 100 as ONE request — no off-by-one split', async () => {
+  it('sends exactly 100 as ONE request, no off-by-one split', async () => {
     const put = stubPut();
     await client.bulkUpdateKeywordBids(keywordUpdates(CHUNK));
 
@@ -240,7 +240,7 @@ describe('per-batch error isolation', () => {
     }
   });
 
-  it('keys the synthetic error on campaignId — what buildResultMap coalesces on', () => {
+  it('keys the synthetic error on campaignId, what buildResultMap coalesces on', () => {
     // buildResultMap reads `keywordId ?? targetId ?? campaignId`, so putting the
     // id in campaignId makes the synthetic row resolvable for keywords, targets
     // and campaigns alike.

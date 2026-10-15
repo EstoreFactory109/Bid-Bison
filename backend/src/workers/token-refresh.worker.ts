@@ -32,7 +32,7 @@ function lwaPost(body: URLSearchParams): Promise<{ access_token: string; expires
           'Content-Type': 'application/x-www-form-urlencoded',
           'Content-Length': Buffer.byteLength(postData),
         },
-        agent: false,   // new TCP connection each time — no stale-connection pool
+        agent: false,   // new TCP connection each time, no stale-connection pool
         timeout: 15_000,
       },
       (res) => {
@@ -92,12 +92,12 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
       && String(cred['access_token']).length > 100;
 
     if (expiry > now + 1800 && tokenLooksValid) {
-      continue; // still valid for > 30 min — skip
+      continue; // still valid for > 30 min, skip
     }
 
     const profileId = String(cred['profile_id'] ?? row['id']);
     if (!tokenLooksValid) {
-      logger.warn(`token-refresh: malformed access_token for ${data.credentialType} userId=${data.userId} marketplace=${data.marketplaceId} profile=${profileId} — forcing refresh`);
+      logger.warn(`token-refresh: malformed access_token for ${data.credentialType} userId=${data.userId} marketplace=${data.marketplaceId} profile=${profileId}, forcing refresh`);
     }
 
     const body = new URLSearchParams({
@@ -160,11 +160,11 @@ async function markReconnectRequired(
         WHERE id = ? AND reconnect_required_at IS NULL`,
       [credentialId],
     );
-    if (!res.affectedRows) return;   // already flagged — say nothing
+    if (!res.affectedRows) return;   // already flagged, say nothing
 
     logger.warn(
       `token-refresh: ACCESS REVOKED userId=${data.userId} ${data.credentialType} ` +
-      `marketplace=${data.marketplaceId} profile=${profileId} — seller must reconnect`,
+      `marketplace=${data.marketplaceId} profile=${profileId}, seller must reconnect`,
     );
 
     const user = await userRepository.findById(data.userId).catch(() => undefined);

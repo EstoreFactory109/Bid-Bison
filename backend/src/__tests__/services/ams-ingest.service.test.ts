@@ -59,7 +59,7 @@ beforeEach(async () => {
   (amsSchemaBackfillService.ensureForTenant as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
   const { getTenantPool } = await import('../../lib/tenant-db.js');
   (getTenantPool as ReturnType<typeof vi.fn>).mockImplementation((db: string) => ({ query: tenantQuery(db) }));
-  advCounter += 1;  // fresh advertiser id per test — the route cache is module-level
+  advCounter += 1;  // fresh advertiser id per test, the route cache is module-level
 });
 
 describe('processAmsBatch routing', () => {
@@ -75,7 +75,7 @@ describe('processAmsBatch routing', () => {
     expect(repo.setAdvertiserId).not.toHaveBeenCalled();
   });
 
-  it('learns an unknown advertiser from the tenant that owns the campaign — and only that tenant', async () => {
+  it('learns an unknown advertiser from the tenant that owns the campaign, and only that tenant', async () => {
     const adv = `learn-${advCounter}`;
     repo.findRoutable.mockResolvedValue([
       sub({ user_id: 1, db_name: 'esf_db_a', profile_id: 'PA' }),

@@ -132,7 +132,7 @@ describe('access states', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
-  it('calls next() for a null state — an account no agency governs', async () => {
+  it('calls next() for a null state, an account no agency governs', async () => {
     // Regular sellers and admins resolve to null. They must pass through, or
     // the lockout would apply to everyone.
     resolveAccessStateForUser.mockResolvedValue(null);
@@ -153,7 +153,7 @@ describe('access states', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('the code is exactly AGENCY_INACTIVE — the client matches this string', async () => {
+  it('the code is exactly AGENCY_INACTIVE, the client matches this string', async () => {
     resolveAccessStateForUser.mockResolvedValue('inactive');
     await agencyStatusMiddleware(authed(), res as never, next);
     expect((res.body as { code: string }).code).toBe('AGENCY_INACTIVE');
@@ -173,7 +173,7 @@ describe('access states', () => {
     expect(resolveAccessStateForUser).toHaveBeenCalledOnce();
   });
 
-  it('only "inactive" blocks — any other value passes', async () => {
+  it('only "inactive" blocks, any other value passes', async () => {
     // Defensive: if the service ever gains a third state, the middleware must
     // not start blocking it by accident.
     for (const state of ['active', null, undefined, 'suspended', 'ACTIVE', 'pending']) {
@@ -278,7 +278,7 @@ describe('failing OPEN', () => {
     expect(res.json).not.toHaveBeenCalled();
   });
 
-  it('does not pass the error to next() — it swallows it entirely', async () => {
+  it('does not pass the error to next(), it swallows it entirely', async () => {
     // `next()` with no argument, not `next(err)`. Passing the error would route
     // to errorMiddleware and produce a 500, which is exactly the lockout this
     // is written to avoid.
@@ -287,7 +287,7 @@ describe('failing OPEN', () => {
     expect(next).toHaveBeenCalledWith();
   });
 
-  it('a DB outage means suspended agencies briefly regain access — the accepted trade-off', async () => {
+  it('a DB outage means suspended agencies briefly regain access, the accepted trade-off', async () => {
     // Stated as an assertion so the trade-off is a decision on record rather
     // than an accident of implementation.
     findById.mockRejectedValue(new Error('connection lost'));

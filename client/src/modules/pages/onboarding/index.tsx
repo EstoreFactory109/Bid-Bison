@@ -45,11 +45,11 @@ const STEP_META = [
     title: 'Choose Your Plan',
     // No trial length here — it depends on the admin card-collection mode, and
     // BillingStep quotes the effective one from the API.
-    desc: 'Every plan includes a free trial and the complete platform — they differ only in how many Amazon marketplaces you can connect.',
+    desc: 'Every plan includes a free trial and the complete platform, they differ only in how many Amazon marketplaces you can connect.',
   },
   {
     title: "You're All Set!",
-    desc: 'Your accounts are connected. BidBison will start syncing your data — the first sync typically takes a few hours.',
+    desc: 'Your accounts are connected. BidBison will start syncing your data, the first sync typically takes a few hours.',
   },
 ];
 

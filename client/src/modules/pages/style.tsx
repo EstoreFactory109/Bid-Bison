@@ -27,7 +27,7 @@ export const PageJsWrapper = styled.div<{ $fullScreen?: boolean }>`
   /* When the splash stands in for the whole app rather than sitting inside the
      shell. Declared twice on purpose: a browser without dvh keeps the vh line,
      and one with it takes the second. dvh matters on mobile, where the
-     collapsing address bar makes vh taller than the visible area — enough to
+     collapsing address bar makes vh taller than the visible area, enough to
      push the logo noticeably below centre. */
   ${({ $fullScreen }) =>
     $fullScreen &&

@@ -4,6 +4,7 @@ import { CloseOutlined } from "@ant-design/icons";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { hasAuthToken } from "../../../core/auth/tokenStorage";
 import { safeJsonParse } from "../../../config";
+import { useAiRetention } from "../../../component/ai-activity/ai-retention";
 
 // Bump the suffix whenever the message changes and dismissed users should see it
 // again. v3: replaced the fixed "billing begins September 1" notice with a live
@@ -21,6 +22,8 @@ const AnnouncementBanner = () => {
     () => localStorage.getItem(DISMISS_KEY) === "1"
   );
   const [trial, setTrial] = useState<TrialState | null>(null);
+  // What the AI has done so far; null (and the plain message) until it has done something real.
+  const ai = useAiRetention(trial !== null);
   const barRef = useRef<HTMLDivElement>(null);
 
   // Only signed-in accounts that are actually mid-trial have anything to say
@@ -103,15 +106,23 @@ const AnnouncementBanner = () => {
       }}
     >
       <span>
-        {trial.hasPaymentMethod ? (
+        {ai ? (
+          <>
+            <strong>Your free trial ends {dayLabel}.</strong> Your AI has run {ai.checks.toLocaleString("en-US")}{" "}
+            {ai.checks === 1 ? "check" : "checks"}
+            {ai.saved.amount > 0 && <>, stopped {ai.currency}{Math.round(ai.saved.amount).toLocaleString("en-US")} of wasted spend</>}
+            {ai.keywords_managed > 0 && <> and is watching {ai.keywords_managed.toLocaleString("en-US")} keywords</>}.{" "}
+            {trial.hasPaymentMethod ? "It keeps going automatically." : "Add a payment method to keep it running."}
+          </>
+        ) : trial.hasPaymentMethod ? (
           <>
             <strong>Your free trial ends {dayLabel}.</strong> Your subscription
-            starts automatically — no action needed.
+            starts automatically, no action needed.
           </>
         ) : (
           <>
             <strong>Your free trial ends {dayLabel}.</strong> Add a payment
-            method to keep your access — nothing is charged until then.
+            method to keep your access, nothing is charged until then.
           </>
         )}
       </span>

@@ -104,7 +104,7 @@ describe('grantManagedPlan', () => {
     expect(updateUserStripeStatus).not.toHaveBeenCalled();
   });
 
-  it('refuses a paying customer — the admin cancels it first', async () => {
+  it('refuses a paying customer, the admin cancels it first', async () => {
     for (const stripe_status of ['active', 'past_due', 'canceling']) {
       getUserRow.mockResolvedValueOnce({ ...SELLER, stripe_status });
       await expect(subscriptionService.grantManagedPlan('593')).rejects.toThrow('Cancel their subscription first');

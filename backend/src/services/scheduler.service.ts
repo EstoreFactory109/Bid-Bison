@@ -333,7 +333,7 @@ async function scheduleReportSync(
           },
           {
             jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, user.id, marketplace_id, adType),
-            repeat: { pattern: `${minute} 11 * * *` }, // daily at 11 AM — after Lambda pipeline
+            repeat: { pattern: `${minute} 11 * * *` }, // daily at 11 AM, after Lambda pipeline
           },
         ).catch((err: Error) =>
           logger.warn(`scheduler: failed to add report-sync job (${adType}): ${err.message}`),
@@ -714,7 +714,7 @@ async function reconcileRuleScheduling(users: UserWithMarketplaces[]): Promise<v
       if (n > 0) {
         logger.error(
           `scheduler: tenant ${user.email} (db=${user.db_name}) has ${n} ACTIVE advertising rule(s) but NO ` +
-          `active advertising marketplace — rule-eval will NOT run for it. Check user_credentials.status.`,
+          `active advertising marketplace, rule-eval will NOT run for it. Check user_credentials.status.`,
         );
       }
     } catch (e) {
@@ -748,7 +748,7 @@ async function warnOnSchedulerBloat(users: UserWithMarketplaces[]): Promise<void
     if (actual > want) {
       logger.error(
         `scheduler: ${label} has ${actual} schedulers but only ${want} are expected ` +
-        `(${actual - want} excess) — duplicate repeatables are accumulating. Check that jobIds are ` +
+        `(${actual - want} excess), duplicate repeatables are accumulating. Check that jobIds are ` +
         `stable and that purgeStaleRepeatables is actually removing entries.`,
       );
     } else {
@@ -776,7 +776,7 @@ export const schedulerService = {
     // successful restart. Bailing out leaves the existing schedulers untouched and running.
     if (!users.length) {
       logger.error(
-        'scheduler: tenant snapshot is empty — skipping all scheduling and purges to avoid ' +
+        'scheduler: tenant snapshot is empty, skipping all scheduling and purges to avoid ' +
         'destroying existing schedules. Check main-DB connectivity, then restart.',
       );
       return;

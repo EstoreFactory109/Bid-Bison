@@ -54,7 +54,7 @@ describe('catalog integrity', () => {
     expect(RULE_PRESETS.length).toBeGreaterThan(0);
   });
 
-  it('every key is unique — getPresetByKey must be unambiguous', () => {
+  it('every key is unique, getPresetByKey must be unambiguous', () => {
     const keys = RULE_PRESETS.map((p) => p.key);
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -95,7 +95,7 @@ describe('catalog integrity', () => {
     }
   });
 
-  it('every lookbackDays is at least 14 — Amazon\'s attribution-lag floor', () => {
+  it('every lookbackDays is at least 14, Amazon\'s attribution-lag floor', () => {
     // A shorter window reads conversions that have not landed yet as absent, so
     // a converting keyword looks wasteful and gets its bid cut.
     // ad-type.util clamps to [14, 90]; the catalog must already comply or the
@@ -106,7 +106,7 @@ describe('catalog integrity', () => {
     }
   });
 
-  it('every preset has at least one tier — an empty preset would be inert', () => {
+  it('every preset has at least one tier, an empty preset would be inert', () => {
     // evaluateAllConditions fails closed on an empty criteria list, so a preset
     // with no tiers would apply nothing while appearing configured.
     for (const preset of RULE_PRESETS) {
@@ -162,7 +162,7 @@ describe('tiers', () => {
         const resolved = resolveAttribute(c.attribute, FULL_METRICS);
         expect(
           resolved,
-          `${preset.key}/${tier.code}: attribute "${c.attribute}" resolved to 0 — not in ATTR_MAP and not a metrics key`,
+          `${preset.key}/${tier.code}: attribute "${c.attribute}" resolved to 0, not in ATTR_MAP and not a metrics key`,
         ).not.toBe(0);
       }
     });
@@ -234,7 +234,7 @@ describe('tiers', () => {
   });
 });
 
-describe('tier exclusivity — the ordering property', () => {
+describe('tier exclusivity, the ordering property', () => {
   /**
    * Evaluate a preset's tiers against a metrics snapshot exactly as the worker
    * does (AND within a tier), and return every tier that fires.
@@ -277,7 +277,7 @@ describe('tier exclusivity — the ordering property', () => {
     }
   });
 
-  it('resolution is deterministic — the first firing tier is stable', () => {
+  it('resolution is deterministic, the first firing tier is stable', () => {
     // Even where several tiers of the same direction overlap, the worker takes
     // the first. That is acceptable only because the order is fixed data.
     for (const preset of RULE_PRESETS) {

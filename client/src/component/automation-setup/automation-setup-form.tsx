@@ -71,7 +71,7 @@ export function validateAutomation(
 ): string | null {
   if (v.choice === "manual") return null;
   if (!v.target_acos || v.target_acos <= 0) {
-    return "Target ACoS is required — a percentage, e.g. 30 for 30%.";
+    return "Target ACoS is required: a percentage, e.g. 30 for 30%.";
   }
   if (!v.bid_floor || !v.bid_ceiling) return "Enter both a bid floor and a bid ceiling.";
   if (v.bid_ceiling <= v.bid_floor) return "Bid ceiling must be greater than bid floor.";
@@ -79,7 +79,7 @@ export function validateAutomation(
     return `Bid floor must be at least ${minBid} on this marketplace.`;
   }
   if (decimals === 0 && (!Number.isInteger(v.bid_floor) || !Number.isInteger(v.bid_ceiling))) {
-    return "This marketplace's currency has no decimals — use whole numbers.";
+    return "This marketplace's currency has no decimals. Use whole numbers.";
   }
   if (v.stock_rules_enabled && (!v.stock_pause_below_days || v.stock_pause_below_days <= 0)) {
     return "Enter how many days of stock should trigger a pause.";
@@ -201,7 +201,7 @@ const AutomationSetupForm = ({
                 and search-term data to work from, so nothing happens on the day you switch
                 it on. A seller who expects it to start immediately concludes it is broken. */}
             <div className="alert alert-light-primary py-3 px-4 fs-8 mb-4">
-              This starts with your first weekly plan — it needs a few days of search-term
+              This starts with your first weekly plan, it needs a few days of search-term
               data before it can promote or negate anything. Until then you can still harvest
               by hand from <strong>Keyword Management → Keyword Harvesting</strong>.
             </div>
@@ -257,8 +257,8 @@ const AutomationSetupForm = ({
                     value={value.negation_match_type}
                     onChange={(v) => set("negation_match_type", v)}
                     options={[
-                      { value: "NEGATIVE_EXACT", label: "Negative exact — blocks only that term" },
-                      { value: "NEGATIVE_PHRASE", label: "Negative phrase — blocks the term and anything containing it" },
+                      { value: "NEGATIVE_EXACT", label: "Negative exact: blocks only that term" },
+                      { value: "NEGATIVE_PHRASE", label: "Negative phrase: blocks the term and anything containing it" },
                     ]}
                   />
                 </div>
@@ -286,7 +286,7 @@ const AutomationSetupForm = ({
                     addonAfter="days of stock"
                   />
                   <div className="text-muted fs-8 mt-1">
-                    Days of cover at your current sales rate — not units left. A product is
+                    Days of cover at your current sales rate, not units left. A product is
                     paused only after two days running below this, so one large order
                     cannot switch its ads off.
                   </div>

@@ -51,7 +51,7 @@ const CampaignCreation = (props) => {
                 Sponsored Brands
                 {/* Creation posts to Amazon's SB v4 ads API, whose create endpoints and
                     required creative fields are still being shaken out against live
-                    accounts — so it is flagged rather than presented as settled. */}
+                    accounts, so it is flagged rather than presented as settled. */}
                 <span
                   className="badge ms-2 fw-bold"
                   style={{

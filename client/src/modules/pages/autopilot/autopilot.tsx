@@ -25,6 +25,8 @@ import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
 import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
 import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
+import CheckReportCard from "../../../component/ai-activity/check-report-card";
+import AiTimeline from "../../../component/ai-activity/ai-timeline";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -301,7 +303,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
               <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
               <span className="text-muted fs-7">
                 Bid Bison looks after your ads for you: it moves bids, finds new keywords and blocks
-                wasteful search terms — towards the goal you set.
+                wasteful search terms, towards the goal you set.
               </span>
             </div>
             <div className="card-toolbar gap-3">
@@ -374,6 +376,10 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
       </div>
 
       <div className="col-xxl-12">
+        <CheckReportCard marketplaceId={selectedMarketplace} refreshKey={statusKey} />
+      </div>
+
+      <div className="col-xxl-12">
         <div className="card">
           <div className="card-header border-0 pt-5">
             <h3 className="card-title fw-bold">How are your ads doing?</h3>
@@ -397,8 +403,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
 
       {/* Plans and history as two tabs of one card, rather than two cards.
 
-          They answer the same question at two distances — what is proposed, and what was
-          actually done — and a seller who scrolled past the plan table rarely found the
+          They answer the same question at two distances, what is proposed, and what was
+          actually done, and a seller who scrolled past the plan table rarely found the
           history underneath it. */}
       <div className="col-xxl-12">
         <div className="card">
@@ -410,7 +416,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 if (k === "plans" && !plansFetched && selectedMarketplace) loadPlans(selectedMarketplace);
               }}
               items={[
-                { key: "timeline", label: "What happened", children: <Timeline marketplaceId={selectedMarketplace} refreshKey={statusKey} /> },
+                { key: "timeline", label: "What happened", children: (
+                  <>
+                    <div className="fw-bold fs-5 text-gray-900 mb-3">AI checks</div>
+                    <div className="mb-8"><AiTimeline marketplaceId={selectedMarketplace} refreshKey={statusKey} limit={20} /></div>
+                    <div className="fw-bold fs-5 text-gray-900 mb-3">Everything else</div>
+                    <Timeline marketplaceId={selectedMarketplace} refreshKey={statusKey} />
+                  </>
+                ) },
                 { key: "history", label: "Weekly results", children: <ChangeHistory marketplaceId={selectedMarketplace} embedded /> },
                 {
                   key: "running",

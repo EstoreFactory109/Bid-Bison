@@ -244,7 +244,7 @@ describe('flow 1', () => {
     expect(outcomes()).toEqual([['flow1_email01', 'skipped', 'unsubscribed from marketing email']]);
   });
 
-  it('waits a day — without logging anything — when today\'s lifecycle email has gone', async () => {
+  it('waits a day, without logging anything, when today\'s lifecycle email has gone', async () => {
     repo.listRunLog.mockResolvedValue([logRow('flow1_email01'), logRow('flow1_email02')]);
     repo.countCappedSent.mockResolvedValue(1);
     await lifecycleSweepService.processUser(state, SIGNUP + DAY);
@@ -261,7 +261,7 @@ describe('flow 1', () => {
     expect(repo.countCappedSent).not.toHaveBeenCalled();
   });
 
-  describe('email 04 — a real audit from another seller', () => {
+  describe('email 04, a real audit from another seller', () => {
     const DAY4 = SIGNUP + 3 * DAY;
     const audit = (over: Record<string, unknown> = {}) => ({
       currency: 'USD', wasted_spend: 2337.6, zero_sale_keywords: 47, high_acos_campaigns: 9, missed_terms: 12,
@@ -438,7 +438,7 @@ describe('flow 2', () => {
     expect(html).not.toContain('14 day free trial');
   });
 
-  it('in no-card mode, leaves the date out — still sending — when the trial end is unknown', async () => {
+  it('in no-card mode, leaves the date out, still sending, when the trial end is unknown', async () => {
     collectCard.mockResolvedValue(false);
     await lifecycleSweepService.processUser(flow2State(), AUDIT);
     const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
@@ -543,7 +543,7 @@ describe('flow 3', () => {
     expect(repo.endFlow).toHaveBeenCalledWith(7, 3, 'subscription_ended', CARD);
   });
 
-  it('pauses — sends and logs nothing — while a payment has failed or Amazon is disconnected', async () => {
+  it('pauses, sends and logs nothing, while a payment has failed or Amazon is disconnected', async () => {
     findById.mockResolvedValue(user({ stripe_status: 'past_due' }));
     await lifecycleSweepService.processUser(flow3State, CARD);
 
@@ -617,7 +617,7 @@ describe('flow 3', () => {
     expect(outcomes()).toEqual([['flow3_email03', 'held', 'missing: saved_week1']]);
   });
 
-  it('03 waits, logging nothing, until week 1 reports are in — then gives up after six days', async () => {
+  it('03 waits, logging nothing, until week 1 reports are in, then gives up after six days', async () => {
     dataThrough.mockResolvedValue(false);
     repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
     await lifecycleSweepService.processUser(flow3State, CARD + 9 * DAY);
@@ -654,7 +654,7 @@ describe('flow 3', () => {
     expect(outcomes()).toEqual([['flow3_email08', 'skipped', 'the referral program is not live']]);
   });
 
-  it('09 asks for a G2 review — unless the seller asked support for help lately', async () => {
+  it('09 asks for a G2 review, unless the seller asked support for help lately', async () => {
     repo.eventTime.mockResolvedValue(CARD);
     saved.mockResolvedValue(1_250);
     repo.listRunLog.mockResolvedValue(sentAt('01', '02', '03', '04', '05', '06', '07', '08'));
@@ -734,7 +734,7 @@ describe('flow 4', () => {
     expect(mail()['emailKey']).toBe('flow4_email02');
   });
 
-  it('sends the 03 for the reason given — Jimi signs the "results" one', async () => {
+  it('sends the 03 for the reason given, Jimi signs the "results" one', async () => {
     const reasonAt = REQ + 3 * HOUR;
     repo.listRunLog.mockResolvedValue(sentAt('01', '02'));
     await lifecycleSweepService.processUser(run({ reason: 'results', reason_at: reasonAt }), REQ + DAY);

@@ -32,7 +32,7 @@ export const Wrapper = styled.div`
   .export-icon-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
   /* ─────────────────────────────────────────────────────────────────
-     Filter row — "All types" / date range / SP-API / Ads-API
+     Filter row, "All types" / date range / SP-API / Ads-API
   ───────────────────────────────────────────────────────────────── */
   .manage-user-filter-row {
     display: flex;
@@ -144,7 +144,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Users by Country — donut chart card
+     Users by Country, donut chart card
   ───────────────────────────────────────────────────────────────── */
   .country-chart-title {
     color: var(--color-text-secondary);
@@ -328,7 +328,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Search input — theme-aware background, subtle red focus ring
+     Search input, theme-aware background, subtle red focus ring
   ───────────────────────────────────────────────────────────────── */
   .ant-input-affix-wrapper.manage-user-search,
   .manage-user-search.ant-input-affix-wrapper {
@@ -359,7 +359,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Page layout — card sizes to its content (table scrolls with the page)
+     Page layout, card sizes to its content (table scrolls with the page)
   ───────────────────────────────────────────────────────────────── */
   .manage-user-card.card {
     display: flex;
@@ -376,7 +376,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Main box — flex column so scroll-area expands and pagination
+     Main box, flex column so scroll-area expands and pagination
      sticks at the bottom
   ───────────────────────────────────────────────────────────────── */
   .manage-user-mainbox {
@@ -388,7 +388,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Table container — no internal vertical scroll, only horizontal
+     Table container, no internal vertical scroll, only horizontal
      (via the Bootstrap .table-responsive class already on this div)
   ───────────────────────────────────────────────────────────────── */
   .manage-user-scroll-area {
@@ -605,7 +605,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Light mode overrides — restore contrast lost by Bootstrap classes
+     Light mode overrides, restore contrast lost by Bootstrap classes
   ───────────────────────────────────────────────────────────────── */
   body[data-theme="light"] & .manage-user-head-row th {
     color: #374151 !important;
@@ -648,7 +648,7 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Responsive — smaller screens
+     Responsive, smaller screens
   ───────────────────────────────────────────────────────────────── */
   @media (max-width: 576px) {
     .manage-user-scroll-area {

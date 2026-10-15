@@ -265,7 +265,7 @@ const SBCreateAnAdd = (props) => {
                       </span>
                     ) : (
                       <span className="fs-8 text-muted">
-                        Sponsored Brands campaigns run under a Brand Registry brand — Amazon
+                        Sponsored Brands campaigns run under a Brand Registry brand, Amazon
                         rejects the campaign without one.
                       </span>
                     )}

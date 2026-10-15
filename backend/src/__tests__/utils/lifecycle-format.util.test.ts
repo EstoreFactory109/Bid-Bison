@@ -39,7 +39,7 @@ describe('lifecycle formatting', () => {
     expect(formatDayMonth(lateUtc, 'Asia/Kolkata')).toBe('15 Oct');
   });
 
-  it('returns null — hold the email — for zero, negative, missing, or what rounds to zero', () => {
+  it('returns null, hold the email, for zero, negative, missing, or what rounds to zero', () => {
     for (const v of [0, -5, 0.4, null, undefined, NaN, '12']) {
       expect(positiveMoney(v, 'USD'), String(v)).toBeNull();
       expect(positiveCount(v), String(v)).toBeNull();
@@ -56,7 +56,7 @@ describe('week-on-week changes', () => {
     expect(formatChange(6.2)).toBe('▲ 6%');
     expect(formatChange(-3.4)).toBe('▼ 3%');
     expect(formatChange(0.2)).toBe('0%');
-    expect(formatChange(null)).toBe('—');
+    expect(formatChange(null)).toBe('-');
   });
 
   it('describes a change in words', () => {

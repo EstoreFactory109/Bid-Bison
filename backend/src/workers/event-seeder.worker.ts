@@ -24,11 +24,11 @@ const eventSeederWorker = new Worker(
   async (job) => {
     logger.info(`event-seeder: starting seed run jobId=${job.id}`);
     const created = await eventSeederService.seedAll();
-    logger.info(`event-seeder: seed run done — ${created} new events created jobId=${job.id}`);
+    logger.info(`event-seeder: seed run done - ${created} new events created jobId=${job.id}`);
   },
   {
     connection:  redisConnection,
-    concurrency: 1,       // serialise — one seeding pass at a time
+    concurrency: 1,       // serialise, one seeding pass at a time
     autorun:     false,   // explicit .run() below
   },
 );
@@ -38,18 +38,18 @@ eventSeederWorker.on('completed', (job) => {
 });
 
 eventSeederWorker.on('failed', (job, err) => {
-  logger.error(`event-seeder worker: failed jobId=${job?.id} — ${err.message}`);
+  logger.error(`event-seeder worker: failed jobId=${job?.id} - ${err.message}`);
 });
 
 eventSeederWorker.on('error', (err) => {
   const text = err.message || String(err);
   if (text === lastError) return;   // deduplicate noise
   lastError = text;
-  logger.error(`event-seeder worker: error — ${text}`);
+  logger.error(`event-seeder worker: error - ${text}`);
 });
 
 void eventSeederWorker.run().catch((err) => {
-  logger.error(`event-seeder worker: failed to start — ${String(err)}`);
+  logger.error(`event-seeder worker: failed to start - ${String(err)}`);
 });
 
 export { eventSeederWorker };

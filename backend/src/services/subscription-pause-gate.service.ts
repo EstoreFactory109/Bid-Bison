@@ -34,7 +34,7 @@ export const subscriptionPauseGate = {
   /** Worker guard: true when an Amazon-changing job should be skipped. */
   async shouldSkip(userId: string | number, jobLabel: string): Promise<boolean> {
     if (!(await this.isPaused(userId))) return false;
-    logger.debug(`${jobLabel}: skipped userId=${userId} — subscription paused`);
+    logger.debug(`${jobLabel}: skipped userId=${userId}, subscription paused`);
     return true;
   },
 };

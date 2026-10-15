@@ -27,7 +27,7 @@ function page(title: string, message: string, opts: { autoSubmit?: string; ok?: 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
   <meta name="robots" content="noindex">
-  <title>${title} — Bid Bison</title>
+  <title>${title}, Bid Bison</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;padding:40px 16px;background:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}
@@ -63,7 +63,7 @@ function endDate(result: ActionResult): string {
 
 function failure(res: Response, result: ActionResult & { ok: false }): void {
   if (result.reason === 'expired') {
-    res.status(410).send(page('This link has expired', 'That cancellation is no longer open — it may have been reactivated or already finished. Nothing was changed.', { ok: false }));
+    res.status(410).send(page('This link has expired', 'That cancellation is no longer open, it may have been reactivated or already finished. Nothing was changed.', { ok: false }));
   } else {
     res.status(400).send(page('Invalid link', 'This link is not valid. Please contact support@bidbison.com if you need help.', { ok: false }));
   }

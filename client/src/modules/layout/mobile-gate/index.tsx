@@ -127,7 +127,7 @@ const MobileGate = ({ children }: { children: React.ReactNode }) => {
             color: t.textSecondary,
           }}
         >
-          Bid Bison is built for a larger screen — the campaign tables, rule
+          Bid Bison is built for a larger screen, the campaign tables, rule
           builder and reports need the room. Open it on a desktop or laptop to
           continue.
         </p>

@@ -19,7 +19,7 @@ import {
   type RuleAdType,
 } from '../../utils/ad-type.util.js';
 
-describe('parseStrategyAdType — valid metadata', () => {
+describe('parseStrategyAdType, valid metadata', () => {
   const valid: RuleAdType[] = ['SPONSORED_PRODUCTS', 'SPONSORED_BRANDS', 'SPONSORED_DISPLAY'];
 
   it.each(valid)('reads %s out of the JSON blob', (adType) => {
@@ -33,7 +33,7 @@ describe('parseStrategyAdType — valid metadata', () => {
   });
 });
 
-describe('parseStrategyAdType — everything else is Sponsored Products', () => {
+describe('parseStrategyAdType, everything else is Sponsored Products', () => {
   const fallbacks: Array<[string, unknown]> = [
     ['an empty string (the legacy default)', ''],
     ['free-text prose (a hand-written custom rule)', 'Lower bids on the wasteful keywords'],
@@ -50,8 +50,8 @@ describe('parseStrategyAdType — everything else is Sponsored Products', () => 
     ['JSON with ad_type null', '{"ad_type":null}'],
     ['JSON with a numeric ad_type', '{"ad_type":2}'],
     ['an unrecognised ad_type', '{"ad_type":"SPONSORED_TV"}'],
-    ['a lowercase ad_type — the allowlist is case-SENSITIVE', '{"ad_type":"sponsored_brands"}'],
-    ['an ad_type with surrounding whitespace — not trimmed', '{"ad_type":" SPONSORED_BRANDS "}'],
+    ['a lowercase ad_type, the allowlist is case-SENSITIVE', '{"ad_type":"sponsored_brands"}'],
+    ['an ad_type with surrounding whitespace, not trimmed', '{"ad_type":" SPONSORED_BRANDS "}'],
   ];
 
   it.each(fallbacks)('%s → SPONSORED_PRODUCTS', (_label, input) => {
@@ -79,7 +79,7 @@ describe('parseStrategyAdType — everything else is Sponsored Products', () => 
   });
 });
 
-describe('parseStrategyLookbackDays — the [14, 90] clamp', () => {
+describe('parseStrategyLookbackDays, the [14, 90] clamp', () => {
   it('reads a valid in-range value', () => {
     expect(parseStrategyLookbackDays('{"lookback_days":60}')).toBe(60);
   });

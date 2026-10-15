@@ -213,7 +213,7 @@ describe('behaviour and performance', () => {
     expect(elapsed).toBeLessThan(5_000);
   });
 
-  it('is deterministic — the same map always chunks identically', () => {
+  it('is deterministic, the same map always chunks identically', () => {
     const map = mapOf(300, 40);
     expect(chunkCampaignMap(map, 2_000)).toEqual(chunkCampaignMap(map, 2_000));
   });

@@ -154,7 +154,7 @@ export function isRuleDueToday(cfg: RuleScheduleConfig, todayYmd: string): Sched
   const type = String(cfg.schedule_type ?? '').trim().toLowerCase();
 
   if (type !== 'custom_schedule') {
-    return { due: true, reason: type === 'daily' ? 'runs daily' : 'no custom schedule set — runs daily' };
+    return { due: true, reason: type === 'daily' ? 'runs daily' : 'no custom schedule set, runs daily' };
   }
 
   const unit = String(cfg.schedule_day_name ?? '').trim().toLowerCase();
@@ -168,11 +168,11 @@ export function isRuleDueToday(cfg: RuleScheduleConfig, todayYmd: string): Sched
     if (!lastRun) return { due: true, reason: `scheduled every ${n} days and has not run yet` };
 
     const gap = daysBetween(lastRun, todayYmd);
-    if (gap === undefined) return { due: true, reason: 'last run date is unreadable — running rather than skipping' };
+    if (gap === undefined) return { due: true, reason: 'last run date is unreadable, running rather than skipping' };
     // A negative gap means the stored last-run date is in the future (a clock
     // change, or a restored backup). Running is the safe reading: the alternative
     // is a rule frozen until that date passes.
-    if (gap < 0) return { due: true, reason: `last run is recorded in the future (${lastRun}) — running rather than skipping` };
+    if (gap < 0) return { due: true, reason: `last run is recorded in the future (${lastRun}), running rather than skipping` };
 
     return gap >= n
       ? { due: true, reason: `${gap} day${gap === 1 ? '' : 's'} since the last run (scheduled every ${n})` }
@@ -181,10 +181,10 @@ export function isRuleDueToday(cfg: RuleScheduleConfig, todayYmd: string): Sched
 
   if (unit === 'weeks') {
     const days = parseWeekDays(cfg.schedule_week_days);
-    if (!days.size) return { due: true, reason: 'no weekdays chosen — runs daily' };
+    if (!days.size) return { due: true, reason: 'no weekdays chosen, runs daily' };
 
     const todayName = weekdayNameOf(todayYmd);
-    if (!todayName) return { due: true, reason: 'date is unreadable — running rather than skipping' };
+    if (!todayName) return { due: true, reason: 'date is unreadable, running rather than skipping' };
     if (!days.has(todayName)) {
       return { due: false, reason: `today is ${todayName}; scheduled for ${listWeekDays(days)}` };
     }
@@ -209,7 +209,7 @@ export function isRuleDueToday(cfg: RuleScheduleConfig, todayYmd: string): Sched
       : { due: false, reason: `${todayName} is scheduled, but this is week ${cycle + 1} of an every-${n}-weeks cycle` };
   }
 
-  return { due: true, reason: `unrecognised schedule unit "${unit}" — runs daily` };
+  return { due: true, reason: `unrecognised schedule unit "${unit}", runs daily` };
 }
 
 /**

@@ -59,14 +59,14 @@ describe('evaluateOperator', () => {
   });
 
   const unknown = ['', ' ', '=>', '<>', '===', '~=', 'gt', 'BETWEEN', 'LIKE'];
-  it.each(unknown)('an unrecognised operator (%j) returns false — fail closed', (op) => {
+  it.each(unknown)('an unrecognised operator (%j) returns false, fail closed', (op) => {
     expect(evaluateOperator(10, op, 5)).toBe(false);
     // Crucially false in BOTH directions, so a bad operator can never be read
     // as a satisfied condition regardless of the numbers involved.
     expect(evaluateOperator(5, op, 10)).toBe(false);
   });
 
-  it('compares floats exactly — equality on unrounded values will not match', () => {
+  it('compares floats exactly, equality on unrounded values will not match', () => {
     // 0.1 + 0.2 !== 0.3 in IEEE-754. Rule thresholds are compared against
     // metrics that metrics.util has already rounded to 2 decimals, which is
     // what makes `=` usable at all; anything bypassing that rounding must not
@@ -81,7 +81,7 @@ describe('evaluateOperator', () => {
   });
 });
 
-describe('resolveAttribute — the ATTR_MAP aliases', () => {
+describe('resolveAttribute, the ATTR_MAP aliases', () => {
   const metrics = {
     acos: 30, roas: 3, spend: 100, sales: 500, cpc: 1.2, cvr: 8,
     orders: 12, clicks: 250, impressions: 9000, ctr: 2.7,
@@ -124,7 +124,7 @@ describe('resolveAttribute — the ATTR_MAP aliases', () => {
     expect(resolveAttribute('some_new_metric', { some_new_metric: 7 })).toBe(7);
   });
 
-  it('returns 0 — not undefined, not NaN — for a metric the snapshot lacks', () => {
+  it('returns 0, not undefined, not NaN, for a metric the snapshot lacks', () => {
     expect(resolveAttribute('acos', {})).toBe(0);
     expect(Number.isNaN(resolveAttribute('acos', {}))).toBe(false);
   });
@@ -174,7 +174,7 @@ describe('evaluateAllConditions (AND)', () => {
     expect(result.passed).toBe(false);
   });
 
-  it('an EMPTY condition list does NOT pass — fail closed', () => {
+  it('an EMPTY condition list does NOT pass, fail closed', () => {
     // `results.length > 0 && every(...)`. Without the length guard, `every` on
     // an empty array is vacuously true and a criteria-less rule would fire on
     // every entity in the account.

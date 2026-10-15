@@ -8,6 +8,7 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
+import AiPill from "../../../component/ai-activity/ai-pill";
 
 interface AccountOption {
   value: string;
@@ -375,6 +376,10 @@ const Header = (props) => {
                 </Tooltip>
               </div>
             )}
+
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <AiPill />
+            </div>
 
             <div className="d-flex align-items-center ms-3 ms-lg-4">
               <Tooltip title="Recommendations & Alerts" placement="left">

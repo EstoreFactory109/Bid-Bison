@@ -89,7 +89,7 @@ let cached: AmsDestinations | null = null;
 export function getAmsDestinations(): AmsDestinations {
   if (cached) return cached;
   const { destinations, errors } = parseDestinations(process.env['AMS_DESTINATIONS']);
-  for (const e of errors) logger.warn(`ams: AMS_DESTINATIONS — ${e}`);
+  for (const e of errors) logger.warn(`ams: AMS_DESTINATIONS - ${e}`);
   cached = destinations;
   return cached;
 }

@@ -34,7 +34,7 @@ async function tenantDb(req: Request): Promise<string> {
 function fail(res: Response, err: unknown, where: string): void {
   const message = err instanceof Error ? err.message : String(err);
   const client = /required|not found|no data|different marketplace|unknown/i.test(message);
-  if (!client) logger.error(`change-history: ${where} failed — ${message}`);
+  if (!client) logger.error(`change-history: ${where} failed - ${message}`);
   res.status(client ? 400 : 500).json({
     success: false,
     message: client ? message : 'Something went wrong. Please try again.',

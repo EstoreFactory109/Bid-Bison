@@ -11,7 +11,7 @@ function unsubscribePage(title: string, message: string, success: boolean): stri
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>${title} — Bid Bison</title>
+  <title>${title}, Bid Bison</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;padding:40px 20px;background:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}
@@ -71,7 +71,7 @@ function preferencesPage(opts: { email: string; token: string; marketing: boolea
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Email preferences — Bid Bison</title>
+  <title>Email preferences, Bid Bison</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;padding:40px 16px;background:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}

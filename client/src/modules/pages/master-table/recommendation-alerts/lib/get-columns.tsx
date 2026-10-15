@@ -8,7 +8,7 @@ const ProductImage = ({ src }: { src?: string }) => (
     alt=""
     onError={(e) => {
       const img = e.currentTarget as HTMLImageElement;
-      if (img.src.endsWith("/assets/media/blank.png")) return; // already on fallback — stop, don't loop
+      if (img.src.endsWith("/assets/media/blank.png")) return; // already on fallback, stop, don't loop
       img.src = "/assets/media/blank.png";
     }}
   />
@@ -84,7 +84,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Brand Name",
@@ -190,7 +190,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Brand Name",
@@ -423,7 +423,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Status",
@@ -518,7 +518,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Buy Box %",
@@ -679,7 +679,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Brand Name",
@@ -742,7 +742,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       { title: "Brand Name", dataIndex: "brand_name", key: "brand_name" },
       { title: "Status", dataIndex: "status", key: "status" },
@@ -874,7 +874,7 @@ export const GetColumns = (type, all_filters) => {
         dataIndex: "parent_asin",
         key: "parent_asin",
         onCell: (record) => ({ rowSpan: record?._parentGroupSpan ?? 1 }),
-        render: (v) => v || "—",
+        render: (v) => v || "-",
       },
       {
         title: "Brand Name",

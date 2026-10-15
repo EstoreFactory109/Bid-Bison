@@ -303,7 +303,7 @@ describe('content rules', () => {
     }
   });
 
-  it('rotates slots by report number, falling back to slot 1 — or none without a tip', () => {
+  it('rotates slots by report number, falling back to slot 1, or none without a tip', () => {
     // SellerQI (slot 2) goes to everyone; Refunzo (slot 3) only to FBA sellers; 4 and 5 fall back.
     expect([1, 2, 3, 4, 5, 6].map((n) => slotFor(n, true))).toEqual([1, 2, 1, 1, 1, 1]);
     expect(slotFor(3, true, true)).toBe(3);

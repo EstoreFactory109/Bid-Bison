@@ -133,7 +133,7 @@ describe('ASIN detection', () => {
   });
 });
 
-describe('executeHarvestRule — ASIN terms become product targets', () => {
+describe('executeHarvestRule, ASIN terms become product targets', () => {
   it('routes a converting ASIN to createSpAsinTargets, never createKeywords', async () => {
     const { pool, logs } = makePool({ searchTerms: [term('b0abcdef12'), term('dog bed')] });
     await executeHarvestRule(pool, job(), 1, subRule(), '2026-09-01', '2026-09-30');
@@ -221,7 +221,7 @@ describe('executeHarvestRule — ASIN terms become product targets', () => {
   });
 });
 
-describe('executeHarvestRule — negated ASIN terms become negative product targets', () => {
+describe('executeHarvestRule, negated ASIN terms become negative product targets', () => {
   const wasteful = (s: string) => term(s, { orders: 0, sales: 0, acos: 0, roas: 0 });
 
   it('creates one negative product target per ad group of the exclusion campaign', async () => {

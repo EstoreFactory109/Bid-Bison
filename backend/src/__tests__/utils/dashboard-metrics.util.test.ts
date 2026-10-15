@@ -27,7 +27,7 @@ const row = (over: Record<string, number> = {}) => ({
   ...over,
 });
 
-describe('buildPerformanceMetrics — total sales is order sales', () => {
+describe('buildPerformanceMetrics, total sales is order sales', () => {
   it('reports order sales as the total, without adding ad sales on top', () => {
     // $400 of the $1,000 in orders came through ads.
     const m = buildPerformanceMetrics([row({ spend: 100, sales: 400 })], [], 1000, 0);
@@ -36,7 +36,7 @@ describe('buildPerformanceMetrics — total sales is order sales', () => {
     expect(m.total_sales.current).toBe(1000);
   });
 
-  it('computes TACoS over order sales — 10%, not the 7.1% double-counting gave', () => {
+  it('computes TACoS over order sales, 10%, not the 7.1% double-counting gave', () => {
     const m = buildPerformanceMetrics([row({ spend: 100, sales: 400 })], [], 1000, 0);
 
     expect(m.tacos.current).toBe(10);
@@ -53,7 +53,7 @@ describe('buildPerformanceMetrics — total sales is order sales', () => {
     expect(m.tacos.current).toBeGreaterThan(10.53 * 1.8);
   });
 
-  it('leaves ACoS alone — that one is spend over AD sales and always was', () => {
+  it('leaves ACoS alone, that one is spend over AD sales and always was', () => {
     const m = buildPerformanceMetrics([row({ spend: 100, sales: 400 })], [], 1000, 0);
 
     expect(m.acos.current).toBe(25);   // 100 / 400
@@ -130,7 +130,7 @@ describe('kpiDelta', () => {
   });
 });
 
-describe('buildPerformanceMetrics — ratios come from period totals', () => {
+describe('buildPerformanceMetrics, ratios come from period totals', () => {
   // Two days of rows carrying (wrong-to-sum) per-row ratios. The builder must
   // ignore those and divide the totals instead.
   const days = [

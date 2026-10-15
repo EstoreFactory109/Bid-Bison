@@ -87,7 +87,7 @@ export const dbProvisionerService = {
     try {
       await userDbMigrationService.migrateCoreTables(dbName);
       await userRepository.updateCoreMigrationStatus(userId, 1);
-      logger.info(`Core tenant tables ready for userId=${userId} — onboarding unblocked`);
+      logger.info(`Core tenant tables ready for userId=${userId}, onboarding unblocked`);
     } catch (coreErr) {
       await userRepository.updateCoreMigrationStatus(userId, 2).catch(() => {});
       throw new Error(
@@ -104,7 +104,7 @@ export const dbProvisionerService = {
         logger.info(`Queued background schema migration for userId=${userId}`);
         return;
       }
-      logger.error(`Queue unavailable — running inline fallback migration for userId=${userId}`);
+      logger.error(`Queue unavailable, running inline fallback migration for userId=${userId}`);
       try {
         await userDbMigrationService.migrateDatabase(dbName, { fresh: true, skipCore: true });
         await userRepository.updateMigrationStatus(userId, 1);
@@ -113,7 +113,7 @@ export const dbProvisionerService = {
         await userRepository.updateMigrationStatus(userId, 2).catch(() => {});
         logger.error(
           `Inline fallback migration failed for userId=${userId}: ${(fallbackErr as Error).message} ` +
-          `— onboarding still works; the startup sweep will retry the report tables.`
+          `- onboarding still works; the startup sweep will retry the report tables.`
         );
       }
     });

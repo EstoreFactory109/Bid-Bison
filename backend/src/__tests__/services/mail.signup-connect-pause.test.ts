@@ -66,7 +66,7 @@ describe('sending by default', () => {
   });
 
   it.each(['', 'on', 'true', '1', 'yes', 'ON', ' True ', 'disabled', 'anything'])(
-    'still sends for %j — only an explicit off pauses',
+    'still sends for %j, only an explicit off pauses',
     async (flag) => {
       // A misspelled value must not silently kill the alert. Failing towards
       // sending is the safe direction: a stray email is noticed, a missing one

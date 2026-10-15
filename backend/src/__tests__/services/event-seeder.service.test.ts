@@ -109,7 +109,7 @@ const daysAgo = (n: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-describe('refreshableDates — the orders report', () => {
+describe('refreshableDates, the orders report', () => {
   it('offers the whole rolling window for re-download', () => {
     const dates = refreshableDates(cfg({ update_daily_days: 7 }));
 
@@ -117,7 +117,7 @@ describe('refreshableDates — the orders report', () => {
     for (let i = 1; i <= 7; i++) expect(dates.has(daysAgo(i))).toBe(true);
   });
 
-  it('includes yesterday — the day whose statuses are still moving most', () => {
+  it('includes yesterday, the day whose statuses are still moving most', () => {
     expect(refreshableDates(cfg()).has(daysAgo(1))).toBe(true);
   });
 
@@ -133,7 +133,7 @@ describe('refreshableDates — the orders report', () => {
   });
 });
 
-describe('refreshableDates — what stays on strict skip', () => {
+describe('refreshableDates, what stays on strict skip', () => {
   it('does not open up previous_days, however long the backfill is', () => {
     // A 90-day backfill re-requested nightly would be 90 Amazon report requests a
     // day for one report on one marketplace, to restate history that has settled.
@@ -147,7 +147,7 @@ describe('refreshableDates — what stays on strict skip', () => {
     expect(dates.has(daysAgo(30))).toBe(false);
   });
 
-  it('leaves the inventory snapshots alone — there is nothing to restate', () => {
+  it('leaves the inventory snapshots alone, there is nothing to restate', () => {
     for (const name of [
       'get_fba_myi_all_inventory_data',
       'get_afn_inventory_data',
@@ -177,7 +177,7 @@ describe('refreshableDates — what stays on strict skip', () => {
   });
 });
 
-describe('refreshableDates — odd configuration', () => {
+describe('refreshableDates, odd configuration', () => {
   it('still refreshes yesterday when the rolling window is switched off', () => {
     // buildDateRange always seeds yesterday, so yesterday is always a date this
     // config owns; refusing to refresh it would freeze the one day that matters
@@ -219,7 +219,7 @@ describe('refreshableDates — odd configuration', () => {
   });
 });
 
-describe('seedDefaultConfigs — the window written for a new SP-API tenant', () => {
+describe('seedDefaultConfigs, the window written for a new SP-API tenant', () => {
   /**
    * The refresh only reaches as far back as the config row says, so this ternary
    * IS the fix for every tenant onboarded from now on. Getting it wrong reverts
@@ -275,7 +275,7 @@ describe('seedDefaultConfigs — the window written for a new SP-API tenant', ()
   });
 });
 
-describe('seedForUser — how the two lookups are split', () => {
+describe('seedForUser, how the two lookups are split', () => {
   /**
    * THE BLAST RADIUS. The old code made ONE getExistingEventDates call whose
    * status filter was `cfg.event_type === ADV_REPORT`. It now makes two, over
@@ -373,7 +373,7 @@ describe('seedForUser — how the two lookups are split', () => {
   });
 });
 
-describe('seedForUser — which skip mode each report gets', () => {
+describe('seedForUser, which skip mode each report gets', () => {
   /**
    * The mode is the difference between repairing a day and abandoning it.
    *
@@ -418,7 +418,7 @@ describe('seedForUser — which skip mode each report gets', () => {
   });
 });
 
-describe('seedDefaultConfigs — the advertising window', () => {
+describe('seedDefaultConfigs, the advertising window', () => {
   /**
    * Amazon attributes a conversion to a click for 14 days. At the old default of
    * 7 every ad date stopped being refreshed a week early, so each date's
@@ -440,7 +440,7 @@ describe('seedDefaultConfigs — the advertising window', () => {
     for (const row of rows) expect(row.update_daily_days).toBe(15);
   });
 
-  it('gives every advertising report the same window — none left at 7', async () => {
+  it('gives every advertising report the same window, none left at 7', async () => {
     // A single report left short would silently under-report just that surface.
     const rows = await advRows();
     expect(rows.some(r => r.update_daily_days === 7)).toBe(false);
@@ -451,7 +451,7 @@ describe('seedDefaultConfigs — the advertising window', () => {
   });
 });
 
-describe('refreshWindowBackfillService — one shared connection, not a pool per tenant', () => {
+describe('refreshWindowBackfillService, one shared connection, not a pool per tenant', () => {
   /**
    * THE OUTAGE THIS PINS. The first version reached each tenant through
    * getTenantPool(dbName), which CACHES a connection pool per database. Sweeping
@@ -503,7 +503,7 @@ describe('refreshWindowBackfillService — one shared connection, not a pool per
   });
 });
 
-describe('seedClock — which day is "yesterday", per marketplace', () => {
+describe('seedClock, which day is "yesterday", per marketplace', () => {
   /**
    * THE BUG THIS PINS. The seeder ran once at 01:00 UTC and called the UTC date
    * before that "yesterday". Amazon Ads buckets report dates in the PROFILE's
@@ -556,7 +556,7 @@ describe('seedClock — which day is "yesterday", per marketplace', () => {
   });
 });
 
-describe('seedForUser — profile-local dates and the once-per-day re-fetch', () => {
+describe('seedForUser, profile-local dates and the once-per-day re-fetch', () => {
   const advCfg = (): SchedulerConfig => cfg({
     event_type: 'Advertising Report',
     event_name: 'SP Campaigns',

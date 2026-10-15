@@ -107,7 +107,7 @@ describe('listNegatives', () => {
     expect(rows[0]?.amazon_id).toBe('444');
   });
 
-  it('drops rows with no id — they could never be deleted', async () => {
+  it('drops rows with no id, they could never be deleted', async () => {
     stubPost(() => ({ negativeKeywords: [{ keywordText: 'orphan', campaignId: 'c1' }, { keywordId: '555', keywordText: 'ok' }] }));
 
     const rows = await client.listNegatives('SP_AD_GROUP_KEYWORD');
@@ -294,7 +294,7 @@ describe('deleteNegatives', () => {
     expect(out.get('2')?.code).toBe('UNKNOWN_RESPONSE');
   });
 
-  it('isolates a thrown batch — later batches still run and still report success', async () => {
+  it('isolates a thrown batch, later batches still run and still report success', async () => {
     let call = 0;
     stubPost((body) => {
       call++;
@@ -414,7 +414,7 @@ describe('Sponsored Brands negative keywords', () => {
   });
 });
 
-describe('createNegativeKeywords — ad-group vs campaign level', () => {
+describe('createNegativeKeywords, ad-group vs campaign level', () => {
   it('sends items without an ad group to /sp/campaignNegativeKeywords, never adGroupId "undefined"', async () => {
     stubPost((body, path) => path === '/sp/campaignNegativeKeywords'
       ? { campaignNegativeKeywords: { success: body.campaignNegativeKeywords.map((_: unknown, index: number) => ({ index, campaignNegativeKeywordId: `cn${index}` })), error: [] } }

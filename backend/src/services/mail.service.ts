@@ -56,7 +56,7 @@ function htmlToText(html: string): string {
     .replace(/<[^>]+>/g, '')
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&nbsp;/g, ' ').replace(/&#160;/g, ' ')
-    .replace(/&mdash;/g, '—').replace(/&ndash;/g, '–').replace(/&rarr;/g, '→')
+    .replace(/&mdash;/g, '-').replace(/&ndash;/g, '–').replace(/&rarr;/g, '→')
     .replace(/&rsquo;/g, "'").replace(/&ldquo;/g, '"').replace(/&rdquo;/g, '"')
     .replace(/&#8217;/g, "'").replace(/&#8230;/g, '...').replace(/&#8594;/g, '→')
     .replace(/&#169;/g, '©').replace(/&#183;/g, '·')
@@ -179,7 +179,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
     headers,
     listUnsubUrl: mail.listUnsubUrl,
   });
-  console.log(`[mail] lifecycle ${mail.emailKey} sent to ${mail.to} — ${info.messageId}`);
+  console.log(`[mail] lifecycle ${mail.emailKey} sent to ${mail.to} - ${info.messageId}`);
   return String(info.messageId ?? '');
 }
 
@@ -194,7 +194,7 @@ export async function sendOtpEmail(email: string, otp: string): Promise<void> {
       subject: 'Your BidBison verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
     });
-    console.log(`[mail] OTP email accepted by SMTP for ${email} — messageId: ${info.messageId}, response: ${info.response}`);
+    console.log(`[mail] OTP email accepted by SMTP for ${email}, messageId: ${info.messageId}, response: ${info.response}`);
   } catch (err) {
     console.error(`[mail] Failed to send OTP email to ${email}:`, err);
     throw err;
@@ -264,7 +264,7 @@ function welcomeEmailHtml(name: string): string {
               <tr>
                 <td style="padding:14px 0;">
                   <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Daily Synced Data</div>
-                  <div style="font-size:13px;color:#64748B;line-height:1.5;">Reports refreshed nightly from the Amazon Advertising API — always up to date.</div>
+                  <div style="font-size:13px;color:#64748B;line-height:1.5;">Reports refreshed nightly from the Amazon Advertising API, always up to date.</div>
                 </td>
               </tr>
             </table>
@@ -393,7 +393,7 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
       subject: `Welcome to Bid Bison, ${firstName}!`,
       html: welcomeEmailHtml(name),
     });
-    console.log(`[mail] Welcome email sent to ${email} — messageId: ${info.messageId}`);
+    console.log(`[mail] Welcome email sent to ${email}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send welcome email to ${email}:`, err);
     throw err;
@@ -414,7 +414,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Support Request — Bid Bison</title>
+  <title>Support Request, Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -473,7 +473,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
         subject: `[Support] ${subject}`,
         html:    teamHtml,
       });
-      console.log(`[mail] Support email sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+      console.log(`[mail] Support email sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
     } catch (err) {
       console.error(`[mail] Failed to send support notification email:`, err);
       throw err;
@@ -486,7 +486,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>We received your message — Bid Bison</title>
+  <title>We received your message, Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -574,7 +574,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
       subject: `We received your message: ${subject}`,
       html:    confirmHtml,
     });
-    console.log(`[mail] Support confirmation sent to ${fromUserEmail} — messageId: ${info.messageId}`);
+    console.log(`[mail] Support confirmation sent to ${fromUserEmail}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send support confirmation email:`, err);
     // Don't rethrow — confirmation failure shouldn't block the user's submission
@@ -593,7 +593,7 @@ function accountConnectedEmailHtml(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Amazon Account Connected — Bid Bison</title>
+  <title>Amazon Account Connected, Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -677,7 +677,7 @@ export async function sendAccountConnectedNotification(
     // Logged rather than dropped silently, so a pause nobody remembers turning on
     // is visible in the logs instead of looking like a broken notification.
     console.log(
-      `[mail] Account-connected notification PAUSED by NOTIFY_SIGNUP_CONNECT=off — ` +
+      `[mail] Account-connected notification PAUSED by NOTIFY_SIGNUP_CONNECT=off, ` +
       `${name} <${email}> connected ${credentialType} for ${marketplace}`,
     );
     return;
@@ -691,10 +691,10 @@ export async function sendAccountConnectedNotification(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `[${credentialType}] ${name} connected ${marketplace} — Bid Bison`,
+      subject: `[${credentialType}] ${name} connected ${marketplace}, Bid Bison`,
       html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt),
     });
-    console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send account-connected notification:`, err);
     throw err;
@@ -790,7 +790,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
       </td></tr>
       <tr><td style="padding:12px 0;">
         <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Bid automation ready</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend — no coding required.</div>
+        <div style="font-size:13px;color:#64748B;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend, no coding required.</div>
       </td></tr>
     </table>
     ${ctaButton('Go to Dashboard &#8594;', appUrl)}
@@ -800,11 +800,11 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Welcome (connected)',
-      subject:      `Welcome, ${firstName} — your Amazon accounts are connected!`,
+      subject:      `Welcome, ${firstName}, your Amazon accounts are connected!`,
       html:         sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] welcome-connected sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] welcome-connected sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] welcome-connected failed for ${email}:`, err);
     throw err;
@@ -818,17 +818,17 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your account is ready. One step left — connect your Amazon accounts to start seeing your data.</p>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your account is ready. One step left, connect your Amazon accounts to start seeing your data.</p>
     <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
         <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Connect two things:</div>
         <table width="100%" cellpadding="0" cellspacing="0">
           <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">1. Amazon Seller Central</strong> — for sales, orders, and inventory data
+            <strong style="color:#0F1923;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
           </td></tr>
           <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">2. Amazon Advertising API</strong> — for campaign metrics and bid automation
+            <strong style="color:#0F1923;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
           </td></tr>
         </table>
       </td></tr>
@@ -840,11 +840,11 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Welcome (not connected)',
-      subject:      `${firstName}, one step left — connect your Amazon accounts`,
+      subject:      `${firstName}, one step left, connect your Amazon accounts`,
       html:         sequenceBase('Connect Your Amazon Accounts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] welcome-not-connected sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] welcome-not-connected sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] welcome-not-connected failed for ${email}:`, err);
     throw err;
@@ -855,17 +855,17 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
 
 const FOLLOWUP_COPY: Record<1 | 2 | 3, { subject: string; headline: string; body: string }> = {
   1: {
-    subject: `Still with you — connect your Amazon accounts to get started`,
+    subject: `Still with you, connect your Amazon accounts to get started`,
     headline: `Don't leave your data on the table`,
     body: `Connecting takes less than 5 minutes. Once you link Seller Central and Advertising API, BidBison starts pulling in your campaign performance, sales, and inventory data automatically.`,
   },
   2: {
-    subject: `Your BidBison dashboard is ready — pick up where you left off`,
+    subject: `Your BidBison dashboard is ready, pick up where you left off`,
     headline: `Your competitors aren't waiting`,
-    body: `Sellers who use automated bid rules and daily performance tracking cut wasted spend by an average of 30%. Your dashboard is ready — it just needs your Amazon accounts to bring it to life.`,
+    body: `Sellers who use automated bid rules and daily performance tracking cut wasted spend by an average of 30%. Your dashboard is ready, it just needs your Amazon accounts to bring it to life.`,
   },
   3: {
-    subject: `Last nudge from us — need help connecting?`,
+    subject: `Last nudge from us, need help connecting?`,
     headline: `Need a hand getting set up?`,
     body: `If you hit any roadblocks connecting your Amazon accounts, our team is happy to walk you through it live. Book a 30-minute setup call and we'll get you sorted in one session.`,
   },
@@ -886,10 +886,10 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
       to:      email,
       logAs:   `Follow-up #${num}`,
       subject:      copy.subject,
-      html:         sequenceBase('Bid Bison — Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      html:         sequenceBase('Bid Bison, Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] followup-${num} sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] followup-${num} sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] followup-${num} failed for ${email}:`, err);
     throw err;
@@ -911,7 +911,7 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
   const body = `
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">You're in, ${firstName}!</h1>
     <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Before you do anything else, there's one step that unlocks everything: connecting your Amazon Ads account.</p>
-    <p style="margin:0 0 20px;font-size:14px;color:#475569;line-height:1.7;">It's read-only — we optimize your bids, we don't touch anything else, and you can revoke access in two clicks whenever you want.</p>
+    <p style="margin:0 0 20px;font-size:14px;color:#475569;line-height:1.7;">It's read-only, we optimize your bids, we don't touch anything else, and you can revoke access in two clicks whenever you want.</p>
     ${ctaButton('Connect your account &#8594;', connectUrl)}
     <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#E8A020;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
   try {
@@ -929,7 +929,7 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
       subject: `You're in. One step left to see BidBison actually work`,
       html:    sequenceBase('Connect Your Amazon Account', body),
     });
-    console.log(`[mail] connect-nudge (email1) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] connect-nudge (email1) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] connect-nudge (email1) failed for ${email}:`, err);
     throw err;
@@ -947,8 +947,8 @@ export async function sendTrustObjectionEmail(
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = trackUrl(userId, 'connect', 'email2');
   const intro = variant === 'clicked_sample'
-    ? `Looks like you checked out the sample data — glad you did. Here&rsquo;s what connecting your real account actually looks like.`
-    : `Noticed you signed up but haven&rsquo;t connected your Amazon Ads account yet. Totally normal — handing over access to any tool feels like a bigger step than signing up.`;
+    ? `Looks like you checked out the sample data, glad you did. Here&rsquo;s what connecting your real account actually looks like.`
+    : `Noticed you signed up but haven&rsquo;t connected your Amazon Ads account yet. Totally normal, handing over access to any tool feels like a bigger step than signing up.`;
   const body = `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Quick question about connecting your account</h1>
     <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, ${intro}</p>
@@ -975,7 +975,7 @@ export async function sendTrustObjectionEmail(
       html:         sequenceBase('Connecting Your Amazon Account', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
     });
-    console.log(`[mail] trust-objection (email2, ${variant}) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] trust-objection (email2, ${variant}) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] trust-objection (email2) failed for ${email}:`, err);
     throw err;
@@ -1001,7 +1001,7 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
       html:         sequenceBase('Let\'s Connect Your Account Together', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
     });
-    console.log(`[mail] live-call-offer (email3) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] live-call-offer (email3) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] live-call-offer (email3) failed for ${email}:`, err);
     throw err;
@@ -1028,7 +1028,7 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
       html:         sequenceBase('One Last Thing', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
     });
-    console.log(`[mail] final-nudge (email4) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] final-nudge (email4) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] final-nudge (email4) failed for ${email}:`, err);
     throw err;
@@ -1075,7 +1075,7 @@ export async function sendConnectedInsightEmail(
       subject: `Your account is connected. Here's what we found already`,
       html:    sequenceBase('Your Account Is Connected', body),
     });
-    console.log(`[mail] connected-insight (email5) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] connected-insight (email5) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] connected-insight (email5) failed for ${email}:`, err);
     throw err;
@@ -1100,7 +1100,7 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
       html:         sequenceBase('Checking In', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
     });
-    console.log(`[mail] inactive-login (email6) sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] inactive-login (email6) sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] inactive-login (email6) failed for ${email}:`, err);
     throw err;
@@ -1113,11 +1113,41 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
  * Transactional billing notice — no unsubscribe header, since losing access
  * without warning is worse than an unwanted email.
  */
+/** What the AI has done on the account, as the emails state it. Every field is a real count. */
+export interface AiEmailStats {
+  checks: number;
+  keywordsManaged: number;
+  currency: string;
+  savedAmount: number;
+  savedTerms: number;
+  foundKeywords: number;
+  /** Null until enough results are in to mean something. */
+  successRate: number | null;
+}
+
+/** The "here is what your AI has done so far" panel. Empty string when there is nothing true to say. */
+export function aiResultsBlock(a: AiEmailStats | null | undefined): string {
+  if (!a || a.checks < 1) return '';
+  const rows: string[] = [
+    `<b>${a.checks.toLocaleString('en-US')}</b> check${a.checks === 1 ? '' : 's'} of your account, every 48 hours`,
+  ];
+  if (a.keywordsManaged > 0) rows.push(`<b>${a.keywordsManaged.toLocaleString('en-US')}</b> keywords under watch`);
+  if (a.savedAmount > 0) rows.push(`<b>${a.currency}${Math.round(a.savedAmount).toLocaleString('en-US')}</b> of wasted spend stopped (${a.savedTerms} search term${a.savedTerms === 1 ? '' : 's'} blocked)`);
+  if (a.foundKeywords > 0) rows.push(`<b>${a.foundKeywords}</b> new profitable keyword${a.foundKeywords === 1 ? '' : 's'} found and added`);
+  if (a.successRate != null) rows.push(`<b>${a.successRate}%</b> of its bid changes have worked so far`);
+  return `
+    <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:16px 18px;margin:0 0 24px;">
+      <div style="font-size:11px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:1px;margin-bottom:10px;">What your AI has done so far</div>
+      ${rows.map((r) => `<div style="font-size:14px;color:#14532D;line-height:1.8;">&#10003; ${r}</div>`).join('')}
+    </div>`;
+}
+
 export async function sendTrialEndingEmail(
   email: string,
   name: string,
   daysLeft: number,
   hasPaymentMethod: boolean,
+  ai?: AiEmailStats | null,
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const billingUrl = `${appUrl.replace(/\/dashboard\/?$/, '')}/subscription-plan`;
@@ -1126,12 +1156,14 @@ export async function sendTrialEndingEmail(
   const body = hasPaymentMethod
     ? `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your free trial ends ${dayLabel}</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically — nothing for you to do. You can review or change your plan any time.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically, nothing for you to do. You can review or change your plan any time.</p>
+    ${aiResultsBlock(ai)}
     ${ctaButton('Review my plan &#8594;', billingUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Want to change tiers or cancel? You can do both from your billing page.</p>`
     : `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Add a card to keep your access</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out — your data and settings stay exactly where they are, they just go read-only until you pick a plan.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out, your data and settings stay exactly where they are, they just go read-only until you pick a plan.${ai && ai.checks > 0 ? ' Your AI\'s 48-hour checks stop too.' : ''}</p>
+    ${aiResultsBlock(ai)}
     ${ctaButton('Choose a plan &#8594;', billingUrl)}
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Plans start at $49/month. Cancel or switch any time.</p>`;
 
@@ -1145,9 +1177,48 @@ export async function sendTrialEndingEmail(
         : `Action needed: your Bid Bison trial ends ${dayLabel}`,
       html:    sequenceBase('Trial Ending', body),
     });
-    console.log(`[mail] trial-ending sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] trial-ending sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] trial-ending failed for ${email}:`, err);
+    throw err;
+  }
+}
+
+// ─── AI's first check (one-shot, to a seller on a trial) ─────────────────────
+
+/**
+ * Marketing-class: carries an unsubscribe link. Says only what that first check did, from its
+ * own counts, so "nothing needed changing" is reported as the decision it was.
+ */
+export async function sendAiFirstCheckEmail(
+  email: string,
+  name: string,
+  check: { seen: number; left_alone: number; adjusted: number; measuring: number },
+  userId: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const appBase = appUrl.replace(/\/dashboard\/?$/, '');
+  const lines: string[] = [`looked at <b>${check.seen.toLocaleString('en-US')}</b> of your keywords`];
+  if (check.left_alone > 0) lines.push(`found <b>${check.left_alone.toLocaleString('en-US')}</b> already on track and left them alone on purpose`);
+  if (check.adjusted > 0) lines.push(`adjusted <b>${check.adjusted.toLocaleString('en-US')}</b> bid${check.adjusted === 1 ? '' : 's'}`);
+  if (check.measuring > 0) lines.push(`is still measuring <b>${check.measuring.toLocaleString('en-US')}</b>`);
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your AI just finished its first check</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your AI ${lines.join(', ')}.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">It checks again every 48 hours. It waits for the result of each change before touching that keyword again, and every check is written up in your account, including the ones that change nothing.</p>
+    ${ctaButton('See the check report &#8594;', `${appBase}/dashboard`)}`;
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      logAs:   'AI first check',
+      subject: 'Your AI just finished its first check',
+      html:    sequenceBase('AI First Check', body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
+    });
+    console.log(`[mail] ai-first-check sent to ${email} - ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] ai-first-check failed for ${email}:`, err);
     throw err;
   }
 }
@@ -1229,7 +1300,7 @@ export async function sendDataArrivedEmail(
       </td></tr></table>
     </td></tr></table>
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Your data has arrived, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations — your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations, your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
     <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
     ${metricsSection}
     ${ctaButton('View Your Dashboard &#8594;', appUrl)}
@@ -1239,11 +1310,11 @@ export async function sendDataArrivedEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Data arrived',
-      subject:      `Your Amazon data is ready — ${firstName}, your dashboard is live!`,
+      subject:      `Your Amazon data is ready - ${firstName}, your dashboard is live!`,
       html:         sequenceBase('Your Data Has Arrived', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] data-arrived sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] data-arrived sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] data-arrived failed for ${email}:`, err);
     throw err;
@@ -1259,17 +1330,17 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">${firstName}, we couldn't pull your Amazon data</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">We tried to sync your first analysis, but Amazon rejected the connection — this usually means the authorization expired or was revoked. Reconnect your account and we'll pull your data right away.</p>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">We tried to sync your first analysis, but Amazon rejected the connection, this usually means the authorization expired or was revoked. Reconnect your account and we'll pull your data right away.</p>
     <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
         <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Reconnect to continue:</div>
         <table width="100%" cellpadding="0" cellspacing="0">
           <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">1. Amazon Seller Central</strong> — for sales, orders, and inventory data
+            <strong style="color:#0F1923;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
           </td></tr>
           <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">2. Amazon Advertising API</strong> — for campaign metrics and bid automation
+            <strong style="color:#0F1923;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
           </td></tr>
         </table>
       </td></tr>
@@ -1285,7 +1356,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
       html:         sequenceBase('Reconnect Your Amazon Account', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] reconnect-required sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] reconnect-required sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] reconnect-required failed for ${email}:`, err);
     throw err;
@@ -1330,13 +1401,13 @@ export async function sendWeeklyPerformanceEmail(
   if (metrics) {
     const acos = metrics.spend > 0 && metrics.sales > 0
       ? ((metrics.spend / metrics.sales) * 100).toFixed(2) + '%'
-      : '—';
+      : '-';
     const roas = metrics.spend > 0
       ? (metrics.sales / metrics.spend).toFixed(2) + 'x'
-      : '—';
+      : '-';
     const cpc  = metrics.clicks > 0
       ? fmtCurrency(metrics.spend / metrics.clicks)
-      : '—';
+      : '-';
 
     metricsSection = `
     <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;border-radius:10px;padding:16px;margin-bottom:28px;">
@@ -1386,11 +1457,11 @@ export async function sendWeeklyPerformanceEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Weekly performance',
-      subject:      `Your weekly Amazon advertising report — ${range}`,
+      subject:      `Your weekly Amazon advertising report - ${range}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] weekly-performance sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] weekly-performance sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] weekly-performance failed for ${email}:`, err);
     throw err;
@@ -1413,19 +1484,19 @@ export async function sendWeeklyReportEmail(
   const fmt$ = (n: number) => sym + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const salesLine = analysis.salesDirection === 'up'
-    ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week — great momentum!`
+    ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, great momentum!`
     : analysis.salesDirection === 'down'
-      ? `📉 <strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week — review the action plan below.`
+      ? `📉 <strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, review the action plan below.`
       : `📊 <strong>Sales were flat</strong> compared to last week.`;
 
   const acosLine = analysis.acosDirection === 'improved'
-    ? `✅ <strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}% — your ad spend is becoming more efficient.`
+    ? `✅ <strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, your ad spend is becoming more efficient.`
     : analysis.acosDirection === 'worsened'
-      ? `⚠️ <strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}% — ad spend efficiency needs attention.`
+      ? `⚠️ <strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, ad spend efficiency needs attention.`
       : `ℹ️ <strong>ACoS stayed consistent</strong> week over week.`;
 
   const roasLine = analysis.roas > 0
-    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong> — you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
+    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong>, you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
     : '';
 
   const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#0F1923';
@@ -1489,7 +1560,7 @@ export async function sendWeeklyReportEmail(
       </td></tr>
     </table>
 
-    <p style="margin:0 0 20px;font-size:13px;color:#64748B;">📎 <strong>Full report is attached</strong> — open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
+    <p style="margin:0 0 20px;font-size:13px;color:#64748B;">📎 <strong>Full report is attached</strong>, open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
 
     ${ctaButton('View Dashboard &#8594;', appUrl)}`;
 
@@ -1498,7 +1569,7 @@ export async function sendWeeklyReportEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Weekly report',
-      subject:      `${brandName ? brandName + ' — ' : ''}${analysis.salesChannel} weekly report — ${analysis.dateRange}`,
+      subject:      `${brandName ? brandName + ', ' : ''}${analysis.salesChannel} weekly report - ${analysis.dateRange}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
       attachments: [
@@ -1509,7 +1580,7 @@ export async function sendWeeklyReportEmail(
         },
       ],
     });
-    console.log(`[mail] weekly-report sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] weekly-report sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] weekly-report failed for ${email}:`, err);
     throw err;
@@ -1604,7 +1675,7 @@ export async function sendRecommendationAlertEmail(
     ${alertChangesHtml(changes)}
     ${ctaButton('View Recommendation Alerts &#8594;', alertsUrl)}
     <p style="margin:20px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
-      You will only receive this email when alert counts increase — not for the same numbers again.
+      You will only receive this email when alert counts increase, not for the same numbers again.
     </p>`;
 
   try {
@@ -1616,7 +1687,7 @@ export async function sendRecommendationAlertEmail(
       html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} — ${info.messageId}`);
+    console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] recommendation-alert failed for ${email}:`, err);
   }
@@ -1652,11 +1723,11 @@ export async function sendAlertEmail(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
       logAs:   'Alert',
-      subject:      `${alertType} — review needed in your account`,
+      subject:      `${alertType}, review needed in your account`,
       html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] alert sent to ${email} type="${alertType}" — ${info.messageId}`);
+    console.log(`[mail] alert sent to ${email} type="${alertType}" - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] alert failed for ${email}:`, err);
     throw err;
@@ -1670,7 +1741,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
   const signupUrl  = appUrl.replace('/dashboard', '/auth/sign-in');
   const body = `
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Almost there, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">You started signing up for Bid Bison but your email hasn&#8217;t been verified yet. Your account is ready — just complete verification to unlock your dashboard.</p>
+    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">You started signing up for Bid Bison but your email hasn&#8217;t been verified yet. Your account is ready, just complete verification to unlock your dashboard.</p>
     <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
@@ -1699,7 +1770,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
       html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] otp-reminder sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] otp-reminder sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] otp-reminder failed for ${email}:`, err);
     throw err;
@@ -1723,12 +1794,12 @@ export async function sendAccessRevokedNotification(
   marketplaceId: string,
 ): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
-  const subject = `Amazon access revoked — ${name || email}`;
+  const subject = `Amazon access revoked - ${name || email}`;
   const html = `
     <p><strong>${name || '(no name)'}</strong> &lt;${email}&gt;</p>
     <p>Amazon refused the refresh token for <strong>${credentialType}</strong> on marketplace
        <strong>${marketplaceId}</strong> (<code>invalid_grant</code>).</p>
-    <p>Everything for this account has stopped — syncs, rules, reports — until they
+    <p>Everything for this account has stopped, syncs, rules, reports, until they
        re-authorise. They have been emailed asking them to reconnect.</p>`;
   try {
     const info = await transporter.sendMail({
@@ -1738,7 +1809,7 @@ export async function sendAccessRevokedNotification(
       html,
       text: htmlToText(html),
     });
-    console.log(`[mail] access-revoked notice sent for ${email} — ${info.messageId}`);
+    console.log(`[mail] access-revoked notice sent for ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] access-revoked notice failed for ${email}:`, err);
   }
@@ -1750,7 +1821,7 @@ export async function sendNewUserNotification(name: string, email: string, phone
     // See the comment on SIGNUP_CONNECT_NOTIFY_ENABLED — the signup still happens
     // and still shows up in the daily ops digest; only this instant alert is off.
     console.log(
-      `[mail] New-user notification PAUSED by NOTIFY_SIGNUP_CONNECT=off — ` +
+      `[mail] New-user notification PAUSED by NOTIFY_SIGNUP_CONNECT=off, ` +
       `${name} <${email}> signed up`,
     );
     return;
@@ -1765,10 +1836,10 @@ export async function sendNewUserNotification(name: string, email: string, phone
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `New user joined Bid Bison — ${name} (${email})`,
+      subject: `New user joined Bid Bison - ${name} (${email})`,
       html:    notifyEmailHtml(name, email, phoneText, joinedAt),
     });
-    console.log(`[mail] New-user notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] New-user notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send new-user notification:`, err);
     throw err;
@@ -1818,10 +1889,10 @@ export async function sendSubscriptionCancelledNotification(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `Subscription cancelled — ${notice.name} (${notice.email}) — ${reason}`,
+      subject: `Subscription cancelled - ${notice.name} (${notice.email}) - ${reason}`,
       html:    cancellationEmailHtml(notice, reason, cancelledAt),
     });
-    console.log(`[mail] Cancellation notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] Cancellation notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send cancellation notification:`, err);
     throw err;
@@ -1868,7 +1939,7 @@ function cancellationEmailHtml(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Subscription Cancelled — Bid Bison</title>
+  <title>Subscription Cancelled, Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -1980,7 +2051,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Subscription Paused — Bid Bison</title>
+  <title>Subscription Paused, Bid Bison</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
@@ -2031,10 +2102,10 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
   const info = await send({
     from:    `"Bid Bison" <${fromEmail}>`,
     to:      NOTIFY_EMAILS,
-    subject: `Subscription paused ${notice.durationDays} days — ${notice.name} (${notice.email}) — ${reason}`,
+    subject: `Subscription paused ${notice.durationDays} days - ${notice.name} (${notice.email}) - ${reason}`,
     html,
   });
-  console.log(`[mail] Pause notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+  console.log(`[mail] Pause notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
 }
 
 // ─── Next-step admin notification ────────────────────────────────────────────
@@ -2049,7 +2120,7 @@ export async function sendNextStepAdminNotification(
     await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      adminEmail,
-      subject: `User email sent — ${userName}`,
+      subject: `User email sent - ${userName}`,
       text:    `${userName} (${userEmail}): ${note}`,
     });
   } catch (err) {
@@ -2209,9 +2280,9 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `No card on file after ${notice.daysSinceSignup} days — ${notice.name} (${notice.email})`,
+      subject: `No card on file after ${notice.daysSinceSignup} days - ${notice.name} (${notice.email})`,
       html:    adminShell({
-        title:      'No Card On File — Bid Bison',
+        title:      'No Card On File, Bid Bison',
         badge:      '&#9888; No Card On File',
         badgeBg:    '#FEF3C7',
         badgeColor: '#92400E',
@@ -2220,7 +2291,7 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
         body,
       }),
     });
-    console.log(`[mail] card-not-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] card-not-connected notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send card-not-connected notification:`, err);
     throw err;
@@ -2268,7 +2339,7 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
   ];
 
   const note = notice.resumed
-    ? 'The subscription was paused for want of a card and has been resumed — the account is unlocked.'
+    ? 'The subscription was paused for want of a card and has been resumed, the account is unlocked.'
     : 'No further action needed. Drop this account from any no-card follow-up list.';
 
   const body = `${adminInfoCard(rows)}
@@ -2283,9 +2354,9 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `Card connected — ${notice.name} (${notice.email})`,
+      subject: `Card connected - ${notice.name} (${notice.email})`,
       html:    adminShell({
-        title:      'Card Connected — Bid Bison',
+        title:      'Card Connected, Bid Bison',
         badge:      '&#10003; Card Connected',
         badgeBg:    '#DCFCE7',
         badgeColor: '#166534',
@@ -2294,7 +2365,7 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
         body,
       }),
     });
-    console.log(`[mail] card-connected notification sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] card-connected notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send card-connected notification:`, err);
     throw err;
@@ -2399,7 +2470,7 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
             </table>`;
 
   const body = `${summary}
-            ${digestSection('Amazon not connected', 'Signed up but never linked both Seller Central and the Advertising API — they have no product to see yet.', payload.noAmazon, payload.omittedNoAmazon)}
+            ${digestSection('Amazon not connected', 'Signed up but never linked both Seller Central and the Advertising API, they have no product to see yet.', payload.noAmazon, payload.omittedNoAmazon)}
             ${digestSection('No payment method', 'No card Stripe could charge. Their trial ends in a paused subscription unless someone adds one.', payload.noCard, payload.omittedNoCard)}`;
 
   const today = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
@@ -2408,9 +2479,9 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `Daily follow-up list — ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
+      subject: `Daily follow-up list - ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
       html:    adminShell({
-        title:      'Daily Follow-Up Digest — Bid Bison',
+        title:      'Daily Follow-Up Digest, Bid Bison',
         badge:      '&#128203; Daily Digest',
         badgeBg:    '#DBEAFE',
         badgeColor: '#1E40AF',
@@ -2419,7 +2490,7 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
         body,
       }),
     });
-    console.log(`[mail] ops digest sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] ops digest sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send ops digest:`, err);
     throw err;
@@ -2510,7 +2581,7 @@ export async function sendIntegrationCompleteEmail(
       html:         sequenceBase('Integration Complete', body, unsubscribeUrl(userId)),
       listUnsubUrl: unsubscribeUrl(userId),
     });
-    console.log(`[mail] integration-complete sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] integration-complete sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] integration-complete failed for ${email}:`, err);
     throw err;
@@ -2629,8 +2700,8 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
             </table>`;
 
   const subject = notice.kind === 'trial_ended_no_card'
-    ? `Trial ended without a card — ${notice.name} (${notice.email})`
-    : `Payment failed${notice.amountDue ? ` (${notice.amountDue})` : ''} — ${notice.name} (${notice.email})`;
+    ? `Trial ended without a card - ${notice.name} (${notice.email})`
+    : `Payment failed${notice.amountDue ? ` (${notice.amountDue})` : ''} - ${notice.name} (${notice.email})`;
 
   try {
     const info = await send({
@@ -2638,7 +2709,7 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
       to:      NOTIFY_EMAILS,
       subject,
       html:    adminShell({
-        title:      'Account At Risk — Bid Bison',
+        title:      'Account At Risk, Bid Bison',
         badge:      copy.badge,
         badgeBg:    copy.badgeBg,
         badgeColor: copy.badgeColor,
@@ -2647,7 +2718,7 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
         body,
       }),
     });
-    console.log(`[mail] account-at-risk (${notice.kind}) sent to ${NOTIFY_EMAILS.join(', ')} — messageId: ${info.messageId}`);
+    console.log(`[mail] account-at-risk (${notice.kind}) sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] Failed to send account-at-risk notification:`, err);
     throw err;
@@ -2830,7 +2901,7 @@ export async function sendAiWeeklySummaryEmail(
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
-    console.log(`[mail] ai-weekly-summary sent to ${email} — ${info.messageId}`);
+    console.log(`[mail] ai-weekly-summary sent to ${email} - ${info.messageId}`);
   } catch (err) {
     console.error(`[mail] ai-weekly-summary failed for ${email}:`, err);
     throw err;

@@ -117,7 +117,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     return {
       ...base, state: 'running', tone: 'green',
       title: 'Autopilot is running.',
-      detail: `Last checked ${p.created_at ? fmtDate(p.created_at) : '—'}.${next}${changes}`,
+      detail: `Last checked ${p.created_at ? fmtDate(p.created_at) : '-'}.${next}${changes}`,
     };
   }
   return {

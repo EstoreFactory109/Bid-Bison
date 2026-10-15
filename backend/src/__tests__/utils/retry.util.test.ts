@@ -32,7 +32,7 @@ describe('RETRY_POLICIES', () => {
     expect(RETRY_POLICIES.ONCE).toEqual({ attempts: 1, backoff: { type: 'fixed', delay: 0 } });
   });
 
-  it('every policy has at least one attempt — none is a silent no-op', () => {
+  it('every policy has at least one attempt, none is a silent no-op', () => {
     for (const [name, policy] of Object.entries(RETRY_POLICIES)) {
       expect(policy.attempts, name).toBeGreaterThanOrEqual(1);
     }
@@ -57,7 +57,7 @@ describe('RETRY_POLICIES', () => {
   });
 });
 
-describe('isRetryable — the non-retryable markers', () => {
+describe('isRetryable, the non-retryable markers', () => {
   const nonRetryable = [
     'UNAUTHORIZED',
     'invalid_grant',
@@ -92,7 +92,7 @@ describe('isRetryable — the non-retryable markers', () => {
   });
 });
 
-describe('isRetryable — everything else retries', () => {
+describe('isRetryable, everything else retries', () => {
   const retryable = [
     'socket hang up',
     'ECONNRESET',
@@ -112,12 +112,12 @@ describe('isRetryable — everything else retries', () => {
     expect(isRetryable(new Error(message))).toBe(true);
   });
 
-  it('a throttle is retryable — backing off is exactly the right response', () => {
+  it('a throttle is retryable, backing off is exactly the right response', () => {
     expect(isRetryable(new Error('429 rate exceeded'))).toBe(true);
   });
 });
 
-describe('isRetryable — non-Error inputs', () => {
+describe('isRetryable, non-Error inputs', () => {
   it('stringifies a thrown string and applies the same rules', () => {
     expect(isRetryable('socket hang up')).toBe(true);
     expect(isRetryable('invalid_grant')).toBe(false);

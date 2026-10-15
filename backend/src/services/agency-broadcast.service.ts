@@ -516,7 +516,7 @@ const agencyBroadcastService = {
       agencyId, broadcastType, broadcastKey, clientId,
     }).catch(() => null);
     if (stored?.status === 'failed' && stored.error_message) return stored.error_message;
-    return 'This client has matching campaigns, but the broadcast has not completed yet — try re-broadcasting.';
+    return 'This client has matching campaigns, but the broadcast has not completed yet, try re-broadcasting.';
   },
 
   async getClientMarketplaces(agencyId: string): Promise<Array<{ marketplace_id: string; marketplace_name: string; client_count: number }>> {
@@ -756,7 +756,7 @@ const agencyBroadcastService = {
                 ? convertedSubRules.filter((sr) => isSubRuleCompatibleWithAdType(sr, campType))
                 : convertedSubRules;
               if (Array.isArray(compatibleSubRules) && compatibleSubRules.length === 0) {
-                logger.info(`broadcastRule: no sub-rules compatible with ${campType} for "${input.name}" — client ${client.id} (${client.name}), marketplace ${mktId}`);
+                logger.info(`broadcastRule: no sub-rules compatible with ${campType} for "${input.name}", client ${client.id} (${client.name}), marketplace ${mktId}`);
                 continue;
               }
 
@@ -814,7 +814,7 @@ const agencyBroadcastService = {
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
-            logger.info(`broadcastRule: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`, {
+            logger.info(`broadcastRule: no matching campaigns for "${input.name}", client ${client.id} (${client.name})`, {
               campaign_type: campaignTypes,
             });
             await agencyBroadcastStatusRepository.recordOutcome({
@@ -1046,7 +1046,7 @@ const agencyBroadcastService = {
             await withLock(client.db_name, async () => {
               await deleteStaleDaypartingForIdentity(
                 client.db_name, Number(agencyId), input.name, mktId, input.campaign_type,
-              ).catch(() => { /* best-effort — never block the apply */ });
+              ).catch(() => { /* best-effort, never block the apply */ });
 
               const daypartingResult = await advertisingService.createDayparting(String(client.id), {
                 ...input,
@@ -1087,7 +1087,7 @@ const agencyBroadcastService = {
           } else {
             no_campaigns++;
             results.push({ clientId: client.id, clientName: client.name, email: client.email, status: 'no_campaigns', campaigns: 0 });
-            logger.info(`broadcastDayParting: no matching campaigns for "${input.name}" — client ${client.id} (${client.name})`);
+            logger.info(`broadcastDayParting: no matching campaigns for "${input.name}", client ${client.id} (${client.name})`);
             await agencyBroadcastStatusRepository.recordOutcome({
               agencyId: Number(agencyId), broadcastType: 'day_parting', broadcastKey: input.name,
               clientId: client.id, status: 'no_campaigns', campaigns: 0,
@@ -1390,7 +1390,7 @@ const agencyBroadcastService = {
           updated += 1;
           logger.info(`updateAgencyRuleStatus: set "${ruleName}" to ${status} for client ${client.id} (${client.db_name})`);
         } catch (err) {
-          logger.warn(`updateAgencyRuleStatus: failed for client ${client.db_name} — ${(err as Error).message}`);
+          logger.warn(`updateAgencyRuleStatus: failed for client ${client.db_name} - ${(err as Error).message}`);
           failed += 1;
         }
     });
@@ -1431,7 +1431,7 @@ const agencyBroadcastService = {
           deleted += 1;
           logger.info(`deleteAgencyRule: deleted "${ruleName}" from client ${client.id} (${client.db_name})`);
         } catch (err) {
-          logger.warn(`deleteAgencyRule: failed for client ${client.db_name} — ${(err as Error).message}`);
+          logger.warn(`deleteAgencyRule: failed for client ${client.db_name} - ${(err as Error).message}`);
           failed += 1;
         }
     });
@@ -1476,7 +1476,7 @@ const agencyBroadcastService = {
           deleted += 1;
           logger.info(`deleteAgencyStrategy: deleted "${presetKey}" from client ${client.id} (${client.db_name})`);
         } catch (err) {
-          logger.warn(`deleteAgencyStrategy: failed for client ${client.db_name} — ${(err as Error).message}`);
+          logger.warn(`deleteAgencyStrategy: failed for client ${client.db_name} - ${(err as Error).message}`);
           failed += 1;
         }
     });
@@ -1584,7 +1584,7 @@ const agencyBroadcastService = {
           // every ad type it was broadcast with, but SB/SD each only accept a subset of scopes.
           const compatibleSubRules = convertedSubRules.filter((sr) => isSubRuleCompatibleWithAdType(sr, campType));
           if (compatibleSubRules.length === 0) {
-            logger.info(`applyRuleToClient: no sub-rules compatible with ${campType} for "${ruleName}" — client ${client.id} (${client.name}), marketplace ${mktId}`);
+            logger.info(`applyRuleToClient: no sub-rules compatible with ${campType} for "${ruleName}", client ${client.id} (${client.name}), marketplace ${mktId}`);
             continue;
           }
 
@@ -1695,7 +1695,7 @@ const agencyBroadcastService = {
         await withLock(client.db_name, async () => {
           await deleteStaleStrategyForPreset(
             getTenantPool(client.db_name), agencyIdNum, strategy.preset_key, mktId,
-          ).catch(() => { /* best-effort — never block the apply */ });
+          ).catch(() => { /* best-effort, never block the apply */ });
 
           const bidFloor = convertBidFromUsd(strategy.bid_floor ?? 0.2, mktId, rates);
           const bidCeiling = convertBidFromUsd(strategy.bid_ceiling ?? 2.5, mktId, rates);
@@ -1828,7 +1828,7 @@ const agencyBroadcastService = {
         await withLock(client.db_name, async () => {
           await deleteStaleDaypartingForIdentity(
             client.db_name, agencyIdNum, name, mktId, definition.campaign_type,
-          ).catch(() => { /* best-effort — never block the apply */ });
+          ).catch(() => { /* best-effort, never block the apply */ });
 
           const result = await advertisingService.createDayparting(String(client.id), {
             name,

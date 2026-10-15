@@ -18,7 +18,7 @@ const buildFaqItems = (trialDays: number, interval: BillingInterval) => [
   {
     key: "1",
     label: "How does the free trial work?",
-    children: `Every plan starts with a ${trialDays}-day free trial. You get the complete platform for the whole trial — nothing is held back. If you cancel before the trial ends, you are never charged.`,
+    children: `Every plan starts with a ${trialDays}-day free trial. You get the complete platform for the whole trial, nothing is held back. If you cancel before the trial ends, you are never charged.`,
   },
   {
     key: "2",
@@ -29,19 +29,19 @@ const buildFaqItems = (trialDays: number, interval: BillingInterval) => [
     key: "3",
     label: "What happens if my trial ends and I haven't added a card?",
     children:
-      "Access is paused until you add a payment method and choose a plan. Nothing is deleted — your campaigns, rules and history stay exactly as you left them, and everything resumes the moment you subscribe.",
+      "Access is paused until you add a payment method and choose a plan. Nothing is deleted, your campaigns, rules and history stay exactly as you left them, and everything resumes the moment you subscribe.",
   },
   {
     key: "4",
     label: "What counts as a marketplace?",
     children:
-      "Each Amazon marketplace you connect an advertising account for — Amazon.com, Amazon.co.uk, Amazon.ca and so on. Every plan includes the full platform; the tiers differ only in how many marketplaces you can connect at once.",
+      "Each Amazon marketplace you connect an advertising account for, Amazon.com, Amazon.co.uk, Amazon.ca and so on. Every plan includes the full platform; the tiers differ only in how many marketplaces you can connect at once.",
   },
   {
     key: "5",
     label: "Can I switch plans or cancel anytime?",
     children:
-      "Yes. You can upgrade, downgrade, or cancel directly from your account's subscription settings at any time — no long-term lock-in.",
+      "Yes. You can upgrade, downgrade, or cancel directly from your account's subscription settings at any time, no long-term lock-in.",
   },
 ];
 
@@ -99,7 +99,7 @@ const Pricing = () => {
           </h1>
           <p className="pr-hero-subtitle">
             Run it yourself across as many marketplaces as you need, or let
-            our team run it for you — every plan starts with a {trialDays}-day
+            our team run it for you, every plan starts with a {trialDays}-day
             free trial.
           </p>
           <div className="pr-hero-actions">
@@ -124,7 +124,7 @@ const Pricing = () => {
             </div>
             <div className="pr-trial-notice-text">
               Every plan below starts with a {trialDays}-day free trial of the
-              complete platform — nothing held back. We'll remind you before it
+              complete platform, nothing held back. We'll remind you before it
               ends, and you can cancel any time up to then without being
               charged. Switch tiers whenever your marketplace count changes.
             </div>
@@ -164,7 +164,7 @@ const Pricing = () => {
           ))}
         </div>
         <p className="pr-plans-footnote">
-          Every self-serve tier gets the full platform — every strategy,
+          Every self-serve tier gets the full platform, every strategy,
           playbook, and alert. All plans include Sponsored Products, Brands,
           Display &amp; TV across US · UK · AU · CA. The tiers differ only in
           how many Amazon marketplaces you can connect.

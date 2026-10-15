@@ -273,8 +273,8 @@ export class AdminController {
       res.json({
         status: true,
         message: collect_card
-          ? "Card collection enabled — checkout will require a credit card."
-          : "Card collection disabled — checkout will not require a credit card.",
+          ? "Card collection enabled, checkout will require a credit card."
+          : "Card collection disabled, checkout will not require a credit card.",
         data: { collect_card },
       });
     } catch (err) {
@@ -319,8 +319,8 @@ export class AdminController {
       res.json({
         status: true,
         message: autopilot_enabled
-          ? "Autopilot enabled — sellers who have switched it on will be planned for."
-          : "Autopilot disabled platform-wide — no new plans will be generated for anyone.",
+          ? "Autopilot enabled, sellers who have switched it on will be planned for."
+          : "Autopilot disabled platform-wide, no new plans will be generated for anyone.",
         data: { autopilot_enabled },
       });
     } catch (err) {

@@ -12,6 +12,8 @@ import rulePresetRoutes from '../routes/rule-preset.routes.js';
 import autopilotRoutes from '../routes/autopilot.routes.js';
 import changeHistoryRoutes from '../routes/change-history.routes.js';
 import changeUndoRoutes from '../routes/change-undo.routes.js';
+import aiActivityRoutes from '../routes/ai-activity.routes.js';
+import aiActivityOpenRoutes from '../routes/ai-activity-open.routes.js';
 import autopilotPauseRoutes from '../routes/autopilot-pause.routes.js';
 import recommendationRoutes from '../routes/recommendation.routes.js';
 import subscriptionRoutes from '../routes/subscription.routes.js';
@@ -183,6 +185,8 @@ app.use('/api/v1', onboardingRoutes);
 // to need the automation stopped is the one that just got locked out. Behind dataGuard it
 // would 403 exactly when it is needed. Every other Autopilot route is guarded below.
 app.use('/api/v1', autopilotPauseRoutes);
+// What the AI did, for the locked screen and the cancel dialog — same reason as the line above.
+app.use('/api/v1', aiActivityOpenRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, advertisingRoutes);
@@ -197,6 +201,7 @@ app.use('/api/v1', dataGuard, rulePresetRoutes);
 app.use('/api/v1', dataGuard, autopilotRoutes);
 app.use('/api/v1', dataGuard, changeHistoryRoutes);
 app.use('/api/v1', dataGuard, changeUndoRoutes);
+app.use('/api/v1', dataGuard, aiActivityRoutes);
 
 // ── Recommendation alerts ─────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, recommendationRoutes);

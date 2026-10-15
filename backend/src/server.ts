@@ -52,7 +52,7 @@ if (missingEnv.length) {
 // is locked out of the product immediately.
 if (getEnvPlans().length === 0) {
   logger.error('=========================================================');
-  logger.error('NO SUBSCRIPTION PLANS CONFIGURED — signup and billing are broken.');
+  logger.error('NO SUBSCRIPTION PLANS CONFIGURED, signup and billing are broken.');
   logger.error('Set STRIPE_{STARTER,GROWTH,SCALE,UNLIMITED}_{PRICE,PRODUCT}_ID in .env.');
   logger.error('Until then, new users cannot start a trial or subscribe.');
   logger.error('=========================================================');
@@ -60,11 +60,11 @@ if (getEnvPlans().length === 0) {
   const monthly = getEnvPlans().filter((p) => p.interval === 'month').map((p) => p.key);
   const yearly = new Set(getEnvPlans().filter((p) => p.interval === 'year').map((p) => p.key));
   if (monthly.length < 4) {
-    logger.warn(`Only ${monthly.length}/4 subscription plans configured (${monthly.join(', ')}) — the rest are unavailable for purchase.`);
+    logger.warn(`Only ${monthly.length}/4 subscription plans configured (${monthly.join(', ')}), the rest are unavailable for purchase.`);
   }
   const noYearly = monthly.filter((key) => !yearly.has(key));
   if (noYearly.length > 0) {
-    logger.warn(`No yearly price for: ${noYearly.join(', ')} — set STRIPE_<TIER>_YEARLY_PRICE_ID to offer yearly billing.`);
+    logger.warn(`No yearly price for: ${noYearly.join(', ')}, set STRIPE_<TIER>_YEARLY_PRICE_ID to offer yearly billing.`);
   }
 }
 
@@ -192,7 +192,7 @@ mainDbMigrationService.syncSchema()
       // On SIGTERM (Docker stop / Kubernetes pod eviction) or SIGINT (Ctrl-C) we
       // stop accepting new connections, let in-flight requests drain (up to 10 s).
       function gracefulShutdown(signal: string): void {
-        logger.info(`${signal} received — gracefully shutting down...`);
+        logger.info(`${signal} received, gracefully shutting down...`);
         void amsPollerService.stop();
         server.close((err) => {
           if (err) {
@@ -203,7 +203,7 @@ mainDbMigrationService.syncSchema()
           process.exit(0);
         });
         setTimeout(() => {
-          logger.error('Graceful shutdown timed out — forcing exit');
+          logger.error('Graceful shutdown timed out, forcing exit');
           process.exit(1);
         }, 10_000).unref();
       }

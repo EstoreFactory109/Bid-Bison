@@ -60,7 +60,7 @@ describe('generateOtp', () => {
     }
   });
 
-  it('is not obviously predictable — many distinct values across draws', () => {
+  it('is not obviously predictable, many distinct values across draws', () => {
     const seen = new Set(Array.from({ length: 500 }, generateOtp));
     expect(seen.size).toBeGreaterThan(450);
   });
@@ -122,7 +122,7 @@ describe('parseOtpToInt', () => {
     expect(parseOtpToInt('1e5')).toBe(1);
   });
 
-  it('never returns NaN — the Number.isFinite guard converts it to null', () => {
+  it('never returns NaN, the Number.isFinite guard converts it to null', () => {
     for (const input of ['', 'abc', '   ', '!!!', 'NaN', 'Infinity']) {
       const result = parseOtpToInt(input);
       expect(result === null || Number.isFinite(result)).toBe(true);
@@ -143,7 +143,7 @@ describe('otpMatchesStored', () => {
     expect(otpMatchesStored('123 456', 123456)).toBe(true);
   });
 
-  it('rejects when nothing is stored — an unstarted verification cannot succeed', () => {
+  it('rejects when nothing is stored, an unstarted verification cannot succeed', () => {
     // The critical guard: a user row whose verification_code is NULL must not
     // be verifiable by ANY input, including an empty one.
     expect(otpMatchesStored('123456', null)).toBe(false);

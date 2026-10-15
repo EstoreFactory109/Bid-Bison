@@ -277,7 +277,7 @@ export const userManagementService = {
       // it or fail the request. Stripe's copy only steers where receipts and invoices go.
       if (user.stripe_id) {
         await stripeClient.updateCustomerEmail(user.stripe_id, newEmail).catch((err: unknown) =>
-          logger.warn(`user-management: Stripe customer email not updated for userId=${user.id} — ${(err as Error).message}`),
+          logger.warn(`user-management: Stripe customer email not updated for userId=${user.id} - ${(err as Error).message}`),
         );
       }
     }

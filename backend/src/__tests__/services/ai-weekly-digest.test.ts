@@ -76,13 +76,13 @@ beforeEach(() => {
   poolReturning(() => [[], null]);
 });
 
-describe('isOnAiAutomation — who gets this email instead of the normal one', () => {
+describe('isOnAiAutomation, who gets this email instead of the normal one', () => {
   it('is true when a marketplace is switched on', async () => {
     vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ mode: 'auto' })]);
     expect(await aiWeeklyDigestService.isOnAiAutomation(DB)).toBe(true);
   });
 
-  it('is true in manual-approval mode too — the planning is still automatic', async () => {
+  it('is true in manual-approval mode too, the planning is still automatic', async () => {
     vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ mode: 'suggest' })]);
     expect(await aiWeeklyDigestService.isOnAiAutomation(DB)).toBe(true);
   });
@@ -92,7 +92,7 @@ describe('isOnAiAutomation — who gets this email instead of the normal one', (
     expect(await aiWeeklyDigestService.isOnAiAutomation(DB)).toBe(false);
   });
 
-  it('is false while paused — a paused account is not being managed', async () => {
+  it('is false while paused, a paused account is not being managed', async () => {
     vi.mocked(autopilotRepository.listSettings).mockResolvedValue([settings({ paused_at: 1_700_000_000 })]);
     expect(await aiWeeklyDigestService.isOnAiAutomation(DB)).toBe(false);
   });
@@ -120,7 +120,7 @@ describe('isOnAiAutomation — who gets this email instead of the normal one', (
   });
 });
 
-describe('build — a quiet week', () => {
+describe('build, a quiet week', () => {
   it('returns null when nothing changed, so no email goes out', async () => {
     expect(await aiWeeklyDigestService.build(DB, MKT)).toBeNull();
   });
@@ -135,7 +135,7 @@ describe('build — a quiet week', () => {
   });
 });
 
-describe('build — a week with changes', () => {
+describe('build, a week with changes', () => {
   const weekRows = (feature: string) => {
     if (feature === 'bid') {
       return [row({ changes_applied: 360, entities_touched: 289, bid_increases: 312, bid_decreases: 48 })];
@@ -186,7 +186,7 @@ describe('build — a week with changes', () => {
     expect(d!.sales_growth).toMatchObject({ this_week: 5000, last_week: 4000, pct: 25 });
   });
 
-  it('stays silent when sales fell — this reports what the automation did, not the market', async () => {
+  it('stays silent when sales fell, this reports what the automation did, not the market', async () => {
     vi.mocked(advertisingRepository.getCampaignMetricsSnapshot)
       .mockResolvedValueOnce({ sp: [{ spend: 1000, sales: 3600 }], sb: [], sd: [] } as never)
       .mockResolvedValueOnce({ sp: [{ spend: 1000, sales: 4000 }], sb: [], sd: [] } as never);
@@ -249,7 +249,7 @@ describe('build — a week with changes', () => {
   });
 });
 
-describe('build — whose work it counts', () => {
+describe('build, whose work it counts', () => {
   // The History screen shows every rule by name, so a seller's own sits beside ours with its
   // own line. This email gives ONE total under "what your automation did". Summing their
   // hand-made rules into that would credit us for their work — the kind of claim that is

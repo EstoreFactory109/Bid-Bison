@@ -166,7 +166,7 @@ describe('isCurrentlyActive', () => {
     expect(isCurrentlyActive(overnight)).toBe(true);
     at('2026-09-06T01:00:00Z'); // Sunday
     expect(isCurrentlyActive(overnight)).toBe(true);
-    at('2026-09-06T23:00:00Z'); // Sunday evening — not covered
+    at('2026-09-06T23:00:00Z'); // Sunday evening, not covered
     expect(isCurrentlyActive(overnight)).toBe(false);
   });
 
@@ -206,7 +206,7 @@ describe('getCurrentMultiplier', () => {
     expect(getCurrentMultiplier(schedule([window({ bid_multiplier: 1.5 })]))).toBe(1.5);
   });
 
-  it('returns 1.0 — a no-op — when nothing matches', () => {
+  it('returns 1.0, a no-op, when nothing matches', () => {
     // Critical default: returning 0 or undefined would zero every bid outside a
     // configured window.
     expect(getCurrentMultiplier(schedule([window({ day_of_week: 3 })]))).toBe(1.0);
@@ -234,7 +234,7 @@ describe('getCurrentMultiplier', () => {
     expect(getCurrentMultiplier(schedule([window({ bid_multiplier: 0.6 })]))).toBe(0.6);
   });
 
-  it('returns a 0 multiplier verbatim — clamping is enforceBidCap\'s job', () => {
+  it('returns a 0 multiplier verbatim, clamping is enforceBidCap\'s job', () => {
     // `?? 1.0` only guards null/undefined, so an explicit 0 passes through.
     // applyDaypartingMultiplier then floors the resulting bid at $0.02.
     expect(getCurrentMultiplier(schedule([window({ bid_multiplier: 0 })]))).toBe(0);
@@ -249,7 +249,7 @@ describe('getCurrentMultiplier', () => {
     expect(getCurrentMultiplier(overnight)).toBe(1.5);
     at('2026-09-02T01:00:00Z'); // Wednesday morning
     expect(getCurrentMultiplier(overnight)).toBe(1.5);
-    at('2026-09-01T12:00:00Z'); // midday — outside both halves
+    at('2026-09-01T12:00:00Z'); // midday, outside both halves
     expect(getCurrentMultiplier(overnight)).toBe(1.0);
   });
 });
@@ -323,7 +323,7 @@ describe('normalizeSchedule', () => {
     expect(isCurrentlyActive(s)).toBe(false);
   });
 
-  it('does not validate ranges — an out-of-range hour or day is kept', () => {
+  it('does not validate ranges, an out-of-range hour or day is kept', () => {
     const s = normalizeSchedule({ windows: [{ day_of_week: 99, start_hour: -5, end_hour: 999 }] });
     expect(s.windows[0]).toMatchObject({ day_of_week: 99, start_hour: -5, end_hour: 999 });
     // day_of_week 99 can never equal a real getDay(), so it is inert.

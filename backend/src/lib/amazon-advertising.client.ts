@@ -43,7 +43,7 @@ const BULK_UPDATE_CHUNK = 100;
 const SP_KEYWORDS_MAX_PAGES = 1000; // 500/page → up to 500,000 keywords
 const SB_KEYWORDS_MAX_PAGES = 1000; // 100/page → up to 100,000 keywords
 const SD_TARGETS_MAX_PAGES  = 1000; // 100/page → up to 100,000 targets
-const SP_PRODUCT_ADS_MAX_PAGES = 500; // 500/page — a bounded loop if nextToken never clears
+const SP_PRODUCT_ADS_MAX_PAGES = 500; // 500/page, a bounded loop if nextToken never clears
 const SD_PRODUCT_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SD product ads
 const SB_ADS_MAX_PAGES = 1000; // 100/page → up to 100,000 SB ads
 
@@ -383,7 +383,7 @@ export class AmazonAdvertisingClient {
     }
 
     if (!tokenLooksValid) {
-      logger.warn(`[token] malformed access_token for marketplace=${this.marketplaceId} — forcing refresh via refresh_token`);
+      logger.warn(`[token] malformed access_token for marketplace=${this.marketplaceId}, forcing refresh via refresh_token`);
     } else if (force) {
       logger.info(`[token] force-refreshing token for marketplace=${this.marketplaceId} (triggered by 403)`);
     } else {
@@ -411,7 +411,7 @@ export class AmazonAdvertisingClient {
             'Content-Type': 'application/x-www-form-urlencoded',
             'Content-Length': Buffer.byteLength(postData),
           },
-          agent: false,   // new TCP connection — avoids ECONNRESET on long-idle pools
+          agent: false,   // new TCP connection, avoids ECONNRESET on long-idle pools
           timeout: 15_000,
         },
         (res) => {
@@ -1126,7 +1126,7 @@ export class AmazonAdvertisingClient {
     if (nextToken) {
       logger.warn(
         `ad-client: listNegatives(${resource}) hit MAX_PAGES=${NEGATIVE_MAX_PAGES} with a nextToken ` +
-        `still pending — returning ${all.length} rows, possibly truncated`,
+        `still pending, returning ${all.length} rows, possibly truncated`,
       );
     }
     return all;
@@ -1220,7 +1220,7 @@ export class AmazonAdvertisingClient {
 
     if (pageNum >= SB_KEYWORDS_MAX_PAGES) {
       // A truncated list must not reconcile — the caller treats a throw as "listing failed".
-      throw new Error(`listSbNegativeKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES} — list is truncated`);
+      throw new Error(`listSbNegativeKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES}, list is truncated`);
     }
     return all;
   }
@@ -1618,7 +1618,7 @@ export class AmazonAdvertisingClient {
     } while (nextToken && page < SP_TARGETS_MAX_PAGES);
 
     if (nextToken) {
-      throw new Error(`listAllSpTargets hit MAX_PAGES=${SP_TARGETS_MAX_PAGES} — list is truncated`);
+      throw new Error(`listAllSpTargets hit MAX_PAGES=${SP_TARGETS_MAX_PAGES}, list is truncated`);
     }
     return all;
   }
@@ -1892,7 +1892,7 @@ export class AmazonAdvertisingClient {
     if (nextToken) {
       logger.warn(
         `ad-client: listAllSpKeywords hit MAX_PAGES=${SP_KEYWORDS_MAX_PAGES} with more pages ` +
-        `remaining (nextToken still present) — returning ${all.length} keywords, possibly truncated`,
+        `remaining (nextToken still present), returning ${all.length} keywords, possibly truncated`,
       );
     }
 
@@ -1941,7 +1941,7 @@ export class AmazonAdvertisingClient {
 
     if (pageNum >= SB_KEYWORDS_MAX_PAGES) {
       logger.warn(
-        `ad-client: listAllSbKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES} — ` +
+        `ad-client: listAllSbKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES}, ` +
         `returning ${all.length} keywords, possibly truncated`,
       );
     }
@@ -1981,7 +1981,7 @@ export class AmazonAdvertisingClient {
 
     if (pageNum >= SD_TARGETS_MAX_PAGES) {
       logger.warn(
-        `ad-client: listAllSdTargets hit MAX_PAGES=${SD_TARGETS_MAX_PAGES} — ` +
+        `ad-client: listAllSdTargets hit MAX_PAGES=${SD_TARGETS_MAX_PAGES}, ` +
         `returning ${all.length} targets, possibly truncated`,
       );
     }
@@ -2057,7 +2057,7 @@ export class AmazonAdvertisingClient {
       if (nextToken) {
         logger.warn(
           `ad-client: listSpProductAds hit MAX_PAGES=${SP_PRODUCT_ADS_MAX_PAGES} for an ad-id chunk ` +
-          `— returning ${out.length} ads so far, possibly truncated`,
+          `- returning ${out.length} ads so far, possibly truncated`,
         );
       }
     }
@@ -2118,7 +2118,7 @@ export class AmazonAdvertisingClient {
 
     if (pageNum >= SD_PRODUCT_ADS_MAX_PAGES) {
       logger.warn(
-        `ad-client: listSdProductAds hit MAX_PAGES=${SD_PRODUCT_ADS_MAX_PAGES} — ` +
+        `ad-client: listSdProductAds hit MAX_PAGES=${SD_PRODUCT_ADS_MAX_PAGES}, ` +
         `returning ${all.length} ads, possibly truncated`,
       );
     }

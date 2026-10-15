@@ -23,7 +23,7 @@ const logRetentionWorker = new Worker(
       const removed = await emailLogService.purgeExpired();
       if (removed > 0) logger.info(`log-retention: removed ${removed} email logs older than ${EMAIL_LOG_RETENTION_DAYS}d`);
     } catch (err) {
-      logger.error(`log-retention: email log purge failed — ${(err as Error).message}`);
+      logger.error(`log-retention: email log purge failed - ${(err as Error).message}`);
     }
     logger.info(`log-retention: sweep done jobId=${job.id}`);
   },

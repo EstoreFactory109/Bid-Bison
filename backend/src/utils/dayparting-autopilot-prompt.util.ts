@@ -38,7 +38,7 @@ export function buildDaypartingMessages(campaigns: PromptCampaign[], targetAcos:
     '',
     'hourEfficiency[h] is the campaign\'s return in local hour h relative to its own average',
     '(1.3 = 30% better than average, 0.5 = half as good). Values near 1.0 everywhere mean no',
-    'real pattern — choose "none". Never choose boost_peaks for a campaign well above target ACoS.',
+    'real pattern, choose "none". Never choose boost_peaks for a campaign well above target ACoS.',
     'ACoS values are percentages.',
   ].join('\n');
 
@@ -113,15 +113,15 @@ export function validateDaypartingChoices(
   const choices: PresetChoice[] = campaigns.map((c) => {
     const a = byId.get(c.campaignId);
     if (!a) {
-      if (Array.isArray(list)) rejections.push({ code: 'missing', campaignId: c.campaignId, detail: 'no assignment — used fallback' });
+      if (Array.isArray(list)) rejections.push({ code: 'missing', campaignId: c.campaignId, detail: 'no assignment, used fallback' });
       return { campaignId: c.campaignId, preset: c.fallback, reason: 'rule-based' };
     }
     if (!isDaypartingPresetKey(a.preset)) {
-      rejections.push({ code: 'unknown_preset', campaignId: c.campaignId, detail: `"${String(a.preset)}" — used fallback` });
+      rejections.push({ code: 'unknown_preset', campaignId: c.campaignId, detail: `"${String(a.preset)}", used fallback` });
       return { campaignId: c.campaignId, preset: c.fallback, reason: 'rule-based' };
     }
     if (a.preset === 'boost_peaks' && targetAcos && c.acos != null && c.acos > targetAcos * 1.2) {
-      rejections.push({ code: 'contradicts_metrics', campaignId: c.campaignId, detail: `boost_peaks at ACoS ${c.acos.toFixed(1)}% vs target ${targetAcos}% — used fallback` });
+      rejections.push({ code: 'contradicts_metrics', campaignId: c.campaignId, detail: `boost_peaks at ACoS ${c.acos.toFixed(1)}% vs target ${targetAcos}%, used fallback` });
       return { campaignId: c.campaignId, preset: c.fallback, reason: 'rule-based' };
     }
     return { campaignId: c.campaignId, preset: a.preset, reason: String(a.reason ?? '').slice(0, 300) };

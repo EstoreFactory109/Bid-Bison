@@ -72,7 +72,7 @@ describe('lookback', () => {
     }
   });
 
-  it('has NO delay offset — harvesting always reads up to yesterday', () => {
+  it('has NO delay offset, harvesting always reads up to yesterday', () => {
     // Deliberate asymmetry with rule-evaluation, whose scheduled sweep delays by
     // a day for attribution lag (`lookbackRange(days, delayDays)`). This one
     // takes only `days`, so harvesting CAN act on a search term whose
@@ -102,13 +102,13 @@ describe('lookback', () => {
   });
 });
 
-describe('toStringArray — the multi-select migration', () => {
+describe('toStringArray, the multi-select migration', () => {
   it('passes an array through, coercing each element to a string', () => {
     expect(toStringArray(['EXACT', 'PHRASE'])).toEqual(['EXACT', 'PHRASE']);
     expect(toStringArray([1, 2])).toEqual(['1', '2']);
   });
 
-  it('parses a JSON-stringified array — the post-multi-select shape', () => {
+  it('parses a JSON-stringified array, the post-multi-select shape', () => {
     expect(toStringArray('["EXACT","PHRASE"]')).toEqual(['EXACT', 'PHRASE']);
   });
 
@@ -164,7 +164,7 @@ describe('toStringArray — the multi-select migration', () => {
     }
   });
 
-  it('stringifies a null INSIDE an array to "null" — same class as the portfolio gap', () => {
+  it('stringifies a null INSIDE an array to "null", same class as the portfolio gap', () => {
     // `.map(String)` with no nullish hop, so a null element survives as 'null'.
     // Mirrors the portfolio_ids gap in rule-evaluation.worker.
     expect(toStringArray([null, 'EXACT'])).toEqual(['null', 'EXACT']);
@@ -230,7 +230,7 @@ describe('coerceCriteria', () => {
   });
 });
 
-describe('normalizeScope — form shape', () => {
+describe('normalizeScope, form shape', () => {
   it('lifts nested campaigns into a campaign_list map', () => {
     const { campaignList } = normalizeScope({
       filtered_by: JSON.stringify({
@@ -306,7 +306,7 @@ describe('normalizeScope — form shape', () => {
   });
 });
 
-describe('normalizeScope — canonical shape', () => {
+describe('normalizeScope, canonical shape', () => {
   it('collects EVERY match_type entry, not just the first', () => {
     // Deliberately not `.find` — if more than one match_type is ever stored
     // this way, taking only the first would narrow the harvest silently.
@@ -342,7 +342,7 @@ describe('normalizeScope — canonical shape', () => {
   });
 });
 
-describe('normalizeScope — defaults and degradation', () => {
+describe('normalizeScope, defaults and degradation', () => {
   it('returns an empty scope when nothing is configured', () => {
     expect(normalizeScope({})).toEqual({ campaignList: {}, matchTypes: [] });
   });
@@ -469,7 +469,7 @@ describe('normalizeCampaignIds', () => {
     expect(normalizeCampaignIds([' 111 ', { campaign_id: '\t222\n' }])).toEqual(['111', '222']);
   });
 
-  it('drops null, undefined and empty entries — the `?? ""` hop', () => {
+  it('drops null, undefined and empty entries, the `?? ""` hop', () => {
     // Contrast the portfolio_ids path in rule-evaluation.worker, which lacks
     // this hop and turns a null into the string 'null'. This one is correct.
     expect(normalizeCampaignIds([null, undefined, '', '  ', '111'])).toEqual(['111']);

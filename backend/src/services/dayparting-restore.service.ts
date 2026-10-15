@@ -178,7 +178,7 @@ async function restoreMarketplace(dbName: string, marketplaceId: string): Promis
       matchType: String(m?.['match_type'] ?? ''),
       oldBid: Number(m?.['keyword_bid'] ?? orphan['applied_bid'] ?? 0),
       newBid: u.bid,
-      remark: `schedule stopped — restored to original bid ${currencySymbolFor(marketplaceId)}${u.bid.toFixed(2)}`,
+      remark: `schedule stopped, restored to original bid ${currencySymbolFor(marketplaceId)}${u.bid.toFixed(2)}`,
     });
     byDp.set(dpId, list);
   }
@@ -202,7 +202,7 @@ async function restoreMarketplace(dbName: string, marketplaceId: string): Promis
   }
 
   if (failed.size) {
-    logger.warn(`dayparting-restore: Amazon rejected ${failed.size}/${updates.length} restores mkt=${marketplaceId} db=${dbName} — will retry next hour`);
+    logger.warn(`dayparting-restore: Amazon rejected ${failed.size}/${updates.length} restores mkt=${marketplaceId} db=${dbName}, will retry next hour`);
   }
   logger.info(`dayparting-restore: restored ${accepted.length} keyword bid(s) mkt=${marketplaceId} db=${dbName}`);
   return accepted.length;

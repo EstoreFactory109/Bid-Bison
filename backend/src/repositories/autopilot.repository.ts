@@ -596,7 +596,7 @@ export const autopilotRepository = {
         e.detail === undefined ? null : JSON.stringify(e.detail),
         e.plan_id ?? null, e.created_at ?? nowSec(),
       ],
-    ).catch((err: Error) => logger.warn(`autopilot-repo: event not recorded (${e.kind}) for ${dbName} — ${err.message}`));
+    ).catch((err: Error) => logger.warn(`autopilot-repo: event not recorded (${e.kind}) for ${dbName} - ${err.message}`));
   },
 
   async listEvents(
@@ -763,7 +763,7 @@ export const autopilotRepository = {
        WHERE marketplace_id = ? AND id <> ? AND status IN ('pending', 'staged')`,
       [marketplaceId, exceptId],
     ).catch((err: Error) => {
-      logger.warn(`autopilot-repo: supersedeOpenPlans failed for ${dbName}/${marketplaceId} — ${err.message}`);
+      logger.warn(`autopilot-repo: supersedeOpenPlans failed for ${dbName}/${marketplaceId} - ${err.message}`);
       return [{ affectedRows: 0 } as ResultSetHeader, null] as [ResultSetHeader, null];
     });
     return result.affectedRows ?? 0;

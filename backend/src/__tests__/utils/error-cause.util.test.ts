@@ -30,7 +30,7 @@ const driverError = (over: Record<string, unknown> = {}) =>
 const wrapped = (cause: unknown, message = 'Failed query: select `id` from `users` where `users`.`id` = ? params: 192,1') =>
   Object.assign(new Error(message), { cause });
 
-describe('describeError — the reason a query failed', () => {
+describe('describeError, the reason a query failed', () => {
   it('names the driver code, the server message and the errno', () => {
     const out = describeError(driverError());
 
@@ -40,7 +40,7 @@ describe('describeError — the reason a query failed', () => {
     expect(out).toContain('sqlState=42S02');
   });
 
-  it('reaches the cause under a Drizzle wrapper — the whole point', () => {
+  it('reaches the cause under a Drizzle wrapper, the whole point', () => {
     const out = describeError(wrapped(driverError()));
 
     expect(out).toContain('caused by');
@@ -79,7 +79,7 @@ describe('describeError — the reason a query failed', () => {
   });
 });
 
-describe('describeError — cannot make a handled error unhandled', () => {
+describe('describeError, cannot make a handled error unhandled', () => {
   it('survives values that are not Errors', () => {
     for (const v of [null, undefined, '', 'a string', 0, 42, false, {}, [], Symbol('s')]) {
       expect(() => describeError(v)).not.toThrow();

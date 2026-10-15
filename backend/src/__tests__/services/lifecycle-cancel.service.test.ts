@@ -73,7 +73,7 @@ describe('action tokens', () => {
 });
 
 describe('cancelRequested', () => {
-  it('starts flow 4 — ending flows 1-3 — timed off the cancel date, and sends 01 now', async () => {
+  it('starts flow 4, ending flows 1-3, timed off the cancel date, and sends 01 now', async () => {
     await lifecycleCancelService.cancelRequested('7', CANCEL_DATE);
     expect(recordEvent).toHaveBeenCalledWith(7, 'cancel_requested', { cancel_date: CANCEL_DATE }, expect.any(Number));
     expect(enterFlow).toHaveBeenCalledWith(7, 4, 'cancel_requested', expect.any(Number), {
@@ -114,7 +114,7 @@ describe('confirm link', () => {
     expect(queueAdd).toHaveBeenCalledTimes(1);
   });
 
-  it('is idempotent — a second click changes nothing', async () => {
+  it('is idempotent, a second click changes nothing', async () => {
     getActiveState.mockResolvedValue(cancelRun({ finalised_at: RUN + 60 }));
     expect((await lifecycleCancelService.confirm(tok('confirm'))).ok).toBe(true);
     expect(mergeFlowData).not.toHaveBeenCalled();
@@ -137,7 +137,7 @@ describe('reason links', () => {
     expect(recordEvent).toHaveBeenCalledWith(7, 'cancel_reason_submitted', { reason: 'results' }, expect.any(Number));
   });
 
-  it('keeps the first answer — so a later click, or a scanner, cannot change it', async () => {
+  it('keeps the first answer, so a later click, or a scanner, cannot change it', async () => {
     getActiveState.mockResolvedValue(cancelRun({ reason: 'price', reason_at: RUN + 5 }));
     expect((await lifecycleCancelService.reason(tok('reason:complex'))).ok).toBe(true);
     expect(mergeFlowData).not.toHaveBeenCalled();

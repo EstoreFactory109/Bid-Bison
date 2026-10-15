@@ -591,7 +591,7 @@ const CampaignList = (props) => {
     const response = await MakeApiCall(`rule-management/${ruleId}/add-campaigns`, "post", { campaigns }, true);
     setApplying(false);
     if (response?.status) {
-      const skippedNote = skipped ? ` (${skipped} campaign(s) skipped — wrong type)` : "";
+      const skippedNote = skipped ? ` (${skipped} campaign(s) skipped, wrong type)` : "";
       DisplayNotification("success", "Applied", `Rule applied to ${applicableCampaigns.length} campaign(s).${skippedNote}`);
       setSelectedRule(null);
     } else {
@@ -625,7 +625,7 @@ const CampaignList = (props) => {
     setApplyModalOpen(false);
     setApplyForm({ targetAcos: "", breakEven: "" });
     if (response?.status) {
-      const skippedNote = skipped ? ` (${skipped} skipped — wrong campaign type)` : "";
+      const skippedNote = skipped ? ` (${skipped} skipped, wrong campaign type)` : "";
       DisplayNotification("success", "Applied", `AI Strategy applied to ${applicableCampaigns.length} campaign(s).${skippedNote}`);
       setSelectedRule(null);
     } else {
@@ -1824,7 +1824,7 @@ const CampaignList = (props) => {
                           true
                         );
                         if (resp?.status) {
-                          message.success("Sync started — campaigns will update in ~1 minute.");
+                          message.success("Sync started, campaigns will update in ~1 minute.");
                           setTimeout(() => {
                             setSyncing(false);
                             localStorage.removeItem(SYNC_COOLDOWN_KEY);

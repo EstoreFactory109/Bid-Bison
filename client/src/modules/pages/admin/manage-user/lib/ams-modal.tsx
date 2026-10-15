@@ -82,7 +82,7 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
       title: "Account", width: 200,
       render: (_: unknown, r: any) => (
         <div>
-          <div className="fw-bold">{r.user_name ?? "—"} <span className="text-muted fs-8">#{r.user_id}</span></div>
+          <div className="fw-bold">{r.user_name ?? "-"} <span className="text-muted fs-8">#{r.user_id}</span></div>
           <div className="text-muted fs-8">{r.user_email}</div>
           {!r.allowed && <Tag color="warning" className="mt-1">not on AMS_ALLOWED_USER_IDS</Tag>}
         </div>
@@ -161,14 +161,14 @@ const AmsModal = ({ open, onClose }: { open: boolean; onClose: () => void }) => 
     },
     {
       title: "Advertiser", dataIndex: "advertiser_id", width: 130,
-      render: (v: string) => v || <Tooltip title="Learned from the first record that arrives."><span className="text-muted">—</span></Tooltip>,
+      render: (v: string) => v || <Tooltip title="Learned from the first record that arrives."><span className="text-muted">-</span></Tooltip>,
     },
   ];
 
   return (
     <Modal open={open} onCancel={onClose} footer={null} width={1200} title="Amazon Marketing Stream">
       {info.enabled === false && (
-        <div className="alert alert-warning fs-7 mb-4">AMS_ENABLED is not true on this server — nothing will be subscribed or polled.</div>
+        <div className="alert alert-warning fs-7 mb-4">AMS_ENABLED is not true on this server, nothing will be subscribed or polled.</div>
       )}
       {info.enabled && !info.destinations_configured?.length && (
         <div className="alert alert-warning fs-7 mb-4">No SQS destinations configured (AMS_DESTINATIONS).</div>

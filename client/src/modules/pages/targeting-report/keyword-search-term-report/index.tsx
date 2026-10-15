@@ -300,7 +300,7 @@ const KeywordSearchTermsReport = () => {
       DisplayNotification(
         "success",
         "Updated Successfully",
-        "Status updated. Changes will reflect on Amazon shortly — please check tomorrow for confirmation."
+        "Status updated. Changes will reflect on Amazon shortly, please check tomorrow for confirmation."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);

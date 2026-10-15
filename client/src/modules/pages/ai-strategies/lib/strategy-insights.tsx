@@ -96,18 +96,18 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
 
   return (
     <div className="px-4 py-4 bg-light rounded">
-      <Block title={`How it's doing — last 30 days, ${data.campaigns} campaign(s) together`}>
+      <Block title={`How it's doing, last 30 days, ${data.campaigns} campaign(s) together`}>
         <div className="d-flex flex-wrap gap-5 fs-6">
           <span>Spend <b>{money(now.spend, c)}</b><Change p={p(now.spend, before?.spend)} goodWhenUp={null} /></span>
           <span>Sales <b>{money(now.sales, c)}</b><Change p={p(now.sales, before?.sales)} goodWhenUp /></span>
           <Tooltip title="Ad spend ÷ ad sales. Lower is better.">
             <span>
-              ACoS <b className={goalMet == null ? "" : goalMet ? "text-success" : "text-danger"}>{now.acos != null ? `${now.acos}%` : "—"}</b>
+              ACoS <b className={goalMet == null ? "" : goalMet ? "text-success" : "text-danger"}>{now.acos != null ? `${now.acos}%` : "-"}</b>
               {data.target_acos != null && <span className="text-muted fs-8"> (goal {data.target_acos}%{goalMet ? " ✓" : ""})</span>}
               <Change p={p(now.acos, before?.acos)} goodWhenUp={false} />
             </span>
           </Tooltip>
-          <span>ROAS <b>{now.roas != null ? `${now.roas}×` : "—"}</b><Change p={p(now.roas, before?.roas)} goodWhenUp /></span>
+          <span>ROAS <b>{now.roas != null ? `${now.roas}×` : "-"}</b><Change p={p(now.roas, before?.roas)} goodWhenUp /></span>
           <span>Orders <b>{now.orders.toLocaleString()}</b><Change p={p(now.orders, before?.orders)} goodWhenUp /></span>
         </div>
         <div className="text-muted fs-8 mt-1">
@@ -122,7 +122,7 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
         {cmp.available && cmp.before_totals && cmp.after_totals ? (
           <div className="fs-6">
             <span className="me-5">
-              ACoS <b>{cmp.before_totals.acos ?? "—"}%</b> → <b className={(cmp.after_totals.acos ?? 0) <= (cmp.before_totals.acos ?? 0) ? "text-success" : "text-danger"}>{cmp.after_totals.acos ?? "—"}%</b>
+              ACoS <b>{cmp.before_totals.acos ?? "-"}%</b> → <b className={(cmp.after_totals.acos ?? 0) <= (cmp.before_totals.acos ?? 0) ? "text-success" : "text-danger"}>{cmp.after_totals.acos ?? "-"}%</b>
             </span>
             <span className="me-5">Sales <b>{money(cmp.before_totals.sales, c)}</b> → <b>{money(cmp.after_totals.sales, c)}</b></span>
             <span>Spend <b>{money(cmp.before_totals.spend, c)}</b> → <b>{money(cmp.after_totals.spend, c)}</b></span>
@@ -174,7 +174,7 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
 
       <Block title={`Products in this strategy (${data.products.total})`}>
         {data.products.total === 0 ? (
-          <div className="text-muted fs-7">No products found in these campaigns yet — the product report may not have synced.</div>
+          <div className="text-muted fs-7">No products found in these campaigns yet, the product report may not have synced.</div>
         ) : (
           <>
             <div className="d-flex flex-wrap gap-3">

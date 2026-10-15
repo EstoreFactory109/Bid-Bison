@@ -120,7 +120,7 @@ export const changeEventService = {
         if (firstId == null && insertId) firstId = insertId;
       } catch (err) {
         logger.error(
-          `change-events: could not record ${chunk.length} change(s) for ${chunk[0]?.marketplace_id} — `
+          `change-events: could not record ${chunk.length} change(s) for ${chunk[0]?.marketplace_id}, `
           + `they happened on Amazon but will be missing from History: ${(err as Error).message}`,
         );
       }
