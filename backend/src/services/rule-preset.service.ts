@@ -29,6 +29,7 @@ import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { changeEventService } from './change-event.service.js';
 import { strategyInsightsService } from './strategy-insights.service.js';
+import { noEmDash } from '../utils/plain-text.util.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
@@ -348,12 +349,12 @@ export const rulePresetService = {
         try { meta = JSON.parse(String(r['description'] ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
         return {
           id: r['id'],
-          name: r['name'],
+          name: noEmDash(r['name'] == null ? null : String(r['name'])),
           rule_status: r['rule_status'],
           marketplace_id: r['marketplace_id'],
           campaign_list: safeParse(r['campaign_list'], {}),
           preset_key: meta.preset_key ?? null,
-          preset_name: meta.preset_name ?? null,
+          preset_name: noEmDash(meta.preset_name ?? null),
           ad_type: meta.ad_type ?? 'SPONSORED_PRODUCTS',
           target_acos: meta.target_acos ?? null,
           break_even: meta.break_even ?? null,

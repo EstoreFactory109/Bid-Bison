@@ -38,6 +38,7 @@ import { changeEventService, acceptedIds, type ChangeEventInput } from './change
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { getPresetByName } from '../config/rule-presets.js';
+import { noEmDash } from '../utils/plain-text.util.js';
 import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
 
 export const HISTORY_PAGE_SIZE = 50;
@@ -48,6 +49,22 @@ export const HISTORY_PAGE_SIZE = 50;
  * the change was made and wrote the value it had read a moment earlier.
  */
 const SYNC_SLACK_SECONDS = 15 * 60;
+
+/**
+ * Bid Bison's own names without em dashes: a strategy row's name and values (they are
+ * preset names) and the rule that made a change. A seller's campaign and keyword names are
+ * left as they are.
+ */
+export function plainNames<T extends ChangeEventRow>(r: T): T {
+  const strategy = r.entity_type === 'strategy';
+  return {
+    ...r,
+    source_name: noEmDash(r.source_name),
+    entity_label: strategy ? noEmDash(r.entity_label) : r.entity_label,
+    old_value: strategy ? noEmDash(r.old_value) : r.old_value,
+    new_value: strategy ? noEmDash(r.new_value) : r.new_value,
+  };
+}
 
 export interface HistoryItem extends ChangeEventRow {
   can_undo: boolean;
@@ -169,7 +186,7 @@ export const changeUndoService = {
           : 0,
         effect: effects.get(r.id) ?? null,
       };
-    });
+    }).map(plainNames);
 
     return { items, has_more: hasMore, page, currency: currencySymbolFor(q.marketplaceId) };
   },
@@ -206,7 +223,7 @@ export const changeUndoService = {
         older_count: 0,
         effect: effects.get(r.id) ?? null,
       };
-    });
+    }).map(plainNames);
     return { items, currency: currencySymbolFor(q.marketplaceId) };
   },
 
@@ -294,7 +311,7 @@ export function doneMessage(row: ChangeEventRow, currency: string): string {
       ? 'Done! It has been removed.'
       : 'Done! It has been paused, so it will not spend anything.';
   }
-  if (row.field === 'strategy') return `Done! It is back on "${row.old_value}". Bids follow it from the next run.`;
+  if (row.field === 'strategy') return `Done! It is back on "${noEmDash(row.old_value)}". Bids follow it from the next run.`;
   if (row.field === 'bid') return `Done! The bid is ${money(row.old_value)} again.`;
   if (row.field === 'budget') return `Done! The budget is ${money(row.old_value)} again.`;
   return `Done! It is ${String(row.old_value).toUpperCase() === 'PAUSED' ? 'paused' : 'on'} again.`;

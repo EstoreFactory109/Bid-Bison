@@ -6,7 +6,8 @@
  * someone relies on them, so every refusal reason and every routing case is pinned.
  */
 import { describe, it, expect } from 'vitest';
-import { cantUndoReason, asCandidate, doneMessage } from '../../services/change-undo.service.js';
+import { cantUndoReason, asCandidate, doneMessage, plainNames } from '../../services/change-undo.service.js';
+import { noEmDash } from '../../utils/plain-text.util.js';
 import { afterWindow } from '../../services/change-effect.service.js';
 import { getPresetByName } from '../../config/rule-presets.js';
 import { routeKey } from '../../services/change-history.service.js';
@@ -175,5 +176,15 @@ describe('undoing a strategy change', () => {
   it('refuses when the old strategy cannot be recognised', () => {
     const r = row({ entity_type: 'strategy', field: 'strategy', entity_id: '9', old_value: 'Old custom name', new_value: 'Reduce ACoS' });
     expect(cantUndoReason(r, r.id)).toMatch(/can't tell which strategy/);
+  });
+});
+
+describe('no em dashes in what a seller reads', () => {
+  it('turns old strategy names into plain hyphens, leaving seller names alone', () => {
+    expect(noEmDash('Reduce ACoS — Tighten the Belt · 100 campaigns')).toBe('Reduce ACoS - Tighten the Belt · 100 campaigns');
+    const r = plainNames(row({ entity_type: 'strategy', field: 'strategy', entity_label: 'A — B', old_value: 'C — D', new_value: 'E' }));
+    expect([r.entity_label, r.old_value, r.new_value]).toEqual(['A - B', 'C - D', 'E']);
+    // A keyword the seller named with a dash keeps it.
+    expect(plainNames(row({ entity_label: 'shoes — red' })).entity_label).toBe('shoes — red');
   });
 });

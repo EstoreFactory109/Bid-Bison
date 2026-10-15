@@ -10,6 +10,7 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { noEmDash } from '../utils/plain-text.util.js';
 
 export interface ChangeEventRow {
   id: number;
@@ -311,7 +312,7 @@ export const changeEventRepository = {
       `SELECT id, name FROM master_rule_data WHERE id IN (${marks(uniq.length)})`,
       uniq,
     ).catch(() => [[] as RowDataPacket[], null] as const);
-    for (const r of rows as RowDataPacket[]) if (r['name']) out.set(Number(r['id']), String(r['name']));
+    for (const r of rows as RowDataPacket[]) if (r['name']) out.set(Number(r['id']), noEmDash(String(r['name'])));
     return out;
   },
 
