@@ -3,7 +3,6 @@ import { adminController } from '../controllers/admin.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { emailLogController } from '../controllers/email-log.controller.js';
-import { bmateController } from '../controllers/bmate.controller.js';
 
 const router = Router();
 
@@ -54,15 +53,5 @@ router.get('/admin/users/connection-status',                     ...auth, (req, 
 router.post('/admin/users/:id/cancel-subscription',               ...auth, (req, res) => adminController.cancelUserSubscription(req, res));
 router.post('/admin/users/:id/managed-plan',                       ...auth, (req, res) => adminController.setManagedPlan(req, res));
 router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
-
-// ── B Mate: admin-only AI assistant on one seller account ─────────────────────
-// Changes only run through /actions/:id/confirm, after an admin presses Confirm.
-router.get('/admin/bmate/accounts',                        ...auth, (req, res) => bmateController.accounts(req, res));
-router.get('/admin/bmate/accounts/:userId/marketplaces',   ...auth, (req, res) => bmateController.marketplaces(req, res));
-router.get('/admin/bmate/conversations',                   ...auth, (req, res) => bmateController.conversations(req, res));
-router.get('/admin/bmate/conversations/:id',               ...auth, (req, res) => bmateController.conversation(req, res));
-router.post('/admin/bmate/chat',                           ...auth, (req, res) => bmateController.chat(req, res));
-router.post('/admin/bmate/actions/:id/confirm',            ...auth, (req, res) => bmateController.decide(req, res));
-router.post('/admin/bmate/actions/:id/cancel',             ...auth, (req, res) => bmateController.decide(req, res));
 
 export default router;

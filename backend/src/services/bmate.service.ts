@@ -1,7 +1,9 @@
 /**
  * bmate.service.ts
  *
- * B Mate: an AI assistant for Bid Bison ADMINS, working on one seller account at a time.
+ * B Mate: an AI assistant for Bid Bison ADMINS, working on one seller account at a time. It
+ * is reached from inside the seller's account, through "Login as user" (see
+ * switched-admin.middleware.ts); a seller logging in normally never sees it.
  * It answers questions from the account's real numbers (read tools) and proposes changes
  * (write tools). A proposed change is only a `pending` row in `bmate_actions`; it runs on
  * Amazon when an admin presses Confirm, never because the model said so.
@@ -31,8 +33,6 @@ const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /** A request the admin is told "no" to, with a reason meant for them. */
 export class BmateRefused extends Error {}
-
-export interface BmateAccount { user_id: number; name: string | null; seller_name: string | null; email: string | null }
 
 function systemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
   return [
@@ -108,19 +108,6 @@ async function accountContext(userId: number, marketplaceId: string): Promise<{ 
 // ─── the service ─────────────────────────────────────────────────────────────
 
 export const bmateService = {
-  /** Seller accounts an admin can open B Mate on, by name, shop name or email. */
-  async searchAccounts(q: string): Promise<BmateAccount[]> {
-    const like = `%${q.trim().replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, name, seller_name, email FROM users
-        WHERE user_type IN (3, 4) AND deleted_at IS NULL AND db_name IS NOT NULL AND db_name <> ''
-          ${q.trim() ? 'AND (name LIKE ? OR seller_name LIKE ? OR email LIKE ? OR id = ?)' : ''}
-        ORDER BY last_active_at DESC, id DESC LIMIT 25`,
-      q.trim() ? [like, like, like, Number(q) || 0] : [],
-    );
-    return (rows as RowDataPacket[]).map((r) => ({ user_id: Number(r['id']), name: r['name'] ?? null, seller_name: r['seller_name'] ?? null, email: r['email'] ?? null }));
-  },
-
   async marketplaces(userId: number): Promise<Array<{ marketplace_id: string; name: string | null; currency: string }>> {
     const { ctx } = await accountContext(userId, '');
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
@@ -143,9 +130,9 @@ export const bmateService = {
   },
 
   /** What the chat screen shows: the readable turns and every proposed change. */
-  async getConversation(id: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; actions: unknown[] }> {
+  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; actions: unknown[] }> {
     const conv = await loadConversation(id);
-    if (!conv) throw new BmateRefused('That conversation was not found.');
+    if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
     const [msgs] = await pool.query<RowDataPacket[]>(
       `SELECT id, role, content, created_at FROM bmate_messages
         WHERE conversation_id = ? AND role IN ('user','assistant') AND content IS NOT NULL AND content <> ''
@@ -244,10 +231,10 @@ export const bmateService = {
   },
 
   /** The admin pressed Confirm or Cancel on a proposed change. */
-  async decide(adminId: number, actionId: number, approve: boolean): Promise<{ status: string; text: string }> {
+  async decide(adminId: number, userId: number, actionId: number, approve: boolean): Promise<{ status: string; text: string }> {
     const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM bmate_actions WHERE id = ? LIMIT 1', [actionId]);
     const a = (rows as RowDataPacket[])[0];
-    if (!a) throw new BmateRefused('That change was not found.');
+    if (!a || Number(a['user_id']) !== userId) throw new BmateRefused('That change was not found.');
     if (a['status'] !== 'pending') throw new BmateRefused(`That change is already ${a['status']}.`);
     const cid = Number(a['conversation_id']);
 

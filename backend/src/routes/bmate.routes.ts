@@ -1,0 +1,23 @@
+/**
+ * B Mate routes. Only for an admin inside a seller's account through "Login as user"
+ * (switchedAdminMiddleware); the account is the session's user. Changes run only through
+ * /bmate/actions/:id/confirm, after the admin presses Confirm.
+ *
+ * Mounted without dataGuard on purpose: an admin may need B Mate on a locked account too.
+ */
+import { Router } from 'express';
+import { authMiddleware } from '../middleware/auth.middleware.js';
+import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
+import { bmateController } from '../controllers/bmate.controller.js';
+
+const router = Router();
+const guard = [authMiddleware, switchedAdminMiddleware] as const;
+
+router.get('/bmate/marketplaces',           ...guard, (req, res) => bmateController.marketplaces(req, res));
+router.get('/bmate/conversations',          ...guard, (req, res) => bmateController.conversations(req, res));
+router.get('/bmate/conversations/:id',      ...guard, (req, res) => bmateController.conversation(req, res));
+router.post('/bmate/chat',                  ...guard, (req, res) => bmateController.chat(req, res));
+router.post('/bmate/actions/:id/confirm',   ...guard, (req, res) => bmateController.decide(req, res));
+router.post('/bmate/actions/:id/cancel',    ...guard, (req, res) => bmateController.decide(req, res));
+
+export default router;

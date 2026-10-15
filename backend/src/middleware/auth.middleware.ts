@@ -8,6 +8,8 @@ declare global {
       user?: { id: string; email: string };
       /** True when the bearer token is an admin "Switch Account" impersonation token. */
       impersonated?: boolean;
+      /** The admin's user id on an impersonation token (its `imp` claim). */
+      impersonatorId?: string;
     }
   }
 }
@@ -34,6 +36,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
       email: decoded.email,
     };
     req.impersonated = decoded.imp !== undefined && decoded.imp !== null;
+    if (req.impersonated) req.impersonatorId = String(decoded.imp);
     next();
   } catch {
     res.status(401).json({ message: 'Invalid or expired token' });

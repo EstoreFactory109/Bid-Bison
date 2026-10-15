@@ -32,6 +32,8 @@ const getSidebarPayload = () => {
   return {
     users: [
       ...dashboard,
+      // B Mate: only when an admin is inside this account through "Login as user".
+      ...(isSwitchUser ? bMate : []),
       ...campaignManagement,
       ...ruleManagement(),
       // ...masterTable,
@@ -48,7 +50,7 @@ const getSidebarPayload = () => {
       ...userAccounts,
       // ...dayParting
     ],
-    admin: [...manageUser, ...manageAgencies, ...emailLogs, ...bMate],
+    admin: [...manageUser, ...manageAgencies, ...emailLogs],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).
     agency: [...userAccounts, ...ruleManagement()],

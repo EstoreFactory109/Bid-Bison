@@ -20,6 +20,7 @@ import subscriptionRoutes from '../routes/subscription.routes.js';
 import subscriptionDevRoutes from '../routes/subscription-dev.routes.js';
 import { subscriptionController } from '../controllers/subscription.controller.js';
 import adminRoutes from '../routes/admin.routes.js';
+import bmateRoutes from '../routes/bmate.routes.js';
 import healthRoutes from '../routes/health.routes.js'; 
 import aiRoutes from '../routes/ai.routes.js';
 import reportRoutes from '../routes/report.routes.js';
@@ -187,6 +188,9 @@ app.use('/api/v1', onboardingRoutes);
 app.use('/api/v1', autopilotPauseRoutes);
 // What the AI did, for the locked screen and the cancel dialog — same reason as the line above.
 app.use('/api/v1', aiActivityOpenRoutes);
+// B Mate: an admin inside a seller's account ("Login as user"), guarded per route by
+// switchedAdminMiddleware. Up here so it also works on a locked account.
+app.use('/api/v1', bmateRoutes);
 
 // ── Advertising foundation ────────────────────────────────────────────────
 app.use('/api/v1', dataGuard, advertisingRoutes);
