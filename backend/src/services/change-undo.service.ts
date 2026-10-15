@@ -37,6 +37,7 @@ import { routeKey, sendRestore } from './change-history.service.js';
 import { changeEventService, acceptedIds, type ChangeEventInput } from './change-event.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
+import { getPresetByName } from '../config/rule-presets.js';
 import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
 
 export const HISTORY_PAGE_SIZE = 50;
@@ -74,6 +75,7 @@ const UNDOABLE_FIELDS: Record<string, string[]> = {
   portfolio:        ['budget'],
   product_ad:       ['state'],
   negative_keyword: ['created'],
+  strategy:         ['strategy'],
   negative_target:  ['created'],
 };
 
@@ -96,8 +98,8 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
   if (row.entity_type === 'schedule') {
     return 'Turn schedules on or off on the Day Parting page.';
   }
-  if (row.entity_type === 'strategy') {
-    return 'Use "Change strategy" on the AI Strategies page to switch it back.';
+  if (row.entity_type === 'strategy' && !getPresetByName(row.old_value)) {
+    return "We can't tell which strategy it was before, so switch it on the AI Strategies page.";
   }
   if (row.field === 'removed' || row.old_value?.toUpperCase() === 'ARCHIVED' || row.new_value?.toUpperCase() === 'ARCHIVED') {
     return "Amazon doesn't let removed things come back. You can add it again instead.";
@@ -229,7 +231,18 @@ export const changeUndoService = {
     const entityId = String(row.entity_id);
     let undoEvent: Omit<ChangeEventInput, 'marketplace_id' | 'source' | 'undo_of_id'>;
 
-    if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
+    if (row.entity_type === 'strategy') {
+      // Back to the strategy it had before this change, on the same campaigns and settings.
+      const preset = getPresetByName(row.old_value);
+      if (!preset) throw new UndoRefused("We can't tell which strategy it was before.");
+      const { rulePresetService } = await import('./rule-preset.service.js');
+      try {
+        await rulePresetService.changeStrategy(userId, Number(entityId), { marketplace_id: marketplaceId, preset_key: preset.key }, { recordHistory: false });
+      } catch (err) {
+        throw new UndoRefused((err as Error).message);
+      }
+      undoEvent = { ...context(row), field: 'strategy', old_value: row.new_value, new_value: preset.name };
+    } else if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
       await removeNegative(dbName, userId, marketplaceId, row);
       undoEvent = { ...context(row), field: 'removed' };
     } else {
@@ -281,6 +294,7 @@ export function doneMessage(row: ChangeEventRow, currency: string): string {
       ? 'Done! It has been removed.'
       : 'Done! It has been paused, so it will not spend anything.';
   }
+  if (row.field === 'strategy') return `Done! It is back on "${row.old_value}". Bids follow it from the next run.`;
   if (row.field === 'bid') return `Done! The bid is ${money(row.old_value)} again.`;
   if (row.field === 'budget') return `Done! The budget is ${money(row.old_value)} again.`;
   return `Done! It is ${String(row.old_value).toUpperCase() === 'PAUSED' ? 'paused' : 'on'} again.`;

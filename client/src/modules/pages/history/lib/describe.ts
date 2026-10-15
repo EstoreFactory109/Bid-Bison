@@ -203,6 +203,12 @@ export function describe(i: HistoryItem, currency: string): Described {
 
 /** The one question the Undo dialog asks. */
 export function undoQuestion(i: HistoryItem, currency: string): { question: string; warning: string | null } {
+  if (i.field === "strategy") {
+    return {
+      question: `Switch back to "${i.old_value}"?`,
+      warning: "Your campaigns stay the same. Bids follow it from the next run.",
+    };
+  }
   if (i.field === "bid") return { question: `Put the bid back to ${money(i.old_value, currency)}?`, warning: null };
   if (i.field === "budget") return { question: `Put the daily budget back to ${money(i.old_value, currency)}?`, warning: null };
   if (i.field === "state") {

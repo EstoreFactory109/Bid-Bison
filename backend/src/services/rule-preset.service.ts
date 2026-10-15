@@ -393,6 +393,8 @@ export const rulePresetService = {
     userId: string,
     masterRuleId: number,
     input: { marketplace_id: string; preset_key: string; target_acos?: number; break_even?: number; bid_floor?: number; bid_ceiling?: number },
+    // History's undo switches a strategy back through here and records the change itself.
+    opts: { recordHistory?: boolean } = {},
   ) {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, masterRuleId);
@@ -458,7 +460,7 @@ export const rulePresetService = {
     }
 
     const oldName = meta.preset_name ?? String(m['name'] ?? '');
-    await changeEventService.record(dbName, [{
+    if (opts.recordHistory !== false) await changeEventService.record(dbName, [{
       marketplace_id: marketplaceId,
       ad_type: currentAdType.includes('BRAND') ? 'SB' : currentAdType.includes('DISPLAY') ? 'SD' : 'SP',
       entity_type: 'strategy', entity_id: String(masterRuleId), entity_label: name,

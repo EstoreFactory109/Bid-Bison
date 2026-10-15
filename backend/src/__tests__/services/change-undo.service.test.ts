@@ -8,6 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { cantUndoReason, asCandidate, doneMessage } from '../../services/change-undo.service.js';
 import { afterWindow } from '../../services/change-effect.service.js';
+import { getPresetByName } from '../../config/rule-presets.js';
 import { routeKey } from '../../services/change-history.service.js';
 import { timelineKey, type ChangeEventRow } from '../../repositories/change-event.repository.js';
 
@@ -153,5 +154,26 @@ describe('afterWindow, the days a change is measured over', () => {
   it('has no days for a change made today or yesterday', () => {
     expect(afterWindow(at(2026, 9, 14), null, today).days).toBe(0);
     expect(afterWindow(at(2026, 9, 15), null, today).days).toBe(0);
+  });
+});
+
+describe('undoing a strategy change', () => {
+  it('finds the old strategy even under its older, em-dash name', () => {
+    expect(getPresetByName('Maintain ACoS — Set the Cruise Control')?.key).toBe('maintain_acos');
+    expect(getPresetByName('Reduce ACoS, Tighten the Belt')?.key).toBe('reduce_acos');
+    expect(getPresetByName('Something else')).toBeUndefined();
+  });
+
+  it('can be undone when it is the newest switch, and says where it went back to', () => {
+    const r = row({ entity_type: 'strategy', field: 'strategy', entity_id: '9',
+      old_value: 'Maintain ACoS — Set the Cruise Control', new_value: 'Reduce ACoS — Tighten the Belt' });
+    expect(cantUndoReason(r, r.id)).toBeNull();
+    expect(cantUndoReason(r, r.id + 1)).toMatch(/changed again later/);
+    expect(doneMessage(r, '$')).toMatch(/back on "Maintain ACoS/);
+  });
+
+  it('refuses when the old strategy cannot be recognised', () => {
+    const r = row({ entity_type: 'strategy', field: 'strategy', entity_id: '9', old_value: 'Old custom name', new_value: 'Reduce ACoS' });
+    expect(cantUndoReason(r, r.id)).toMatch(/can't tell which strategy/);
   });
 });
