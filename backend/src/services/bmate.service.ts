@@ -25,6 +25,8 @@ import {
 
 const MAX_STEPS = 8;
 const HISTORY_TURNS = 40;
+/** More cards than this in one answer is a wall nobody reads; the rest wait for the admin. */
+const MAX_CARDS_PER_REPLY = 3;
 const MAX_TOOL_RESULT_CHARS = 14_000;
 /** A plan older than this is refused at Confirm: the numbers behind it may have moved. */
 const ACTION_TTL_SECONDS = 60 * 60;
@@ -47,7 +49,19 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- To change anything (bids, budgets, pausing, new campaigns, keywords, negatives) call the matching change tool. It does NOT change anything: it puts a confirmation card in front of the admin. Never say a change is done until a later message says the admin confirmed it and shows the result.',
     '- Before proposing a change, check what is missing or unclear (which campaign or products, how much budget, which keywords and match types, how big a bid change, pause or lower). Look the account up first, then ASK with the ask_admin tool: one question per call, 2 to 4 options built from the account data (e.g. the 3 campaigns that spend the most). Never write the question or its options in your reply text; at most say one short line before it. Ask at most 3 questions at a time, then wait.',
     '- You can do everything the seller can do by hand in Bid Bison: bids, keyword and target on/off, campaign budget, on/off, name, bidding strategy, end date, portfolio and placement boosts, ad groups, product ads, new campaigns, keywords, product targets, negatives (add and remove), portfolios, AI strategies (apply, switch preset, on/off, delete, run now), Rule Book rules and day-parting schedules (on/off, delete, run now), Autopilot (pause, resume, approve a plan), undo a change from History, and fetching fresh data. Use list_automations and recent_changes to find ids. Creating a new Rule Book rule or a new day-parting schedule is done on those pages; say so and offer an AI strategy instead.',
-    '- When the request is clear, propose it in one go and explain in one or two sentences why.',
+    '- A short or vague request about this account ("change bids", "create a campaign", "change a strategy") is IN scope: look the data up, then ask what is missing.',
+    '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
+    '- At most 3 change cards per reply. For more, ask the admin which to do first.',
+    '',
+    'How to ask (always the ask_admin tool, one question at a time, options built from real numbers in this account, each option with a short description):',
+    '- Keyword bids: first which keywords (e.g. "Spending with no sales: 12 keywords, £84", "Best sellers under target ACoS", "One campaign"), then how much (e.g. "Lower 20%", "Lower 10%", "Raise 10%", "Raise 20%"), then propose the card.',
+    '- Campaign budget or on/off: which campaign (the top spenders or the ones running out of budget, with spend and ACoS), then the amount (e.g. "+20% to £X", "+50% to £Y", "Double to £Z").',
+    '- New campaign: ask one at a time: which product (the best-selling products, with sales), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, offer keywords from search terms that already sold.',
+    '- AI strategy change: which strategy (this account\'s strategies), then ALWAYS which preset to switch to (call list_strategy_presets; options of the same ad type other than the current one, plus "Keep it, change only the target ACoS"), then target ACoS (the strategy\'s current one, marked current, and two alternatives).',
+    '- Bids: when current_bid is null (bid_note says why), base the new bid on avg_cpc and say so; never compute from 0.',
+    '- Adding keywords or negatives: which campaign and ad group, then which terms (from search terms: the ones that sold for keywords, the ones that spent with no sale for negatives), then match type.',
+    '- Use multi_select when the admin may pick several (keywords, products, campaigns).',
+    '- When nothing is missing, do not ask: propose the card in one go and explain in one or two sentences why.',
     '- Be careful with money: prefer small, reversible steps (bid changes of 10 to 30 percent, pausing instead of deleting). Point out risks.',
     '- If a change tool refuses, explain the reason in plain words and suggest what to do.',
     '',
@@ -102,6 +116,19 @@ export async function isOnTopic(message: string, previousAssistant: string): Pro
     logger.warn(`bmate: topic check failed, letting the message through — ${(err as Error).message}`);
     return true;
   }
+}
+
+/**
+ * True when a reply asks the admin for input in plain text instead of through ask_admin.
+ * The model does this despite the prompt; the turn is then redone with ask_admin forced,
+ * so the admin always gets clickable options. Pure, for the tests.
+ */
+export function asksInText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /\?\s*(\*\*)?\s*$/.test(t)
+    || /\?\s*\n/.test(t)
+    || /\b(please (provide|specify|tell me|let me know|confirm|choose|select|share)|let me know (which|what|how|your|if)|i need (a few|some|the following|more) (details|information))\b/i.test(t);
 }
 
 // ─── storage ─────────────────────────────────────────────────────────────────
@@ -255,9 +282,21 @@ export const bmateService = {
     const tools = BMATE_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters }));
 
     let waitingForAnswer = false;
+    let cards = 0;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
       const history = await chatHistory(cid);
-      const reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
+      let reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
+      // A question written as text becomes a question with clickable options.
+      if (!reply.toolCalls.length && asksInText(reply.content)) {
+        const forced = await aiProvider.chatWithTools(
+          [
+            { role: 'system', content: sys }, ...history,
+            { role: 'system', content: `You were about to ask this in plain text:\n---\n${reply.content.slice(0, 2000)}\n---\nAsk the single most important part of it with ask_admin instead: one question, 2 to 4 options from this account's data.` },
+          ],
+          tools, { maxTokens: 2500, temperature: 0.2, forceTool: 'ask_admin' },
+        ).catch(() => null);
+        if (forced?.toolCalls.length) reply = { ...forced, content: '' };
+      }
       await addMessage(cid, {
         role: 'assistant',
         content: reply.content && looksLikeCode(reply.content) ? offTopicReply(sellerName) : (reply.content || null),
@@ -281,8 +320,11 @@ export const bmateService = {
             );
             waitingForAnswer = true;
             result = { status: 'waiting_for_admin_answer', question_id: res.insertId, note: 'The admin sees the options as buttons. Stop here and wait for their answer.' };
+          } else if (kind === 'write' && cards >= MAX_CARDS_PER_REPLY) {
+            result = { refused: `At most ${MAX_CARDS_PER_REPLY} change cards per reply. Stop and ask the admin which of the rest to do next.` };
           } else if (kind === 'write') {
             const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
+            cards++;
             const [res] = await pool.query<ResultSetHeader>(
               `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,

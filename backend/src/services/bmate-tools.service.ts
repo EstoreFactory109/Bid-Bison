@@ -160,7 +160,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   // ── changes: each one only PROPOSES; the admin confirms on screen ──────────
   {
     kind: 'write', name: 'change_keyword_bids',
-    description: 'Propose new bids for keywords or targets (by keyword_id from list_keywords). Creates a confirmation card; nothing changes until the admin confirms.',
+    description: 'Propose new bids for keywords or targets (by keyword_id from list_keywords). For "raise/lower by X%" give change_percent (e.g. -20) and let the tool do the maths; give new_bid only for an exact amount. Creates a confirmation card; nothing changes until the admin confirms.',
     parameters: {
       type: 'object',
       properties: {
@@ -168,8 +168,12 @@ export const BMATE_TOOLS: ToolDef[] = [
           type: 'array', minItems: 1, maxItems: 100,
           items: {
             type: 'object',
-            properties: { keyword_id: { type: 'string' }, new_bid: { type: 'number' } },
-            required: ['keyword_id', 'new_bid'], additionalProperties: false,
+            properties: {
+              keyword_id: { type: 'string' },
+              change_percent: { type: 'number', description: 'Relative change, e.g. -20 for 20% lower, 10 for 10% higher. Applied to the current bid.' },
+              new_bid: { type: 'number', description: 'An exact amount instead of change_percent.' },
+            },
+            required: ['keyword_id'], additionalProperties: false,
           },
         },
         reason: { type: 'string', description: 'One sentence: why.' },
@@ -505,15 +509,53 @@ async function targetMeta(ctx: ToolContext, ids: string[]): Promise<Map<string, 
   const out = new Map<string, RowDataPacket>();
   if (!ids.length) return out;
   const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-    `SELECT keyword_id, keyword, targeting, match_type, targeting_type, keyword_bid, ad_keyword_status,
-            campaign_id, campaign_name, ad_group_id, ad_group_name, campaign_type
-       FROM all_targeting_list
-      WHERE marketplace_id = ? AND keyword_id IN (${marks(ids.length)})
-      ORDER BY updated_at ASC`,
-    [ctx.marketplaceId, ...ids],
+    // A target with no bid of its own (auto targets, often) bids the ad group's default.
+    `SELECT t.keyword_id, t.keyword, t.targeting, t.match_type, t.targeting_type, t.ad_keyword_status,
+            t.campaign_id, t.campaign_name, t.ad_group_id, t.ad_group_name, t.campaign_type,
+            COALESCE(NULLIF(t.keyword_bid, 0), NULLIF(ag.default_bid, 0)) AS keyword_bid,
+            CASE WHEN COALESCE(t.keyword_bid, 0) = 0 AND COALESCE(ag.default_bid, 0) > 0 THEN 1 ELSE 0 END AS bid_from_ad_group
+       FROM all_targeting_list t
+       LEFT JOIN (SELECT ad_group_id, MAX(default_bid) AS default_bid FROM advertising_campaign_ad_groups
+                   WHERE marketplace_id = ? GROUP BY ad_group_id) ag ON ag.ad_group_id = t.ad_group_id
+      WHERE t.marketplace_id = ? AND t.keyword_id IN (${marks(ids.length)})
+      ORDER BY t.updated_at ASC`,
+    [ctx.marketplaceId, ctx.marketplaceId, ...ids],
   );
   for (const r of rows as RowDataPacket[]) out.set(String(r['keyword_id']), r);
   return out;
+}
+
+/**
+ * The bid B Mate is shown for a keyword or target. The saved copy is not always right: a
+ * target with no bid of its own falls back to the ad group default, and that default can be
+ * stale (a £0.02 default on a target paying £0.13 a click under a down-only strategy cannot
+ * be true). A bid that cannot explain the CPC is shown as unknown, with the CPC to go by,
+ * rather than letting the model compute "lower 20%" from a wrong number. Pure, for the tests.
+ */
+/**
+ * The new bid for one update: an exact amount, or a percent of the current bid (computed
+ * here, because the model got "lower 20%" wrong in testing). Pure, for the tests.
+ */
+export function targetBid(old: number | null, u: { new_bid?: number; change_percent?: number }, label: string): number {
+  if (u.change_percent != null && Number.isFinite(Number(u.change_percent))) {
+    if (old == null) throw new ToolRefused(`The current bid of "${label}" is not known, so a percent cannot be applied. Propose an exact new_bid (for example based on its avg_cpc).`);
+    const pct = Number(u.change_percent);
+    if (pct <= -100) throw new ToolRefused('A bid cannot go down by 100% or more. Pause the keyword instead.');
+    return r2(old * (1 + pct / 100));
+  }
+  if (u.new_bid == null || !Number.isFinite(Number(u.new_bid))) throw new ToolRefused(`Give "${label}" a change_percent or a new_bid.`);
+  return r2(Number(u.new_bid));
+}
+
+export function bidView(m: RowDataPacket | Record<string, unknown> | undefined, avgCpc: number | null, currency: string): { current_bid: number | null; avg_cpc: number | null; bid_note?: string } {
+  const bid = m?.['keyword_bid'] == null || Number(m['keyword_bid']) === 0 ? null : Number(m['keyword_bid']);
+  const fromAdGroup = Number(m?.['bid_from_ad_group']) === 1;
+  // Dynamic bidding can at most double a bid, so a CPC above twice the bid means the copy is old.
+  const stale = bid != null && avgCpc != null && avgCpc > bid * 2;
+  if (bid == null || stale) {
+    return { current_bid: null, avg_cpc: avgCpc, bid_note: `current bid unknown (our saved copy is out of date)${avgCpc != null ? `; it pays about ${currency}${avgCpc.toFixed(2)} a click` : ''}` };
+  }
+  return { current_bid: bid, avg_cpc: avgCpc, ...(fromAdGroup ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}) };
 }
 
 const labelOf = (m: RowDataPacket | undefined, id: string): string =>
@@ -608,7 +650,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
       return {
         keyword_id: String(r['keyword_id']), text: labelOf(m, String(r['keyword_id'])),
-        match_type: m?.['match_type'] ?? null, current_bid: m?.['keyword_bid'] == null ? null : Number(m['keyword_bid']),
+        ...bidView(m, Number(r['clicks'] ?? 0) > 0 ? r2(Number(r['spend'] ?? 0) / Number(r['clicks'])) : null, currencySymbolFor(ctx.marketplaceId)),
         state: m?.['ad_keyword_status'] ?? null, campaign: m?.['campaign_name'] ?? null, campaign_id: m?.['campaign_id'] ?? null,
         ad_group_id: m?.['ad_group_id'] ?? null,
         spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales),
@@ -625,7 +667,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
       `SELECT LOWER(search_term) AS term, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders, SUM(clicks) AS clicks,
-              MAX(campaign_id) AS campaign_id
+              MAX(campaign_id) AS campaign_id, MAX(ad_group_id) AS ad_group_id
          FROM sp_search_term_report
         WHERE ${where.join(' AND ')}
         GROUP BY LOWER(search_term) ${a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : ''}
@@ -636,7 +678,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       period: `${daysAgo(days)} to ${yesterday()}`, currency: currencySymbolFor(ctx.marketplaceId),
       search_terms: (rows as RowDataPacket[]).map((r) => {
         const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
-        return { term: r['term'], spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales), campaign_id: r['campaign_id'] };
+        return { term: r['term'], spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales), campaign_id: r['campaign_id'], ad_group_id: r['ad_group_id'] };
       }),
     };
   },
@@ -790,19 +832,21 @@ export const bmateWriteTools: Record<string, {
 }> = {
   change_keyword_bids: {
     async prepare(ctx, a) {
-      const ups = (a['updates'] as Array<{ keyword_id: string; new_bid: number }>) ?? [];
+      const ups = (a['updates'] as Array<{ keyword_id: string; new_bid?: number; change_percent?: number }>) ?? [];
       const meta = await targetMeta(ctx, ups.map((u) => String(u.keyword_id)));
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
       for (const u of ups) {
         const m = meta.get(String(u.keyword_id));
         if (!m) throw new ToolRefused(`Keyword ${u.keyword_id} was not found in this account. Use list_keywords to get real ids.`);
-        const bid = r2(Number(u.new_bid));
+        const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
+        const bid = targetBid(old, u, labelOf(m, u.keyword_id));
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
-        const old = m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
+        if (old != null && r2(old) === bid) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" already bids ${money(ctx, bid)}. Nothing would change; pick a different amount.`);
         if (old != null && bid > old * 5 && bid - old > 1) throw new ToolRefused(`${money(ctx, bid)} is more than 5 times the current ${money(ctx, old)} bid for "${labelOf(m, u.keyword_id)}". Ask the admin to confirm such a big jump in chat first, then use a smaller step.`);
         clean.push({ keyword_id: String(u.keyword_id), bid, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
-        lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}`);
+        const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
+        lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
       }
       return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}`, args: { updates: clean } };
     },
@@ -845,8 +889,11 @@ export const bmateWriteTools: Record<string, {
         item['budget'] = b;
         parts.push(`daily budget ${meta['budget_amount'] == null ? '?' : money(ctx, Number(meta['budget_amount']))} -> ${money(ctx, b)}`);
       }
-      if (a['state']) { item['state'] = a['state']; parts.push(a['state'] === 'PAUSED' ? 'pause it' : 'turn it on'); }
-      if (!parts.length) throw new ToolRefused('Say what to change: daily_budget and/or state.');
+      // A state it already has is not a change (the model tends to add ENABLED to a budget raise).
+      if (a['state'] && String(meta['state'] ?? '').toUpperCase() !== a['state']) {
+        item['state'] = a['state']; parts.push(a['state'] === 'PAUSED' ? 'pause it' : 'turn it on');
+      }
+      if (!parts.length) throw new ToolRefused(a['state'] ? `The campaign is already ${String(a['state']).toLowerCase()}.` : 'Say what to change: daily_budget and/or state.');
       return { summary: `Campaign "${meta['campaign_name']}": ${parts.join(', ')}`, args: { campaigns: [item] } };
     },
     async execute(ctx, a) {
@@ -926,8 +973,14 @@ export const bmateWriteTools: Record<string, {
       const cid = String(a['campaign_id']), agid = String(a['ad_group_id']);
       const terms = ((a['terms'] as string[]) ?? []).map((t) => String(t).trim()).filter(Boolean);
       const mt = a['match_type'] === 'NEGATIVE_PHRASE' ? 'NEGATIVE_PHRASE' : 'NEGATIVE_EXACT';
+      const asins = terms.filter((t) => /^b0[a-z0-9]{8}$/i.test(t));
+      const words = terms.filter((t) => !/^b0[a-z0-9]{8}$/i.test(t));
       return {
-        summary: `Block ${terms.length} search term(s) (${mt === 'NEGATIVE_EXACT' ? 'exact' : 'phrase'}) in ad group ${agid}:\n${terms.join(', ')}`,
+        summary: [
+          `Block in ad group ${agid}:`,
+          ...(words.length ? [`${words.length} search term(s) as negative ${mt === 'NEGATIVE_EXACT' ? 'exact' : 'phrase'}: ${words.join(', ')}`] : []),
+          ...(asins.length ? [`${asins.length} product page(s) as negative product targets: ${asins.map((x) => x.toUpperCase()).join(', ')}`] : []),
+        ].join('\n'),
         args: { negative_keywords: terms.map((t) => ({ campaign_id: cid, ad_group_id: agid, keyword_text: t, match_type: mt })) },
       };
     },
@@ -1154,8 +1207,16 @@ export const bmateWriteTools: Record<string, {
       if (!preset) throw new ToolRefused('That preset does not exist. Use list_strategy_presets.');
       if ((preset.adType ?? 'SPONSORED_PRODUCTS') !== (s['ad_type'] ?? 'SPONSORED_PRODUCTS')) throw new ToolRefused('A strategy can only switch to a preset of the same ad type.');
       const p = presetParams({ target_acos: s['target_acos'], break_even_acos: s['break_even'], bid_floor: s['bid_floor'], bid_ceiling: s['bid_ceiling'], ...a }, Boolean(preset.needsBreakEven));
+      const samePreset = preset.key === s['preset_key'];
+      const same = (x: unknown, y: unknown): boolean => (x == null || Number(x) === 0 ? null : Number(x)) === (y == null || Number(y) === 0 ? null : Number(y));
+      if (samePreset && same(p.target_acos, s['target_acos']) && same(p.break_even, s['break_even']) && same(p.bid_floor, s['bid_floor']) && same(p.bid_ceiling, s['bid_ceiling'])) {
+        throw new ToolRefused(`Nothing would change: "${s['name']}" already uses ${s['preset_name']} at ${s['target_acos']}% target ACoS. Ask the admin which preset (list_strategy_presets, same ad type) or which target ACoS to switch to.`);
+      }
+      const acosPart = same(p.target_acos, s['target_acos']) ? `target ACoS stays ${p.target_acos}%` : `target ACoS ${s['target_acos'] ?? '?'}% -> ${p.target_acos}%`;
       return {
-        summary: `Switch AI strategy "${s['name']}" from ${s['preset_name'] ?? 'its preset'} to ${noEmDash(preset.name)}, target ACoS ${p.target_acos}%. Same campaigns, same on/off.`,
+        summary: samePreset
+          ? `AI strategy "${s['name']}": keep ${noEmDash(preset.name)}, ${acosPart}. Same campaigns, same on/off.`
+          : `Switch AI strategy "${s['name']}" from ${s['preset_name'] ?? 'its preset'} to ${noEmDash(preset.name)}, ${acosPart}. Same campaigns, same on/off.`,
         args: { strategy_id: Number(s['id']), preset_key: preset.key, ...p },
       };
     },

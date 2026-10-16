@@ -134,3 +134,32 @@ describe('B Mate covers the manual actions', () => {
     expect(outcomeLine({ deactivated: 2 })).toEqual({ ok: true, text: 'Done.' });
   });
 });
+
+describe('B Mate asks with options and gets the maths right', () => {
+  it('spots a question written as text', async () => {
+    const { asksInText } = await import('../../services/bmate.service.js');
+    expect(asksInText('Which campaign should I use?')).toBe(true);
+    expect(asksInText('To create a campaign I need a few details:\n1. Name\n2. Budget')).toBe(true);
+    expect(asksInText('Please specify which strategy you want to change.')).toBe(true);
+    expect(asksInText('Your ACoS fell from 31% to 24% this month.')).toBe(false);
+    expect(asksInText('')).toBe(false);
+  });
+
+  it('applies a percent to the current bid in code', async () => {
+    const { targetBid } = await import('../../services/bmate-tools.service.js');
+    expect(targetBid(0.5, { change_percent: -20 }, 'k')).toBe(0.4);
+    expect(targetBid(0.5, { change_percent: 10 }, 'k')).toBe(0.55);
+    expect(targetBid(0.5, { new_bid: 0.7 }, 'k')).toBe(0.7);
+    expect(() => targetBid(null, { change_percent: -20 }, 'k')).toThrow(/not known/);
+    expect(() => targetBid(0.5, { change_percent: -100 }, 'k')).toThrow(/Pause/);
+    expect(() => targetBid(0.5, {}, 'k')).toThrow(/change_percent or a new_bid/);
+  });
+
+  it('does not trust a saved bid that cannot explain the CPC', async () => {
+    const { bidView } = await import('../../services/bmate-tools.service.js');
+    expect(bidView({ keyword_bid: 0.5 }, 0.4, '£')).toEqual({ current_bid: 0.5, avg_cpc: 0.4 });
+    expect(bidView({ keyword_bid: 0.02, bid_from_ad_group: 1 }, 0.13, '£').current_bid).toBeNull();
+    expect(bidView({ keyword_bid: 0 }, null, '£').current_bid).toBeNull();
+    expect(bidView({ keyword_bid: 0.3, bid_from_ad_group: 1 }, 0.25, '£').bid_note).toMatch(/ad group default/);
+  });
+});
