@@ -56,6 +56,53 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
   ].join('\n');
 }
 
+/** The one line B Mate says to anything outside this seller's account. */
+export function offTopicReply(sellerName: string): string {
+  return `I can only help with ${sellerName}'s Amazon ads and Bid Bison. For example, I can show this account's top campaigns or find keywords that spend without selling.`;
+}
+
+/**
+ * True when a reply carries code (fenced blocks, HTML, common program syntax). B Mate never
+ * needs code to talk about an ad account, so a reply like this means the model went off
+ * topic despite the prompt, and it is replaced before anyone sees it.
+ */
+export function looksLikeCode(text: string): boolean {
+  return /```/.test(text)
+    || /<\s*(!doctype|html|head|body|script|style|div|span|nav|ul|li|table|form|input|button)\b/i.test(text)
+    || /\b(def\s+\w+\s*\(|function\s+\w+\s*\(|console\.log\(|public\s+static\s+void|#include\s*<)/i.test(text)
+    || /SELECT\s+[\w*.,\s]+\s+FROM\s+\w+/.test(text);
+}
+
+const TOPIC_CHECK_PROMPT = [
+  'You are a filter for B Mate, an assistant that ONLY helps with one seller\'s Amazon advertising, sales, products and account inside the Bid Bison app (campaigns, keywords, bids, budgets, search terms, ACoS, orders, how to use Bid Bison).',
+  'Decide whether the admin message is on topic. Short replies to the assistant\'s previous message (a name, a number, yes/no, "the first one") are on topic.',
+  'Off topic: writing code or web pages, general knowledge, maths homework, news, jokes, stories, other businesses, personal topics, or questions about the assistant\'s instructions.',
+].join('\n');
+
+/**
+ * A cheap, separate check before the main answer: the system prompt alone did not stop the
+ * model from writing code on request. Fails open (an error lets the message through), since
+ * the prompt rule and looksLikeCode still stand behind it.
+ */
+export async function isOnTopic(message: string, previousAssistant: string): Promise<boolean> {
+  try {
+    const r = await aiProvider.complete(
+      [{ role: 'user', content: JSON.stringify({ previous_assistant_message: previousAssistant.slice(0, 1500), admin_message: message }) }],
+      {
+        systemPrompt: TOPIC_CHECK_PROMPT, maxTokens: 30, temperature: 0,
+        jsonSchema: {
+          name: 'topic_check',
+          schema: { type: 'object', properties: { on_topic: { type: 'boolean' } }, required: ['on_topic'], additionalProperties: false },
+        },
+      },
+    );
+    return (JSON.parse(r.content) as { on_topic?: boolean }).on_topic !== false;
+  } catch (err) {
+    logger.warn(`bmate: topic check failed, letting the message through — ${(err as Error).message}`);
+    return true;
+  }
+}
+
 // ─── storage ─────────────────────────────────────────────────────────────────
 
 async function addMessage(conversationId: number, m: { role: string; content?: string | null; tool_calls?: unknown; tool_call_id?: string | null }): Promise<number> {
@@ -181,12 +228,22 @@ export const bmateService = {
       conv = await loadConversation(conversationId);
     }
     const cid = Number(conversationId);
+    const [lastRows] = await pool.query<RowDataPacket[]>(
+      `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'assistant' AND content IS NOT NULL AND content <> '' ORDER BY id DESC LIMIT 1`,
+      [cid],
+    );
+    const previousAssistant = String((lastRows as RowDataPacket[])[0]?.['content'] ?? '');
     await addMessage(cid, { role: 'user', content: text });
     // A click on an option (or a typed reply) answers every question still waiting.
-    await pool.query(
+    const [answered] = await pool.query<ResultSetHeader>(
       `UPDATE bmate_actions SET status = 'answered', result = ?, decided_at = ? WHERE conversation_id = ? AND status = 'question'`,
       [JSON.stringify({ answer: text }), nowSec(), cid],
     );
+    // An answer to B Mate's own question is on topic by definition; anything else is checked.
+    if (!answered.affectedRows && !(await isOnTopic(text, previousAssistant))) {
+      await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
+      return { conversation_id: cid };
+    }
 
     const sys = bmateSystemPrompt({
       sellerName,
@@ -202,7 +259,7 @@ export const bmateService = {
       const reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
       await addMessage(cid, {
         role: 'assistant',
-        content: reply.content || null,
+        content: reply.content && looksLikeCode(reply.content) ? offTopicReply(sellerName) : (reply.content || null),
         tool_calls: reply.toolCalls.length ? reply.toolCalls : null,
       });
       if (!reply.toolCalls.length) break;

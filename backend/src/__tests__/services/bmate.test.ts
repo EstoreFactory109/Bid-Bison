@@ -74,3 +74,28 @@ describe('B Mate scope', () => {
     expect(src).toMatch(/ASK with the ask_admin tool/);
   });
 });
+
+describe('B Mate off-topic guard', () => {
+  it('spots code in a reply', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('Here you go:\n```html\n<p>hi</p>\n```')).toBe(true);
+    expect(looksLikeCode('<!DOCTYPE html><html><body></body></html>')).toBe(true);
+    expect(looksLikeCode('<nav style="color: red">Home</nav>')).toBe(true);
+    expect(looksLikeCode('def sort_list(items):\n    return sorted(items)')).toBe(true);
+    expect(looksLikeCode('function hello() { console.log(1) }')).toBe(true);
+  });
+
+  it('leaves normal account answers alone', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('Spend £1,240, sales £4,980, ACoS 24.9%. ACoS < 30% is your goal.')).toBe(false);
+    expect(looksLikeCode('- MIXED-PACK-SP-Auto: spend £320\n- CH-GLORY-JUMBOPACK: spend £210')).toBe(false);
+    expect(looksLikeCode('Select a campaign from the list and I will raise its budget.')).toBe(false);
+  });
+
+  it('refuses in one line naming the seller', async () => {
+    const { offTopicReply } = await import('../../services/bmate.service.js');
+    const line = offTopicReply('Jack Stone');
+    expect(line).toContain("I can only help with Jack Stone's Amazon ads and Bid Bison.");
+    expect(line).not.toMatch(/[–—]/);
+  });
+});
