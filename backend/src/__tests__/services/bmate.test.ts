@@ -99,3 +99,38 @@ describe('B Mate off-topic guard', () => {
     expect(line).not.toMatch(/[–—]/);
   });
 });
+
+describe('B Mate covers the manual actions', () => {
+  it('has a change tool for every manual job in the app', () => {
+    const writes = new Set(BMATE_TOOLS.filter((t) => t.kind === 'write').map((t) => t.name));
+    for (const n of [
+      'change_keyword_bids', 'pause_or_enable_keywords', 'change_campaign', 'change_campaign_settings', 'change_placement',
+      'change_ad_group', 'pause_or_enable_product_ads', 'create_sp_campaign', 'add_keywords', 'add_product_targets',
+      'add_negative_keywords', 'remove_negatives', 'create_portfolio', 'change_portfolio', 'apply_ai_strategy',
+      'change_ai_strategy', 'switch_automation', 'run_rule_now', 'autopilot', 'undo_change', 'refresh_data',
+    ]) expect(writes.has(n)).toBe(true);
+  });
+
+  it('checks strategy targets', async () => {
+    const { presetParams } = await import('../../services/bmate-tools.service.js');
+    expect(presetParams({ target_acos: 30 }, false)).toEqual({ target_acos: 30 });
+    expect(() => presetParams({ target_acos: 0 }, false)).toThrow(/Target ACoS/);
+    expect(() => presetParams({ target_acos: 30 }, true)).toThrow(/break-even/);
+    expect(presetParams({ target_acos: 30, break_even_acos: 45, bid_floor: 0.2, bid_ceiling: 3 }, true))
+      .toEqual({ target_acos: 30, break_even: 45, bid_floor: 0.2, bid_ceiling: 3 });
+    expect(() => presetParams({ target_acos: 30, bid_floor: 3, bid_ceiling: 1 }, false)).toThrow(/floor/);
+  });
+
+  it('reads Amazon portfolio replies, including refusals', async () => {
+    const { portfolioOutcome } = await import('../../services/bmate-tools.service.js');
+    expect(outcomeLine(portfolioOutcome({ portfolios: { success: [{ portfolioId: '1' }], error: [] } })).ok).toBe(true);
+    const bad = outcomeLine(portfolioOutcome({ portfolios: { success: [], error: [{ errors: [{ errorValue: { duplicateValueError: { message: 'name taken' } } }] }] } }));
+    expect(bad.ok).toBe(false);
+    expect(bad.text).toMatch(/name taken/);
+  });
+
+  it('turns a plain service message into the result line', () => {
+    expect(outcomeLine({ message: 'Strategy paused.' })).toEqual({ ok: true, text: 'Strategy paused.' });
+    expect(outcomeLine({ deactivated: 2 })).toEqual({ ok: true, text: 'Done.' });
+  });
+});

@@ -7,6 +7,9 @@ export function describeForTool(i: HistoryItem, currency: string): Record<string
   const money = (v: string | null): string | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? v : `${currency}${Number(v).toFixed(2)}`);
   const isMoney = i.field === 'bid' || i.field === 'budget';
   return {
+    change_id: i.id,
+    can_undo: i.can_undo,
+    ...(i.can_undo ? {} : { cant_undo_reason: i.cant_undo_reason }),
     when: new Date(i.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
     what: `${i.entity_type} ${i.field}`,
     name: i.entity_label,

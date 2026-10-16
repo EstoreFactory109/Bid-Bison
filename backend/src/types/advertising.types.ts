@@ -602,6 +602,7 @@ export interface CampaignUpdatePayload {
   state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
   budget?: { budgetType: string; budget: number };
   endDate?: string;
+  portfolioId?: string;
   bidding?: { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> };
 }
 

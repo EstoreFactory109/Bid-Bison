@@ -2473,6 +2473,7 @@ export const advertisingService = {
       ...(body.state         !== undefined && { state: body.state }),
       ...(body.budget        !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
       ...(body.end_date      !== undefined && { endDate: body.end_date }),
+      ...(body.portfolio_id  !== undefined && { portfolioId: body.portfolio_id }),
     };
 
     // Build bidding object when strategy or placement adjustments are provided
