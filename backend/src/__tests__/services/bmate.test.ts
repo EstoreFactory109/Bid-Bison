@@ -9,7 +9,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 vi.mock('../../config/db.js', () => ({ pool: { query: vi.fn() } }));
 
-const { BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind } = await import('../../services/bmate-tools.service.js');
+const { BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, cleanQuestion } = await import('../../services/bmate-tools.service.js');
 
 describe('B Mate tools', () => {
   it('has unique names and a handler for each, writes split into prepare + execute', () => {
@@ -17,6 +17,7 @@ describe('B Mate tools', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const t of BMATE_TOOLS) {
       if (t.kind === 'read') expect(typeof bmateReadTools[t.name]).toBe('function');
+      else if (t.kind === 'ask') expect(t.name).toBe('ask_admin');
       else {
         expect(typeof bmateWriteTools[t.name]?.prepare).toBe('function');
         expect(typeof bmateWriteTools[t.name]?.execute).toBe('function');
@@ -47,5 +48,29 @@ describe('B Mate writing rules', () => {
   it('tells the model never to use em or en dashes', async () => {
     const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate.service.ts', import.meta.url), 'utf8');
     expect(src).toMatch(/Never use the em dash or en dash character/);
+  });
+});
+
+describe('ask_admin, questions with clickable options', () => {
+  it('keeps 2 to 4 distinct, short options', () => {
+    const q = cleanQuestion({
+      question: 'Which campaign should get the new budget?',
+      options: [{ label: 'Shoes Auto', description: 'spends the most' }, { label: 'shoes auto' }, { label: 'Brand Exact' }, { label: 'A' }, { label: 'B' }, { label: 'C' }],
+    });
+    expect(q.options.map((o) => o.label)).toEqual(['Shoes Auto', 'Brand Exact', 'A', 'B']);
+    expect(q.multi_select).toBe(false);
+  });
+
+  it('refuses a question without real choices', () => {
+    expect(() => cleanQuestion({ question: 'Which one?', options: [{ label: 'Only' }] })).toThrow(/at least 2/);
+    expect(() => cleanQuestion({ question: '', options: [{ label: 'A' }, { label: 'B' }] })).toThrow();
+  });
+});
+
+describe('B Mate scope', () => {
+  it('tells the model to refuse anything outside this account and Bid Bison', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate.service.ts', import.meta.url), 'utf8');
+    expect(src).toMatch(/ONLY this seller's Amazon advertising/);
+    expect(src).toMatch(/ASK with the ask_admin tool/);
   });
 });

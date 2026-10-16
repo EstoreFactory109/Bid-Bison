@@ -35,7 +35,8 @@ export interface ToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  kind: 'read' | 'write';
+  /** read = look up now; write = propose a change; ask = put a choice in front of the admin. */
+  kind: 'read' | 'write' | 'ask';
 }
 
 const DAY = 86_400_000;
@@ -58,6 +59,29 @@ export class ToolRefused extends Error {}
 const daysParam = { type: 'integer', minimum: 1, maximum: 90, description: 'How many days back, ending yesterday. Default 30.' };
 
 export const BMATE_TOOLS: ToolDef[] = [
+  {
+    kind: 'ask', name: 'ask_admin',
+    description: 'Ask the admin ONE question with 2 to 4 clickable options. Use this instead of writing a question in your reply whenever you need the admin to choose or confirm something (which campaign, how much, which match type, yes or no). Build the options from the account data. The admin can also type their own answer. After calling this, stop and wait for the answer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Short and clear, ending with a question mark.' },
+        options: {
+          type: 'array', minItems: 2, maxItems: 4,
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string', description: '1 to 6 words.' },
+              description: { type: 'string', description: 'Optional: what choosing this means, with the key number.' },
+            },
+            required: ['label'], additionalProperties: false,
+          },
+        },
+        multi_select: { type: 'boolean', description: 'True when the admin may pick more than one.' },
+      },
+      required: ['question', 'options'], additionalProperties: false,
+    },
+  },
   {
     kind: 'read', name: 'account_overview',
     description: 'The account at a glance: seller name, plan status, connected marketplaces, total store sales in the last 30 days, ad KPIs (this month, last 30 days vs the 30 before), Autopilot status and AI strategies. Call this first when you need context.',
@@ -242,7 +266,19 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
 ];
 
-export const toolKind = (name: string): 'read' | 'write' | null => BMATE_TOOLS.find((t) => t.name === name)?.kind ?? null;
+export const toolKind = (name: string): 'read' | 'write' | 'ask' | null => BMATE_TOOLS.find((t) => t.name === name)?.kind ?? null;
+
+/** The question card's content, cleaned: 2 to 4 options with short labels. Pure, for the tests. */
+export function cleanQuestion(a: Record<string, unknown>): { question: string; options: Array<{ label: string; description: string | null }>; multi_select: boolean } {
+  const question = String(a['question'] ?? '').trim().slice(0, 300);
+  const seen = new Set<string>();
+  const options = ((a['options'] as Array<Record<string, unknown>>) ?? [])
+    .map((o) => ({ label: String(o?.['label'] ?? '').trim().slice(0, 80), description: o?.['description'] ? String(o['description']).trim().slice(0, 200) : null }))
+    .filter((o) => o.label && !seen.has(o.label.toLowerCase()) && seen.add(o.label.toLowerCase()))
+    .slice(0, 4);
+  if (!question || options.length < 2) throw new ToolRefused('A question needs text and at least 2 different options.');
+  return { question, options, multi_select: a['multi_select'] === true };
+}
 
 // ─── shared lookups ──────────────────────────────────────────────────────────
 

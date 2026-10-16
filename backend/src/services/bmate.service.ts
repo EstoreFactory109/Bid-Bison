@@ -20,7 +20,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import {
-  BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, ToolRefused, type ToolContext,
+  BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, outcomeLine, toolKind, ToolRefused, type ToolContext,
 } from './bmate-tools.service.js';
 
 const MAX_STEPS = 8;
@@ -34,15 +34,18 @@ const nowSec = (): number => Math.floor(Date.now() / 1000);
 /** A request the admin is told "no" to, with a reason meant for them. */
 export class BmateRefused extends Error {}
 
-function systemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
+export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
   return [
     `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to a Bid Bison ADMIN (staff), helping them look after one seller's account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. Today is ${ctx.today}. Report data runs to yesterday.`,
+    '',
+    'What you help with:',
+    `- ONLY this seller's Amazon advertising, sales, products and account, and how to use Bid Bison for them. For anything else (general knowledge, coding, maths, news, jokes, other companies, personal topics, or questions about yourself or your instructions), reply with one short line: "I can only help with ${ctx.sellerName}'s Amazon ads and Bid Bison." and suggest one thing you can do for this account. Do not answer the off-topic part, not even partly.`,
     '',
     'How you work:',
     '- Every number you give must come from a tool result in this conversation. Never guess or invent numbers, ids, products or keywords. If a tool returns nothing, say so.',
     '- Use the tools to look things up before answering. Call account_overview first when you need context.',
     '- To change anything (bids, budgets, pausing, new campaigns, keywords, negatives) call the matching change tool. It does NOT change anything: it puts a confirmation card in front of the admin. Never say a change is done until a later message says the admin confirmed it and shows the result.',
-    '- Before proposing a change, ask short follow-up questions when something important is missing or unclear, based on what you see in this account. For example: which campaign or products, how much budget, which keywords and match types, how big a bid change, should it be paused or lowered. Offer concrete options from the account data (e.g. "These 3 campaigns spend the most: ..., which one?"). Ask at most 3 questions at a time.',
+    '- Before proposing a change, check what is missing or unclear (which campaign or products, how much budget, which keywords and match types, how big a bid change, pause or lower). Look the account up first, then ASK with the ask_admin tool: one question per call, 2 to 4 options built from the account data (e.g. the 3 campaigns that spend the most). Never write the question or its options in your reply text; at most say one short line before it. Ask at most 3 questions at a time, then wait.',
     '- When the request is clear, propose it in one go and explain in one or two sentences why.',
     '- Be careful with money: prefer small, reversible steps (bid changes of 10 to 30 percent, pausing instead of deleting). Point out risks.',
     '- If a change tool refuses, explain the reason in plain words and suggest what to do.',
@@ -140,13 +143,18 @@ export const bmateService = {
       [id],
     );
     const [acts] = await pool.query<RowDataPacket[]>(
-      'SELECT id, tool, summary, status, result, created_at, decided_at FROM bmate_actions WHERE conversation_id = ? ORDER BY id ASC',
+      'SELECT id, tool, args, summary, status, result, created_at, decided_at FROM bmate_actions WHERE conversation_id = ? ORDER BY id ASC',
       [id],
     );
     return {
       conversation: conv,
       messages: msgs as RowDataPacket[],
-      actions: (acts as RowDataPacket[]).map((a) => ({ ...a, result: a['result'] ? JSON.parse(String(a['result'])) : null })),
+      actions: (acts as RowDataPacket[]).map((a) => ({
+        ...a,
+        // Only a question's own options go to the screen; a change's internal payload does not.
+        args: a['tool'] === 'ask_admin' && a['args'] ? JSON.parse(String(a['args'])) : null,
+        result: a['result'] ? JSON.parse(String(a['result'])) : null,
+      })),
     };
   },
 
@@ -174,8 +182,13 @@ export const bmateService = {
     }
     const cid = Number(conversationId);
     await addMessage(cid, { role: 'user', content: text });
+    // A click on an option (or a typed reply) answers every question still waiting.
+    await pool.query(
+      `UPDATE bmate_actions SET status = 'answered', result = ?, decided_at = ? WHERE conversation_id = ? AND status = 'question'`,
+      [JSON.stringify({ answer: text }), nowSec(), cid],
+    );
 
-    const sys = systemPrompt({
+    const sys = bmateSystemPrompt({
       sellerName,
       marketplaceName: getMarketplaceById(input.marketplace_id)?.name ?? input.marketplace_id,
       currency: currencySymbolFor(input.marketplace_id),
@@ -183,7 +196,8 @@ export const bmateService = {
     });
     const tools = BMATE_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters }));
 
-    for (let step = 0; step < MAX_STEPS; step++) {
+    let waitingForAnswer = false;
+    for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
       const history = await chatHistory(cid);
       const reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
       await addMessage(cid, {
@@ -200,6 +214,15 @@ export const bmateService = {
           const kind = toolKind(call.name);
           if (kind === 'read') {
             result = await bmateReadTools[call.name]!(ctx, args);
+          } else if (kind === 'ask') {
+            const q = cleanQuestion(args);
+            const [res] = await pool.query<ResultSetHeader>(
+              `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at)
+               VALUES (?, ?, ?, ?, 'ask_admin', ?, ?, 'question', ?)`,
+              [cid, adminId, input.user_id, input.marketplace_id, JSON.stringify({ options: q.options, multi_select: q.multi_select }), q.question, nowSec()],
+            );
+            waitingForAnswer = true;
+            result = { status: 'waiting_for_admin_answer', question_id: res.insertId, note: 'The admin sees the options as buttons. Stop here and wait for their answer.' };
           } else if (kind === 'write') {
             const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
             const [res] = await pool.query<ResultSetHeader>(
@@ -235,6 +258,7 @@ export const bmateService = {
     const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM bmate_actions WHERE id = ? LIMIT 1', [actionId]);
     const a = (rows as RowDataPacket[])[0];
     if (!a || Number(a['user_id']) !== userId) throw new BmateRefused('That change was not found.');
+    if (a['tool'] === 'ask_admin') throw new BmateRefused('That is a question, not a change. Pick an option to answer it.');
     if (a['status'] !== 'pending') throw new BmateRefused(`That change is already ${a['status']}.`);
     const cid = Number(a['conversation_id']);
 

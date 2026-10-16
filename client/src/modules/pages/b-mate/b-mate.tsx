@@ -1,5 +1,5 @@
-import { Button, Empty, Input, Select, Spin, Tag, Tooltip } from "antd";
-import { CheckOutlined, CloseOutlined, PlusOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
+import { Button, Checkbox, Empty, Input, Select, Spin, Tag, Tooltip } from "antd";
+import { CheckOutlined, CloseOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import { DisplayNotification } from "../../../config";
@@ -20,7 +20,11 @@ import { DisplayNotification } from "../../../config";
 
 interface Market { marketplace_id: string; name: string | null; currency: string }
 interface Msg { id: number; role: "user" | "assistant"; content: string; created_at: number }
-interface Action { id: number; tool: string; summary: string; status: string; result: unknown; created_at: number }
+interface Action {
+  id: number; tool: string; summary: string; status: string; result: unknown; created_at: number;
+  /** Only on a question: its clickable options. */
+  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean } | null;
+}
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
 
 const SUGGESTIONS = [
@@ -229,6 +233,14 @@ export default function BMate() {
                         <RichText text={t.msg!.content} />
                       </div>
                     </div>
+                  ) : t.action!.tool === "ask_admin" ? (
+                    <QuestionCard
+                      key={t.key}
+                      action={t.action!}
+                      // Only the newest open question takes clicks; older ones are history.
+                      active={t.action!.status === "question" && !sending}
+                      onAnswer={(answer) => void send(answer)}
+                    />
                   ) : (
                     <div key={t.key} className="d-flex mb-4">
                       <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
@@ -273,6 +285,66 @@ export default function BMate() {
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A question B Mate is asking, as clickable options (like Claude Code's questions). Clicking
+ * an option sends it as the admin's answer; they can also type their own answer in the box
+ * below. When more than one may be picked, options are tick boxes and a Send button.
+ */
+function QuestionCard({ action, active, onAnswer }: { action: Action; active: boolean; onAnswer: (answer: string) => void }) {
+  const options = action.args?.options ?? [];
+  const multi = action.args?.multi_select === true;
+  const [picked, setPicked] = useState<string[]>([]);
+  const answered = (action.result as { answer?: string } | null)?.answer ?? null;
+
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ maxWidth: "85%", minWidth: 280 }}>
+        <div className="fw-bold fs-6 mb-3"><QuestionCircleOutlined className="me-2 text-primary" />{action.summary.replace(/[—–]/g, "-")}</div>
+        {action.status === "question" ? (
+          <>
+            <div className="d-flex flex-column gap-2">
+              {options.map((o, i) => multi ? (
+                <Checkbox
+                  key={o.label}
+                  disabled={!active}
+                  checked={picked.includes(o.label)}
+                  onChange={(e) => setPicked((p) => (e.target.checked ? [...p, o.label] : p.filter((x) => x !== o.label)))}
+                >
+                  <span className="fw-semibold">{o.label}</span>
+                  {o.description && <span className="text-muted fs-7"> - {o.description}</span>}
+                </Checkbox>
+              ) : (
+                <Button
+                  key={o.label}
+                  disabled={!active}
+                  onClick={() => onAnswer(o.label)}
+                  className="text-start h-auto py-2"
+                  style={{ whiteSpace: "normal" }}
+                >
+                  <span className="text-muted me-2">{i + 1}.</span>
+                  <span className="fw-semibold">{o.label}</span>
+                  {o.description && <div className="text-muted fs-7 ms-5">{o.description}</div>}
+                </Button>
+              ))}
+            </div>
+            {multi && (
+              <Button type="primary" className="mt-3" disabled={!active || !picked.length} onClick={() => onAnswer(picked.join(", "))}>
+                Send
+              </Button>
+            )}
+            <div className="text-muted fs-8 mt-2">Or type your own answer below.</div>
+          </>
+        ) : (
+          <div className="fs-7">
+            <Tag color="green" bordered={false} className="m-0">Answered</Tag>
+            {answered && <span className="ms-2">{answered}</span>}
+          </div>
+        )}
       </div>
     </div>
   );

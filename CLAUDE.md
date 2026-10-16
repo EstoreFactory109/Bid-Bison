@@ -761,7 +761,8 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
 - **Backend:** `services/bmate.service.ts` (conversation loop, at most 8 tool steps per message, stored in main-DB `bmate_conversations` / `bmate_messages` for audit) and `services/bmate-tools.service.ts` (tools). Routes under `/bmate/*`. It uses OpenAI tool calling through `aiProvider.chatWithTools`.
 - **Read tools:** `account_overview`, `list_campaigns`, `list_keywords`, `list_search_terms`, `list_products`, `list_ad_groups`, `recent_changes`.
 - **Write tools only propose:** `prepare()` checks the request against the account (real ids, minimum bid, SKUs for products, no more than 5× a bid in one step) and stores a `pending` row in `bmate_actions` with a plain-words summary. The change runs only on `POST /bmate/actions/:id/confirm` (claimed atomically, refused after 1 hour), through the same `advertisingService` methods the app uses, so History records it. Tools: `change_keyword_bids`, `pause_or_enable_keywords`, `change_campaign`, `create_sp_campaign`, `add_keywords`, `add_negative_keywords`.
-- The system prompt makes it ask follow-up questions from the account data before proposing, never invent numbers, and never use em dashes.
+- **Scope:** the system prompt keeps it to this seller's Amazon ads, sales, products and Bid Bison; anything else gets one line ("I can only help with <seller>'s Amazon ads and Bid Bison.") and nothing more.
+- **Questions with options:** follow-ups go through the `ask_admin` tool (one question, 2 to 4 options built from the account data, optional multi-select; cleaned by `cleanQuestion`). It is stored as a `bmate_actions` row (`tool = 'ask_admin'`, `status = 'question'`) and the loop stops; the client shows it as clickable buttons (`QuestionCard`). The admin's next message, a click or typed text, marks it `answered`. The model never proposes from invented numbers and never uses em dashes.
 
 ### 4.8 Agency Broadcast
 
