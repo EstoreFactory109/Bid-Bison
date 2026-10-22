@@ -410,7 +410,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'apply_ai_strategy',
-    description: 'Propose applying an AI strategy preset (key from list_strategy_presets) to campaigns of the same ad type. Creates a confirmation card.',
+    description: 'Propose putting an AI strategy preset (key from list_strategy_presets) on chosen campaigns of the same ad type ("apply Scale Winners to campaign X"). Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -427,11 +427,12 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'change_ai_strategy',
-    description: 'Propose switching an existing AI strategy (id from list_automations) to another preset (only one from its can_switch_to list), or new targets. Keeps its campaigns. Creates a confirmation card.',
+    description: 'Propose switching an EXISTING AI strategy (id from list_automations) to another preset (only one from its can_switch_to list), or new targets. It changes ALL campaigns of that strategy. NOT for putting a strategy on a campaign: that is apply_ai_strategy. Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
         strategy_id: { type: 'integer' },
+        campaign_id: { type: 'string', description: 'If the admin named a campaign, pass it here. It must already belong to this strategy.' },
         preset_key: { type: 'string' },
         target_acos: { type: 'number' },
         break_even_acos: { type: 'number' },
@@ -573,6 +574,41 @@ async function lastCalendarMonth(ctx: ToolContext): Promise<Record<string, unkno
     from, to, spend: r2(spend), sales: r2(sales), orders: Math.round(orders),
     acos: acos(spend, sales), roas: spend > 0 ? r2(sales / spend) : null,
   };
+}
+
+/**
+ * Pick the one campaign a name refers to. Pure, for the tests. An exact name wins; otherwise
+ * a unique part-match; several matches are a question for the admin, not a guess.
+ */
+export function matchCampaign(value: string, campaigns: Array<{ campaign_id: string; campaign_name: string }>): string {
+  const v = value.trim().toLowerCase();
+  const exact = campaigns.filter((c) => c.campaign_name.toLowerCase() === v);
+  if (exact.length === 1) return exact[0]!.campaign_id;
+  const part = campaigns.filter((c) => c.campaign_name.toLowerCase().includes(v));
+  if (part.length === 1) return part[0]!.campaign_id;
+  if (!part.length) throw new ToolRefused(`No campaign is called "${value}". Use list_campaigns to find it.`);
+  throw new ToolRefused(`"${value}" matches ${part.length} campaigns: ${part.slice(0, 6).map((c) => `${c.campaign_name} (${c.campaign_id})`).join('; ')}. Ask the admin which one.`);
+}
+
+/**
+ * The model often passes a campaign NAME where a tool wants the id, which made lookups come
+ * back empty ("no search terms in this campaign"). Names are turned into ids here, before
+ * any tool runs.
+ */
+export async function normalizeCampaignArgs(ctx: ToolContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const isId = (v: unknown): boolean => /^\d+$/.test(String(v ?? '').trim());
+  const needs = (args['campaign_id'] != null && !isId(args['campaign_id']))
+    || (Array.isArray(args['campaign_ids']) && (args['campaign_ids'] as unknown[]).some((v) => !isId(v)));
+  if (!needs) return args;
+  const seen = new Set<string>();
+  const list = (await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }))
+    .filter((m) => String(m['state'] ?? '').toUpperCase() !== 'ARCHIVED')
+    .map((m) => ({ campaign_id: String(m['campaign_id']), campaign_name: String(m['campaign_name'] ?? '') }))
+    .filter((c) => !seen.has(c.campaign_id) && seen.add(c.campaign_id));
+  const out = { ...args };
+  if (out['campaign_id'] != null && !isId(out['campaign_id'])) out['campaign_id'] = matchCampaign(String(out['campaign_id']), list);
+  if (Array.isArray(out['campaign_ids'])) out['campaign_ids'] = (out['campaign_ids'] as unknown[]).map((v) => (isId(v) ? String(v).trim() : matchCampaign(String(v), list)));
+  return out;
 }
 
 // ─── read tools ──────────────────────────────────────────────────────────────
@@ -790,7 +826,6 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
   },
 
   async get_placements(ctx, a) {
-    if (!/^\d+$/.test(String(a['campaign_id'] ?? ''))) throw new ToolRefused('Use the numeric campaign_id from list_campaigns, not the name.');
     const data = await advertisingService.getCampaignPlacements(ctx.userId, { marketplace_id: ctx.marketplaceId, campaign_id: String(a['campaign_id'] ?? '') });
     return { campaign_id: a['campaign_id'], bidding: data };
   },
@@ -841,7 +876,27 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
 
 // ─── write tools: prepare (check + summary) and execute ──────────────────────
 
-export interface Prepared { summary: string; args: Record<string, unknown> }
+export interface Prepared {
+  summary: string;
+  args: Record<string, unknown>;
+  /**
+   * A small change that is easy to take back (History undo, or switching it on again). It runs
+   * straight away instead of waiting for Confirm. Anything bigger, new or permanent leaves this
+   * unset and waits for the admin.
+   */
+  auto?: boolean;
+}
+
+/** Most items a small change may touch and still run without Confirm. */
+export const AUTO_MAX_ITEMS = 20;
+/** Largest move (as a share of the current value) that still counts as small. */
+export const AUTO_MAX_SHARE = 0.2;
+
+/** True when new is within AUTO_MAX_SHARE of a KNOWN old value. Pure, for the tests. */
+export function smallMove(oldV: number | null | undefined, newV: number): boolean {
+  if (oldV == null || !(Number(oldV) > 0)) return false;
+  return Math.abs(newV - Number(oldV)) / Number(oldV) <= AUTO_MAX_SHARE + 1e-9;
+}
 
 function minBid(ctx: ToolContext): number { return getBidLimits(ctx.marketplaceId).minBid ?? 0.02; }
 function money(ctx: ToolContext, n: number): string { return `${currencySymbolFor(ctx.marketplaceId)}${Number(n).toFixed(2)}`; }
@@ -856,6 +911,7 @@ export const bmateWriteTools: Record<string, {
       const meta = await targetMeta(ctx, ups.map((u) => String(u.keyword_id)));
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
+      let small = ups.length <= AUTO_MAX_ITEMS;
       for (const u of ups) {
         const m = meta.get(String(u.keyword_id));
         if (!m) throw new ToolRefused(`Keyword ${u.keyword_id} was not found in this account. Use list_keywords to get real ids.`);
@@ -865,10 +921,11 @@ export const bmateWriteTools: Record<string, {
         if (old != null && r2(old) === bid) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" already bids ${money(ctx, bid)}. Nothing would change; pick a different amount.`);
         if (old != null && bid > old * 5 && bid - old > 1) throw new ToolRefused(`${money(ctx, bid)} is more than 5 times the current ${money(ctx, old)} bid for "${labelOf(m, u.keyword_id)}". Ask the admin to confirm such a big jump in chat first, then use a smaller step.`);
         clean.push({ keyword_id: String(u.keyword_id), bid, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
+        if (!smallMove(old, bid)) small = false;
         const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
         lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
       }
-      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}`, args: { updates: clean } };
+      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: small };
     },
     async execute(ctx, a) {
       return advertisingService.updateKeywordBids(ctx.userId, { marketplace_id: ctx.marketplaceId, updates: a['updates'] as never });
@@ -888,7 +945,7 @@ export const bmateWriteTools: Record<string, {
         clean.push({ keyword_id: id, state, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         lines.push(`"${labelOf(m, id)}" (${m['campaign_name'] ?? 'campaign'})`);
       }
-      return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean } };
+      return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: clean.length <= AUTO_MAX_ITEMS };
     },
     async execute(ctx, a) {
       return advertisingService.updateKeywordStates(ctx.userId, { marketplace_id: ctx.marketplaceId, updates: a['updates'] as never });
@@ -903,10 +960,12 @@ export const bmateWriteTools: Record<string, {
       if (!meta) throw new ToolRefused(`Campaign ${cid} was not found in this account. Use list_campaigns to get real ids.`);
       const parts: string[] = [];
       const item: Record<string, unknown> = { campaign_id: cid };
+      let small = true;
       if (a['daily_budget'] != null) {
         const b = r2(Number(a['daily_budget']));
         if (!(b >= 1)) throw new ToolRefused('A daily budget must be at least 1.');
         item['budget'] = b;
+        if (!smallMove(meta['budget_amount'] == null ? null : Number(meta['budget_amount']), b)) small = false;
         parts.push(`daily budget ${meta['budget_amount'] == null ? '?' : money(ctx, Number(meta['budget_amount']))} -> ${money(ctx, b)}`);
       }
       // A state it already has is not a change (the model tends to add ENABLED to a budget raise).
@@ -914,7 +973,7 @@ export const bmateWriteTools: Record<string, {
         item['state'] = a['state']; parts.push(a['state'] === 'PAUSED' ? 'pause it' : 'turn it on');
       }
       if (!parts.length) throw new ToolRefused(a['state'] ? `The campaign is already ${String(a['state']).toLowerCase()}.` : 'Say what to change: daily_budget and/or state.');
-      return { summary: `Campaign "${meta['campaign_name']}": ${parts.join(', ')}`, args: { campaigns: [item] } };
+      return { summary: `Campaign "${meta['campaign_name']}": ${parts.join(', ')}`, args: { campaigns: [item] }, auto: small };
     },
     async execute(ctx, a) {
       return advertisingService.bulkUpdateCampaigns(ctx.userId, { marketplace_id: ctx.marketplaceId, campaigns: a['campaigns'] as never });
@@ -1076,7 +1135,7 @@ export const bmateWriteTools: Record<string, {
       if (a['state']) { body['state'] = a['state']; parts.push(a['state'] === 'PAUSED' ? 'pause it' : 'turn it on'); }
       if (a['new_name']) { body['ad_group_name'] = String(a['new_name']).trim(); parts.push(`rename to "${body['ad_group_name']}"`); }
       if (!parts.length) throw new ToolRefused('Say what to change: default_bid, state or new_name.');
-      return { summary: `Ad group "${name}" in "${meta['campaign_name']}": ${parts.join(', ')}`, args: body };
+      return { summary: `Ad group "${name}" in "${meta['campaign_name']}": ${parts.join(', ')}`, args: body, auto: body['default_bid'] == null && body['ad_group_name'] == null };
     },
     async execute(ctx, a) {
       return advertisingService.updateAdGroup(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
@@ -1098,6 +1157,7 @@ export const bmateWriteTools: Record<string, {
       return {
         summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${ids.length} product ad(s):\n${ids.map((i) => `${found.get(i)!['asin']} (SKU ${found.get(i)!['sku'] ?? '?'})`).join('\n')}`,
         args: { ids, state },
+        auto: ids.length <= AUTO_MAX_ITEMS,
       };
     },
     async execute(ctx, a) {
@@ -1198,9 +1258,18 @@ export const bmateWriteTools: Record<string, {
       const all = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId });
       const ids = [...new Set(((a['campaign_ids'] as string[]) ?? []).map(String))];
       const campaigns: Array<{ campaign_id: string; campaign_name: string }> = [];
+      const existing = (await rulePresetService.listActiveStrategies(ctx.userId, ctx.marketplaceId).catch(() => ({ records: [] }))).records as Array<Record<string, unknown>>;
+      const autopilotOwned = await autopilotRepository.listOwnMasterIds(ctx.dbName, ctx.marketplaceId).catch(() => new Set<number>());
       for (const id of ids) {
         const m = all.find((x) => String(x['campaign_id']) === id);
         if (!m) throw new ToolRefused(`Campaign ${id} was not found. Use list_campaigns.`);
+        const owner = existing.find((s) => s['rule_status'] === 'ACTIVE' && Object.keys((s['campaign_list'] ?? {}) as object).includes(id));
+        if (owner && autopilotOwned.has(Number(owner['id']))) {
+          throw new ToolRefused(`"${m['campaign_name']}" is managed by Autopilot (its strategy "${owner['name']}"). Tell the admin: to put a different strategy on it, take it out of Autopilot's products first, or pause Autopilot.`);
+        }
+        if (owner) {
+          throw new ToolRefused(`"${m['campaign_name']}" is already run by the AI strategy "${owner['name']}" (id ${owner['id']}). Two strategies on one campaign would fight. Ask the admin: switch that strategy instead (change_ai_strategy changes it for ALL its ${Object.keys((owner['campaign_list'] ?? {}) as object).length} campaigns), or leave this campaign out.`);
+        }
         if (adTypeOfCampaign(m) !== presetType) throw new ToolRefused(`"${m['campaign_name']}" is not a ${presetType} campaign, and this preset is for ${presetType} only.`);
         campaigns.push({ campaign_id: id, campaign_name: String(m['campaign_name'] ?? id) });
       }
@@ -1223,6 +1292,10 @@ export const bmateWriteTools: Record<string, {
   change_ai_strategy: {
     async prepare(ctx, a) {
       const s = await strategyById(ctx, Number(a['strategy_id']));
+      const camps = (s['campaign_list'] ?? {}) as Record<string, string>;
+      if (a['campaign_id'] != null && !(String(a['campaign_id']) in camps)) {
+        throw new ToolRefused(`That campaign is not in the strategy "${s['name']}" (it runs: ${Object.values(camps).slice(0, 5).join(', ')}). To put a preset on that campaign, use apply_ai_strategy instead.`);
+      }
       const preset = getPresetByKey(String(a['preset_key'] ?? ''));
       if (!preset) throw new ToolRefused('That preset does not exist. Use list_strategy_presets.');
       if ((preset.adType ?? 'SPONSORED_PRODUCTS') !== (s['ad_type'] ?? 'SPONSORED_PRODUCTS')) throw new ToolRefused('A strategy can only switch to a preset of the same ad type.');
@@ -1234,9 +1307,11 @@ export const bmateWriteTools: Record<string, {
       }
       const acosPart = same(p.target_acos, s['target_acos']) ? `target ACoS stays ${p.target_acos}%` : `target ACoS ${s['target_acos'] ?? '?'}% -> ${p.target_acos}%`;
       return {
-        summary: samePreset
+        summary: (samePreset
           ? `AI strategy "${s['name']}": keep ${noEmDash(preset.name)}, ${acosPart}. Same campaigns, same on/off.`
-          : `Switch AI strategy "${s['name']}" from ${s['preset_name'] ?? 'its preset'} to ${noEmDash(preset.name)}, ${acosPart}. Same campaigns, same on/off.`,
+          : `Switch AI strategy "${s['name']}" from ${s['preset_name'] ?? 'its preset'} to ${noEmDash(preset.name)}, ${acosPart}. Same campaigns, same on/off.`
+        ) + `
+Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0, 8).join(', ')}${Object.keys(camps).length > 8 ? ', ...' : ''}`,
         args: { strategy_id: Number(s['id']), preset_key: preset.key, ...p },
       };
     },
@@ -1265,7 +1340,7 @@ export const bmateWriteTools: Record<string, {
         name = `day-parting schedule "${d['name']}"`;
       }
       const verb = action === 'on' ? 'Switch on' : action === 'off' ? 'Switch off' : 'Delete';
-      return { summary: `${verb} ${name}${action === 'delete' ? ' (cannot be undone)' : ''}`, args: { kind, id, action } };
+      return { summary: `${verb} ${name}${action === 'delete' ? ' (cannot be undone)' : ''}`, args: { kind, id, action }, auto: action === 'off' };
     },
     async execute(ctx, a) {
       const id = Number(a['id']); const action = String(a['action']);
@@ -1289,6 +1364,7 @@ export const bmateWriteTools: Record<string, {
       return {
         summary: `Run "${noEmDash(String(m['name'] ?? id))}" now, ${live ? 'LIVE: it will change bids on Amazon' : 'as a test: it shows what it would change and changes nothing'}`,
         args: { id, mode: live ? 'live' : 'dry_run' },
+        auto: !live,
       };
     },
     async execute(ctx, a) {
@@ -1303,7 +1379,7 @@ export const bmateWriteTools: Record<string, {
       const action = String(a['action']);
       if (action === 'pause') {
         if (s.paused_at != null) throw new ToolRefused('Autopilot is already paused.');
-        return { summary: 'Pause Autopilot (its strategies and schedules switch off)', args: { action } };
+        return { summary: 'Pause Autopilot (its strategies and schedules switch off)', args: { action }, auto: true };
       }
       if (action === 'resume') {
         if (s.paused_at == null) throw new ToolRefused('Autopilot is not paused.');
@@ -1348,7 +1424,7 @@ export const bmateWriteTools: Record<string, {
     async prepare(_ctx, a) {
       const what = String(a['what']);
       if (!['campaigns', 'orders', 'bids'].includes(what)) throw new ToolRefused('Pick campaigns, orders or bids.');
-      return { summary: `Fetch fresh ${what} from Amazon now (changes nothing on Amazon)`, args: { what } };
+      return { summary: `Fetch fresh ${what} from Amazon now (changes nothing on Amazon)`, args: { what }, auto: true };
     },
     async execute(ctx, a) {
       if (a['what'] === 'campaigns') await advertisingService.triggerCampaignSync(ctx.userId, ctx.marketplaceId);

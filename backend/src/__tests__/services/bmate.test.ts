@@ -163,3 +163,49 @@ describe('B Mate asks with options and gets the maths right', () => {
     expect(bidView({ keyword_bid: 0.3, bid_from_ad_group: 1 }, 0.25, '£').bid_note).toMatch(/ad group default/);
   });
 });
+
+describe('small changes run without Confirm', () => {
+  it('counts a move as small only within 20% of a known value', async () => {
+    const { smallMove } = await import('../../services/bmate-tools.service.js');
+    expect(smallMove(1, 1.2)).toBe(true);
+    expect(smallMove(1, 0.8)).toBe(true);
+    expect(smallMove(1, 1.21)).toBe(false);
+    expect(smallMove(1, 0.5)).toBe(false);
+    expect(smallMove(null, 0.5)).toBe(false);
+    expect(smallMove(0, 0.5)).toBe(false);
+  });
+
+  it('new, permanent and broad changes never run on their own', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate-tools.service.ts', import.meta.url), 'utf8').split(String.fromCharCode(13)).join('');
+    for (const t of ['create_sp_campaign', 'add_keywords', 'add_product_targets', 'add_negative_keywords', 'remove_negatives',
+      'create_portfolio', 'change_portfolio', 'apply_ai_strategy', 'change_ai_strategy', 'change_campaign_settings', 'change_placement', 'undo_change']) {
+      const start = src.indexOf(`\n  ${t}: {`);
+      const end = src.indexOf('\n  },\n', start);
+      expect(start, t).toBeGreaterThan(0);
+      expect(src.slice(start, end), t).not.toMatch(/auto:/);
+    }
+  });
+});
+
+describe('campaign names and take-back hints', () => {
+  it('turns a campaign name into its one id, and asks when it is ambiguous', async () => {
+    const { matchCampaign } = await import('../../services/bmate-tools.service.js');
+    const list = [
+      { campaign_id: '1', campaign_name: '[ProductAI] UK-B0GZQMBDB7-MIXED-PACK-SP-KW-May252026' },
+      { campaign_id: '2', campaign_name: '[ProductAI] UK-B0GZQMBDB7-MIXED-PACK-SP-Auto-May252026' },
+      { campaign_id: '3', campaign_name: 'TCYM Display' },
+    ];
+    expect(matchCampaign('MIXED-PACK-SP-KW', list)).toBe('1');
+    expect(matchCampaign('tcym display', list)).toBe('3');
+    expect(() => matchCampaign('MIXED-PACK', list)).toThrow(/matches 2 campaigns/);
+    expect(() => matchCampaign('Nope', list)).toThrow(/No campaign/);
+  });
+
+  it('says the right way to take back each automatic change', async () => {
+    const { takeBackHint } = await import('../../services/bmate.service.js');
+    expect(takeBackHint('change_keyword_bids', {})).toMatch(/History/);
+    expect(takeBackHint('refresh_data', {})).toMatch(/Nothing changed/);
+    expect(takeBackHint('run_rule_now', {})).toMatch(/Test run started/);
+    expect(takeBackHint('switch_automation', { kind: 'strategy' })).toMatch(/on again/);
+  });
+});

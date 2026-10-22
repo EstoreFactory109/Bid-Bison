@@ -1,6 +1,7 @@
 import { Button, Checkbox, Empty, Input, Select, Spin, Tag, Tooltip } from "antd";
 import { CheckOutlined, CloseOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
 import { DisplayNotification } from "../../../config";
 
@@ -42,6 +43,9 @@ const STATUS_LOOK: Record<string, { color: string; label: string }> = {
   failed: { color: "red", label: "Failed" },
   cancelled: { color: "default", label: "Cancelled" },
 };
+
+/** A small change B Mate ran straight away, without Confirm. */
+const ranAutomatically = (a: Action): boolean => (a.result as { auto?: boolean } | null)?.auto === true;
 
 /** The seller whose account the admin is inside. */
 function currentAccountName(): string {
@@ -245,10 +249,22 @@ export default function BMate() {
                     <div key={t.key} className="d-flex mb-4">
                       <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
                         <div className="d-flex align-items-center gap-2 mb-2">
-                          <span className="fw-bold">Proposed change</span>
-                          <Tag color={STATUS_LOOK[t.action!.status]?.color}>{STATUS_LOOK[t.action!.status]?.label ?? t.action!.status}</Tag>
+                          <span className="fw-bold">{ranAutomatically(t.action!) ? "Small change" : "Proposed change"}</span>
+                          <Tag color={STATUS_LOOK[t.action!.status]?.color}>
+                            {ranAutomatically(t.action!) && t.action!.status === "done" ? "Done automatically" : STATUS_LOOK[t.action!.status]?.label ?? t.action!.status}
+                          </Tag>
                         </div>
                         <RichText text={t.action!.summary} />
+                        {ranAutomatically(t.action!) && (
+                          <div className="text-muted fs-8 mt-2">
+                            Small and easy to take back, so it ran without Confirm.{" "}
+                            {t.action!.status !== "done"
+                              ? (t.action!.result as { text?: string } | null)?.text
+                              : /History page/.test(String((t.action!.result as { undo_hint?: string } | null)?.undo_hint ?? "History page"))
+                                ? <>Undo it on the <Link to="/history">History</Link> page.</>
+                                : (t.action!.result as { undo_hint?: string } | null)?.undo_hint}
+                          </div>
+                        )}
                         {t.action!.status === "pending" ? (
                           <div className="d-flex gap-2 mt-3">
                             <Tooltip title="Runs this on the seller's Amazon account now.">

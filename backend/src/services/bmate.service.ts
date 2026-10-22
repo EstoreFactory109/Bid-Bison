@@ -20,7 +20,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import {
-  BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, outcomeLine, toolKind, ToolRefused, type ToolContext,
+  BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
 } from './bmate-tools.service.js';
 
 const MAX_STEPS = 8;
@@ -32,6 +32,18 @@ const MAX_TOOL_RESULT_CHARS = 14_000;
 const ACTION_TTL_SECONDS = 60 * 60;
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
+
+/** Small changes run without Confirm unless BMATE_AUTO_SMALL_CHANGES=false. */
+const autoSmallChanges = (): boolean => process.env['BMATE_AUTO_SMALL_CHANGES'] !== 'false';
+
+/** How to take back a change that ran on its own, in the admin's words. Pure, for the tests. */
+export function takeBackHint(tool: string, args: Record<string, unknown>): string {
+  if (tool === 'refresh_data') return 'Fetching started; fresh data shows in a few minutes. Nothing changed on Amazon.';
+  if (tool === 'run_rule_now') return 'Test run started; its results appear in the strategy logs shortly. Nothing changes on Amazon.';
+  if (tool === 'autopilot') return 'Resume Autopilot any time to start it again.';
+  if (tool === 'switch_automation') return `Switch it on again any time${args['kind'] === 'dayparting' ? ' on the Day-parting page' : ''}.`;
+  return 'Undo it on the History page.';
+}
 
 /** A request the admin is told "no" to, with a reason meant for them. */
 export class BmateRefused extends Error {}
@@ -53,6 +65,8 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
     '- At most 3 change cards per reply. For more, ask the admin which to do first.',
     '- After proposing a change card, never ask "do you want to confirm?": the card has its own Confirm and Cancel buttons. Just point to it in one line.',
+    '- To put a preset on campaigns use apply_ai_strategy. Use change_ai_strategy ONLY when the admin names an existing strategy to change; it changes every campaign of that strategy.',
+    '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away: the tool result says done_automatically. Then say plainly it is done and can be undone from History. Bigger, new or permanent changes wait for Confirm. Never present a done change as waiting, or the other way round.',
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
     '- Name time periods exactly as the tools give them (this month, the last 30 days, last month with its dates). Never call a rolling 30-day window a calendar month.',
     '',
@@ -188,6 +202,34 @@ async function accountContext(userId: number, marketplaceId: string): Promise<{ 
   };
 }
 
+/**
+ * Runs a stored change through the app's own service and records how it went. Used by
+ * Confirm and by small changes that run straight away.
+ */
+async function runAction(
+  actionId: number, tool: string, args: Record<string, unknown>, userId: number, marketplaceId: string, auto = false,
+): Promise<{ status: 'done' | 'failed'; text: string }> {
+  let status: 'done' | 'failed' = 'failed';
+  let text = 'It could not be done.';
+  let result: unknown = null;
+  try {
+    const w = bmateWriteTools[tool];
+    if (!w) throw new Error(`Unknown change ${tool}`);
+    const { ctx } = await accountContext(userId, marketplaceId);
+    result = await w.execute(ctx, args);
+    const o = outcomeLine(result);
+    status = o.ok ? 'done' : 'failed';
+    text = o.text;
+  } catch (err) {
+    text = `It could not be done: ${(err as Error).message}`;
+    result = { error: (err as Error).message };
+  }
+  await pool.query('UPDATE bmate_actions SET status = ?, result = ? WHERE id = ?', [
+    status, JSON.stringify(auto ? { auto: true, text, undo_hint: takeBackHint(tool, args), outcome: result } : result), actionId,
+  ]);
+  return { status, text };
+}
+
 // ─── the service ─────────────────────────────────────────────────────────────
 
 export const bmateService = {
@@ -288,6 +330,8 @@ export const bmateService = {
 
     let waitingForAnswer = false;
     let cards = 0;
+    /** The change tool refused earlier in this reply, if any. */
+    let refusedWrite: string | null = null;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
       const history = await chatHistory(cid);
       let reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
@@ -312,8 +356,9 @@ export const bmateService = {
       for (const call of reply.toolCalls) {
         let result: unknown;
         try {
-          const args = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
           const kind = toolKind(call.name);
+          const raw = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
+          const args = kind === 'read' || kind === 'write' ? await normalizeCampaignArgs(ctx, raw) : raw;
           if (kind === 'read') {
             result = await bmateReadTools[call.name]!(ctx, args);
           } else if (kind === 'ask' && cards > 0) {
@@ -329,26 +374,49 @@ export const bmateService = {
             );
             waitingForAnswer = true;
             result = { status: 'waiting_for_admin_answer', question_id: res.insertId, note: 'The admin sees the options as buttons. Stop here and wait for their answer.' };
+          } else if (kind === 'write' && refusedWrite && call.name !== refusedWrite) {
+            // A refused change is explained to the admin, not swapped for a different change
+            // (in testing, a refused "apply strategy to campaign X" became a switch of an
+            // unrelated strategy).
+            result = { refused: `Your ${refusedWrite} was refused. Do not try a different kind of change instead: explain the reason to the admin in plain words and ask what they want (ask_admin).` };
           } else if (kind === 'write' && cards >= MAX_CARDS_PER_REPLY) {
             result = { refused: `At most ${MAX_CARDS_PER_REPLY} change cards per reply. Stop and ask the admin which of the rest to do next.` };
           } else if (kind === 'write') {
             const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
             cards++;
+            const auto = prepared.auto === true && autoSmallChanges();
             const [res] = await pool.query<ResultSetHeader>(
-              `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-              [cid, adminId, input.user_id, input.marketplace_id, call.name, JSON.stringify(prepared.args), prepared.summary, nowSec()],
+              `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at, decided_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [cid, adminId, input.user_id, input.marketplace_id, call.name, JSON.stringify(prepared.args), prepared.summary,
+                auto ? 'running' : 'pending', nowSec(), auto ? nowSec() : null],
             );
-            result = {
-              status: 'waiting_for_admin_confirmation',
-              action_id: res.insertId,
-              summary: prepared.summary,
-              note: 'Nothing has changed yet. Tell the admin what you proposed and that they can press Confirm or Cancel on the card.',
-            };
+            if (auto) {
+              // Small and easy to take back: done now, no Confirm.
+              const out = await runAction(res.insertId, call.name, prepared.args, input.user_id, input.marketplace_id, true);
+              logger.info(`bmate: action ${res.insertId} (${call.name}) ran automatically, ${out.status}, admin ${adminId} on user ${input.user_id}`);
+              result = {
+                status: out.status === 'done' ? 'done_automatically' : 'failed',
+                action_id: res.insertId,
+                summary: prepared.summary,
+                outcome: out.text,
+                note: out.status === 'done'
+                  ? `This was small, so it ran straight away without Confirm. Tell the admin it is done (or started), and: ${takeBackHint(call.name, prepared.args)}`
+                  : 'It ran straight away but failed. Tell the admin why in plain words.',
+              };
+            } else {
+              result = {
+                status: 'waiting_for_admin_confirmation',
+                action_id: res.insertId,
+                summary: prepared.summary,
+                note: 'Nothing has changed yet. Tell the admin what you proposed and that they can press Confirm or Cancel on the card.',
+              };
+            }
           } else {
             result = { error: `Unknown tool ${call.name}.` };
           }
         } catch (err) {
+          if (err instanceof ToolRefused && toolKind(call.name) === 'write') refusedWrite ??= call.name;
           result = err instanceof ToolRefused
             ? { refused: err.message }
             : { error: 'The lookup failed. Tell the admin and try a different way.' };
@@ -387,22 +455,9 @@ export const bmateService = {
       throw new BmateRefused('This plan is over an hour old, so the numbers may have moved. Ask B Mate again for a fresh one.');
     }
 
-    const tool = bmateWriteTools[String(a['tool'])];
-    let status = 'failed';
-    let text = 'It could not be done.';
-    let result: unknown = null;
-    try {
-      const { ctx } = await accountContext(Number(a['user_id']), String(a['marketplace_id']));
-      if (!tool) throw new Error(`Unknown change ${a['tool']}`);
-      result = await tool.execute(ctx, JSON.parse(String(a['args'])) as Record<string, unknown>);
-      const o = outcomeLine(result);
-      status = o.ok ? 'done' : 'failed';
-      text = o.text;
-    } catch (err) {
-      text = `It could not be done: ${(err as Error).message}`;
-      result = { error: (err as Error).message };
-    }
-    await pool.query('UPDATE bmate_actions SET status = ?, result = ? WHERE id = ?', [status, JSON.stringify(result), actionId]);
+    const { status, text } = await runAction(
+      actionId, String(a['tool']), JSON.parse(String(a['args'])) as Record<string, unknown>, Number(a['user_id']), String(a['marketplace_id']),
+    );
     await addMessage(cid, {
       role: 'assistant',
       content: `${status === 'done' ? 'Confirmed by the admin and applied' : 'Confirmed by the admin but it failed'}:\n${a['summary']}\nResult: ${text}`,
