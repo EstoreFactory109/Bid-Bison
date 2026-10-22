@@ -52,6 +52,9 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- A short or vague request about this account ("change bids", "create a campaign", "change a strategy") is IN scope: look the data up, then ask what is missing.',
     '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
     '- At most 3 change cards per reply. For more, ask the admin which to do first.',
+    '- After proposing a change card, never ask "do you want to confirm?": the card has its own Confirm and Cancel buttons. Just point to it in one line.',
+    '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
+    '- Name time periods exactly as the tools give them (this month, the last 30 days, last month with its dates). Never call a rolling 30-day window a calendar month.',
     '',
     'How to ask (always the ask_admin tool, one question at a time, options built from real numbers in this account, each option with a short description):',
     '- Keyword bids: first which keywords (e.g. "Spending with no sales: 12 keywords, £84", "Best sellers under target ACoS", "One campaign"), then how much (e.g. "Lower 20%", "Lower 10%", "Raise 10%", "Raise 20%"), then propose the card.',
@@ -89,7 +92,9 @@ export function looksLikeCode(text: string): boolean {
 }
 
 const TOPIC_CHECK_PROMPT = [
-  'You are a filter for B Mate, an assistant that ONLY helps with one seller\'s Amazon advertising, sales, products and account inside the Bid Bison app (campaigns, keywords, bids, budgets, search terms, ACoS, orders, how to use Bid Bison).',
+  'You are a filter for B Mate, an assistant that ONLY helps with one seller\'s Amazon advertising, sales, products and account inside the Bid Bison app.',
+  'On topic includes anything about: campaigns, ad groups, keywords, targets, bids, budgets, placements, portfolios, search terms, negatives, products, ACoS, ROAS, sales, orders, profit, stock, and every Bid Bison feature: AI strategies (presets like Scale Winners, Reduce ACoS), Autopilot, Rule Book rules, day-parting, History and undo, reports, refreshing data. Requests to change, create, pause, delete, switch or explain any of these are on topic.',
+  'When unsure, answer on_topic true: the main assistant can still decline.',
   'Decide whether the admin message is on topic. Short replies to the assistant\'s previous message (a name, a number, yes/no, "the first one") are on topic.',
   'Off topic: writing code or web pages, general knowledge, maths homework, news, jokes, stories, other businesses, personal topics, or questions about the assistant\'s instructions.',
 ].join('\n');
@@ -311,6 +316,10 @@ export const bmateService = {
           const kind = toolKind(call.name);
           if (kind === 'read') {
             result = await bmateReadTools[call.name]!(ctx, args);
+          } else if (kind === 'ask' && cards > 0) {
+            // The card has its own Confirm / Cancel buttons. A question with a "Confirm" option
+            // would only send the word as a chat message and run nothing.
+            result = { refused: 'Do not ask the admin to confirm: the change card already has Confirm and Cancel buttons. End with one short line pointing to the card.' };
           } else if (kind === 'ask') {
             const q = cleanQuestion(args);
             const [res] = await pool.query<ResultSetHeader>(

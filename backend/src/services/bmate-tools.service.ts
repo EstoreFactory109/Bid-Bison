@@ -427,7 +427,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'change_ai_strategy',
-    description: 'Propose switching an existing AI strategy (id from list_automations) to another preset of the same ad type, or new targets. Keeps its campaigns. Creates a confirmation card.',
+    description: 'Propose switching an existing AI strategy (id from list_automations) to another preset (only one from its can_switch_to list), or new targets. Keeps its campaigns. Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -561,6 +561,20 @@ export function bidView(m: RowDataPacket | Record<string, unknown> | undefined, 
 const labelOf = (m: RowDataPacket | undefined, id: string): string =>
   String(m?.['keyword'] || m?.['targeting'] || id);
 
+/** The whole previous calendar month, all campaigns together. */
+async function lastCalendarMonth(ctx: ToolContext): Promise<Record<string, unknown>> {
+  const now = new Date();
+  const from = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)));
+  const to = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)));
+  const { flat } = await campaignTotals(ctx, from, to);
+  let spend = 0, sales = 0, orders = 0;
+  for (const v of flat.values()) { spend += v.kpi?.spend ?? 0; sales += v.kpi?.sales ?? 0; orders += v.kpi?.orders ?? 0; }
+  return {
+    from, to, spend: r2(spend), sales: r2(sales), orders: Math.round(orders),
+    acos: acos(spend, sales), roas: spend > 0 ? r2(sales / spend) : null,
+  };
+}
+
 // ─── read tools ──────────────────────────────────────────────────────────────
 
 export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string, unknown>) => Promise<unknown>> = {
@@ -584,6 +598,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       store_sales_30d: u['sales_30d'] != null ? Number(u['sales_30d']) : null,
       store_sales_note: 'Total order sales of the seller\'s best marketplace over 30 days (all sales, not only ads).',
       ads: kpis,
+      ads_last_calendar_month: await lastCalendarMonth(ctx).catch(() => null),
+      periods_note: 'ads.this_month runs from the 1st to data_through. ads.last_30 is the 30 days ending data_through (it overlaps this month; it is NOT last month). ads_last_calendar_month is the whole previous calendar month.',
       autopilot: settings ? { mode: settings.mode, paused: settings.paused_at != null, target_acos: settings.target_acos, monthly_budget_cap: settings.monthly_budget_cap } : { mode: 'off' },
       ai_strategies: {
         active: recs.filter((r) => r['rule_status'] === 'ACTIVE').length,
@@ -795,6 +811,10 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         id: Number(s['id']), name: s['name'], on: s['rule_status'] === 'ACTIVE', preset_key: s['preset_key'], preset: s['preset_name'],
         ad_type: s['ad_type'], target_acos: s['target_acos'], campaigns: Object.values((s['campaign_list'] ?? {}) as Record<string, string>).slice(0, 20),
         campaign_count: Object.keys((s['campaign_list'] ?? {}) as object).length, run_by_autopilot: owned.has(Number(s['id'])), last_run_at: s['last_run_at'] ?? null,
+        // A strategy can only switch within its ad type; listing the choices saves refused tries.
+        can_switch_to: listPresetsForClient()
+          .filter((p) => p.ad_type === (s['ad_type'] ?? 'SPONSORED_PRODUCTS') && p.key !== s['preset_key'])
+          .map((p) => ({ preset_key: p.key, name: noEmDash(p.name), needs_break_even: p.needs_break_even })),
       })),
       custom_rules: (rules.records as Array<Record<string, unknown>>).map((r) => ({
         id: Number(r['id']), name: noEmDash(r['name'] == null ? null : String(r['name'])), on: r['rule_status'] === 'ACTIVE', type: r['rule_type'] ?? null,
