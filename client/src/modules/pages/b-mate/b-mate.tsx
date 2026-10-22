@@ -1,8 +1,10 @@
 import { Button, Checkbox, Empty, Input, Select, Spin, Tag, Tooltip } from "antd";
-import { CheckOutlined, CloseOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
+import { CheckOutlined, CloseOutlined, DownloadOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
+import { API_BASE_URL } from "../../../core/api/endpointConfig";
+import { getAuthToken } from "../../../core/auth/tokenStorage";
 import { DisplayNotification } from "../../../config";
 
 /**
@@ -43,6 +45,35 @@ const STATUS_LOOK: Record<string, { color: string; label: string }> = {
   failed: { color: "red", label: "Failed" },
   cancelled: { color: "default", label: "Cancelled" },
 };
+
+/**
+ * Downloads an Excel file B Mate prepared, from the app's own report-export endpoint. It is a
+ * header-authenticated GET, so it is fetched with the session token rather than opened as a link.
+ */
+async function downloadExport(a: Action, marketplaceId: string): Promise<void> {
+  const args = (a.args ?? {}) as { slug?: string; start_date?: string | null; end_date?: string | null; filename?: string };
+  if (!args.slug) return;
+  const q = new URLSearchParams({ marketplace_id: marketplaceId });
+  if (args.start_date) q.set("start_date", args.start_date);
+  if (args.end_date) q.set("end_date", args.end_date);
+  const { token } = getAuthToken();
+  try {
+    const res = await fetch(`${API_BASE_URL}${args.slug}?${q.toString()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      DisplayNotification("error", "B Mate", body?.message || "The file could not be downloaded.");
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = args.filename || "report.xlsx";
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch {
+    DisplayNotification("error", "B Mate", "The file could not be downloaded.");
+  }
+}
 
 /** A small change B Mate ran straight away, without Confirm. */
 const ranAutomatically = (a: Action): boolean => (a.result as { auto?: boolean } | null)?.auto === true;
@@ -249,13 +280,18 @@ export default function BMate() {
                     <div key={t.key} className="d-flex mb-4">
                       <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
                         <div className="d-flex align-items-center gap-2 mb-2">
-                          <span className="fw-bold">{ranAutomatically(t.action!) ? "Small change" : "Proposed change"}</span>
+                          <span className="fw-bold">{t.action!.tool === "export_report" ? "Excel file" : ranAutomatically(t.action!) ? "Small change" : "Proposed change"}</span>
                           <Tag color={STATUS_LOOK[t.action!.status]?.color}>
-                            {ranAutomatically(t.action!) && t.action!.status === "done" ? "Done automatically" : STATUS_LOOK[t.action!.status]?.label ?? t.action!.status}
+                            {t.action!.tool === "export_report" && t.action!.status === "done" ? "Ready" : ranAutomatically(t.action!) && t.action!.status === "done" ? "Done automatically" : STATUS_LOOK[t.action!.status]?.label ?? t.action!.status}
                           </Tag>
                         </div>
                         <RichText text={t.action!.summary} />
-                        {ranAutomatically(t.action!) && (
+                        {t.action!.tool === "export_report" && t.action!.status === "done" && marketId && (
+                          <Button className="mt-3" type="primary" icon={<DownloadOutlined />} onClick={() => void downloadExport(t.action!, marketId)}>
+                            Download
+                          </Button>
+                        )}
+                        {ranAutomatically(t.action!) && t.action!.tool !== "export_report" && (
                           <div className="text-muted fs-8 mt-2">
                             Small and easy to take back, so it ran without Confirm.{" "}
                             {t.action!.status !== "done"

@@ -26,6 +26,8 @@ import { listPresetsForClient, getPresetByKey } from '../config/rule-presets.js'
 import { noEmDash } from '../utils/plain-text.util.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
+import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { describeForTool } from './bmate-describe.js';
 
 export interface ToolContext {
@@ -57,9 +59,86 @@ const marks = (n: number): string => new Array(n).fill('?').join(',');
 /** A refusal the model should read and explain, not an error. */
 export class ToolRefused extends Error {}
 
+const isYmd = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
+const MAX_RANGE_DAYS = 730;
+
+/**
+ * The period a read covers: an exact start_date/end_date range, or the last `days` days
+ * ending yesterday. Pure, for the tests. Report data runs to yesterday, so `to` never
+ * goes past it.
+ */
+export function periodOf(a: Record<string, unknown>, today: Date = new Date()): { from: string; to: string; label: string } {
+  const y = ymd(new Date(today.getTime() - DAY));
+  if (a['start_date'] != null || a['end_date'] != null) {
+    if (a['start_date'] != null && !isYmd(a['start_date'])) throw new ToolRefused('start_date must be a date like 2026-09-01.');
+    if (a['end_date'] != null && !isYmd(a['end_date'])) throw new ToolRefused('end_date must be a date like 2026-09-30.');
+    let to = (a['end_date'] as string | undefined) ?? y;
+    if (to > y) to = y;
+    const from = (a['start_date'] as string | undefined) ?? ymd(new Date(Date.parse(to) - 29 * DAY));
+    if (from > to) throw new ToolRefused('The start date is after the end date (data runs to yesterday).');
+    if ((Date.parse(to) - Date.parse(from)) / DAY + 1 > MAX_RANGE_DAYS) throw new ToolRefused('Pick a range of at most 2 years.');
+    return { from, to, label: `${from} to ${to}` };
+  }
+  const days = clampInt(a['days'], 1, MAX_RANGE_DAYS, 30);
+  const from = ymd(new Date(today.getTime() - days * DAY));
+  return { from, to: y, label: `${from} to ${y}` };
+}
+
+const earliestCache = new Map<string, { at: number; date: string | null }>();
+/**
+ * When a period starts before the account's first report day, say so, so "no data" is not
+ * read as "no sales". Cached for an hour per table.
+ */
+async function coverage(ctx: ToolContext, table: string, from: string, dateCol = 'report_date'): Promise<Record<string, unknown>> {
+  const key = `${ctx.dbName}|${ctx.marketplaceId}|${table}`;
+  let hit = earliestCache.get(key);
+  if (!hit || Date.now() - hit.at > 3_600_000) {
+    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT MIN(${dateCol}) AS d FROM \`${table}\` WHERE marketplace_id = ?`, [ctx.marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const d = (rows as RowDataPacket[])[0]?.['d'];
+    hit = { at: Date.now(), date: d == null ? null : (d instanceof Date ? ymd(d) : String(d).slice(0, 10)) };
+    earliestCache.set(key, hit);
+  }
+  if (!hit.date) return { data_note: 'This account has no data of this kind yet.' };
+  return hit.date > from ? { data_available_from: hit.date, data_note: `Data starts on ${hit.date}; nothing exists before that, which is not the same as no sales.` } : {};
+}
+
+/** Where each ad type keeps its keyword and target numbers. */
+const KEYWORD_REPORTS: Record<string, { table: string; id: string; sales: string; orders: string; label: string; type: string }> = {
+  SP: { table: 'sp_targeting_report', id: 'keyword_id', sales: 'sales7d', orders: 'purchases7d', label: 'NULL', type: 'SPONSORED_PRODUCTS' },
+  SB: {
+    table: 'sb_targeting_report', id: "COALESCE(NULLIF(keyword_id, ''), NULLIF(targeting_id, ''))", sales: 'sales', orders: 'purchases',
+    label: "MAX(COALESCE(NULLIF(keyword_text, ''), NULLIF(targeting_text, ''), NULLIF(targeting_expression, '')))", type: 'SPONSORED_BRANDS',
+  },
+  SD: {
+    table: 'sd_targeting_report', id: "NULLIF(targeting_id, '')", sales: 'sales', orders: 'purchases',
+    label: "MAX(COALESCE(NULLIF(targeting_text, ''), NULLIF(targeting_expression, '')))", type: 'SPONSORED_DISPLAY',
+  },
+};
+/** Where each ad type keeps search terms. Sponsored Display has none. */
+const SEARCH_TERM_REPORTS: Record<string, { table: string; sales: string; orders: string }> = {
+  SP: { table: 'sp_search_term_report', sales: 'sales7d', orders: 'purchases7d' },
+  SB: { table: 'sb_search_term_report', sales: 'sales', orders: 'purchases' },
+};
+
+/** The reports export_report can build, mapped to report-export.service slugs and their tables. */
+export const EXPORTS: Record<string, { slug: string; table: string; label: string; dated: boolean }> = {
+  sp_campaigns:          { slug: 'sp-campaigns-report-export',          table: 'sp_campaigns_report',          label: 'Sponsored Products campaigns', dated: true },
+  sp_keywords_targets:   { slug: 'sp-targeting-report-export',          table: 'sp_targeting_report',          label: 'Sponsored Products keywords and targets', dated: true },
+  sp_search_terms:       { slug: 'sp-search-term-report-export',        table: 'sp_search_term_report',        label: 'Sponsored Products search terms', dated: true },
+  sp_advertised_products:{ slug: 'sp-advertised-product-report-export', table: 'sp_advertised_product_report', label: 'Sponsored Products advertised products', dated: true },
+  sp_placements:         { slug: 'sp-campaign-placement-report-export', table: 'sp_campaign_placement_report', label: 'Sponsored Products placements', dated: true },
+  sb_campaigns:          { slug: 'sb-campaigns-report-export',          table: 'sb_campaigns_report',          label: 'Sponsored Brands campaigns', dated: true },
+  sd_campaigns:          { slug: 'sd-campaigns-report-export',          table: 'sd_campaigns_report',          label: 'Sponsored Display campaigns', dated: true },
+  products:              { slug: 'product-report-export',               table: 'product_report_data',          label: 'Product list', dated: false },
+};
+
 // ─── definitions ─────────────────────────────────────────────────────────────
 
-const daysParam = { type: 'integer', minimum: 1, maximum: 90, description: 'How many days back, ending yesterday. Default 30.' };
+const daysParam = { type: 'integer', minimum: 1, maximum: 730, description: 'How many days back, ending yesterday. Default 30. Ignored when start_date or end_date is given.' };
+const startDateParam = { type: 'string', description: 'YYYY-MM-DD. Use with end_date for an exact range (e.g. a calendar month).' };
+const endDateParam = { type: 'string', description: 'YYYY-MM-DD, at most yesterday. Defaults to yesterday.' };
 
 export const BMATE_TOOLS: ToolDef[] = [
   {
@@ -96,7 +175,7 @@ export const BMATE_TOOLS: ToolDef[] = [
     parameters: {
       type: 'object',
       properties: {
-        days: daysParam,
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
         sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'roas'], description: 'Default spend.' },
         order: { type: 'string', enum: ['desc', 'asc'] },
         name_contains: { type: 'string' },
@@ -109,11 +188,12 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_keywords',
-    description: 'Sponsored Products keywords and targets with their current bid and numbers. Filter by campaign, text, or only those with spend but no sales. Returns keyword_id needed for bid changes.',
+    description: 'Keywords and targets with their current bid and numbers, for Sponsored Products (default), Sponsored Brands or Sponsored Display. Filter by campaign, text, or only those with spend but no sales. Returns keyword_id needed for bid changes.',
     parameters: {
       type: 'object',
       properties: {
-        days: daysParam,
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'SD'], description: 'Default SP.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
         campaign_id: { type: 'string' },
         text_contains: { type: 'string' },
         only_no_sales: { type: 'boolean', description: 'Only keywords that spent money without a sale.' },
@@ -126,11 +206,12 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_search_terms',
-    description: 'What shoppers actually searched (Sponsored Products), with spend and sales. Use only_no_sales for wasted spend.',
+    description: 'What shoppers actually searched, with spend and sales, for Sponsored Products (default) or Sponsored Brands (Sponsored Display has no search terms). Use only_no_sales for wasted spend.',
     parameters: {
       type: 'object',
       properties: {
-        days: daysParam,
+        ad_type: { type: 'string', enum: ['SP', 'SB'], description: 'Default SP.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
         only_no_sales: { type: 'boolean' },
         campaign_id: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
@@ -143,7 +224,7 @@ export const BMATE_TOOLS: ToolDef[] = [
     description: 'Advertised products (ASIN, name, SKU) with ad spend and ad sales. Use to pick products for a new campaign.',
     parameters: {
       type: 'object',
-      properties: { days: daysParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
       additionalProperties: false,
     },
   },
@@ -304,6 +385,29 @@ export const BMATE_TOOLS: ToolDef[] = [
     kind: 'read', name: 'list_automations',
     description: 'Everything that changes this account automatically: AI strategies (with preset, target ACoS, campaigns), custom rules from the Rule Book, day-parting schedules, and Autopilot (mode, paused, latest plans). Returns the ids needed to switch them on or off, change or delete them.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'sales_summary',
+    description: 'Total store sales (all orders, not only ads), ad sales, ad spend, ACoS and TACoS (ad spend / total sales) for any period.',
+    parameters: { type: 'object', properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam }, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'list_stock',
+    description: 'Stock per advertised product: units available, inbound, average units sold a day and days of stock left. Use only_low for products running out (14 days or less).',
+    parameters: {
+      type: 'object',
+      properties: { asin: { type: 'string' }, only_low: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'list_alerts',
+    description: 'Bid Bison alerts for this account (out of stock, ACoS rising, ads not eligible, products not advertised, rejected campaigns, price changes and more): counts per type, or the items of one type.',
+    parameters: {
+      type: 'object',
+      properties: { alert_type: { type: 'string', description: 'One type from the counts, to list its items.' }, limit: { type: 'integer', minimum: 1, maximum: 30 } },
+      additionalProperties: false,
+    },
   },
   {
     kind: 'read', name: 'list_strategy_presets',
@@ -474,6 +578,23 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'write', name: 'mark_alerts_read',
+    description: 'Mark the account\'s alerts as read (all, or one alert_type). Changes nothing on Amazon.',
+    parameters: { type: 'object', properties: { alert_type: { type: 'string' } }, additionalProperties: false },
+  },
+  {
+    kind: 'write', name: 'export_report',
+    description: 'Prepare an Excel file of a report for the admin to download (it appears as a Download button). Changes nothing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        report: { type: 'string', enum: Object.keys(EXPORTS) },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+      },
+      required: ['report'], additionalProperties: false,
+    },
+  },
+  {
     kind: 'write', name: 'undo_change',
     description: 'Propose undoing one change from History (change_id from recent_changes, only where can_undo is true). Goes one step back. Creates a confirmation card.',
     parameters: { type: 'object', properties: { change_id: { type: 'integer' } }, required: ['change_id'], additionalProperties: false },
@@ -635,6 +756,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       store_sales_note: 'Total order sales of the seller\'s best marketplace over 30 days (all sales, not only ads).',
       ads: kpis,
       ads_last_calendar_month: await lastCalendarMonth(ctx).catch(() => null),
+      store_this_month: kpis?.this_month ? await storeSales(ctx, String(kpis.this_month.from), String(kpis.this_month.to), Number(kpis.this_month.spend ?? 0)).catch(() => null) : null,
       periods_note: 'ads.this_month runs from the 1st to data_through. ads.last_30 is the 30 days ending data_through (it overlaps this month; it is NOT last month). ads_last_calendar_month is the whole previous calendar month.',
       autopilot: settings ? { mode: settings.mode, paused: settings.paused_at != null, target_acos: settings.target_acos, monthly_budget_cap: settings.monthly_budget_cap } : { mode: 'off' },
       ai_strategies: {
@@ -646,8 +768,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
   },
 
   async list_campaigns(ctx, a) {
-    const days = clampInt(a['days'], 1, 90, 30);
-    const { flat } = await campaignTotals(ctx, daysAgo(days), yesterday());
+    const per = periodOf(a);
+    const { flat } = await campaignTotals(ctx, per.from, per.to);
     const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId });
     const metaById = new Map<string, RowDataPacket>();
     for (const m of meta) if (!metaById.has(String(m['campaign_id']))) metaById.set(String(m['campaign_id']), m);
@@ -672,25 +794,28 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const by = String(a['sort_by'] ?? 'spend') as 'spend' | 'sales' | 'acos' | 'orders' | 'roas';
     const dir = a['order'] === 'asc' ? 1 : -1;
     rows.sort((x, y) => ((x[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) > ((y[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) ? dir : -dir);
-    return { period: `${daysAgo(days)} to ${yesterday()}`, currency: currencySymbolFor(ctx.marketplaceId), total_matching: rows.length, campaigns: rows.slice(0, clampInt(a['limit'], 1, 50, 15)) };
+    return { period: per.label, ...(await coverage(ctx, 'sp_campaigns_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), total_matching: rows.length, campaigns: rows.slice(0, clampInt(a['limit'], 1, 50, 15)) };
   },
 
   async list_keywords(ctx, a) {
-    const days = clampInt(a['days'], 1, 90, 30);
+    const per = periodOf(a);
+    const adType = ['SB', 'SD'].includes(String(a['ad_type'])) ? String(a['ad_type']) : 'SP';
+    const R = KEYWORD_REPORTS[adType]!;
     const by = String(a['sort_by'] ?? 'spend');
     const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v' };
-    const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?'];
-    const params: unknown[] = [ctx.marketplaceId, daysAgo(days), yesterday()];
+    const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', `${R.id} IS NOT NULL`];
+    const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
     const having = a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : '';
     const textFilter = String(a['text_contains'] ?? '').trim();
     const limit = clampInt(a['limit'], 1, 50, 20);
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT keyword_id, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders, SUM(clicks) AS clicks,
-              CASE WHEN SUM(sales7d) > 0 THEN SUM(cost) / SUM(sales7d) * 100 ELSE 999999 END AS acos_v
-         FROM sp_targeting_report
+      `SELECT ${R.id} AS keyword_id, ${R.label} AS label,
+              SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
+              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v
+         FROM ${R.table}
         WHERE ${where.join(' AND ')}
-        GROUP BY keyword_id ${having}
+        GROUP BY ${R.id} ${having}
         ORDER BY ${col[by] ?? 'spend'} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}
         LIMIT ?`,
       [...params, textFilter ? 2000 : limit],
@@ -698,10 +823,11 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const ids = (rows as RowDataPacket[]).map((r) => String(r['keyword_id']));
     const meta = await targetMeta(ctx, ids);
     let out = (rows as RowDataPacket[]).map((r) => {
-      const m = meta.get(String(r['keyword_id']));
+      const id = String(r['keyword_id']);
+      const m = meta.get(id);
       const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
       return {
-        keyword_id: String(r['keyword_id']), text: labelOf(m, String(r['keyword_id'])),
+        keyword_id: id, ad_type: adType, text: m ? labelOf(m, id) : String(r['label'] ?? id),
         ...bidView(m, Number(r['clicks'] ?? 0) > 0 ? r2(Number(r['spend'] ?? 0) / Number(r['clicks'])) : null, currencySymbolFor(ctx.marketplaceId)),
         state: m?.['ad_keyword_status'] ?? null, campaign: m?.['campaign_name'] ?? null, campaign_id: m?.['campaign_id'] ?? null,
         ad_group_id: m?.['ad_group_id'] ?? null,
@@ -709,25 +835,28 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       };
     });
     if (textFilter) out = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase())).slice(0, limit);
-    return { period: `${daysAgo(days)} to ${yesterday()}`, currency: currencySymbolFor(ctx.marketplaceId), keywords: out };
+    return { period: per.label, ...(await coverage(ctx, R.table, per.from)), currency: currencySymbolFor(ctx.marketplaceId), keywords: out };
   },
 
   async list_search_terms(ctx, a) {
-    const days = clampInt(a['days'], 1, 90, 30);
+    const per = periodOf(a);
+    if (a['ad_type'] === 'SD') throw new ToolRefused('Sponsored Display has no search terms. Use list_keywords with ad_type SD for its targets.');
+    const adType = a['ad_type'] === 'SB' ? 'SB' : 'SP';
+    const R = SEARCH_TERM_REPORTS[adType]!;
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?'];
-    const params: unknown[] = [ctx.marketplaceId, daysAgo(days), yesterday()];
+    const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT LOWER(search_term) AS term, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders, SUM(clicks) AS clicks,
+      `SELECT LOWER(search_term) AS term, SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
               MAX(campaign_id) AS campaign_id, MAX(ad_group_id) AS ad_group_id
-         FROM sp_search_term_report
+         FROM ${R.table}
         WHERE ${where.join(' AND ')}
         GROUP BY LOWER(search_term) ${a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : ''}
         ORDER BY spend DESC LIMIT ?`,
       [...params, clampInt(a['limit'], 1, 50, 20)],
     );
     return {
-      period: `${daysAgo(days)} to ${yesterday()}`, currency: currencySymbolFor(ctx.marketplaceId),
+      period: per.label, ad_type: adType, ...(await coverage(ctx, R.table, per.from)), currency: currencySymbolFor(ctx.marketplaceId),
       search_terms: (rows as RowDataPacket[]).map((r) => {
         const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
         return { term: r['term'], spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales), campaign_id: r['campaign_id'], ad_group_id: r['ad_group_id'] };
@@ -736,13 +865,13 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
   },
 
   async list_products(ctx, a) {
-    const days = clampInt(a['days'], 1, 90, 30);
+    const per = periodOf(a);
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
       `SELECT UPPER(advertised_asin) AS asin, MAX(advertised_sku) AS sku, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders
          FROM sp_advertised_product_report
         WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
         GROUP BY UPPER(advertised_asin) ORDER BY sales DESC LIMIT 300`,
-      [ctx.marketplaceId, daysAgo(days), yesterday()],
+      [ctx.marketplaceId, per.from, per.to],
     );
     const list = rows as RowDataPacket[];
     const titles = new Map<string, string>();
@@ -760,7 +889,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     });
     const nc = String(a['name_contains'] ?? '').toLowerCase();
     if (nc) out = out.filter((p) => (p.name ?? '').toLowerCase().includes(nc) || p.asin.toLowerCase().includes(nc));
-    return { period: `${daysAgo(days)} to ${yesterday()}`, currency: currencySymbolFor(ctx.marketplaceId), products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
+    return { period: per.label, ...(await coverage(ctx, 'sp_advertised_product_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
   },
 
   async list_ad_groups(ctx, a) {
@@ -865,6 +994,76 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     };
   },
 
+  async sales_summary(ctx, a) {
+    const per = periodOf(a);
+    const { flat } = await campaignTotals(ctx, per.from, per.to);
+    let spend = 0, adSales = 0, orders = 0;
+    for (const v of flat.values()) { spend += v.kpi?.spend ?? 0; adSales += v.kpi?.sales ?? 0; orders += v.kpi?.orders ?? 0; }
+    const store = await storeSales(ctx, per.from, per.to, spend);
+    return {
+      period: per.label, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(await coverage(ctx, 'order_report_data', per.from, 'purchase_date_n')),
+      ad_spend: r2(spend), ad_sales: r2(adSales), ad_orders: Math.round(orders), acos: acos(spend, adSales),
+      ...store,
+      note: 'total_sales is every order (the dashboard Total Sales). TACoS = ad spend / total sales. Ad sales are credited by Amazon up to 7 days after a click, so they can be higher than order sales for short periods.',
+    };
+  },
+
+  async list_stock(ctx, a) {
+    const pool = getTenantPool(ctx.dbName);
+    let asins: string[];
+    if (a['asin']) asins = [String(a['asin']).trim().toUpperCase()];
+    else {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT UPPER(advertised_asin) AS asin FROM sp_advertised_product_report
+          WHERE marketplace_id = ? AND report_date >= ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
+          GROUP BY UPPER(advertised_asin) ORDER BY SUM(sales7d) DESC LIMIT 200`,
+        [ctx.marketplaceId, daysAgo(30)],
+      );
+      asins = (rows as RowDataPacket[]).map((r) => String(r['asin']));
+    }
+    if (!asins.length) return { products: [], note: 'No advertised products in the last 30 days.' };
+    const start = daysAgo(30), end = yesterday();
+    const [{ stock, unknown }, sales, oos, inbound, titles] = await Promise.all([
+      loadStockByAsin(pool, ctx.marketplaceId, asins),
+      loadDailyUnitsByAsin(pool, ctx.marketplaceId, asins, start, end),
+      loadOutOfStockDates(pool, ctx.marketplaceId, asins, start, end),
+      inboundByAsin(ctx, asins),
+      titlesByAsin(ctx, asins),
+    ]);
+    let out = asins.map((asin) => {
+      const s = stock.get(asin);
+      const d = computeDaysOfStock({
+        stockQty: s ? s.qty : null, stockSource: s?.source, stockUnknownReason: unknown.get(asin),
+        dailyUnits: sales.units.get(asin) ?? [], salesSource: sales.sources.get(asin),
+        outOfStockDates: oos.get(asin), windowDays: 30,
+      });
+      return {
+        asin, name: titles.get(asin)?.slice(0, 100) ?? null,
+        in_stock: s ? s.qty : null, inbound: inbound.get(asin) ?? null,
+        avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : null,
+        days_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : null,
+        note: d.ok ? null : d.explain,
+      };
+    });
+    const daysOf = (p: { days_left: unknown }): number => (typeof p.days_left === 'number' ? p.days_left : Infinity);
+    if (a['only_low']) out = out.filter((p) => daysOf(p) <= 14);
+    out.sort((x, y) => daysOf(x) - daysOf(y));
+    return { as_of: 'latest inventory report', sales_window: `${start} to ${end}`, products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
+  },
+
+  async list_alerts(ctx, a) {
+    const counts = await advertisingService.getRecommendationAlerts(ctx.userId, { marketplace_id: ctx.marketplaceId });
+    if (!a['alert_type']) return { counts_by_type: counts, note: 'Pass one alert_type to see its items.' };
+    const list = await advertisingService.getRecommendationProductList(ctx.userId, {
+      marketplace_id: ctx.marketplaceId, alert_type: String(a['alert_type']) as never, page: 1, 'per-page': clampInt(a['limit'], 1, 30, 10),
+    } as never);
+    return {
+      alert_type: a['alert_type'], total: (list.pagination as { totalCount?: number } | undefined)?.totalCount ?? list.records.length,
+      items: list.records.map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v != null && v !== '').slice(0, 12))),
+    };
+  },
+
   async list_strategy_presets() {
     return {
       presets: listPresetsForClient().map((p) => ({
@@ -915,6 +1114,11 @@ export const bmateWriteTools: Record<string, {
       for (const u of ups) {
         const m = meta.get(String(u.keyword_id));
         if (!m) throw new ToolRefused(`Keyword ${u.keyword_id} was not found in this account. Use list_keywords to get real ids.`);
+        const ctype = String(m['campaign_type'] ?? 'SPONSORED_PRODUCTS').toUpperCase();
+        // The app's SB bid path does not send the ad group Amazon requires, so it would fail.
+        if (ctype.includes('BRAND')) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" is a Sponsored Brands keyword. B Mate cannot change Sponsored Brands bids yet.`);
+        // Sponsored Display bid changes have not been checked live: always ask first.
+        if (ctype.includes('DISPLAY')) small = false;
         const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
         const bid = targetBid(old, u, labelOf(m, u.keyword_id));
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
@@ -945,7 +1149,9 @@ export const bmateWriteTools: Record<string, {
         clean.push({ keyword_id: id, state, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         lines.push(`"${labelOf(m, id)}" (${m['campaign_name'] ?? 'campaign'})`);
       }
-      return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: clean.length <= AUTO_MAX_ITEMS };
+      // Sponsored Display on/off has not been checked live: ask first.
+      const sd = clean.some((c) => String(c['campaign_type'] ?? '').toUpperCase().includes('DISPLAY'));
+      return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: clean.length <= AUTO_MAX_ITEMS && !sd };
     },
     async execute(ctx, a) {
       return advertisingService.updateKeywordStates(ctx.userId, { marketplace_id: ctx.marketplaceId, updates: a['updates'] as never });
@@ -1397,6 +1603,41 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
     },
   },
 
+  mark_alerts_read: {
+    async prepare(_ctx, a) {
+      const t = a['alert_type'] ? String(a['alert_type']) : null;
+      return { summary: t ? `Mark the "${t}" alerts as read` : 'Mark all alerts as read', args: { alert_type: t }, auto: true };
+    },
+    async execute(ctx, a) {
+      return advertisingService.markAlertsRead(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a['alert_type'] ? { alert_type: String(a['alert_type']) } : {}) });
+    },
+  },
+
+  export_report: {
+    async prepare(ctx, a) {
+      const e = EXPORTS[String(a['report'] ?? '')];
+      if (!e) throw new ToolRefused(`Pick one of: ${Object.keys(EXPORTS).join(', ')}.`);
+      const per = periodOf(a);
+      const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+        e.dated
+          ? `SELECT COUNT(*) AS n FROM \`${e.table}\` WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`
+          : `SELECT COUNT(*) AS n FROM \`${e.table}\` WHERE marketplace_id = ?`,
+        e.dated ? [ctx.marketplaceId, per.from, per.to] : [ctx.marketplaceId],
+      );
+      const n = Number((rows as RowDataPacket[])[0]?.['n'] ?? 0);
+      if (!n) throw new ToolRefused(`There is no ${e.label} data${e.dated ? ` for ${per.label}` : ''}, so there is nothing to download.`);
+      const filename = `${String(a['report'])}${e.dated ? `_${per.from}_to_${per.to}` : ''}.xlsx`;
+      return {
+        summary: `Excel file: ${e.label}${e.dated ? `, ${per.label}` : ''} (${Math.min(n, 50_000).toLocaleString('en-GB')} rows${n > 50_000 ? ', the first 50,000' : ''})`,
+        args: { slug: e.slug, start_date: e.dated ? per.from : null, end_date: e.dated ? per.to : null, filename },
+        auto: true,
+      };
+    },
+    async execute() {
+      return { message: 'The file is ready. Press Download on the card.' };
+    },
+  },
+
   undo_change: {
     async prepare(ctx, a) {
       const id = Number(a['change_id']);
@@ -1434,6 +1675,45 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
     },
   },
 };
+
+// ─── helpers for the new reads ───────────────────────────────────────────────
+
+/** Total store sales (the dashboard definition) and TACoS for a period, given its ad spend. */
+async function storeSales(ctx: ToolContext, from: string, to: string, adSpend: number): Promise<{ total_sales: number; tacos: number | null }> {
+  const rows = await advertisingRepository.getOrderSales(ctx.dbName, ctx.marketplaceId, from, to, false);
+  const total = r2(Number((rows as RowDataPacket[])[0]?.['sales'] ?? 0));
+  return { total_sales: total, tacos: total > 0 ? r2((adSpend / total) * 100) : null };
+}
+
+/** Units on their way to Amazon per ASIN, from the latest FBA inventory row of each SKU. */
+async function inboundByAsin(ctx: ToolContext, asins: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!asins.length) return out;
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT i.asin AS asin,
+            SUM(COALESCE(i.afn_inbound_working_quantity, 0) + COALESCE(i.afn_inbound_shipped_quantity, 0) + COALESCE(i.afn_inbound_receiving_quantity, 0)) AS inbound
+       FROM fba_fulfilled_inventory i
+       JOIN (SELECT sku, MAX(id) AS max_id FROM fba_fulfilled_inventory WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> '' GROUP BY sku) latest
+         ON latest.max_id = i.id
+      WHERE i.marketplace_id = ? AND i.asin IN (${marks(asins.length)})
+      GROUP BY i.asin`,
+    [ctx.marketplaceId, ctx.marketplaceId, ...asins],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of rows as RowDataPacket[]) out.set(String(r['asin']).toUpperCase(), Number(r['inbound'] ?? 0));
+  return out;
+}
+
+async function titlesByAsin(ctx: ToolContext, asins: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!asins.length) return out;
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT UPPER(asin1) AS asin, MAX(item_name) AS title FROM product_report_data
+      WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)}) GROUP BY UPPER(asin1)`,
+    [ctx.marketplaceId, ...asins],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of rows as RowDataPacket[]) if (r['title']) out.set(String(r['asin']), String(r['title']));
+  return out;
+}
 
 // ─── helpers for the extra changes ───────────────────────────────────────────
 

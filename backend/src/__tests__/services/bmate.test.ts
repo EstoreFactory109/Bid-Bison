@@ -30,7 +30,7 @@ describe('B Mate tools', () => {
 
   it('every change tool says it only proposes, so the model never claims it is done', () => {
     for (const t of BMATE_TOOLS.filter((x) => x.kind === 'write')) {
-      expect(t.description).toMatch(/Propose/);
+      expect(t.description).toMatch(/Propose|Changes nothing/);
     }
   });
 });
@@ -207,5 +207,56 @@ describe('campaign names and take-back hints', () => {
     expect(takeBackHint('refresh_data', {})).toMatch(/Nothing changed/);
     expect(takeBackHint('run_rule_now', {})).toMatch(/Test run started/);
     expect(takeBackHint('switch_automation', { kind: 'strategy' })).toMatch(/on again/);
+  });
+});
+
+describe('phase 1: periods, exports', () => {
+  it('reads any period, ending yesterday at the latest', async () => {
+    const { periodOf } = await import('../../services/bmate-tools.service.js');
+    const today = new Date('2026-10-22T10:00:00Z');
+    expect(periodOf({}, today)).toEqual({ from: '2026-09-22', to: '2026-10-21', label: '2026-09-22 to 2026-10-21' });
+    expect(periodOf({ days: 7 }, today).from).toBe('2026-10-15');
+    expect(periodOf({ start_date: '2026-09-01', end_date: '2026-09-30' }, today)).toMatchObject({ from: '2026-09-01', to: '2026-09-30' });
+    expect(periodOf({ start_date: '2026-10-01', end_date: '2026-12-31' }, today).to).toBe('2026-10-21');
+    expect(periodOf({ end_date: '2026-09-30' }, today).from).toBe('2026-09-01');
+    expect(periodOf({ days: 400 }, today).from).toBe('2025-09-17');
+    expect(() => periodOf({ start_date: '1st Sept' }, today)).toThrow(/start_date/);
+    expect(() => periodOf({ start_date: '2026-10-10', end_date: '2026-10-01' }, today)).toThrow(/after the end/);
+    expect(() => periodOf({ start_date: '2023-01-01', end_date: '2026-01-01' }, today)).toThrow(/2 years/);
+  });
+
+  it('every downloadable report is one the export endpoint knows', async () => {
+    const { EXPORTS } = await import('../../services/bmate-tools.service.js');
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/report-export.service.ts', import.meta.url), 'utf8');
+    for (const [key, e] of Object.entries(EXPORTS)) {
+      expect(src, key).toContain(`'${e.slug}':`);
+      expect(src, key).toContain(`'${e.table}'`);
+    }
+  });
+});
+
+describe('phase 1: topic words and keeping the answer', () => {
+  it('lets account questions through without the topic check, not writing requests', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    for (const q of ['Are there any alerts I should look at?', 'Give me an Excel of the September search term report', 'How did the account do in January 2025?', 'Which products are out of stock?']) {
+      expect(obviouslyOnTopic(q), q).toBe(true);
+    }
+    for (const q of ['Write a poem about sales', 'write html code for my store', 'What is the capital of France?']) {
+      expect(obviouslyOnTopic(q), q).toBe(false);
+    }
+  });
+
+  it('keeps the answer when only its last line asks something', async () => {
+    const { withoutTrailingQuestion } = await import('../../services/bmate.service.js');
+    expect(withoutTrailingQuestion('Total sales in September were £64,326 and TACoS was 13.3%.\n\nWould you like a breakdown by campaign?'))
+      .toBe('Total sales in September were £64,326 and TACoS was 13.3%.');
+    expect(withoutTrailingQuestion('Total sales in September were £64,326 and TACoS was 13.3%. Would you like more?'))
+      .toBe('Total sales in September were £64,326 and TACoS was 13.3%.');
+    expect(withoutTrailingQuestion('Which campaign should I change?')).toBe('');
+  });
+
+  it('spots SQL in a reply (word boundary intact)', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('SELECT name, id FROM users')).toBe(true);
   });
 });

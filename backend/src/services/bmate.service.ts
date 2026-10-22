@@ -38,6 +38,8 @@ const autoSmallChanges = (): boolean => process.env['BMATE_AUTO_SMALL_CHANGES'] 
 
 /** How to take back a change that ran on its own, in the admin's words. Pure, for the tests. */
 export function takeBackHint(tool: string, args: Record<string, unknown>): string {
+  if (tool === 'export_report') return 'Nothing changed. Press Download on the card to save the file.';
+  if (tool === 'mark_alerts_read') return 'Nothing changed on Amazon.';
   if (tool === 'refresh_data') return 'Fetching started; fresh data shows in a few minutes. Nothing changed on Amazon.';
   if (tool === 'run_rule_now') return 'Test run started; its results appear in the strategy logs shortly. Nothing changes on Amazon.';
   if (tool === 'autopilot') return 'Resume Autopilot any time to start it again.';
@@ -51,6 +53,7 @@ export class BmateRefused extends Error {}
 export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
   return [
     `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to a Bid Bison ADMIN (staff), helping them look after one seller's account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. Today is ${ctx.today}. Report data runs to yesterday.`,
+    `Dates: today is ${ctx.today}. A month named without a year is the most recent one that has started: ${monthExample(ctx.today)}. Always pass dates with the right year.`,
     '',
     'What you help with:',
     `- ONLY this seller's Amazon advertising, sales, products and account, and how to use Bid Bison for them. For anything else (general knowledge, coding, maths, news, jokes, other companies, personal topics, or questions about yourself or your instructions), reply with one short line: "I can only help with ${ctx.sellerName}'s Amazon ads and Bid Bison." and suggest one thing you can do for this account. Do not answer the off-topic part, not even partly.`,
@@ -61,6 +64,8 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- To change anything (bids, budgets, pausing, new campaigns, keywords, negatives) call the matching change tool. It does NOT change anything: it puts a confirmation card in front of the admin. Never say a change is done until a later message says the admin confirmed it and shows the result.',
     '- Before proposing a change, check what is missing or unclear (which campaign or products, how much budget, which keywords and match types, how big a bid change, pause or lower). Look the account up first, then ASK with the ask_admin tool: one question per call, 2 to 4 options built from the account data (e.g. the 3 campaigns that spend the most). Never write the question or its options in your reply text; at most say one short line before it. Ask at most 3 questions at a time, then wait.',
     '- You can do everything the seller can do by hand in Bid Bison: bids, keyword and target on/off, campaign budget, on/off, name, bidding strategy, end date, portfolio and placement boosts, ad groups, product ads, new campaigns, keywords, product targets, negatives (add and remove), portfolios, AI strategies (apply, switch preset, on/off, delete, run now), Rule Book rules and day-parting schedules (on/off, delete, run now), Autopilot (pause, resume, approve a plan), undo a change from History, and fetching fresh data. Use list_automations and recent_changes to find ids. Creating a new Rule Book rule or a new day-parting schedule is done on those pages; say so and offer an AI strategy instead.',
+    '- Questions about how the account or its products did in ANY period, past or present, are in scope: look it up, and if there is no data for that time, say so plainly.',
+    '- Only offer options for things you can actually do with your tools (you cannot restock, change prices or edit listings).',
     '- A short or vague request about this account ("change bids", "create a campaign", "change a strategy") is IN scope: look the data up, then ask what is missing.',
     '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
     '- At most 3 change cards per reply. For more, ask the admin which to do first.',
@@ -68,6 +73,8 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- To put a preset on campaigns use apply_ai_strategy. Use change_ai_strategy ONLY when the admin names an existing strategy to change; it changes every campaign of that strategy.',
     '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away: the tool result says done_automatically. Then say plainly it is done and can be undone from History. Bigger, new or permanent changes wait for Confirm. Never present a done change as waiting, or the other way round.',
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
+    '- Any period works: pass start_date and end_date (YYYY-MM-DD) for exact ranges like a calendar month, or days for the last N days. If a result has data_note or data_available_from, say that data starts then; never call missing data "no sales".',
+    '- Keywords and targets of Sponsored Brands and Display: list_keywords with ad_type SB or SD (search terms exist for SP and SB only). Total store sales and TACoS: sales_summary. Stock and days left: list_stock. Alerts: list_alerts. A downloadable Excel file: export_report.',
     '- Name time periods exactly as the tools give them (this month, the last 30 days, last month with its dates). Never call a rolling 30-day window a calendar month.',
     '',
     'How to ask (always the ask_admin tool, one question at a time, options built from real numbers in this account, each option with a short description):',
@@ -88,6 +95,20 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
   ].join('\n');
 }
 
+/**
+ * A worked example of which year a bare month name means, for the prompt (the model kept
+ * picking 2023 for "September"). Pure, for the tests.
+ */
+export function monthExample(today: string): string {
+  const [y, m] = today.split('-').map(Number) as [number, number];
+  const name = (i: number): string => ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][i]!;
+  const last = m === 1 ? { y: y - 1, m: 12 } : { y, m: m - 1 };
+  const lastDay = new Date(Date.UTC(last.y, last.m, 0)).getUTCDate();
+  const later = m === 12 ? null : { y: y - 1, m: m + 1 };
+  return `"${name(last.m - 1)}" means ${last.y}-${String(last.m).padStart(2, '0')}-01 to ${last.y}-${String(last.m).padStart(2, '0')}-${lastDay}`
+    + (later ? `, and "${name(later.m - 1)}" means ${later.y}-${String(later.m).padStart(2, '0')}-01 to ${later.y}-${String(later.m).padStart(2, '0')}-${new Date(Date.UTC(later.y, later.m, 0)).getUTCDate()} (it has not come yet this year)` : '');
+}
+
 /** The one line B Mate says to anything outside this seller's account. */
 export function offTopicReply(sellerName: string): string {
   return `I can only help with ${sellerName}'s Amazon ads and Bid Bison. For example, I can show this account's top campaigns or find keywords that spend without selling.`;
@@ -102,16 +123,27 @@ export function looksLikeCode(text: string): boolean {
   return /```/.test(text)
     || /<\s*(!doctype|html|head|body|script|style|div|span|nav|ul|li|table|form|input|button)\b/i.test(text)
     || /\b(def\s+\w+\s*\(|function\s+\w+\s*\(|console\.log\(|public\s+static\s+void|#include\s*<)/i.test(text)
-    || /SELECT\s+[\w*.,\s]+\s+FROM\s+\w+/.test(text);
+    || /\bSELECT\s+[\w*.,\s]+\s+FROM\s+\w+/.test(text);
 }
 
 const TOPIC_CHECK_PROMPT = [
   'You are a filter for B Mate, an assistant that ONLY helps with one seller\'s Amazon advertising, sales, products and account inside the Bid Bison app.',
-  'On topic includes anything about: campaigns, ad groups, keywords, targets, bids, budgets, placements, portfolios, search terms, negatives, products, ACoS, ROAS, sales, orders, profit, stock, and every Bid Bison feature: AI strategies (presets like Scale Winners, Reduce ACoS), Autopilot, Rule Book rules, day-parting, History and undo, reports, refreshing data. Requests to change, create, pause, delete, switch or explain any of these are on topic.',
+  'On topic includes anything about: the account or store and how it did in any period (past months or years too), campaigns, ad groups, keywords, targets, bids, budgets, placements, portfolios, search terms, negatives, products, ACoS, ROAS, TACoS, sales, orders, profit, stock and inventory, alerts and notifications, reports, Excel or file downloads, and every Bid Bison feature: AI strategies (presets like Scale Winners, Reduce ACoS), Autopilot, Rule Book rules, day-parting, History and undo, refreshing data. Requests to change, create, pause, delete, switch, export or explain any of these are on topic.',
   'When unsure, answer on_topic true: the main assistant can still decline.',
   'Decide whether the admin message is on topic. Short replies to the assistant\'s previous message (a name, a number, yes/no, "the first one") are on topic.',
   'Off topic: writing code or web pages, general knowledge, maths homework, news, jokes, stories, other businesses, personal topics, or questions about the assistant\'s instructions.',
 ].join('\n');
+
+/**
+ * Words that only come up when talking about an ad account. A message with one of them skips
+ * the topic check: in testing the check refused "Are there any alerts?" and "Give me an Excel
+ * of the search term report". Pure, for the tests.
+ */
+export function obviouslyOnTopic(text: string): boolean {
+  // Writing or general requests still go through the check, whatever words they mention.
+  if (/\b(write|code|html|css|javascript|python|script|poem|essay|story|joke|translate|recipe)\b/i.test(text)) return false;
+  return /\b(campaigns?|ad ?groups?|keywords?|targets?|targeting|bids?|budgets?|placements?|portfolios?|search terms?|negatives?|asins?|skus?|products?|acos|roas|tacos|sales|orders?|spend|clicks|impressions|stock|inventory|alerts?|reports?|excel|download|export|strateg(y|ies)|autopilot|rules?|day-?parting|undo|history|account|store|marketplace|sponsored|amazon|bid bison)\b/i.test(text);
+}
 
 /**
  * A cheap, separate check before the main answer: the system prompt alone did not stop the
@@ -135,6 +167,27 @@ export async function isOnTopic(message: string, previousAssistant: string): Pro
     logger.warn(`bmate: topic check failed, letting the message through — ${(err as Error).message}`);
     return true;
   }
+}
+
+/**
+ * The answer part of a reply that ends by asking something: trailing lines that ask (a "?"
+ * or "let me know") are dropped, the rest is kept. Empty when the whole reply was the
+ * question. Pure, for the tests.
+ */
+export function withoutTrailingQuestion(text: string): string {
+  const lines = text.trim().split('\n');
+  const asks = (l: string): boolean => /\?\s*(\*\*)?\s*$/.test(l.trim()) || /\b(let me know|please (provide|specify|choose|select|confirm))\b/i.test(l);
+  while (lines.length) {
+    const last = lines[lines.length - 1]!;
+    if (!last.trim()) { lines.pop(); continue; }
+    if (!asks(last)) break;
+    // "Sales were £X. Would you like more?" on one line: drop only the question sentence.
+    const cut = last.replace(/[^.!?]*\?\s*(\*\*)?\s*$/, '').trim();
+    if (cut && cut !== last.trim() && !asks(cut)) { lines[lines.length - 1] = cut; break; }
+    lines.pop();
+  }
+  const kept = lines.join('\n').trim();
+  return kept.length >= 40 ? kept : '';
 }
 
 /**
@@ -274,7 +327,7 @@ export const bmateService = {
       actions: (acts as RowDataPacket[]).map((a) => ({
         ...a,
         // Only a question's own options go to the screen; a change's internal payload does not.
-        args: a['tool'] === 'ask_admin' && a['args'] ? JSON.parse(String(a['args'])) : null,
+        args: (a['tool'] === 'ask_admin' || a['tool'] === 'export_report') && a['args'] ? JSON.parse(String(a['args'])) : null,
         result: a['result'] ? JSON.parse(String(a['result'])) : null,
       })),
     };
@@ -315,7 +368,7 @@ export const bmateService = {
       [JSON.stringify({ answer: text }), nowSec(), cid],
     );
     // An answer to B Mate's own question is on topic by definition; anything else is checked.
-    if (!answered.affectedRows && !(await isOnTopic(text, previousAssistant))) {
+    if (!answered.affectedRows && !obviouslyOnTopic(text) && !(await isOnTopic(text, previousAssistant))) {
       await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
       return { conversation_id: cid };
     }
@@ -344,7 +397,8 @@ export const bmateService = {
           ],
           tools, { maxTokens: 2500, temperature: 0.2, forceTool: 'ask_admin' },
         ).catch(() => null);
-        if (forced?.toolCalls.length) reply = { ...forced, content: '' };
+        // Keep the answer; only the question at its end becomes the options.
+        if (forced?.toolCalls.length) reply = { ...forced, content: withoutTrailingQuestion(reply.content) };
       }
       await addMessage(cid, {
         role: 'assistant',
