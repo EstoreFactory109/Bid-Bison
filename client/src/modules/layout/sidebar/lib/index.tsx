@@ -17,6 +17,7 @@ import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
+import { isAdminSession } from "../../../../core/auth/adminSession";
 import userAccounts from "./user-accounts";
 
 const getSidebarPayload = () => {
@@ -32,8 +33,10 @@ const getSidebarPayload = () => {
   return {
     users: [
       ...dashboard,
-      // B Mate: only when an admin is inside this account through "Login as user".
-      ...(isSwitchUser ? bMate : []),
+      // B Mate: only when an ADMIN is inside this account through "Login as user" (the token's
+      // imp claim). An agency inside its client also has login_source "switch_user", so that
+      // flag is not enough.
+      ...(isAdminSession() ? bMate : []),
       ...campaignManagement,
       ...ruleManagement(),
       // ...masterTable,

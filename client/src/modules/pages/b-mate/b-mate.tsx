@@ -1,10 +1,11 @@
 import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
 import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
 import { API_BASE_URL } from "../../../core/api/endpointConfig";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
+import { isAdminSession } from "../../../core/auth/adminSession";
 import { DisplayNotification } from "../../../config";
 
 /**
@@ -161,6 +162,13 @@ function useFitHeight(ref: RefObject<HTMLDivElement>): number {
 }
 
 export default function BMate() {
+  // Opened by URL outside an admin's "Login as user" session (e.g. an agency in its client):
+  // nothing to show, and the API would refuse anyway.
+  if (!isAdminSession()) return <Navigate to="/dashboard" replace />;
+  return <BMateChat />;
+}
+
+function BMateChat() {
   const account = { name: currentAccountName() };
   const [markets, setMarkets] = useState<Market[]>([]);
   const [marketId, setMarketId] = useState<string | null>(null);
