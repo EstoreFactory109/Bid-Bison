@@ -1,6 +1,6 @@
 import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
 import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
 import { API_BASE_URL } from "../../../core/api/endpointConfig";
@@ -29,6 +29,14 @@ interface Action {
   args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean } | null;
 }
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
+/** How the chat is using the model, for the line under the chat box. */
+interface Usage {
+  model: string | null;
+  context_window: number;
+  context_used_pct: number | null;
+  total_tokens: number;
+  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null } | null;
+}
 
 const SUGGESTIONS = [
   "How is this account doing this month?",
@@ -88,25 +96,70 @@ function currentAccountName(): string {
   }
 }
 
-/** Plain text with **bold**, bullet lines kept, and table-like lines in a fixed-width font. */
+/** Plain text with **bold**, bullet lines kept, and markdown tables shown as real tables that wrap. */
 function RichText({ text }: { text: string }) {
   const lines = text.replace(/[—–]/g, "-").split("\n");
   const bold = (s: string): ReactNode[] =>
     s.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
       part.startsWith("**") && part.endsWith("**") ? <b key={i}>{part.slice(2, -2)}</b> : <Fragment key={i}>{part}</Fragment>);
+  const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const isRule = (l: string): boolean => /^\s*\|?[\s:|-]+\|?\s*$/.test(l) && l.includes("-");
+
+  // Consecutive "| a | b |" lines form one table.
+  const blocks: Array<{ table: string[][] } | { line: string }> = [];
+  for (const l of lines) {
+    if (l.trim().startsWith("|")) {
+      if (isRule(l)) continue;
+      const last = blocks[blocks.length - 1];
+      if (last && "table" in last) last.table.push(cells(l));
+      else blocks.push({ table: [cells(l)] });
+    } else {
+      blocks.push({ line: l });
+    }
+  }
+
   return (
-    <div>
-      {lines.map((l, i) => {
-        const table = l.trim().startsWith("|");
-        if (/^\s*\|?\s*-{3,}/.test(l) && table) return null;
-        return (
-          <div key={i} style={table ? { fontFamily: "monospace", fontSize: 12, whiteSpace: "pre" } : { whiteSpace: "pre-wrap", minHeight: l.trim() ? undefined : 8 }}>
-            {bold(l.replace(/^#{1,4}\s*/, ""))}
-          </div>
-        );
-      })}
+    <div style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>
+      {blocks.map((b, i) => "table" in b ? (
+        <table key={i} className="table table-sm table-row-bordered my-2 fs-7" style={{ width: "100%", tableLayout: "auto" }}>
+          <thead>
+            <tr className="fw-bold text-gray-700">{b.table[0]!.map((c, k) => <th key={k} className="py-1 px-2">{bold(c)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {b.table.slice(1).map((r, n) => (
+              <tr key={n}>{r.map((c, k) => <td key={k} className="py-1 px-2">{bold(c)}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div key={i} style={{ whiteSpace: "pre-wrap", minHeight: b.line.trim() ? undefined : 8 }}>
+          {bold(b.line.replace(/^#{1,4}\s*/, ""))}
+        </div>
+      ))}
     </div>
   );
+}
+
+/**
+ * The height that fills the window below this element and above the footer, like the other
+ * pages, recomputed on resize. Banners above the page change where it starts, so it is
+ * measured rather than fixed.
+ */
+function useFitHeight(ref: RefObject<HTMLDivElement>): number {
+  const [h, setH] = useState(() => (typeof window === "undefined" ? 640 : window.innerHeight - 170));
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = ref.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      const footer = document.getElementById("kt_app_footer")?.getBoundingClientRect().height ?? 48;
+      setH(Math.max(420, Math.floor(window.innerHeight - top - footer - 12)));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [ref]);
+  return h;
 }
 
 export default function BMate() {
@@ -117,12 +170,15 @@ export default function BMate() {
   const [convId, setConvId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
+  const [usage, setUsage] = useState<Usage | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState<number | null>(null);
   // Always open; only the admin collapses it.
   const [showChats, setShowChats] = useState(true);
   const bottom = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const height = useFitHeight(root);
 
   const loadConversations = async () => {
     const res = await httpClient.get<any>("bmate/conversations", {}, true);
@@ -144,6 +200,7 @@ export default function BMate() {
     setConvId(Number(data?.conversation?.id) || null);
     setMessages(data?.messages ?? []);
     setActions(data?.actions ?? []);
+    setUsage(data?.usage ?? null);
   };
 
   const openConversation = async (id: number) => {
@@ -195,10 +252,10 @@ export default function BMate() {
 
   const market = markets.find((m) => m.marketplace_id === marketId);
 
-  const newChat = () => { setConvId(null); setMessages([]); setActions([]); };
+  const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); };
 
   return (
-    <div className="container-fluid" style={{ height: "calc(100vh - 150px)", minHeight: 480 }}>
+    <div ref={root} className="container-fluid" style={{ height, minHeight: 420, overflowX: "hidden" }}>
       <div className="d-flex gap-4 h-100">
         {showChats && (
           <div className="card flex-shrink-0 h-100" style={{ width: 260 }}>
@@ -244,7 +301,7 @@ export default function BMate() {
           </div>
 
           <div className="card-body d-flex flex-column pt-0" style={{ minHeight: 0 }}>
-            <div className="flex-grow-1 overflow-auto pe-2" style={{ minHeight: 0 }}>
+            <div className="flex-grow-1 pe-2" style={{ minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
               <div style={{ maxWidth: 1100, margin: "0 auto" }}>
                 {!marketId ? (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="This account has no connected marketplace yet." />
@@ -262,7 +319,7 @@ export default function BMate() {
                     <div key={t.key} className={`d-flex mb-4 ${t.msg!.role === "user" ? "justify-content-end" : ""}`}>
                       <div
                         className={`rounded px-4 py-3 fs-6 ${t.msg!.role === "user" ? "bg-primary text-white" : "bg-light text-gray-900"}`}
-                        style={{ maxWidth: "85%" }}
+                        style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}
                       >
                         <div className={`fs-8 mb-1 ${t.msg!.role === "user" ? "text-white opacity-75" : "text-muted"}`}>
                           {t.msg!.role === "user" ? <><UserOutlined /> You</> : <><RobotOutlined /> B Mate</>}
@@ -316,7 +373,7 @@ export default function BMate() {
                   />
                 </Tooltip>
               </div>
-              <div className="text-muted fs-8 text-center mt-2">Shift+Enter for a new line. Small changes run straight away; bigger ones wait for your Confirm.</div>
+              <UsageLine usage={usage} />
             </div>
           </div>
         </div>
@@ -362,13 +419,44 @@ function ThinkingIndicator() {
   );
 }
 
+const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+
+/**
+ * Under the chat box, like the Claude VS Code extension: the model, how full its context is,
+ * and what the last answer took (time and tokens), plus the whole chat's tokens.
+ */
+function UsageLine({ usage }: { usage: Usage | null }) {
+  const pct = usage?.context_used_pct ?? 0;
+  const tone = pct >= 80 ? "#f1416c" : pct >= 50 ? "#ffc700" : "#50cd89";
+  return (
+    <div className="d-flex align-items-center flex-wrap gap-3 text-muted fs-8 mt-2 px-1">
+      <span className="d-inline-flex align-items-center gap-1"><RobotOutlined /> {usage?.model ?? "B Mate"}</span>
+      <Tooltip title={usage?.last?.context_tokens != null
+        ? `${tokens(usage.last.context_tokens)} of ${tokens(usage.context_window)} tokens of context used by the last answer`
+        : "How much of the model's memory this chat uses"}>
+        <span className="d-inline-flex align-items-center gap-2">
+          <span style={{ width: 56, height: 5, borderRadius: 3, background: "var(--bs-gray-300, #e4e6ef)", overflow: "hidden", display: "inline-block" }}>
+            <span style={{ width: `${Math.max(pct, usage?.last ? 2 : 0)}%`, height: "100%", background: tone, display: "block" }} />
+          </span>
+          {usage?.context_used_pct != null ? `${usage.context_used_pct}% context` : "0% context"}
+        </span>
+      </Tooltip>
+      <span className="ms-auto">
+        {usage?.last
+          ? <>Last answer {usage.last.seconds}s · {tokens(usage.last.input_tokens + usage.last.output_tokens)} tokens · this chat {tokens(usage.total_tokens)}</>
+          : "Shift+Enter for a new line"}
+      </span>
+    </div>
+  );
+}
+
 /** A proposed or finished change, an Excel file, or a small change that already ran. */
 function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Action; marketId: string | null; deciding: boolean; onDecide: (approve: boolean) => void }) {
   const auto = ranAutomatically(a);
   const isFile = a.tool === "export_report";
   return (
     <div className="d-flex mb-4">
-      <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
+      <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
         <div className="d-flex align-items-center gap-2 mb-2">
           <span className="fw-bold">{isFile ? "Excel file" : auto ? "Small change" : "Proposed change"}</span>
           <Tag color={STATUS_LOOK[a.status]?.color}>
@@ -417,7 +505,7 @@ function QuestionCard({ action, active, onAnswer }: { action: Action; active: bo
 
   return (
     <div className="d-flex mb-4">
-      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ maxWidth: "85%", minWidth: 280 }}>
+      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
         <div className="fw-bold fs-6 mb-3"><QuestionCircleOutlined className="me-2 text-primary" />{action.summary.replace(/[—–]/g, "-")}</div>
         {action.status === "question" ? (
           <>

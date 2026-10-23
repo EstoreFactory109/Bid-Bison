@@ -451,6 +451,13 @@ export const bmateMessages = mysqlTable('bmate_messages', {
   tool_calls:      text('tool_calls'),
   tool_call_id:    varchar('tool_call_id', { length: 100 }),
   created_at:      bigint('created_at', { mode: 'number' }).notNull(),
+  // On the admin's message: how that turn went (the usage line under the chat box).
+  turn_ms:         int('turn_ms'),
+  input_tokens:    int('input_tokens'),
+  output_tokens:   int('output_tokens'),
+  /** Prompt size of the turn's last model call: how full the model's context was. */
+  context_tokens:  int('context_tokens'),
+  model:           varchar('model', { length: 64 }),
 }, (t) => [
   index('idx-bmate_messages-conversation').on(t.conversation_id, t.id),
 ]);

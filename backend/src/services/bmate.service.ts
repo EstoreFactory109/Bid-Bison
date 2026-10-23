@@ -243,6 +243,51 @@ async function loadConversation(id: number): Promise<RowDataPacket | null> {
   return (rows as RowDataPacket[])[0] ?? null;
 }
 
+/** What one admin message cost and how long the answer took. */
+interface TurnUsage { started: number; input: number; output: number; context: number; model: string | null }
+
+/**
+ * Stored on the admin's message row. Best-effort: the columns arrive with the schema sync at
+ * boot, and a missing column must never break a chat.
+ */
+async function recordTurn(messageId: number, u: TurnUsage): Promise<void> {
+  await pool.query(
+    'UPDATE bmate_messages SET turn_ms = ?, input_tokens = ?, output_tokens = ?, context_tokens = ?, model = ? WHERE id = ?',
+    [Date.now() - u.started, u.input, u.output, u.context || null, u.model, messageId],
+  ).catch((err) => logger.warn(`bmate: could not record turn usage: ${(err as Error).message}`));
+}
+
+/** The line under the chat box: the last answer's time and tokens, and the chat's totals. Pure, for the tests. */
+export function usageSummary(rows: Array<Record<string, unknown>>): {
+  model: string | null; context_window: number;
+  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null } | null;
+  total_tokens: number; context_used_pct: number | null;
+} {
+  const turns = rows.filter((r) => r['role'] === 'user' && r['turn_ms'] != null);
+  const last = turns[turns.length - 1];
+  const total = turns.reduce((n, r) => n + Number(r['input_tokens'] ?? 0) + Number(r['output_tokens'] ?? 0), 0);
+  const model = (last?.['model'] as string | null | undefined) ?? [...turns].reverse().find((r) => r['model'])?.['model'] as string | null ?? null;
+  const window = contextWindowOf(model);
+  const ctx = last?.['context_tokens'] == null ? null : Number(last['context_tokens']);
+  return {
+    model, context_window: window,
+    last: last ? {
+      seconds: Math.round(Number(last['turn_ms']) / 100) / 10,
+      input_tokens: Number(last['input_tokens'] ?? 0), output_tokens: Number(last['output_tokens'] ?? 0), context_tokens: ctx,
+    } : null,
+    total_tokens: total,
+    context_used_pct: ctx == null ? null : Math.min(100, Math.round((ctx / window) * 1000) / 10),
+  };
+}
+
+/** Context window of the models B Mate may run on, in tokens. */
+export function contextWindowOf(model: string | null): number {
+  const m = String(model ?? '').toLowerCase();
+  if (/gpt-4\.1|gpt-5/.test(m)) return 400_000;
+  if (/gpt-4o|o1|o3|o4/.test(m)) return 128_000;
+  return 128_000;
+}
+
 /** The stored turns as chat messages, oldest first, with tool turns kept intact. */
 async function chatHistory(conversationId: number): Promise<Array<Record<string, unknown>>> {
   const [rows] = await pool.query<RowDataPacket[]>(
@@ -332,12 +377,13 @@ export const bmateService = {
   },
 
   /** What the chat screen shows: the readable turns and every proposed change. */
-  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; actions: unknown[] }> {
+  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; usage: ReturnType<typeof usageSummary>; actions: unknown[] }> {
     const conv = await loadConversation(id);
     if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
     const [[msgs], [acts]] = await Promise.all([
+      // SELECT *: the usage columns may not exist yet before the boot-time schema sync.
       pool.query<RowDataPacket[]>(
-        `SELECT id, role, content, created_at FROM bmate_messages
+        `SELECT * FROM bmate_messages
           WHERE conversation_id = ? AND role IN ('user','assistant') AND content IS NOT NULL AND content <> ''
           ORDER BY id ASC`,
         [id],
@@ -349,7 +395,8 @@ export const bmateService = {
     ]);
     return {
       conversation: conv,
-      messages: msgs as RowDataPacket[],
+      messages: (msgs as RowDataPacket[]).map((m) => ({ id: m['id'], role: m['role'], content: m['content'], created_at: m['created_at'] })),
+      usage: usageSummary(msgs as RowDataPacket[]),
       actions: (acts as RowDataPacket[]).map((a) => ({
         ...a,
         // Only a question's own options go to the screen; a change's internal payload does not.
@@ -384,7 +431,8 @@ export const bmateService = {
       conversationId = res.insertId;
     }
     const cid = Number(conversationId);
-    const [[lastRows], , [answered]] = await Promise.all([
+    const usage: TurnUsage = { started: Date.now(), input: 0, output: 0, context: 0, model: null };
+    const [[lastRows], userMessageId, [answered]] = await Promise.all([
       pool.query<RowDataPacket[]>(
         `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'assistant' AND content IS NOT NULL AND content <> '' ORDER BY id DESC LIMIT 1`,
         [cid],
@@ -401,6 +449,7 @@ export const bmateService = {
     const quick = answered.affectedRows ? null : smallTalkReply(text, sellerName);
     if (quick) {
       await addMessage(cid, { role: 'assistant', content: quick });
+      await recordTurn(userMessageId, usage);
       return { conversation_id: cid };
     }
 
@@ -422,6 +471,7 @@ export const bmateService = {
     // An answer to B Mate's own question is on topic by definition; anything else is checked.
     if (!answered.affectedRows && !obviouslyOnTopic(text) && !(await isOnTopic(text, previousAssistant))) {
       await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
+      await recordTurn(userMessageId, usage);
       return { conversation_id: cid };
     }
 
@@ -432,6 +482,11 @@ export const bmateService = {
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
       const history = step === 0 ? firstHistory : await chatHistory(cid);
       let reply = step === 0 ? await firstReply : await ask(history);
+      const count = (r: { usage: { inputTokens: number; outputTokens: number }; model: string }): void => {
+        usage.input += r.usage.inputTokens; usage.output += r.usage.outputTokens;
+        usage.context = r.usage.inputTokens; usage.model = r.model;
+      };
+      count(reply);
       // A question written as text becomes a question with clickable options.
       if (!reply.toolCalls.length && asksInText(reply.content)) {
         const forced = await aiProvider.chatWithTools(
@@ -442,6 +497,7 @@ export const bmateService = {
           tools, { maxTokens: 2500, temperature: 0.2, forceTool: 'ask_admin' },
         ).catch(() => null);
         // Keep the answer; only the question at its end becomes the options.
+        if (forced) count(forced);
         if (forced?.toolCalls.length) reply = { ...forced, content: withoutTrailingQuestion(reply.content) };
       }
       await addMessage(cid, {
@@ -537,6 +593,7 @@ export const bmateService = {
         await addMessage(cid, { role: 'tool', tool_call_id: call.id, content });
       }
     }
+    await recordTurn(userMessageId, usage);
     return { conversation_id: cid };
   },
 

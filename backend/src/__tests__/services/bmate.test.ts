@@ -274,3 +274,26 @@ describe('quick replies', () => {
     expect(smallTalkReply('what can you do', 'Jack Stone')).not.toMatch(/[–—]/);
   });
 });
+
+describe('usage line under the chat box', () => {
+  it('sums the chat, takes the last answer and its share of the context', async () => {
+    const { usageSummary } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', turn_ms: 8200, input_tokens: 9000, output_tokens: 400, context_tokens: 6400, model: 'gpt-4o-mini' },
+      { role: 'assistant' },
+      { role: 'user', turn_ms: 1234, input_tokens: 12000, output_tokens: 600, context_tokens: 12800, model: 'gpt-4o-mini' },
+      { role: 'assistant' },
+    ];
+    const u = usageSummary(rows);
+    expect(u.model).toBe('gpt-4o-mini');
+    expect(u.last).toEqual({ seconds: 1.2, input_tokens: 12000, output_tokens: 600, context_tokens: 12800 });
+    expect(u.total_tokens).toBe(22000);
+    expect(u.context_used_pct).toBe(10);
+  });
+
+  it('is empty, not broken, before the usage columns exist', async () => {
+    const { usageSummary } = await import('../../services/bmate.service.js');
+    expect(usageSummary([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'Hi!' }]))
+      .toMatchObject({ last: null, total_tokens: 0, context_used_pct: null });
+  });
+});
