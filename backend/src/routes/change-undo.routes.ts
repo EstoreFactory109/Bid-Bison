@@ -13,7 +13,7 @@ const router = Router();
 
 router.get('/history', authMiddleware, (req, res) => changeUndoController.list(req, res));
 router.get('/history/activity', authMiddleware, (req, res) => changeUndoController.activity(req, res));
-router.get('/history/:id/undo-options', authMiddleware, (req, res) => changeUndoController.undoOptions(req, res));
+router.get('/history/group', authMiddleware, (req, res) => changeUndoController.group(req, res));
 router.post('/history/:id/undo', authMiddleware, (req, res) => changeUndoController.undo(req, res));
 
 export default router;

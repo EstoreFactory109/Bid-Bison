@@ -4,6 +4,8 @@ import { redisConnection } from '../queues/redis.js';
 import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
 import { aiWeeklyDigestService } from '../services/ai-weekly-digest.service.js';
 import { aiActivityService } from '../services/ai-activity.service.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -405,7 +407,13 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       }
 
       const metrics = user?.db_name ? await fetchDataArrivedMetrics(user.db_name) : null;
-      await sendDataArrivedEmail(userEmail, userName, metrics, userId);
+      // Lead with setting up Autopilot when the seller can and has not answered yet.
+      // Best-effort: a failed check sends the email without the offer, never no email.
+      const offerAutopilot = user
+        ? await onboardingAutomationService.needsPrompt(String(user.id)).then(async (needs) =>
+            needs && (await appSettingsRepository.getAutopilotEnabled().catch(() => false))).catch(() => false)
+        : false;
+      await sendDataArrivedEmail(userEmail, userName, metrics, userId, offerAutopilot);
       break;
     }
 

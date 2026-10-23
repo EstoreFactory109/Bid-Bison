@@ -619,6 +619,18 @@ export const RULE_PRESETS: RulePreset[] = [
 export const PRESET_DEFAULT_BID_FLOOR = 0.2;
 export const PRESET_DEFAULT_BID_CEILING = 2.5;
 
+/**
+ * A preset by the name a seller saw. History rows store the NAME, and the names were later
+ * re-punctuated ("Reduce ACoS — Tighten the Belt" became "Reduce ACoS, Tighten the Belt"),
+ * so dashes, commas and spacing are ignored when matching.
+ */
+export function getPresetByName(name: string | null | undefined): RulePreset | undefined {
+  const norm = (s: string): string => s.toLowerCase().replace(/[\u2014\u2013,\-]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!name) return undefined;
+  const want = norm(name);
+  return RULE_PRESETS.find((p) => norm(p.name) === want);
+}
+
 export function getPresetByKey(key: string): RulePreset | undefined {
   return RULE_PRESETS.find((p) => p.key === key);
 }

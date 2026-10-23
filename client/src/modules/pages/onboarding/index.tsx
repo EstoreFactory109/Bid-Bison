@@ -6,7 +6,6 @@ import MarketplaceStep from './steps/MarketplaceStep';
 import SellerStep from './steps/SellerStep';
 import AdsStep from './steps/AdsStep';
 import ProfilesStep from './steps/ProfilesStep';
-import AutomationStep from './steps/AutomationStep';
 import BillingStep from './steps/BillingStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
@@ -38,10 +37,6 @@ const STEP_META = [
     desc: 'Choose the advertising profile for your marketplace. Only one profile per marketplace is allowed.',
   },
   {
-    title: 'How should we run your ads?',
-    desc: 'Manage bids, keywords and stock rules yourself, or let Bid Bison do it for you. You can change this at any time.',
-  },
-  {
     title: 'Choose Your Plan',
     // No trial length here — it depends on the admin card-collection mode, and
     // BillingStep quotes the effective one from the API.
@@ -53,11 +48,26 @@ const STEP_META = [
   },
 ];
 
-const LAST_STEP = STEP_META.length; // 7
+const LAST_STEP = STEP_META.length; // 6
 
-/** Named because the Stripe return path has to land here, and it is no longer the 5th. */
-const AUTOMATION_STEP = 5;
-const BILLING_STEP = 6;
+/** Named because the Stripe return path has to land here. */
+const BILLING_STEP = 5;
+
+/**
+ * Autopilot used to be step 5 of 7. It is now offered after the first data arrives (the
+ * "your data has arrived" email links to the Autopilot setup dialog), so the wizard has 6
+ * steps. A seller part-way through when that shipped still has an old step number saved;
+ * without this, someone on the old billing step (6) would land on "You're All Set!" and skip
+ * choosing a plan. The marker is written with every save, so the remap happens once.
+ */
+const STEP_LAYOUT_KEY = 'onboarding_step_layout';
+const STEP_LAYOUT = '6-steps';
+
+function readSavedStep(): number {
+  const raw = parseInt(localStorage.getItem('onboarding_current_step') || '0') || 0;
+  if (localStorage.getItem(STEP_LAYOUT_KEY) !== STEP_LAYOUT && raw >= 6) return Math.min(raw - 1, LAST_STEP);
+  return Math.min(raw, LAST_STEP);
+}
 
 const clearOnboardingKeys = () => {
   [
@@ -67,6 +77,7 @@ const clearOnboardingKeys = () => {
     'onboarding_sp_connected',
     'onboarding_ads_connected',
     'onboarding_profiles',
+    STEP_LAYOUT_KEY,
   ].forEach((k) => localStorage.removeItem(k));
   // Clear the guard cache so PageIndex re-validates on next navigation
   sessionStorage.removeItem('onboarding_credentials_ok');
@@ -98,19 +109,19 @@ export default function OnboardingUser() {
       // user back to the billing step on every subsequent reload, including from
       // the "You're All Set!" step they had already advanced to.
       //
-      // BILLING_STEP, not a literal: the automation step was inserted before it,
-      // and a hardcoded number here would have sent everyone returning from
-      // Stripe back into the automation form with a subscription already paid for.
+      // BILLING_STEP, not a literal: the step count has changed before, and a
+      // hardcoded number here would send a returning payer to the wrong step.
       if (new URLSearchParams(window.location.search).get('billing') === 'done') {
         window.history.replaceState({}, '', window.location.pathname);
         localStorage.setItem('onboarding_current_step', String(BILLING_STEP));
+        localStorage.setItem(STEP_LAYOUT_KEY, STEP_LAYOUT);
         setStep(BILLING_STEP);
         setStatusChecked(true);
         return;
       }
       // Past the connection steps already — don't drag the user back to step 4
       // on a reload just because the ads-connected flag is still set.
-      const savedStep = parseInt(localStorage.getItem('onboarding_current_step') || '0');
+      const savedStep = readSavedStep();
       if (savedStep >= 5) {
         setStep(savedStep);
         setStatusChecked(true);
@@ -145,13 +156,13 @@ export default function OnboardingUser() {
             }
             setStep(3);
           } else {
-            setStep(parseInt(localStorage.getItem('onboarding_current_step') || '1'));
+            setStep(readSavedStep() || 1);
           }
         } else {
-          setStep(parseInt(localStorage.getItem('onboarding_current_step') || '1'));
+          setStep(readSavedStep() || 1);
         }
       } catch {
-        setStep(parseInt(localStorage.getItem('onboarding_current_step') || '1'));
+        setStep(readSavedStep() || 1);
       }
       setStatusChecked(true);
     };
@@ -170,6 +181,7 @@ export default function OnboardingUser() {
   const saveStep = (s: number) => {
     setStep(s);
     localStorage.setItem('onboarding_current_step', String(s));
+    localStorage.setItem(STEP_LAYOUT_KEY, STEP_LAYOUT);
   };
 
   const handleMarketplaceSelect = (id: string, name: string) => {
@@ -318,29 +330,22 @@ export default function OnboardingUser() {
             <ProfilesStep
               marketplaceId={marketplace?.id ?? ''}
               marketplaceName={marketplace?.name ?? ''}
-              onComplete={() => saveStep(5)}
+              onComplete={() => saveStep(BILLING_STEP)}
             />
           )}
-          {step === 5 && (
-            <AutomationStep
-              marketplaceId={marketplace?.id ?? ''}
-              onContinue={() => saveStep(6)}
-            />
-          )}
-          {step === 6 && <BillingStep onContinue={() => saveStep(7)} />}
-          {step === 7 && (
+          {step === BILLING_STEP && <BillingStep onContinue={() => saveStep(LAST_STEP)} />}
+          {step === LAST_STEP && (
             <CompleteStep marketplaceName={marketplace?.name ?? ''} marketplaceId={marketplace?.id ?? ''} />
           )}
         </div>
 
         {/* ── Footer — hidden on the steps that manage their own buttons ──
-            ProfilesStep needs a save action; AutomationStep has to POST the
-            seller's answer before advancing; and BillingStep's Continue is only
+            ProfilesStep needs a save action, and BillingStep's Continue is only
             offered when a trial is already running, so a generic one would let
             the user skip into a lockout. */}
         {/* Onboarding is forward-only: no Back button so users can't revisit
             completed steps and re-trigger account connections. */}
-        {step !== 4 && step !== AUTOMATION_STEP && step !== BILLING_STEP && (
+        {step !== 4 && step !== BILLING_STEP && (
           <div className="onb-footer">
             <div />
             <div className="onb-footer-right">

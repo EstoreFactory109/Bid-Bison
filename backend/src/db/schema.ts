@@ -421,3 +421,67 @@ export const emailLogs = mysqlTable('email_logs', {
   index('idx-email_logs-sent_at').on(t.sent_at),
   index('idx-email_logs-user_id').on(t.user_id),
 ]);
+
+/**
+ * B Mate: the admin-only AI assistant that reads a seller's account and, after the admin
+ * confirms, makes changes on it. One conversation is about ONE seller account.
+ */
+export const bmateConversations = mysqlTable('bmate_conversations', {
+  id:             int('id').primaryKey().autoincrement(),
+  admin_id:       int('admin_id').notNull(),
+  // The seller account this conversation is about.
+  user_id:        int('user_id').notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 50 }).notNull(),
+  title:          varchar('title', { length: 255 }),
+  created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  index('idx-bmate_conversations-user').on(t.user_id, t.updated_at),
+]);
+
+/**
+ * Every turn, kept for audit: admins act on customer accounts here. `role` is the chat role
+ * (user / assistant / tool); assistant turns that called tools keep the calls in `tool_calls`.
+ */
+export const bmateMessages = mysqlTable('bmate_messages', {
+  id:              int('id').primaryKey().autoincrement(),
+  conversation_id: int('conversation_id').notNull(),
+  role:            varchar('role', { length: 16 }).notNull(),
+  content:         text('content'),
+  tool_calls:      text('tool_calls'),
+  tool_call_id:    varchar('tool_call_id', { length: 100 }),
+  created_at:      bigint('created_at', { mode: 'number' }).notNull(),
+  // On the admin's message: how that turn went (the usage line under the chat box).
+  turn_ms:         int('turn_ms'),
+  input_tokens:    int('input_tokens'),
+  output_tokens:   int('output_tokens'),
+  /** Prompt size of the turn's last model call: how full the model's context was. */
+  context_tokens:  int('context_tokens'),
+  model:           varchar('model', { length: 64 }),
+  ai_calls:        int('ai_calls'),
+}, (t) => [
+  index('idx-bmate_messages-conversation').on(t.conversation_id, t.id),
+]);
+
+/**
+ * A change B Mate proposed. Nothing reaches Amazon until the admin presses Confirm: the
+ * model can only create a `pending` row, and only the confirm endpoint executes it.
+ */
+export const bmateActions = mysqlTable('bmate_actions', {
+  id:              int('id').primaryKey().autoincrement(),
+  conversation_id: int('conversation_id').notNull(),
+  admin_id:        int('admin_id').notNull(),
+  user_id:         int('user_id').notNull(),
+  marketplace_id:  varchar('marketplace_id', { length: 50 }).notNull(),
+  tool:            varchar('tool', { length: 64 }).notNull(),
+  args:            text('args').notNull(),
+  // What will happen, in plain words, shown on the confirm card.
+  summary:         text('summary').notNull(),
+  // 'pending' | 'done' | 'failed' | 'cancelled'
+  status:          varchar('status', { length: 16 }).notNull(),
+  result:          text('result'),
+  created_at:      bigint('created_at', { mode: 'number' }).notNull(),
+  decided_at:      bigint('decided_at', { mode: 'number' }),
+}, (t) => [
+  index('idx-bmate_actions-conversation').on(t.conversation_id),
+]);

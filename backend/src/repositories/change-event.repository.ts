@@ -10,6 +10,7 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { noEmDash } from '../utils/plain-text.util.js';
 
 export interface ChangeEventRow {
   id: number;
@@ -115,11 +116,111 @@ function mapRow(r: RowDataPacket): ChangeEventRow {
   };
 }
 
+/**
+ * One History card = one thing (entity type + id) and one KIND of change. "Added" and
+ * "on/off" are the same switch, so they share a card; a row with no entity id (an old
+ * imported record) is a card of its own.
+ */
+const GROUP_KEY_SQL =
+  `entity_type, COALESCE(entity_id, CONCAT('#', id)), CASE WHEN field IN ('created','state') THEN 'state' ELSE field END`;
+
+/** The WHERE clause every History list shares. */
+function filtersFor(q: HistoryListQuery): { where: string[]; params: unknown[] } {
+  const where: string[] = ['marketplace_id = ?'];
+  const params: unknown[] = [q.marketplaceId];
+  if (q.who === 'you') where.push(`source = 'you'`);
+  else if (q.who === 'auto') where.push(`source <> 'you'`);
+  else if (q.who === 'autopilot') {
+    const ids = q.autopilotRuleIds ?? [];
+    where.push(ids.length
+      ? `(source = 'autopilot' OR (source IN ('rule','harvest') AND source_id IN (${ids.map(() => '?').join(',')})))`
+      : `source = 'autopilot'`);
+    params.push(...ids);
+  }
+  if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
+  if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
+  if (q.ruleId != null) { where.push('source_id = ?'); params.push(q.ruleId); }
+  if (q.search) {
+    where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
+    const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    params.push(like, like, like);
+  }
+  return { where, params };
+}
+
 export const changeEventRepository = {
   /**
    * One page of History, newest first. Asks for one extra row to learn whether there is a
    * next page without a COUNT(*) over a table that grows forever.
    */
+  /**
+   * The History page: ONE card per thing and kind of change — the newest change of a
+   * keyword's bid, of its on/off switch, of a campaign's budget — newest first. Older changes
+   * of the same thing are fetched with `groupRows` when the seller opens them.
+   *
+   * The filters pick which cards appear (a card shows when its thing changed inside them);
+   * the card itself is always that thing's newest matching change.
+   */
+  async listGroups(dbName: string, q: HistoryListQuery): Promise<{ rows: ChangeEventRow[]; hasMore: boolean }> {
+    const pool = getTenantPool(dbName);
+    const { where, params } = filtersFor(q);
+    const offset = Math.max(0, (q.page - 1) * q.pageSize);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM (
+         SELECT e.*, ROW_NUMBER() OVER (
+                  PARTITION BY ${GROUP_KEY_SQL}
+                  ORDER BY created_at DESC, id DESC) AS rn
+           FROM change_events e
+          WHERE ${where.join(' AND ')}
+       ) g
+       WHERE g.rn = 1
+       ORDER BY g.created_at DESC, g.id DESC
+       LIMIT ? OFFSET ?`,
+      [...params, q.pageSize + 1, offset],
+    );
+    const mapped = (rows as RowDataPacket[]).map(mapRow);
+    return { rows: mapped.slice(0, q.pageSize), hasMore: mapped.length > q.pageSize };
+  },
+
+  /** How many changes each group on a page has, all time. Keyed by timelineKey. */
+  async groupCounts(
+    dbName: string, marketplaceId: string, rows: Array<Pick<ChangeEventRow, 'entity_id'>>,
+  ): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const ids = [...new Set(rows.map((r) => r.entity_id).filter((v): v is string => !!v))];
+    if (!ids.length) return out;
+    const pool = getTenantPool(dbName);
+    const [res] = await pool.query<RowDataPacket[]>(
+      `SELECT entity_type, entity_id,
+              CASE WHEN field IN ('created','state') THEN 'state' ELSE field END AS f,
+              COUNT(*) AS n
+         FROM change_events
+        WHERE marketplace_id = ? AND entity_id IN (${marks(ids.length)})
+        GROUP BY entity_type, entity_id, f`,
+      [marketplaceId, ...ids],
+    );
+    for (const r of res as RowDataPacket[]) {
+      out.set(timelineKey(String(r['entity_type']), String(r['entity_id']), String(r['f'])), Number(r['n']));
+    }
+    return out;
+  },
+
+  /** Every change of one thing and kind, newest first — "View older changes". */
+  async groupRows(
+    dbName: string, marketplaceId: string, entityType: string, entityId: string, field: string, limit = 200,
+  ): Promise<ChangeEventRow[]> {
+    const pool = getTenantPool(dbName);
+    const fields = field === 'created' || field === 'state' ? ['created', 'state'] : [field];
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM change_events
+        WHERE marketplace_id = ? AND entity_type = ? AND entity_id = ? AND field IN (${marks(fields.length)})
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?`,
+      [marketplaceId, entityType, entityId, ...fields, limit],
+    );
+    return (rows as RowDataPacket[]).map(mapRow);
+  },
+
   async list(dbName: string, q: HistoryListQuery): Promise<{ rows: ChangeEventRow[]; hasMore: boolean }> {
     const pool = getTenantPool(dbName);
     const where: string[] = ['marketplace_id = ?'];
@@ -211,7 +312,7 @@ export const changeEventRepository = {
       `SELECT id, name FROM master_rule_data WHERE id IN (${marks(uniq.length)})`,
       uniq,
     ).catch(() => [[] as RowDataPacket[], null] as const);
-    for (const r of rows as RowDataPacket[]) if (r['name']) out.set(Number(r['id']), String(r['name']));
+    for (const r of rows as RowDataPacket[]) if (r['name']) out.set(Number(r['id']), noEmDash(String(r['name'])));
     return out;
   },
 

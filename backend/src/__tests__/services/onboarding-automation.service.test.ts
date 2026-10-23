@@ -18,7 +18,9 @@ vi.mock('../../repositories/user.repository.js', () => ({
   userRepository: { findById: vi.fn(), setAutomationChoice: vi.fn() },
 }));
 vi.mock('../../services/autopilot.service.js', () => ({
-  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn() },
+  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn(), averageCpc: vi.fn(async () => 0.8) },
+  defaultBidLimits: (cpc: number | null, l: { minBid: number | null }) => ({ bid_floor: l.minBid ?? 0.02, bid_ceiling: Math.round((cpc ?? 0) * 3 * 100) / 100 }),
+  normalizeAsins: (a: unknown[]) => (a as string[]).map((x) => String(x).toUpperCase()).filter((x) => /^[A-Z0-9]{10}$/.test(x)),
 }));
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 vi.mock('../../utils/logger.js', () => ({
@@ -110,10 +112,10 @@ describe('auto, the guards that run before anything is written', () => {
 });
 
 describe('auto, what it writes', () => {
-  it('switches Autopilot on in auto mode, never suggest', async () => {
-    // The wizard offers two answers. A seller who chose "automate it" and silently got a
-    // mode where nothing reaches Amazon until they approve it was not given what they asked
-    // for, and would have no reason to go looking for the approval.
+  it('switches Autopilot on in auto mode unless the seller asked to approve first', async () => {
+    // A seller who chose "do it for me" and silently got a mode where nothing reaches Amazon
+    // until they approve it was not given what they asked for. "Ask me first" is only ever
+    // the seller's own explicit choice.
     await onboardingAutomationService.apply(USER, autoInput());
 
     const [, mkt, patch] = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]!;
@@ -267,5 +269,38 @@ describe('needsPrompt', () => {
   it('is false for an unknown user rather than throwing', async () => {
     vi.mocked(userRepository.findById).mockResolvedValue(undefined as never);
     expect(await onboardingAutomationService.needsPrompt(USER)).toBe(false);
+  });
+});
+
+
+describe('auto, the Autopilot setup dialog', () => {
+  it('uses "Ask me first" only when the seller picked it', async () => {
+    await onboardingAutomationService.apply(USER, autoInput({ mode: 'suggest' }));
+    expect(vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]![2]).toMatchObject({ mode: 'suggest' });
+  });
+
+  it("lets the AI set blank bid limits from the marketplace minimum and the account own clicks", async () => {
+    await onboardingAutomationService.apply(USER, autoInput({ bid_floor: null, bid_ceiling: null }));
+    const patch = vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]![2] as Record<string, number>;
+    expect(patch['bid_floor']).toBeGreaterThan(0);
+    expect(patch['bid_ceiling']).toBeGreaterThan(patch['bid_floor']!);
+  });
+
+  it('keeps limits the seller typed', async () => {
+    await onboardingAutomationService.apply(USER, autoInput({ bid_floor: 0.3, bid_ceiling: 1.75 }));
+    expect(vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]![2]).toMatchObject({ bid_floor: 0.3, bid_ceiling: 1.75 });
+  });
+
+  it('stores the monthly budget and the chosen products', async () => {
+    await onboardingAutomationService.apply(USER, autoInput({ monthly_budget_cap: 3000, included_asins: ['b0c1234567'] }));
+    expect(vi.mocked(autopilotRepository.upsertSettings).mock.calls[0]![2]).toMatchObject({
+      monthly_budget_cap: 3000, included_asins: ['B0C1234567'],
+    });
+  });
+
+  it('refuses a zero budget and ASINs that are not ASINs, before writing anything', async () => {
+    await expect(onboardingAutomationService.apply(USER, autoInput({ monthly_budget_cap: 0 }))).rejects.toThrow(/budget/);
+    await expect(onboardingAutomationService.apply(USER, autoInput({ included_asins: ['nope'] }))).rejects.toThrow(/ASIN/);
+    expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
   });
 });

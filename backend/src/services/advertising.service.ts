@@ -2275,9 +2275,16 @@ export const advertisingService = {
               mode,
             );
             try {
-              await client.createProductAds(adItems);
-              paEvent.status    = 'applied';
-              paEvent.new_value = { count: adItems.length };
+              // Amazon answers per product: count what it accepted instead of assuming all.
+              const res = await client.createProductAds(adItems);
+              const created = res.filter((r) => r.code === 'SUCCESS').length;
+              const rejected = res.filter((r) => r.code !== 'SUCCESS');
+              paEvent.status    = created === 0 && rejected.length ? 'failed' : 'applied';
+              paEvent.new_value = { count: adItems.length, created, failed: rejected.length };
+              if (rejected.length) {
+                paEvent.error = `${rejected.length} of ${adItems.length} products not added: ${rejected[0]?.details ?? rejected[0]?.code ?? 'Amazon refused them'}`;
+                logger.warn(`[createCampaign] product ads: ${paEvent.error}`);
+              }
             } catch (err) {
               paEvent.status = 'failed';
               paEvent.error  = err instanceof Error ? err.message : 'Amazon product ads API error';
@@ -2473,6 +2480,7 @@ export const advertisingService = {
       ...(body.state         !== undefined && { state: body.state }),
       ...(body.budget        !== undefined && { budget: { budgetType: body.budget_type ?? 'DAILY', budget: body.budget } }),
       ...(body.end_date      !== undefined && { endDate: body.end_date }),
+      ...(body.portfolio_id  !== undefined && { portfolioId: body.portfolio_id }),
     };
 
     // Build bidding object when strategy or placement adjustments are provided

@@ -8,6 +8,7 @@ import keywordManagement from "./keyword-management";
 import manageUser from "./manage-user";
 import manageAgencies from "./manage-agencies";
 import emailLogs from "./email-logs";
+import bMate from "./b-mate";
 import history from "./history";
 import masterTable from "./master-table";
 import productAnalytics from "./product-analytics";
@@ -16,6 +17,7 @@ import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
+import { isAdminSession } from "../../../../core/auth/adminSession";
 import userAccounts from "./user-accounts";
 
 const getSidebarPayload = () => {
@@ -31,6 +33,10 @@ const getSidebarPayload = () => {
   return {
     users: [
       ...dashboard,
+      // B Mate: only when an ADMIN is inside this account through "Login as user" (the token's
+      // imp claim). An agency inside its client also has login_source "switch_user", so that
+      // flag is not enough.
+      ...(isAdminSession() ? bMate : []),
       ...campaignManagement,
       ...ruleManagement(),
       // ...masterTable,

@@ -323,6 +323,23 @@ function amazonRefreshError(status: number, body: string): Error {
   return new Error(`Advertising token refresh failed: HTTP ${status}: ${body}`);
 }
 
+/**
+ * v2-style { strategy, adjustments[{ predicate, percentage }] } merged onto the live v3
+ * dynamicBidding. Pure, for the tests. A 0% placement is dropped (that is "no boost").
+ */
+export function mergeDynamicBidding(
+  live: { strategy?: string | null; placementBidding?: Array<{ placement: string; percentage: number }> } | null,
+  change: { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> },
+): { strategy: string; placementBidding: Array<{ placement: string; percentage: number }> } {
+  const byPlacement = new Map<string, number>();
+  for (const pb of live?.placementBidding ?? []) byPlacement.set(pb.placement, Number(pb.percentage));
+  for (const a of change.adjustments ?? []) byPlacement.set(a.predicate, Number(a.percentage));
+  return {
+    strategy: change.strategy ?? live?.strategy ?? 'LEGACY_FOR_SALES',
+    placementBidding: [...byPlacement].filter(([, pct]) => pct > 0).map(([placement, percentage]) => ({ placement, percentage })),
+  };
+}
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -627,16 +644,9 @@ export class AmazonAdvertisingClient {
 
   async updateCampaign(payload: CampaignUpdatePayload): Promise<AdApiUpdateResponse[]> {
     // SP v3 — replaces deprecated PUT /v2/sp/campaigns
-    const v3Body: Record<string, unknown> = { campaignId: payload.campaignId };
-    if (payload.state)            v3Body.state   = payload.state;
-    if ((payload as any).name)    v3Body.name    = (payload as any).name;
-    if (payload.budget)           v3Body.budget  = payload.budget;
-    if ((payload as any).endDate) v3Body.endDate = (payload as any).endDate;
-    if ((payload as any).bidding) v3Body.bidding = (payload as any).bidding;
-
     const raw = await this.put(
       '/sp/campaigns',
-      { campaigns: [v3Body] },
+      { campaigns: [await this.toV3Campaign(payload)] },
       'application/vnd.spCampaign.v3+json',
     );
     return this.normalizeUpdateResponse(raw);
@@ -644,17 +654,32 @@ export class AmazonAdvertisingClient {
 
   // SP bulk update — v3 wraps all payloads in one request
   async bulkUpdateSPCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const campaigns = payloads.map(p => {
-      const v3: Record<string, unknown> = { campaignId: p.campaignId };
-      if (p.state)            v3.state   = p.state;
-      if ((p as any).name)    v3.name    = (p as any).name;
-      if (p.budget)           v3.budget  = p.budget;
-      if ((p as any).endDate) v3.endDate = (p as any).endDate;
-      if ((p as any).bidding) v3.bidding = (p as any).bidding;
-      return v3;
-    });
+    const campaigns = await Promise.all(payloads.map((p) => this.toV3Campaign(p)));
     const raw = await this.put('/sp/campaigns', { campaigns }, 'application/vnd.spCampaign.v3+json');
     return this.normalizeUpdateResponse(raw);
+  }
+
+  /**
+   * One SP campaign update in v3 shape.
+   *
+   * v3 has no `bidding`: it is `dynamicBidding { strategy, placementBidding[] }`, with
+   * placements named `placement` (v2 said `predicate`), and the placement list REPLACES the
+   * live one. Sending the v2 shape (as this did) changed nothing, so the bid strategy and
+   * placement boosts could not be edited. A partial change is merged with the live values,
+   * so raising top of search does not wipe the product-page boost.
+   */
+  private async toV3Campaign(p: CampaignUpdatePayload): Promise<Record<string, unknown>> {
+    const v3: Record<string, unknown> = { campaignId: p.campaignId };
+    if (p.state)       v3['state']       = p.state;
+    if (p.name)        v3['name']        = p.name;
+    if (p.budget)      v3['budget']      = p.budget;
+    if (p.endDate)     v3['endDate']     = p.endDate;
+    if (p.portfolioId) v3['portfolioId'] = p.portfolioId;
+    if (p.bidding && (p.bidding.strategy || p.bidding.adjustments?.length)) {
+      // Always from the live values, and no fallback: guessing them could wipe a boost.
+      v3['dynamicBidding'] = mergeDynamicBidding(await this.getCampaignBidding(p.campaignId), p.bidding);
+    }
+    return v3;
   }
 
   // SB (Sponsored Brands) campaigns are on the v4 API. Verified live: the old
@@ -1317,8 +1342,14 @@ export class AmazonAdvertisingClient {
       ...(a.sku  && { sku:  a.sku  }),
       state: a.state ?? 'ENABLED',
     }));
-    const raw = await this.post<unknown>('/sp/productAds', { productAds }, 'application/vnd.spProductAd.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    // In batches, like the bulk updates: one request with hundreds of products can hit
+    // Amazon's per-call array limit. Results come back in the same order as `ads`.
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < productAds.length; i += BULK_UPDATE_CHUNK) {
+      const raw = await this.post<unknown>('/sp/productAds', { productAds: productAds.slice(i, i + BULK_UPDATE_CHUNK) }, 'application/vnd.spProductAd.v3+json');
+      out.push(...this.normalizeUpdateResponse(raw));
+    }
+    return out;
   }
 
   /**
@@ -1625,8 +1656,17 @@ export class AmazonAdvertisingClient {
 
   // ── Placement ───────────────────────────────────────────────────────────────
 
-  async getCampaignBidding(campaignId: string): Promise<Record<string, unknown>> {
-    return this.get<Record<string, unknown>>(`/v2/sp/campaigns/${campaignId}`);
+  /** An SP campaign's bid strategy and placement boosts, live (v3; the v2 GET is gone, 404). */
+  async getCampaignBidding(campaignId: string): Promise<{ campaignId: string; strategy: string | null; placementBidding: Array<{ placement: string; percentage: number }> }> {
+    const r = await this.post<{ campaigns?: Array<Record<string, unknown>> }>(
+      '/sp/campaigns/list',
+      { campaignIdFilter: { include: [String(campaignId)] } },
+      'application/vnd.spCampaign.v3+json',
+    );
+    const c = r?.campaigns?.[0];
+    if (!c) throw new Error('Campaign not found on Amazon');
+    const db = (c['dynamicBidding'] ?? {}) as { strategy?: string; placementBidding?: Array<{ placement: string; percentage: number }> };
+    return { campaignId: String(campaignId), strategy: db.strategy ?? null, placementBidding: db.placementBidding ?? [] };
   }
 
   async updateCampaignBidding(

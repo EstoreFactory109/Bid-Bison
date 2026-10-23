@@ -36,64 +36,12 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { routeKey, sendRestore } from './change-history.service.js';
 import { changeEventService, acceptedIds, type ChangeEventInput } from './change-event.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
-import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger } from '../utils/logger.js';
+import { getPresetByName } from '../config/rule-presets.js';
+import { noEmDash } from '../utils/plain-text.util.js';
+import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
 
 export const HISTORY_PAGE_SIZE = 50;
-
-/**
- * Which value an undo puts back, for bids and budgets:
- *   last    the value just before THIS change (the default, one step back);
- *   first   the very first value we know of, before any change at all;
- *   custom  a number the seller types.
- * Everything else (on/off, added, blocked) only has one way back, so it is always `last`.
- */
-export type UndoMode = 'last' | 'first' | 'custom';
-export interface UndoChoice { mode: UndoMode; value?: number }
-
-export interface UndoOptions {
-  /** Whether this change offers the three choices at all (bids and budgets only). */
-  choosable: boolean;
-  field: string;
-  current: string | null;
-  last: string | null;
-  first: string | null;
-  /** Unix seconds the first value dates from. */
-  first_at: number | null;
-  min: number | null;
-  decimals: number;
-  currency: string;
-}
-
-/** Highest bid / budget a typed value may be: a guard against a slipped extra zero. */
-const MAX_TYPED = { bid: 1000, budget: 1_000_000 } as const;
-
-/**
- * The value an undo will send, or a refusal the seller can read. Pure, for the tests.
- */
-export function resolveUndoValue(
-  row: Pick<ChangeEventRow, 'field' | 'old_value'>,
-  choice: UndoChoice,
-  first: string | null,
-  limits: { min: number | null; decimals: number },
-): string {
-  if (row.field !== 'bid' && row.field !== 'budget') return String(row.old_value);
-  if (choice.mode === 'first') {
-    if (first == null) throw new UndoRefused('We do not know its first value.');
-    return first;
-  }
-  if (choice.mode === 'custom') {
-    const n = Number(choice.value);
-    const what = row.field;
-    if (!Number.isFinite(n) || n <= 0) throw new UndoRefused(`Please type a ${what} bigger than 0.`);
-    const min = row.field === 'bid' ? (limits.min ?? 0.02) : 1;
-    if (n < min) throw new UndoRefused(`The ${what} cannot be lower than ${min}.`);
-    if (n > MAX_TYPED[row.field]) throw new UndoRefused(`That ${what} looks too big. Please check it.`);
-    const f = 10 ** limits.decimals;
-    return String(Math.round(n * f) / f);
-  }
-  return String(row.old_value);
-}
 
 /**
  * A sync newer than the change by at least this much, showing a different value, means the
@@ -102,9 +50,29 @@ export function resolveUndoValue(
  */
 const SYNC_SLACK_SECONDS = 15 * 60;
 
+/**
+ * Bid Bison's own names without em dashes: a strategy row's name and values (they are
+ * preset names) and the rule that made a change. A seller's campaign and keyword names are
+ * left as they are.
+ */
+export function plainNames<T extends ChangeEventRow>(r: T): T {
+  const strategy = r.entity_type === 'strategy';
+  return {
+    ...r,
+    source_name: noEmDash(r.source_name),
+    entity_label: strategy ? noEmDash(r.entity_label) : r.entity_label,
+    old_value: strategy ? noEmDash(r.old_value) : r.old_value,
+    new_value: strategy ? noEmDash(r.new_value) : r.new_value,
+  };
+}
+
 export interface HistoryItem extends ChangeEventRow {
   can_undo: boolean;
   cant_undo_reason: string | null;
+  /** How many OLDER changes of the same thing and kind exist ("View older changes (N)"). */
+  older_count: number;
+  /** What the change did, when there are numbers to say it with. */
+  effect: ChangeEffect | null;
 }
 
 export interface HistoryPage {
@@ -124,6 +92,7 @@ const UNDOABLE_FIELDS: Record<string, string[]> = {
   portfolio:        ['budget'],
   product_ad:       ['state'],
   negative_keyword: ['created'],
+  strategy:         ['strategy'],
   negative_target:  ['created'],
 };
 
@@ -146,8 +115,8 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
   if (row.entity_type === 'schedule') {
     return 'Turn schedules on or off on the Day Parting page.';
   }
-  if (row.entity_type === 'strategy') {
-    return 'Use "Change strategy" on the AI Strategies page to switch it back.';
+  if (row.entity_type === 'strategy' && !getPresetByName(row.old_value)) {
+    return "We can't tell which strategy it was before, so switch it on the AI Strategies page.";
   }
   if (row.field === 'removed' || row.old_value?.toUpperCase() === 'ARCHIVED' || row.new_value?.toUpperCase() === 'ARCHIVED') {
     return "Amazon doesn't let removed things come back. You can add it again instead.";
@@ -178,14 +147,14 @@ export const changeUndoService = {
     // Autopilot works through ordinary rules, so its changes are stored as source "rule";
     // they are told apart by whether Autopilot owns the rule.
     const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplaceId).catch(() => new Set<number>());
-    const { rows, hasMore } = await changeEventRepository.list(dbName, {
+    const { rows, hasMore } = await changeEventRepository.listGroups(dbName, {
       autopilotRuleIds: [...owned],
       marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null, ruleId: q.ruleId ?? null,
       search: q.search.trim().slice(0, 100),
       page, pageSize: HISTORY_PAGE_SIZE,
     });
 
-    const [latest, rules, campaigns] = await Promise.all([
+    const [latest, rules, campaigns, counts, effects] = await Promise.all([
       changeEventRepository.latestIds(dbName, q.marketplaceId, rows),
       changeEventRepository.ruleNames(
         dbName, rows.filter((r) => r.source !== 'you' && !r.source_name && r.source_id).map((r) => Number(r.source_id)),
@@ -194,6 +163,9 @@ export const changeUndoService = {
         dbName, q.marketplaceId,
         rows.filter((r) => !r.campaign_name && r.campaign_id).map((r) => String(r.campaign_id)),
       ),
+      changeEventRepository.groupCounts(dbName, q.marketplaceId, rows),
+      // A card is its thing's newest change, so its numbers run up to yesterday.
+      changeEffectService.effectsFor(dbName, q.marketplaceId, rows),
     ]);
 
     const items = rows.map((r): HistoryItem => {
@@ -209,33 +181,50 @@ export const changeUndoService = {
         source_name: r.source_name ?? (r.source_id ? rules.get(r.source_id) ?? null : null),
         can_undo: reason == null,
         cant_undo_reason: reason,
+        older_count: r.entity_id
+          ? Math.max(0, (counts.get(timelineKey(r.entity_type, r.entity_id, r.field)) ?? 1) - 1)
+          : 0,
+        effect: effects.get(r.id) ?? null,
       };
-    });
+    }).map(plainNames);
 
     return { items, has_more: hasMore, page, currency: currencySymbolFor(q.marketplaceId) };
   },
 
-  /** What the Undo dialog can offer for one change. */
-  async undoOptions(dbName: string, marketplaceId: string, id: number): Promise<UndoOptions> {
-    const row = await changeEventRepository.getById(dbName, id);
-    if (!row || row.marketplace_id !== marketplaceId) throw new UndoRefused('That change was not found.');
-    const limits = getBidLimits(marketplaceId);
-    const currency = currencySymbolFor(marketplaceId);
-    const choosable = (row.field === 'bid' || row.field === 'budget') && !!row.entity_id;
-    const first = choosable
-      ? await changeEventRepository.firstValue(dbName, marketplaceId, row.entity_type, String(row.entity_id), row.field as 'bid' | 'budget')
-      : null;
-    return {
-      choosable,
-      field: row.field,
-      current: row.new_value,
-      last: row.old_value,
-      first: first?.value ?? null,
-      first_at: first?.at ?? null,
-      min: row.field === 'bid' ? (limits.minBid ?? 0.02) : row.field === 'budget' ? 1 : null,
-      decimals: limits.decimals,
-      currency,
-    };
+  /**
+   * "View older changes": every change of one thing and kind, newest first, each with what it
+   * did. Each change's numbers run only up to the next change, so a later change's effect is
+   * never credited to an earlier one. Only the newest can be undone.
+   */
+  async group(
+    dbName: string,
+    q: { marketplaceId: string; entityType: string; entityId: string; field: string },
+  ): Promise<{ items: HistoryItem[]; currency: string }> {
+    const rows = await changeEventRepository.groupRows(dbName, q.marketplaceId, q.entityType, q.entityId, q.field);
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplaceId).catch(() => new Set<number>());
+    const next = new Map<number, number | null>();
+    rows.forEach((r, i) => next.set(r.id, i === 0 ? null : rows[i - 1]!.created_at));
+    const [rules, effects] = await Promise.all([
+      changeEventRepository.ruleNames(
+        dbName, rows.filter((r) => r.source !== 'you' && !r.source_name && r.source_id).map((r) => Number(r.source_id)),
+      ),
+      changeEffectService.effectsFor(dbName, q.marketplaceId, rows, next),
+    ]);
+    const newestId = rows[0]?.id;
+    const items = rows.map((r): HistoryItem => {
+      const reason = cantUndoReason(r, newestId);
+      const byAutopilot = (r.source === 'rule' || r.source === 'harvest') && r.source_id != null && owned.has(r.source_id);
+      return {
+        ...r,
+        source: byAutopilot ? 'autopilot' : r.source,
+        source_name: r.source_name ?? (r.source_id ? rules.get(r.source_id) ?? null : null),
+        can_undo: reason == null,
+        cant_undo_reason: reason,
+        older_count: 0,
+        effect: effects.get(r.id) ?? null,
+      };
+    }).map(plainNames);
+    return { items, currency: currencySymbolFor(q.marketplaceId) };
   },
 
   // ─── undo ──────────────────────────────────────────────────────────────────
@@ -245,7 +234,6 @@ export const changeUndoService = {
     userId: string,
     marketplaceId: string,
     id: number,
-    choice: UndoChoice = { mode: 'last' },
   ): Promise<{ undo_id: number | null; message: string }> {
     const row = await changeEventRepository.getById(dbName, id);
     if (!row || row.marketplace_id !== marketplaceId) throw new UndoRefused('That change was not found.');
@@ -260,24 +248,26 @@ export const changeUndoService = {
     const entityId = String(row.entity_id);
     let undoEvent: Omit<ChangeEventInput, 'marketplace_id' | 'source' | 'undo_of_id'>;
 
-    if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
+    if (row.entity_type === 'strategy') {
+      // Back to the strategy it had before this change, on the same campaigns and settings.
+      const preset = getPresetByName(row.old_value);
+      if (!preset) throw new UndoRefused("We can't tell which strategy it was before.");
+      const { rulePresetService } = await import('./rule-preset.service.js');
+      try {
+        await rulePresetService.changeStrategy(userId, Number(entityId), { marketplace_id: marketplaceId, preset_key: preset.key }, { recordHistory: false });
+      } catch (err) {
+        throw new UndoRefused((err as Error).message);
+      }
+      undoEvent = { ...context(row), field: 'strategy', old_value: row.new_value, new_value: preset.name };
+    } else if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
       await removeNegative(dbName, userId, marketplaceId, row);
       undoEvent = { ...context(row), field: 'removed' };
     } else {
       // Adding a keyword is undone by PAUSING it: Amazon's remove is permanent, a pause is not,
       // and a paused keyword spends nothing.
       const field = row.field === 'created' ? 'state' : row.field;
-      let target = row.field === 'created' ? 'PAUSED' : String(row.old_value);
-      if ((field === 'bid' || field === 'budget') && choice.mode !== 'last') {
-        const first = choice.mode === 'first'
-          ? (await changeEventRepository.firstValue(dbName, marketplaceId, row.entity_type, entityId, field))?.value ?? null
-          : null;
-        const limits = getBidLimits(marketplaceId);
-        target = resolveUndoValue(row, choice, first, { min: limits.minBid, decimals: limits.decimals });
-      }
-      if ((field === 'bid' || field === 'budget') && Math.abs(Number(target) - Number(row.new_value)) < 0.005) {
-        throw new UndoRefused(`It is already ${currencySymbolFor(marketplaceId)}${Number(target).toFixed(2)}.`);
-      }
+      // One step back, always: the value just before this change.
+      const target = row.field === 'created' ? 'PAUSED' : String(row.old_value);
       const before = row.field === 'created' ? 'ENABLED' : row.new_value;
       await sendOne(dbName, marketplaceId, row, field as 'bid' | 'budget' | 'state', target);
       await updateLocalCopy(dbName, marketplaceId, row, field, target);
@@ -290,8 +280,7 @@ export const changeUndoService = {
     await changeEventRepository.markUndone(dbName, row.id, undoId);
 
     logger.info(`history: change ${row.id} undone (${row.entity_type} ${entityId} ${row.field}) in ${dbName}`);
-    const sent = row.field === 'bid' || row.field === 'budget' ? undoEvent.new_value : undefined;
-    return { undo_id: undoId, message: doneMessage(row, currencySymbolFor(marketplaceId), sent == null ? undefined : String(sent)) };
+    return { undo_id: undoId, message: doneMessage(row, currencySymbolFor(marketplaceId)) };
   },
 };
 
@@ -315,18 +304,16 @@ function context(row: ChangeEventRow) {
 }
 
 /** The "Done!" line, in the same words the page uses. */
-export function doneMessage(row: ChangeEventRow, currency: string, sentValue?: string): string {
+export function doneMessage(row: ChangeEventRow, currency: string): string {
   const money = (v: string | null): string => (v == null ? '' : `${currency}${Number(v).toFixed(2)}`);
   if (row.field === 'created') {
     return row.entity_type.startsWith('negative')
       ? 'Done! It has been removed.'
       : 'Done! It has been paused, so it will not spend anything.';
   }
-  // A value the seller chose (first / typed) is "now", not "again".
-  const custom = sentValue != null && Number(sentValue) !== Number(row.old_value);
-  const v = money(custom ? (sentValue as string) : row.old_value);
-  if (row.field === 'bid') return custom ? `Done! The bid is now ${v}.` : `Done! The bid is ${v} again.`;
-  if (row.field === 'budget') return custom ? `Done! The budget is now ${v}.` : `Done! The budget is ${v} again.`;
+  if (row.field === 'strategy') return `Done! It is back on "${noEmDash(row.old_value)}". Bids follow it from the next run.`;
+  if (row.field === 'bid') return `Done! The bid is ${money(row.old_value)} again.`;
+  if (row.field === 'budget') return `Done! The budget is ${money(row.old_value)} again.`;
   return `Done! It is ${String(row.old_value).toUpperCase() === 'PAUSED' ? 'paused' : 'on'} again.`;
 }
 

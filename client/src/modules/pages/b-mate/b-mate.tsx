@@ -1,0 +1,569 @@
+import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
+import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Link, Navigate } from "react-router-dom";
+import { httpClient } from "../../../core/api/httpClient";
+import { API_BASE_URL } from "../../../core/api/endpointConfig";
+import { getAuthToken } from "../../../core/auth/tokenStorage";
+import { isAdminSession } from "../../../core/auth/adminSession";
+import BetaBadge from "../../../component/beta-badge";
+import { DisplayNotification } from "../../../config";
+
+/**
+ * B Mate, the admin-only AI assistant for the seller account being viewed.
+ *
+ * Shown only when an admin is inside a seller's account through "Login as user" (the sidebar
+ * hides it otherwise, and the API refuses anyone else). Pick a marketplace, then ask in plain
+ * words: "How are sales this month?",
+ * "Which keywords waste money?", "Raise bids on my best keywords", "Build a campaign for
+ * these products". B Mate looks things up in the account and asks follow-up questions
+ * before proposing anything.
+ *
+ * Nothing changes on Amazon from the chat itself. Every change B Mate proposes appears as
+ * a card with Confirm / Cancel, and only Confirm runs it.
+ */
+
+interface Market { marketplace_id: string; name: string | null; currency: string }
+interface Msg { id: number; role: "user" | "assistant"; content: string; created_at: number }
+interface Action {
+  id: number; tool: string; summary: string; status: string; result: unknown; created_at: number;
+  /** Only on a question: its clickable options. */
+  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean } | null;
+}
+interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
+/** How the chat is using the model, for the line under the chat box. */
+interface Usage {
+  context_window: number;
+  context_used_pct: number | null;
+  total_tokens: number;
+  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null; ai_calls: number | null } | null;
+}
+
+const SUGGESTIONS = [
+  "How is this account doing this month?",
+  "Which campaigns waste the most money?",
+  "Show search terms that spend without selling",
+  "Which keywords should get a higher bid?",
+  "Build a new campaign for the best-selling product",
+];
+
+const STATUS_LOOK: Record<string, { color: string; label: string }> = {
+  pending: { color: "orange", label: "Waiting for you" },
+  running: { color: "blue", label: "Running" },
+  done: { color: "green", label: "Done" },
+  failed: { color: "red", label: "Failed" },
+  cancelled: { color: "default", label: "Cancelled" },
+};
+
+/**
+ * Downloads an Excel file B Mate prepared, from the app's own report-export endpoint. It is a
+ * header-authenticated GET, so it is fetched with the session token rather than opened as a link.
+ */
+async function downloadExport(a: Action, marketplaceId: string): Promise<void> {
+  const args = (a.args ?? {}) as { slug?: string; start_date?: string | null; end_date?: string | null; filename?: string };
+  if (!args.slug) return;
+  const q = new URLSearchParams({ marketplace_id: marketplaceId });
+  if (args.start_date) q.set("start_date", args.start_date);
+  if (args.end_date) q.set("end_date", args.end_date);
+  const { token } = getAuthToken();
+  try {
+    const res = await fetch(`${API_BASE_URL}${args.slug}?${q.toString()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      DisplayNotification("error", "B Mate", body?.message || "The file could not be downloaded.");
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = args.filename || "report.xlsx";
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch {
+    DisplayNotification("error", "B Mate", "The file could not be downloaded.");
+  }
+}
+
+/** A small change B Mate ran straight away, without Confirm. */
+const ranAutomatically = (a: Action): boolean => (a.result as { auto?: boolean } | null)?.auto === true;
+
+/** The seller whose account the admin is inside. */
+function currentAccountName(): string {
+  try {
+    const u = JSON.parse(localStorage.getItem("user_data") || "{}");
+    return String(u?.seller_name || u?.name || "this account");
+  } catch {
+    return "this account";
+  }
+}
+
+/** Plain text with **bold**, bullet lines kept, and markdown tables shown as real tables that wrap. */
+function RichText({ text }: { text: string }) {
+  const lines = text.replace(/[—–]/g, "-").split("\n");
+  const bold = (s: string): ReactNode[] =>
+    s.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+      part.startsWith("**") && part.endsWith("**") ? <b key={i}>{part.slice(2, -2)}</b> : <Fragment key={i}>{part}</Fragment>);
+  const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const isRule = (l: string): boolean => /^\s*\|?[\s:|-]+\|?\s*$/.test(l) && l.includes("-");
+
+  // Consecutive "| a | b |" lines form one table.
+  const blocks: Array<{ table: string[][] } | { line: string }> = [];
+  for (const l of lines) {
+    if (l.trim().startsWith("|")) {
+      if (isRule(l)) continue;
+      const last = blocks[blocks.length - 1];
+      if (last && "table" in last) last.table.push(cells(l));
+      else blocks.push({ table: [cells(l)] });
+    } else {
+      blocks.push({ line: l });
+    }
+  }
+
+  return (
+    <div style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>
+      {blocks.map((b, i) => "table" in b ? (
+        <table key={i} className="table table-sm table-row-bordered my-2 fs-7" style={{ width: "100%", tableLayout: "auto" }}>
+          <thead>
+            <tr className="fw-bold text-gray-700">{b.table[0]!.map((c, k) => <th key={k} className="py-1 px-2">{bold(c)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {b.table.slice(1).map((r, n) => (
+              <tr key={n}>{r.map((c, k) => <td key={k} className="py-1 px-2">{bold(c)}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div key={i} style={{ whiteSpace: "pre-wrap", minHeight: b.line.trim() ? undefined : 8 }}>
+          {bold(b.line.replace(/^#{1,4}\s*/, ""))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The height that fills the window from this element's top to the bottom of the screen, like
+ * the other pages (the footer sits below, as it does under a long page). Recomputed on resize;
+ * banners above the page change where it starts, so it is measured rather than fixed.
+ */
+function useFitHeight(ref: RefObject<HTMLDivElement>): number {
+  const [h, setH] = useState(() => (typeof window === "undefined" ? 640 : window.innerHeight - 170));
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = ref.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      setH(Math.max(420, Math.floor(window.innerHeight - top - 16)));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [ref]);
+  return h;
+}
+
+export default function BMate() {
+  // Opened by URL outside an admin's "Login as user" session (e.g. an agency in its client):
+  // nothing to show, and the API would refuse anyway.
+  if (!isAdminSession()) return <Navigate to="/dashboard" replace />;
+  return <BMateChat />;
+}
+
+function BMateChat() {
+  const account = { name: currentAccountName() };
+  const [markets, setMarkets] = useState<Market[]>([]);
+  const [marketId, setMarketId] = useState<string | null>(null);
+  const [convs, setConvs] = useState<Conv[]>([]);
+  const [convId, setConvId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<Msg[]>([]);
+  const [actions, setActions] = useState<Action[]>([]);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [deciding, setDeciding] = useState<number | null>(null);
+  // Always open; only the admin collapses it.
+  const [showChats, setShowChats] = useState(true);
+  const bottom = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const height = useFitHeight(root);
+
+  const loadConversations = async () => {
+    const res = await httpClient.get<any>("bmate/conversations", {}, true);
+    setConvs(res.status ? ((res.data as any)?.data ?? []) : []);
+  };
+
+  useEffect(() => {
+    (async () => {
+      const res = await httpClient.get<any>("bmate/marketplaces", {}, true);
+      const list: Market[] = res.status ? ((res.data as any)?.data ?? []) : [];
+      setMarkets(list);
+      setMarketId(list[0]?.marketplace_id ?? null);
+      if (!res.status) DisplayNotification("error", "B Mate", (res as any)?.message || "Could not load this account.");
+      void loadConversations();
+    })();
+  }, []);
+
+  const applyConversation = (data: any) => {
+    setConvId(Number(data?.conversation?.id) || null);
+    setMessages(data?.messages ?? []);
+    setActions(data?.actions ?? []);
+    setUsage(data?.usage ?? null);
+  };
+
+  const openConversation = async (id: number) => {
+    const res = await httpClient.get<any>(`bmate/conversations/${id}`, {}, true);
+    if (res.status) {
+      const data = (res.data as any)?.data;
+      applyConversation(data);
+      if (data?.conversation?.marketplace_id) setMarketId(String(data.conversation.marketplace_id));
+    }
+  };
+
+  const send = async (message?: string) => {
+    const m = (message ?? text).trim();
+    if (!m || !marketId || sending) return;
+    setSending(true);
+    setText("");
+    // Shown straight away; replaced by the stored conversation when the answer arrives.
+    setMessages((prev) => [...prev, { id: -Date.now(), role: "user", content: m, created_at: Math.floor(Date.now() / 1000) }]);
+    const res = await httpClient.post<any>("bmate/chat", {
+      conversation_id: convId, marketplace_id: marketId, message: m,
+    }, true);
+    setSending(false);
+    if (res.status) {
+      applyConversation((res.data as any)?.data);
+      void loadConversations();
+    } else {
+      DisplayNotification("error", "B Mate", (res as any)?.message || "Something went wrong.");
+    }
+  };
+
+  const decide = async (a: Action, approve: boolean) => {
+    setDeciding(a.id);
+    const res = await httpClient.post<any>(`bmate/actions/${a.id}/${approve ? "confirm" : "cancel"}`, {}, true);
+    setDeciding(null);
+    DisplayNotification(res.status ? "success" : "error", "B Mate", (res as any)?.data?.message || (res as any)?.message || "");
+    if (convId) void openConversation(convId);
+  };
+
+  // Messages and change cards in one timeline, in the order they happened.
+  const timeline = useMemo(() => {
+    const items: Array<{ at: number; key: string; node: "msg" | "action"; msg?: Msg; action?: Action }> = [
+      ...messages.map((m) => ({ at: m.created_at, key: `m${m.id}`, node: "msg" as const, msg: m })),
+      ...actions.map((a) => ({ at: a.created_at + 0.5, key: `a${a.id}`, node: "action" as const, action: a })),
+    ];
+    return items.sort((x, y) => x.at - y.at);
+  }, [messages, actions]);
+
+  useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth" }); }, [timeline.length, sending]);
+
+  const market = markets.find((m) => m.marketplace_id === marketId);
+
+  const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); };
+
+  return (
+    <div ref={root} className="container-fluid" style={{ height, minHeight: 420, overflowX: "hidden" }}>
+      <div className="d-flex gap-4 h-100">
+        {showChats && (
+          <div className="card flex-shrink-0 h-100" style={{ width: 260 }}>
+            <div className="card-body d-flex flex-column p-4" style={{ minHeight: 0 }}>
+              <Button type="primary" ghost block icon={<PlusOutlined />} onClick={newChat}>New chat</Button>
+              <div className="fw-semibold text-muted fs-8 text-uppercase mt-5 mb-1">Marketplace</div>
+              <Select
+                style={{ width: "100%" }}
+                value={marketId ?? undefined}
+                onChange={(v) => { setMarketId(v); newChat(); }}
+                options={markets.map((m) => ({ value: m.marketplace_id, label: `${m.name ?? m.marketplace_id} (${m.currency})` }))}
+                notFoundContent="No connected marketplace"
+              />
+              <div className="fw-semibold text-muted fs-8 text-uppercase mt-5 mb-2">Earlier chats</div>
+              <div className="flex-grow-1 overflow-auto" style={{ minHeight: 0 }}>
+                {convs.length ? convs.map((c) => (
+                  <div
+                    key={c.id}
+                    role="button"
+                    onClick={() => void openConversation(c.id)}
+                    className={`rounded px-3 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
+                    style={{ cursor: "pointer" }}
+                  >
+                    <div className="text-truncate">{c.title || "Chat"}</div>
+                    <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                  </div>
+                )) : <div className="text-muted fs-8">None yet.</div>}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="card flex-grow-1 h-100" style={{ minWidth: 0 }}>
+          <div className="card-header border-0 d-flex align-items-center gap-2 flex-nowrap" style={{ minHeight: 56 }}>
+            <Tooltip title={showChats ? "Hide chats" : "Show chats"}>
+              <Button type="text" icon={showChats ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={() => setShowChats((v) => !v)} />
+            </Tooltip>
+            <div className="fw-bold fs-5 text-truncate">
+              <RobotOutlined className="me-2 text-primary" />B Mate<BetaBadge />
+              <span className="text-muted fw-normal fs-7 ms-2">for {account.name}{market ? ` · ${market.name}` : ""}</span>
+            </div>
+            {!showChats && <Button className="ms-auto" icon={<PlusOutlined />} onClick={newChat}>New chat</Button>}
+          </div>
+
+          <div className="card-body d-flex flex-column pt-0" style={{ minHeight: 0 }}>
+            <div className="flex-grow-1 pe-2" style={{ minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
+              <div style={{ maxWidth: 1100, margin: "0 auto" }}>
+                {!marketId ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="This account has no connected marketplace yet." />
+                ) : !timeline.length && !sending ? (
+                  <div className="text-center py-15">
+                    <RobotOutlined className="text-primary" style={{ fontSize: 44 }} />
+                    <div className="fs-3 fw-bold mt-3">Hi, I am B Mate.</div>
+                    <div className="text-muted mb-6">Ask me anything about {account.name}, or tell me what to change.</div>
+                    <div className="d-flex flex-wrap gap-2 justify-content-center">
+                      {SUGGESTIONS.map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
+                    </div>
+                  </div>
+                ) : (
+                  timeline.map((t) => t.node === "msg" ? (
+                    <div key={t.key} className={`d-flex mb-4 ${t.msg!.role === "user" ? "justify-content-end" : ""}`}>
+                      <div
+                        className={`rounded px-4 py-3 fs-6 ${t.msg!.role === "user" ? "bg-primary text-white" : "bg-light text-gray-900"}`}
+                        style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}
+                      >
+                        <div className={`fs-8 mb-1 ${t.msg!.role === "user" ? "text-white opacity-75" : "text-muted"}`}>
+                          {t.msg!.role === "user" ? <><UserOutlined /> You</> : <><RobotOutlined /> B Mate</>}
+                        </div>
+                        <RichText text={t.msg!.content} />
+                      </div>
+                    </div>
+                  ) : t.action!.tool === "ask_admin" ? (
+                    <QuestionCard
+                      key={t.key}
+                      action={t.action!}
+                      // Only the newest open question takes clicks; older ones are history.
+                      active={t.action!.status === "question" && !sending}
+                      onAnswer={(answer) => void send(answer)}
+                    />
+                  ) : (
+                    <ActionCard
+                      key={t.key}
+                      action={t.action!}
+                      marketId={marketId}
+                      deciding={deciding === t.action!.id}
+                      onDecide={(approve) => void decide(t.action!, approve)}
+                    />
+                  ))
+                )}
+                {sending && <ThinkingIndicator />}
+                <div ref={bottom} />
+              </div>
+            </div>
+
+            <div className="w-100 mt-3" style={{ maxWidth: 1100, margin: "0 auto" }}>
+              <div className="border rounded-3 px-3 py-2 d-flex align-items-end gap-2" style={{ background: "var(--bs-body-bg, #fff)" }}>
+                <Input.TextArea
+                  variant="borderless"
+                  autoSize={{ minRows: 1, maxRows: 6 }}
+                  placeholder="Ask about this account or say what to change"
+                  disabled={!marketId}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onPressEnter={(e) => { if (!e.shiftKey) { e.preventDefault(); void send(); } }}
+                  style={{ padding: "6px 0" }}
+                />
+                <Tooltip title={sending ? "B Mate is answering" : "Send (Enter)"}>
+                  <Button
+                    type="primary"
+                    aria-label="Send"
+                    icon={sending ? <LoadingOutlined /> : <ArrowUpOutlined />}
+                    disabled={!marketId || (!sending && !text.trim())}
+                    onClick={() => void send()}
+                    style={{ width: 36, height: 36, minWidth: 36, padding: 0, borderRadius: 8, flexShrink: 0 }}
+                  />
+                </Tooltip>
+              </div>
+              <UsageLine usage={usage} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const THINKING_WORDS = [
+  "Thinking", "Pondering", "Crunching", "Mulling", "Brewing", "Digging", "Sifting", "Tallying",
+  "Reckoning", "Noodling", "Percolating", "Cooking", "Untangling", "Weighing", "Scanning", "Puzzling",
+  "Calculating", "Simmering", "Combing", "Musing",
+];
+
+/**
+ * Shown while B Mate works, like Claude: a small star that turns and pulses, a playful word that
+ * changes every couple of seconds, and the seconds so far.
+ */
+function ThinkingIndicator() {
+  const pick = (not?: string) => {
+    const pool = THINKING_WORDS.filter((w) => w !== not);
+    return pool[Math.floor(Math.random() * pool.length)]!;
+  };
+  const [word, setWord] = useState(() => pick());
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const words = window.setInterval(() => setWord((w) => pick(w)), 2400);
+    const clock = window.setInterval(() => setSeconds((n) => n + 1), 1000);
+    return () => { window.clearInterval(words); window.clearInterval(clock); };
+  }, []);
+  return (
+    <div className="d-flex align-items-center gap-2 mb-4" aria-live="polite">
+      <style>{`
+        @keyframes bmate-spark { 0% { transform: rotate(0deg) scale(1); opacity: .75 } 50% { transform: rotate(180deg) scale(1.25); opacity: 1 } 100% { transform: rotate(360deg) scale(1); opacity: .75 } }
+        @keyframes bmate-word { from { opacity: 0; transform: translateY(3px) } to { opacity: 1; transform: none } }
+        .bmate-spark { display: inline-block; color: #e8743b; font-size: 18px; line-height: 1; animation: bmate-spark 1.6s ease-in-out infinite; }
+        .bmate-word { animation: bmate-word .3s ease-out; }
+      `}</style>
+      <span className="bmate-spark" aria-hidden="true">✻</span>
+      <span key={word} className="bmate-word fw-semibold" style={{ color: "#e8743b" }}>{word}…</span>
+      <span className="text-muted fs-8">{seconds}s</span>
+    </div>
+  );
+}
+
+const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+
+/** Shown instead of the underlying AI model's name. */
+const BMATE_VERSION = "B-Mate 0.1";
+
+/**
+ * Under the chat box, like the Claude VS Code extension: B Mate's version, how full its context is,
+ * and what the last answer took (time and tokens), plus the whole chat's tokens.
+ */
+function UsageLine({ usage }: { usage: Usage | null }) {
+  const pct = usage?.context_used_pct ?? 0;
+  const tone = pct >= 80 ? "#f1416c" : pct >= 50 ? "#ffc700" : "#50cd89";
+  return (
+    <div className="d-flex align-items-center flex-wrap gap-3 text-muted fs-8 mt-2 px-1">
+      <span className="d-inline-flex align-items-center gap-1"><RobotOutlined /> {BMATE_VERSION}</span>
+      <Tooltip title={usage?.last?.context_tokens != null
+        ? `${usage.last.context_tokens.toLocaleString("en-GB")} of ${usage.context_window.toLocaleString("en-GB")} tokens of context used by the last answer (${usage.context_used_pct}%)`
+        : "How much of the model's memory this chat uses"}>
+        <span className="d-inline-flex align-items-center gap-2">
+          <span style={{ width: 56, height: 5, borderRadius: 3, background: "var(--bs-gray-300, #e4e6ef)", overflow: "hidden", display: "inline-block" }}>
+            <span style={{ width: `${Math.max(pct, usage?.last ? 2 : 0)}%`, height: "100%", background: tone, display: "block" }} />
+          </span>
+          {usage?.last?.context_tokens != null
+            ? `${tokens(usage.last.context_tokens)} / ${tokens(usage.context_window)} context`
+            : `0 / ${tokens(usage?.context_window ?? 128_000)} context`}
+        </span>
+      </Tooltip>
+      {usage?.last ? (
+        <Tooltip title="Tokens used adds up every AI call of the answer: each call re-reads the instructions and the data found so far, so it is larger than the context of one call. Greetings use no AI at all.">
+          <span className="ms-auto">
+            Last answer {usage.last.seconds}s
+            {usage.last.ai_calls != null && <> · {usage.last.ai_calls === 0 ? "no AI" : `${usage.last.ai_calls} AI call${usage.last.ai_calls === 1 ? "" : "s"}`}</>}
+            {" "}· {tokens(usage.last.input_tokens + usage.last.output_tokens)} tokens used · this chat {tokens(usage.total_tokens)}
+          </span>
+        </Tooltip>
+      ) : <span className="ms-auto">Shift+Enter for a new line</span>}
+    </div>
+  );
+}
+
+/** A proposed or finished change, an Excel file, or a small change that already ran. */
+function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Action; marketId: string | null; deciding: boolean; onDecide: (approve: boolean) => void }) {
+  const auto = ranAutomatically(a);
+  const isFile = a.tool === "export_report";
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
+        <div className="d-flex align-items-center gap-2 mb-2">
+          <span className="fw-bold">{isFile ? "Excel file" : auto ? "Small change" : "Proposed change"}</span>
+          <Tag color={STATUS_LOOK[a.status]?.color}>
+            {isFile && a.status === "done" ? "Ready" : auto && a.status === "done" ? "Done automatically" : STATUS_LOOK[a.status]?.label ?? a.status}
+          </Tag>
+        </div>
+        <RichText text={a.summary} />
+        {isFile && a.status === "done" && marketId && (
+          <Button className="mt-3" type="primary" icon={<DownloadOutlined />} onClick={() => void downloadExport(a, marketId)}>
+            Download
+          </Button>
+        )}
+        {auto && !isFile && (
+          <div className="text-muted fs-8 mt-2">
+            Small and easy to take back, so it ran without Confirm.{" "}
+            {a.status !== "done"
+              ? (a.result as { text?: string } | null)?.text
+              : /History page/.test(String((a.result as { undo_hint?: string } | null)?.undo_hint ?? "History page"))
+                ? <>Undo it on the <Link to="/history">History</Link> page.</>
+                : (a.result as { undo_hint?: string } | null)?.undo_hint}
+          </div>
+        )}
+        {a.status === "pending" ? (
+          <div className="d-flex gap-2 mt-3">
+            <Tooltip title="Runs this on the seller's Amazon account now.">
+              <Button type="primary" icon={<CheckOutlined />} loading={deciding} onClick={() => onDecide(true)}>Confirm</Button>
+            </Tooltip>
+            <Button icon={<CloseOutlined />} disabled={deciding} onClick={() => onDecide(false)}>Cancel</Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A question B Mate is asking, as clickable options (like Claude Code's questions). Clicking
+ * an option sends it as the admin's answer; they can also type their own answer in the box
+ * below. When more than one may be picked, options are tick boxes and a Send button.
+ */
+function QuestionCard({ action, active, onAnswer }: { action: Action; active: boolean; onAnswer: (answer: string) => void }) {
+  const options = action.args?.options ?? [];
+  const multi = action.args?.multi_select === true;
+  const [picked, setPicked] = useState<string[]>([]);
+  const answered = (action.result as { answer?: string } | null)?.answer ?? null;
+
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
+        <div className="fw-bold fs-6 mb-3"><QuestionCircleOutlined className="me-2 text-primary" />{action.summary.replace(/[—–]/g, "-")}</div>
+        {action.status === "question" ? (
+          <>
+            <div className="d-flex flex-column gap-2">
+              {options.map((o, i) => multi ? (
+                <Checkbox
+                  key={o.label}
+                  disabled={!active}
+                  checked={picked.includes(o.label)}
+                  onChange={(e) => setPicked((p) => (e.target.checked ? [...p, o.label] : p.filter((x) => x !== o.label)))}
+                >
+                  <span className="fw-semibold">{o.label}</span>
+                  {o.description && <span className="text-muted fs-7"> - {o.description}</span>}
+                </Checkbox>
+              ) : (
+                <Button
+                  key={o.label}
+                  disabled={!active}
+                  onClick={() => onAnswer(o.label)}
+                  className="text-start h-auto py-2"
+                  style={{ whiteSpace: "normal" }}
+                >
+                  <span className="text-muted me-2">{i + 1}.</span>
+                  <span className="fw-semibold">{o.label}</span>
+                  {o.description && <div className="text-muted fs-7 ms-5">{o.description}</div>}
+                </Button>
+              ))}
+            </div>
+            {multi && (
+              <Button type="primary" className="mt-3" disabled={!active || !picked.length} onClick={() => onAnswer(picked.join(", "))}>
+                Send
+              </Button>
+            )}
+            <div className="text-muted fs-8 mt-2">Or type your own answer below.</div>
+          </>
+        ) : (
+          <div className="fs-7">
+            <Tag color="green" bordered={false} className="m-0">Answered</Tag>
+            {answered && <span className="ms-2">{answered}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

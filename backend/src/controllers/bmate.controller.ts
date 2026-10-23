@@ -1,0 +1,68 @@
+/**
+ * bmate.controller.ts — HTTP for B Mate. Reached only by an admin inside a seller's account
+ * ("Login as user", switchedAdminMiddleware): the account is the session's user, the admin is
+ * the impersonator. Thin: the rules live in bmate.service.ts. A refusal is a 400 whose message
+ * is written for the admin.
+ */
+import type { Request, Response } from 'express';
+import { bmateService, BmateRefused } from '../services/bmate.service.js';
+import { logger } from '../utils/logger.js';
+
+function fail(res: Response, err: unknown, where: string): void {
+  const message = err instanceof Error ? err.message : String(err);
+  const forAdmin = err instanceof BmateRefused;
+  if (!forAdmin) logger.error(`bmate: ${where} failed: ${message}`);
+  res.status(forAdmin ? 400 : 500).json({
+    success: false,
+    message: forAdmin ? message : 'B Mate hit a problem. Please try again.',
+    data: null,
+  });
+}
+
+const adminId = (req: Request): number => Number(req.impersonatorId);
+const accountId = (req: Request): number => Number(req.user!.id);
+
+export const bmateController = {
+  async marketplaces(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.marketplaces(accountId(req));
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'marketplaces'); }
+  },
+
+  async conversations(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.listConversations(accountId(req));
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'conversations'); }
+  },
+
+  async conversation(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.getConversation(Number(req.params['id']), accountId(req));
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'conversation'); }
+  },
+
+  async chat(req: Request, res: Response): Promise<void> {
+    try {
+      const b = req.body ?? {};
+      const marketplaceId = String(b.marketplace_id ?? '');
+      if (!marketplaceId) throw new BmateRefused('Pick a marketplace first.');
+      const out = await bmateService.chat(adminId(req), {
+        conversation_id: b.conversation_id ? Number(b.conversation_id) : null,
+        user_id: accountId(req), marketplace_id: marketplaceId, message: String(b.message ?? ''),
+      });
+      const data = await bmateService.getConversation(out.conversation_id, accountId(req));
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'chat'); }
+  },
+
+  async decide(req: Request, res: Response): Promise<void> {
+    try {
+      const approve = req.path.endsWith('/confirm');
+      const out = await bmateService.decide(adminId(req), accountId(req), Number(req.params['id']), approve);
+      res.json({ success: true, message: out.text, data: out });
+    } catch (err) { fail(res, err, 'decide'); }
+  },
+};

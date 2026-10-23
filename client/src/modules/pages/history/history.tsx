@@ -27,7 +27,7 @@ import {
   getPreferredMarketplaceId,
 } from "../../../config";
 import { DEMO_MARKETPLACE } from "../autopilot/lib/demo";
-import { dayHeading, describe, type ChangeKind, type HistoryItem } from "./lib/describe";
+import { dayHeading, describe, effectLine, VERDICT_LOOK, type ChangeKind, type HistoryItem } from "./lib/describe";
 import UndoModal from "./lib/undo-modal";
 import AccountActivity, { type ActivityItem } from "./lib/account-activity";
 
@@ -330,6 +330,7 @@ export default function History() {
                   <div className="border border-gray-300 rounded">
                     {g.rows.map((it, idx) => (
                       <ChangeRow
+                        marketplaceId={marketplaceId}
                         key={it.id}
                         item={it}
                         currency={currency}
@@ -369,9 +370,70 @@ export default function History() {
   );
 }
 
+/** The "what did it do" line, with the AI check's verdict when there is one. */
+function EffectLine({ item, currency }: { item: HistoryItem; currency: string }) {
+  const text = effectLine(item.effect, currency);
+  if (!text) return null;
+  const v = item.effect?.verdict && !item.effect.too_soon ? VERDICT_LOOK[item.effect.verdict] : null;
+  return (
+    <div className="fs-7 mt-1 text-gray-700 d-flex flex-wrap gap-2 align-items-center">
+      <span>📊 {text}</span>
+      {v && (
+        <Tooltip title={item.effect?.reason || undefined}>
+          <Tag color={v.color} bordered={false} className="m-0">{v.label}</Tag>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "View older changes": every earlier change of the same thing and kind, newest first, each
+ * with what it did. Read only; only the newest change (the card above) can be undone.
+ */
+function OlderChanges({ item, marketplaceId, currency }: { item: HistoryItem; marketplaceId: string | null; currency: string }) {
+  const [rows, setRows] = useState<HistoryItem[] | null>(null);
+  useEffect(() => {
+    if (!marketplaceId || !item.entity_id) return;
+    let live = true;
+    (async () => {
+      const res = await httpClient.get<any>("history/group", {
+        marketplace_id: marketplaceId, entity_type: item.entity_type, entity_id: item.entity_id, field: item.field,
+      }, true);
+      const list: HistoryItem[] = res.status ? ((res.data as any)?.data?.items ?? []) : [];
+      if (live) setRows(list.filter((r) => r.id !== item.id));
+    })();
+    return () => { live = false; };
+  }, [item.id, marketplaceId]);
+
+  if (rows == null) return <div className="ms-15 mt-2"><Skeleton active paragraph={{ rows: 2 }} title={false} /></div>;
+  if (!rows.length) return <div className="ms-15 mt-2 text-muted fs-7">No older changes.</div>;
+  return (
+    <div className="ms-md-15 mt-3 border-start border-2 border-gray-300 ps-4">
+      {rows.map((r) => {
+        const d = describe(r, currency);
+        return (
+          <div key={r.id} className="py-2" style={r.status === "undone" ? { opacity: 0.6 } : undefined}>
+            <div className="fs-7 fw-semibold text-gray-900">
+              {d.title}
+              {d.fromTo && <span className="ms-2 text-nowrap text-muted">{d.fromTo.from} → <b className="text-gray-800">{d.fromTo.to}</b></span>}
+              {r.status === "undone" && <Tag bordered={false} className="ms-2">Undone</Tag>}
+            </div>
+            <div className="text-muted fs-8">
+              {d.who} · {new Date(r.created_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+            </div>
+            <EffectLine item={r} currency={currency} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function ChangeRow({
-  item, currency, last, onUndo,
-}: { item: HistoryItem; currency: string; last: boolean; onUndo: () => void }) {
+  item, currency, last, onUndo, marketplaceId,
+}: { item: HistoryItem; currency: string; last: boolean; onUndo: () => void; marketplaceId: string | null }) {
+  const [showOlder, setShowOlder] = useState(false);
   const d = describe(item, currency);
   const look = KIND_LOOK[d.kind];
   const undone = item.status === "undone";
@@ -403,6 +465,12 @@ function ChangeRow({
           <span>{timeOf(item.created_at)}</span>
           {where && (<><span>·</span><span>{where}</span></>)}
         </div>
+        <EffectLine item={item} currency={currency} />
+        {(item.older_count ?? 0) > 0 && (
+          <Button type="link" size="small" className="px-0 mt-1" onClick={() => setShowOlder((v) => !v)}>
+            {showOlder ? "Hide older changes" : `View older changes (${item.older_count})`}
+          </Button>
+        )}
       </div>
 
       <div className="flex-shrink-0 ms-auto">
@@ -420,6 +488,11 @@ function ChangeRow({
           </Tooltip>
         )}
       </div>
+      {showOlder && (
+        <div className="w-100">
+          <OlderChanges item={item} marketplaceId={marketplaceId} currency={currency} />
+        </div>
+      )}
     </div>
   );
 }

@@ -19,6 +19,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { flattenBuckets, sumKpi } from './autopilot.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
+import { noEmDash } from '../utils/plain-text.util.js';
 
 const DAY = 86_400;
 const MIN_COMPARE_DAYS = 7;
@@ -248,7 +249,14 @@ export const strategyInsightsService = {
         keywords_added: n('added'), terms_blocked: n('blocked'),
         first_at: a['first_at'] == null ? null : Number(a['first_at']),
         last_at: a['last_at'] == null ? null : Number(a['last_at']),
-        recent: (recent as RowDataPacket[]).map((r) => ({ ...r, can_undo: false, cant_undo_reason: null })),
+        recent: (recent as RowDataPacket[]).map((r) => ({
+          ...r,
+          source_name: noEmDash(r['source_name'] == null ? null : String(r['source_name'])),
+          ...(r['entity_type'] === 'strategy'
+            ? { entity_label: noEmDash(r['entity_label'] ?? null), old_value: noEmDash(r['old_value'] ?? null), new_value: noEmDash(r['new_value'] ?? null) }
+            : {}),
+          can_undo: false, cant_undo_reason: null,
+        })),
         from_old_log: false,
       };
     }

@@ -1,0 +1,427 @@
+/**
+ * B Mate's safety rails, without a database or the model:
+ *   - every tool is either a read or a write, and every write has a prepare AND an execute
+ *     (so the model's call can only ever PROPOSE a change);
+ *   - a finished change is described from Amazon's real per-item result.
+ */
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
+vi.mock('../../config/db.js', () => ({ pool: { query: vi.fn() } }));
+
+const { BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, cleanQuestion } = await import('../../services/bmate-tools.service.js');
+
+describe('B Mate tools', () => {
+  it('has unique names and a handler for each, writes split into prepare + execute', () => {
+    const names = BMATE_TOOLS.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const t of BMATE_TOOLS) {
+      if (t.kind === 'read') expect(typeof bmateReadTools[t.name]).toBe('function');
+      else if (t.kind === 'ask') expect(t.name).toBe('ask_admin');
+      else {
+        expect(typeof bmateWriteTools[t.name]?.prepare).toBe('function');
+        expect(typeof bmateWriteTools[t.name]?.execute).toBe('function');
+      }
+    }
+    expect(toolKind('change_keyword_bids')).toBe('write');
+    expect(toolKind('list_campaigns')).toBe('read');
+    expect(toolKind('drop_table')).toBeNull();
+  });
+
+  it('every change tool says it only proposes, so the model never claims it is done', () => {
+    for (const t of BMATE_TOOLS.filter((x) => x.kind === 'write')) {
+      expect(t.description).toMatch(/Propose|Changes nothing/);
+    }
+  });
+});
+
+describe('outcomeLine', () => {
+  it('reports what Amazon accepted, not what was attempted', () => {
+    expect(outcomeLine({ affected_count: 3, failed_count: 0, actions: [] })).toEqual({ ok: true, text: 'Done. 3 change(s) applied on Amazon.' });
+    expect(outcomeLine({ affected_count: 0, failed_count: 2, actions: [{ status: 'failed', error: 'INVALID_ARGUMENT' }] }))
+      .toEqual({ ok: false, text: 'Amazon did not accept it: INVALID_ARGUMENT' });
+    expect(outcomeLine({ affected_count: 2, failed_count: 1, actions: [{ status: 'failed', error: 'X' }] }).text).toMatch(/2 done, 1 not accepted/);
+  });
+});
+
+describe('B Mate writing rules', () => {
+  it('tells the model never to use em or en dashes', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate.service.ts', import.meta.url), 'utf8');
+    expect(src).toMatch(/Never use the em dash or en dash character/);
+  });
+});
+
+describe('ask_admin, questions with clickable options', () => {
+  it('keeps 2 to 4 distinct, short options', () => {
+    const q = cleanQuestion({
+      question: 'Which campaign should get the new budget?',
+      options: [{ label: 'Shoes Auto', description: 'spends the most' }, { label: 'shoes auto' }, { label: 'Brand Exact' }, { label: 'A' }, { label: 'B' }, { label: 'C' }],
+    });
+    expect(q.options.map((o) => o.label)).toEqual(['Shoes Auto', 'Brand Exact', 'A', 'B']);
+    expect(q.multi_select).toBe(false);
+  });
+
+  it('refuses a question without real choices', () => {
+    expect(() => cleanQuestion({ question: 'Which one?', options: [{ label: 'Only' }] })).toThrow(/at least 2/);
+    expect(() => cleanQuestion({ question: '', options: [{ label: 'A' }, { label: 'B' }] })).toThrow();
+  });
+});
+
+describe('B Mate scope', () => {
+  it('tells the model to refuse anything outside this account and Bid Bison', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate.service.ts', import.meta.url), 'utf8');
+    expect(src).toMatch(/ONLY this seller's Amazon account/);
+    expect(src).toMatch(/MIXES in-scope requests with out-of-scope ones/);
+    expect(src).toMatch(/ASK with the ask_admin tool/);
+  });
+});
+
+describe('B Mate off-topic guard', () => {
+  it('spots code in a reply', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('Here you go:\n```html\n<p>hi</p>\n```')).toBe(true);
+    expect(looksLikeCode('<!DOCTYPE html><html><body></body></html>')).toBe(true);
+    expect(looksLikeCode('<nav style="color: red">Home</nav>')).toBe(true);
+    expect(looksLikeCode('def sort_list(items):\n    return sorted(items)')).toBe(true);
+    expect(looksLikeCode('function hello() { console.log(1) }')).toBe(true);
+  });
+
+  it('leaves normal account answers alone', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('Spend £1,240, sales £4,980, ACoS 24.9%. ACoS < 30% is your goal.')).toBe(false);
+    expect(looksLikeCode('- MIXED-PACK-SP-Auto: spend £320\n- CH-GLORY-JUMBOPACK: spend £210')).toBe(false);
+    expect(looksLikeCode('Select a campaign from the list and I will raise its budget.')).toBe(false);
+  });
+
+  it('refuses in one line naming the seller', async () => {
+    const { offTopicReply } = await import('../../services/bmate.service.js');
+    const line = offTopicReply('Jack Stone');
+    expect(line).toContain("I can only help with Jack Stone's Amazon ads and Bid Bison.");
+    expect(line).not.toMatch(/[–—]/);
+  });
+});
+
+describe('B Mate covers the manual actions', () => {
+  it('has a change tool for every manual job in the app', () => {
+    const writes = new Set(BMATE_TOOLS.filter((t) => t.kind === 'write').map((t) => t.name));
+    for (const n of [
+      'change_keyword_bids', 'pause_or_enable_keywords', 'change_campaign', 'change_campaign_settings', 'change_placement',
+      'change_ad_group', 'pause_or_enable_product_ads', 'create_sp_campaign', 'add_keywords', 'add_product_targets',
+      'add_negative_keywords', 'remove_negatives', 'create_portfolio', 'change_portfolio', 'apply_ai_strategy',
+      'change_ai_strategy', 'switch_automation', 'run_rule_now', 'autopilot', 'undo_change', 'refresh_data',
+    ]) expect(writes.has(n)).toBe(true);
+  });
+
+  it('checks strategy targets', async () => {
+    const { presetParams } = await import('../../services/bmate-tools.service.js');
+    expect(presetParams({ target_acos: 30 }, false)).toEqual({ target_acos: 30 });
+    expect(() => presetParams({ target_acos: 0 }, false)).toThrow(/Target ACoS/);
+    expect(() => presetParams({ target_acos: 30 }, true)).toThrow(/break-even/);
+    expect(presetParams({ target_acos: 30, break_even_acos: 45, bid_floor: 0.2, bid_ceiling: 3 }, true))
+      .toEqual({ target_acos: 30, break_even: 45, bid_floor: 0.2, bid_ceiling: 3 });
+    expect(() => presetParams({ target_acos: 30, bid_floor: 3, bid_ceiling: 1 }, false)).toThrow(/floor/);
+  });
+
+  it('reads Amazon portfolio replies, including refusals', async () => {
+    const { portfolioOutcome } = await import('../../services/bmate-tools.service.js');
+    expect(outcomeLine(portfolioOutcome({ portfolios: { success: [{ portfolioId: '1' }], error: [] } })).ok).toBe(true);
+    const bad = outcomeLine(portfolioOutcome({ portfolios: { success: [], error: [{ errors: [{ errorValue: { duplicateValueError: { message: 'name taken' } } }] }] } }));
+    expect(bad.ok).toBe(false);
+    expect(bad.text).toMatch(/name taken/);
+  });
+
+  it('turns a plain service message into the result line', () => {
+    expect(outcomeLine({ message: 'Strategy paused.' })).toEqual({ ok: true, text: 'Strategy paused.' });
+    expect(outcomeLine({ deactivated: 2 })).toEqual({ ok: true, text: 'Done.' });
+  });
+});
+
+describe('B Mate asks with options and gets the maths right', () => {
+  it('spots a question written as text', async () => {
+    const { asksInText } = await import('../../services/bmate.service.js');
+    expect(asksInText('Which campaign should I use?')).toBe(true);
+    expect(asksInText('To create a campaign I need a few details:\n1. Name\n2. Budget')).toBe(true);
+    expect(asksInText('Please specify which strategy you want to change.')).toBe(true);
+    expect(asksInText('Your ACoS fell from 31% to 24% this month.')).toBe(false);
+    expect(asksInText('')).toBe(false);
+  });
+
+  it('applies a percent to the current bid in code', async () => {
+    const { targetBid } = await import('../../services/bmate-tools.service.js');
+    expect(targetBid(0.5, { change_percent: -20 }, 'k')).toBe(0.4);
+    expect(targetBid(0.5, { change_percent: 10 }, 'k')).toBe(0.55);
+    expect(targetBid(0.5, { new_bid: 0.7 }, 'k')).toBe(0.7);
+    expect(() => targetBid(null, { change_percent: -20 }, 'k')).toThrow(/not known/);
+    expect(() => targetBid(0.5, { change_percent: -100 }, 'k')).toThrow(/Pause/);
+    expect(() => targetBid(0.5, {}, 'k')).toThrow(/change_percent or a new_bid/);
+  });
+
+  it('does not trust a saved bid that cannot explain the CPC', async () => {
+    const { bidView } = await import('../../services/bmate-tools.service.js');
+    expect(bidView({ keyword_bid: 0.5 }, 0.4, '£')).toEqual({ current_bid: 0.5, avg_cpc: 0.4 });
+    expect(bidView({ keyword_bid: 0.02, bid_from_ad_group: 1 }, 0.13, '£').current_bid).toBeNull();
+    expect(bidView({ keyword_bid: 0 }, null, '£').current_bid).toBeNull();
+    expect(bidView({ keyword_bid: 0.3, bid_from_ad_group: 1 }, 0.25, '£').bid_note).toMatch(/ad group default/);
+  });
+});
+
+describe('small changes run without Confirm', () => {
+  it('counts a move as small only within 20% of a known value', async () => {
+    const { smallMove } = await import('../../services/bmate-tools.service.js');
+    expect(smallMove(1, 1.2)).toBe(true);
+    expect(smallMove(1, 0.8)).toBe(true);
+    expect(smallMove(1, 1.21)).toBe(false);
+    expect(smallMove(1, 0.5)).toBe(false);
+    expect(smallMove(null, 0.5)).toBe(false);
+    expect(smallMove(0, 0.5)).toBe(false);
+  });
+
+  it('new, permanent and broad changes never run on their own', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate-tools.service.ts', import.meta.url), 'utf8').split(String.fromCharCode(13)).join('');
+    for (const t of ['create_sp_campaign', 'add_keywords', 'add_product_targets', 'add_negative_keywords', 'remove_negatives',
+      'create_portfolio', 'change_portfolio', 'apply_ai_strategy', 'change_ai_strategy', 'change_campaign_settings', 'change_placement', 'undo_change']) {
+      const start = src.indexOf(`\n  ${t}: {`);
+      const end = src.indexOf('\n  },\n', start);
+      expect(start, t).toBeGreaterThan(0);
+      expect(src.slice(start, end), t).not.toMatch(/auto:/);
+    }
+  });
+});
+
+describe('campaign names and take-back hints', () => {
+  it('turns a campaign name into its one id, and asks when it is ambiguous', async () => {
+    const { matchCampaign } = await import('../../services/bmate-tools.service.js');
+    const list = [
+      { campaign_id: '1', campaign_name: '[ProductAI] UK-B0GZQMBDB7-MIXED-PACK-SP-KW-May252026' },
+      { campaign_id: '2', campaign_name: '[ProductAI] UK-B0GZQMBDB7-MIXED-PACK-SP-Auto-May252026' },
+      { campaign_id: '3', campaign_name: 'TCYM Display' },
+    ];
+    expect(matchCampaign('MIXED-PACK-SP-KW', list)).toBe('1');
+    expect(matchCampaign('tcym display', list)).toBe('3');
+    expect(() => matchCampaign('MIXED-PACK', list)).toThrow(/matches 2 campaigns/);
+    expect(() => matchCampaign('Nope', list)).toThrow(/No campaign/);
+  });
+
+  it('says the right way to take back each automatic change', async () => {
+    const { takeBackHint } = await import('../../services/bmate.service.js');
+    expect(takeBackHint('change_keyword_bids', {})).toMatch(/History/);
+    expect(takeBackHint('refresh_data', {})).toMatch(/Nothing changed/);
+    expect(takeBackHint('run_rule_now', {})).toMatch(/Test run started/);
+    expect(takeBackHint('switch_automation', { kind: 'strategy' })).toMatch(/on again/);
+  });
+});
+
+describe('phase 1: periods, exports', () => {
+  it('reads any period, ending yesterday at the latest', async () => {
+    const { periodOf } = await import('../../services/bmate-tools.service.js');
+    const today = new Date('2026-10-22T10:00:00Z');
+    expect(periodOf({}, today)).toEqual({ from: '2026-09-22', to: '2026-10-21', label: '2026-09-22 to 2026-10-21' });
+    expect(periodOf({ days: 7 }, today).from).toBe('2026-10-15');
+    expect(periodOf({ start_date: '2026-09-01', end_date: '2026-09-30' }, today)).toMatchObject({ from: '2026-09-01', to: '2026-09-30' });
+    expect(periodOf({ start_date: '2026-10-01', end_date: '2026-12-31' }, today).to).toBe('2026-10-21');
+    expect(periodOf({ end_date: '2026-09-30' }, today).from).toBe('2026-09-01');
+    expect(periodOf({ days: 400 }, today).from).toBe('2025-09-17');
+    expect(() => periodOf({ start_date: '1st Sept' }, today)).toThrow(/start_date/);
+    expect(() => periodOf({ start_date: '2026-10-10', end_date: '2026-10-01' }, today)).toThrow(/after the end/);
+    expect(() => periodOf({ start_date: '2023-01-01', end_date: '2026-01-01' }, today)).toThrow(/2 years/);
+  });
+
+  it('every downloadable report is one the export endpoint knows', async () => {
+    const { EXPORTS } = await import('../../services/bmate-tools.service.js');
+    const src = (await import('node:fs')).readFileSync(new URL('../../services/report-export.service.ts', import.meta.url), 'utf8');
+    for (const [key, e] of Object.entries(EXPORTS)) {
+      expect(src, key).toContain(`'${e.slug}':`);
+      expect(src, key).toContain(`'${e.table}'`);
+    }
+  });
+});
+
+describe('phase 1: topic words and keeping the answer', () => {
+  it('lets account questions through without the topic check, not writing requests', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    for (const q of ['Are there any alerts I should look at?', 'Give me an Excel of the September search term report', 'How did the account do in January 2025?', 'Which products are out of stock?']) {
+      expect(obviouslyOnTopic(q), q).toBe(true);
+    }
+    for (const q of ['Write a poem about sales', 'write html code for my store', 'What is the capital of France?']) {
+      expect(obviouslyOnTopic(q), q).toBe(false);
+    }
+  });
+
+  it('keeps the answer when only its last line asks something', async () => {
+    const { withoutTrailingQuestion } = await import('../../services/bmate.service.js');
+    expect(withoutTrailingQuestion('Total sales in September were £64,326 and TACoS was 13.3%.\n\nWould you like a breakdown by campaign?'))
+      .toBe('Total sales in September were £64,326 and TACoS was 13.3%.');
+    expect(withoutTrailingQuestion('Total sales in September were £64,326 and TACoS was 13.3%. Would you like more?'))
+      .toBe('Total sales in September were £64,326 and TACoS was 13.3%.');
+    expect(withoutTrailingQuestion('Which campaign should I change?')).toBe('');
+  });
+
+  it('spots SQL in a reply (word boundary intact)', async () => {
+    const { looksLikeCode } = await import('../../services/bmate.service.js');
+    expect(looksLikeCode('SELECT name, id FROM users')).toBe(true);
+  });
+});
+
+describe('quick replies', () => {
+  it('answers greetings, thanks and ok at once, and nothing else', async () => {
+    const { smallTalkReply } = await import('../../services/bmate.service.js');
+    for (const q of ['hi', 'Hi!', 'hello b mate', 'hey there', 'good morning', 'thanks', 'Thank you so much!', 'ok', 'cool', 'bye', 'what can you do?']) {
+      expect(smallTalkReply(q, 'Jack Stone'), q).toBeTruthy();
+    }
+    for (const q of ['hi, how are sales this month?', 'ok lower the bids', 'thanks, now pause the campaign', 'how is the account doing?']) {
+      expect(smallTalkReply(q, 'Jack Stone'), q).toBeNull();
+    }
+    expect(smallTalkReply('hi', 'Jack Stone')).toContain("Jack Stone's");
+    expect(smallTalkReply('what can you do', 'Jack Stone')).not.toMatch(/[–—]/);
+  });
+});
+
+describe('usage line under the chat box', () => {
+  it('sums the chat, takes the last answer and its share of the context', async () => {
+    const { usageSummary } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', turn_ms: 8200, input_tokens: 9000, output_tokens: 400, context_tokens: 6400, model: 'gpt-4o-mini' },
+      { role: 'assistant' },
+      { role: 'user', turn_ms: 1234, input_tokens: 12000, output_tokens: 600, context_tokens: 12800, model: 'gpt-4o-mini' },
+      { role: 'assistant' },
+    ];
+    const u = usageSummary(rows);
+    expect(u.model).toBe('gpt-4o-mini');
+    expect(u.last).toEqual({ seconds: 1.2, input_tokens: 12000, output_tokens: 600, context_tokens: 12800, ai_calls: null });
+    expect(u.total_tokens).toBe(22000);
+    expect(u.context_used_pct).toBe(10);
+  });
+
+  it('is empty, not broken, before the usage columns exist', async () => {
+    const { usageSummary } = await import('../../services/bmate.service.js');
+    expect(usageSummary([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'Hi!' }]))
+      .toMatchObject({ last: null, total_tokens: 0, context_used_pct: null });
+  });
+});
+
+describe('using less AI', () => {
+  it('sends the change tools only when a change may follow', async () => {
+    const { wantsChange } = await import('../../services/bmate.service.js');
+    for (const q of ['How is this month going?', 'Which keywords waste money?', 'Show the stock', 'Are there any alerts?']) expect(wantsChange(q), q).toBe(false);
+    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign']) expect(wantsChange(q), q).toBe(true);
+  });
+
+  it('drops empty fields from tool results', async () => {
+    const { compactResult } = await import('../../services/bmate.service.js');
+    expect(compactResult({ a: 1, b: null, c: '', d: [], e: {}, f: [{ x: null, y: 0 }], g: { h: undefined, i: false } }))
+      .toEqual({ a: 1, f: [{ y: 0 }], g: { i: false } });
+  });
+
+  it('keeps the last 12 questions and shortens the data of earlier ones', async () => {
+    const { trimHistory } = await import('../../services/bmate.service.js');
+    const rows: Array<Record<string, unknown>> = [];
+    for (let q = 0; q < 15; q++) {
+      rows.push({ role: 'user', content: `q${q}` });
+      rows.push({ role: 'assistant', content: '', tool_calls: JSON.stringify([{ id: `c${q}`, name: 'list_campaigns', arguments: '{}' }]) });
+      rows.push({ role: 'tool', tool_call_id: `c${q}`, content: 'x'.repeat(2000) });
+      rows.push({ role: 'assistant', content: `a${q}` });
+    }
+    const out = trimHistory(rows);
+    expect(out.filter((m) => m['role'] === 'user').map((m) => m['content'])).toEqual(Array.from({ length: 12 }, (_, i) => `q${i + 3}`));
+    const tools = out.filter((m) => m['role'] === 'tool');
+    expect(String(tools[0]!['content']).length).toBeLessThan(500);
+    expect(String(tools[tools.length - 1]!['content']).length).toBe(2000);
+    expect(out[0]!['role']).toBe('user');
+  });
+});
+
+describe('yes/no offers without an extra AI call', () => {
+  it('splits the answer from the question at its end', async () => {
+    const { splitTrailingQuestion, isYesNoQuestion } = await import('../../services/bmate.service.js');
+    const s = splitTrailingQuestion('Yesterday the ad spend was £545.47 across 40 campaigns.\n\nWould you like a breakdown by campaign?');
+    expect(s).toEqual({ answer: 'Yesterday the ad spend was £545.47 across 40 campaigns.', question: 'Would you like a breakdown by campaign?' });
+    expect(isYesNoQuestion(s.question)).toBe(true);
+    expect(isYesNoQuestion('Should I lower these 5 bids by 10%?')).toBe(true);
+    expect(isYesNoQuestion('Which campaign should I change?')).toBe(false);
+    expect(isYesNoQuestion('Would you like to see SP or SB keywords?')).toBe(false);
+  });
+});
+
+describe('new campaign guards', () => {
+  it('sends a budget or bid far above the account usual back as a question', async () => {
+    const { checkAgainstNorms } = await import('../../services/bmate-tools.service.js');
+    expect(checkAgainstNorms(100, 0.5, { medianBudget: 15, avgCpc: 0.6 })).toMatch(/daily budget/);
+    expect(checkAgainstNorms(20, 3, { medianBudget: 15, avgCpc: 0.6 })).toMatch(/default bid/);
+    expect(checkAgainstNorms(20, 0.7, { medianBudget: 15, avgCpc: 0.6 })).toBeNull();
+    expect(checkAgainstNorms(500, 9, { medianBudget: null, avgCpc: null })).toBeNull();
+  });
+
+  it('does not keep a list of questions as if it were an answer', async () => {
+    const { splitTrailingQuestion } = await import('../../services/bmate.service.js');
+    expect(splitTrailingQuestion('To create new campaigns, I need a bit more information from you:\n1. **Which products?**\n2. **Auto or Manual?**').answer).toBe('');
+  });
+});
+
+describe('new campaign: products already advertised', () => {
+  it('says how many of the products already run elsewhere', async () => {
+    const { overlapSummary, MAX_PRODUCTS_PER_AD_GROUP } = await import('../../services/bmate-tools.service.js');
+    expect(MAX_PRODUCTS_PER_AD_GROUP).toBe(1000);
+    expect(overlapSummary([], 256)).toEqual([]);
+    const line = overlapSummary([
+      { asin: 'A1', campaign_id: '1', campaign: 'Auto' }, { asin: 'A1', campaign_id: '2', campaign: 'KW' }, { asin: 'A2', campaign_id: '2', campaign: 'KW' },
+    ], 256);
+    expect(line[0]).toMatch(/2 of these 256 products run in 2 live campaign/);
+    expect(line[0]).toMatch(/nothing existing changes/);
+  });
+});
+
+describe('listings and orders', () => {
+  it('gives Amazon\'s reason when it has one, and labels a guess as a guess', async () => {
+    const { listingWhy } = await import('../../services/bmate-tools.service.js');
+    expect(listingWhy({ status: 'Active' })).toEqual({});
+    expect(listingWhy({ status: 'Inactive' }, { status_text: 'Inactive', reason: 'Missing image' })).toMatchObject({ reason: 'Inactive: Missing image', reason_source: "Amazon's listing-issue report" });
+    expect(listingWhy({ status: 'Inactive', quantity: 0 })).toMatchObject({ likely_reason: 'no stock (quantity 0)', reason_source: 'inferred, not stated by Amazon' });
+    expect(listingWhy({ status: 'Inactive', quantity: 5 })).toMatchObject({ likely_reason: null });
+  });
+
+  it('groups order lines into orders without buyer details', async () => {
+    const { groupOrders } = await import('../../services/bmate-tools.service.js');
+    const out = groupOrders([
+      { amazon_order_id: 'O1', day: '2026-10-21', status: 'Pending', channel: 'Amazon', country: 'US', currency: 'USD', sku: 'A', asin: 'B1', qty: 1, price: 10 },
+      { amazon_order_id: 'O1', day: '2026-10-21', status: 'Pending', channel: 'Amazon', country: 'US', currency: 'USD', sku: 'B', asin: 'B2', qty: 2, price: 5.5 },
+      { amazon_order_id: 'O2', day: '2026-10-20', status: 'Shipped', channel: 'Merchant', country: 'US', currency: 'USD', sku: 'A', asin: 'B1', qty: 1, price: 10 },
+    ]);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ order_id: 'O1', total: 15.5, ship_country: 'US' });
+    expect((out[0]!['items'] as unknown[]).length).toBe(2);
+    expect(Object.keys(out[0]!)).not.toEqual(expect.arrayContaining(['ship_city', 'ship_postal_code', 'buyer_name']));
+  });
+});
+
+describe('restock suggestion', () => {
+  it('covers 30 days at the recent rate, after stock and inbound', async () => {
+    const { restockFor30Days } = await import('../../services/bmate-tools.service.js');
+    expect(restockFor30Days(1, 1, 0)).toBe(29);
+    expect(restockFor30Days(3.19, 173, 0)).toBe(0);
+    expect(restockFor30Days(2.5, 10, 20)).toBe(45);
+  });
+});
+
+describe('old refusals do not repeat', () => {
+  it('leaves earlier refusals and what they answered out of the history, never the current message', async () => {
+    const { withoutRefusals } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', content: 'how are sales?' }, { role: 'assistant', content: 'Sales were 10.' },
+      { role: 'user', content: 'big test prompt' }, { role: 'assistant', content: "I can only help with Rohit's Amazon ads and Bid Bison." },
+      { role: 'user', content: 'big test prompt' },
+    ];
+    expect(withoutRefusals(rows).map((r) => r.content)).toEqual(['how are sales?', 'Sales were 10.', 'big test prompt']);
+  });
+
+  it('takes the tool results of a refusal with it, so no tool result is left answering nothing', async () => {
+    const { withoutRefusals } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', content: 'mixed request' },
+      { role: 'assistant', content: "I can only help with Rohit's Amazon ads and Bid Bison.", tool_calls: '[{"id":"c1","name":"ask_admin","arguments":"{}"}]' },
+      { role: 'tool', tool_call_id: 'c1', content: '{"status":"waiting_for_admin_answer"}' },
+      { role: 'user', content: 'mixed request' },
+    ];
+    const out = withoutRefusals(rows);
+    expect(out.map((r) => r.role)).toEqual(['user']);
+  });
+});
