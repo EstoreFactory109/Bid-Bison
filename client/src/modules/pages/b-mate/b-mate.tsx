@@ -1,5 +1,5 @@
-import { Button, Checkbox, Empty, Input, Select, Spin, Tag, Tooltip } from "antd";
-import { CheckOutlined, CloseOutlined, DownloadOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
+import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
+import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
@@ -120,6 +120,8 @@ export default function BMate() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState<number | null>(null);
+  // Always open; only the admin collapses it.
+  const [showChats, setShowChats] = useState(true);
   const bottom = useRef<HTMLDivElement>(null);
 
   const loadConversations = async () => {
@@ -193,64 +195,64 @@ export default function BMate() {
 
   const market = markets.find((m) => m.marketplace_id === marketId);
 
+  const newChat = () => { setConvId(null); setMessages([]); setActions([]); };
+
   return (
-    <div className="container-fluid">
-      <div className="row g-5">
-        <div className="col-xl-3">
-          <div className="card h-100">
-            <div className="card-header border-0 pt-5">
-              <h3 className="card-title fw-bold"><RobotOutlined className="me-2 text-primary" />B Mate</h3>
-            </div>
-            <div className="card-body pt-2">
-              <div className="text-muted fs-7 mb-3">An AI helper for {account.name}. It reads the account and proposes changes; you confirm every change. Only admins see this.</div>
-              {(
-                <>
-                  <div className="fw-semibold mt-4 mb-1">Marketplace</div>
-                  <Select
-                    style={{ width: "100%" }}
-                    value={marketId ?? undefined}
-                    onChange={(v) => { setMarketId(v); setConvId(null); setMessages([]); setActions([]); }}
-                    options={markets.map((m) => ({ value: m.marketplace_id, label: `${m.name ?? m.marketplace_id} (${m.currency})` }))}
-                    notFoundContent="No connected marketplace"
-                  />
-                  <Button className="w-100 mt-4" icon={<PlusOutlined />} onClick={() => { setConvId(null); setMessages([]); setActions([]); }}>
-                    New chat
-                  </Button>
-                  <div className="fw-semibold mt-5 mb-2">Earlier chats</div>
-                  {convs.length ? convs.map((c) => (
-                    <div
-                      key={c.id}
-                      role="button"
-                      onClick={() => void openConversation(c.id)}
-                      className={`rounded px-3 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
-                      style={{ cursor: "pointer" }}
-                    >
-                      <div className="text-truncate">{c.title || "Chat"}</div>
-                      <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
-                    </div>
-                  )) : <div className="text-muted fs-8">None yet.</div>}
-                </>
-              )}
+    <div className="container-fluid" style={{ height: "calc(100vh - 150px)", minHeight: 480 }}>
+      <div className="d-flex gap-4 h-100">
+        {showChats && (
+          <div className="card flex-shrink-0 h-100" style={{ width: 260 }}>
+            <div className="card-body d-flex flex-column p-4" style={{ minHeight: 0 }}>
+              <Button type="primary" ghost block icon={<PlusOutlined />} onClick={newChat}>New chat</Button>
+              <div className="fw-semibold text-muted fs-8 text-uppercase mt-5 mb-1">Marketplace</div>
+              <Select
+                style={{ width: "100%" }}
+                value={marketId ?? undefined}
+                onChange={(v) => { setMarketId(v); newChat(); }}
+                options={markets.map((m) => ({ value: m.marketplace_id, label: `${m.name ?? m.marketplace_id} (${m.currency})` }))}
+                notFoundContent="No connected marketplace"
+              />
+              <div className="fw-semibold text-muted fs-8 text-uppercase mt-5 mb-2">Earlier chats</div>
+              <div className="flex-grow-1 overflow-auto" style={{ minHeight: 0 }}>
+                {convs.length ? convs.map((c) => (
+                  <div
+                    key={c.id}
+                    role="button"
+                    onClick={() => void openConversation(c.id)}
+                    className={`rounded px-3 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
+                    style={{ cursor: "pointer" }}
+                  >
+                    <div className="text-truncate">{c.title || "Chat"}</div>
+                    <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                  </div>
+                )) : <div className="text-muted fs-8">None yet.</div>}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        <div className="col-xl-9">
-          <div className="card" style={{ height: "calc(100vh - 170px)", minHeight: 520 }}>
-            <div className="card-header border-0 pt-5 d-flex align-items-center">
-              <h3 className="card-title fw-bold fs-5 m-0">
-                Talking about <span className="text-primary ms-1">{account.name}</span>{market ? ` · ${market.name}` : ""}
-              </h3>
+        <div className="card flex-grow-1 h-100" style={{ minWidth: 0 }}>
+          <div className="card-header border-0 d-flex align-items-center gap-2 flex-nowrap" style={{ minHeight: 56 }}>
+            <Tooltip title={showChats ? "Hide chats" : "Show chats"}>
+              <Button type="text" icon={showChats ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={() => setShowChats((v) => !v)} />
+            </Tooltip>
+            <div className="fw-bold fs-5 text-truncate">
+              <RobotOutlined className="me-2 text-primary" />B Mate
+              <span className="text-muted fw-normal fs-7 ms-2">for {account.name}{market ? ` · ${market.name}` : ""}</span>
             </div>
-            <div className="card-body d-flex flex-column" style={{ minHeight: 0 }}>
-              <div className="flex-grow-1 overflow-auto pe-2" style={{ minHeight: 0 }}>
+            {!showChats && <Button className="ms-auto" icon={<PlusOutlined />} onClick={newChat}>New chat</Button>}
+          </div>
+
+          <div className="card-body d-flex flex-column pt-0" style={{ minHeight: 0 }}>
+            <div className="flex-grow-1 overflow-auto pe-2" style={{ minHeight: 0 }}>
+              <div style={{ maxWidth: 1100, margin: "0 auto" }}>
                 {!marketId ? (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="This account has no connected marketplace yet." />
                 ) : !timeline.length && !sending ? (
-                  <div className="text-center py-10">
-                    <RobotOutlined className="text-primary" style={{ fontSize: 40 }} />
-                    <div className="fs-4 fw-bold mt-3">Hi, I am B Mate.</div>
-                    <div className="text-muted mb-5">Ask me anything about this account, or tell me what to change.</div>
+                  <div className="text-center py-15">
+                    <RobotOutlined className="text-primary" style={{ fontSize: 44 }} />
+                    <div className="fs-3 fw-bold mt-3">Hi, I am B Mate.</div>
+                    <div className="text-muted mb-6">Ask me anything about {account.name}, or tell me what to change.</div>
                     <div className="d-flex flex-wrap gap-2 justify-content-center">
                       {SUGGESTIONS.map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
                     </div>
@@ -277,66 +279,126 @@ export default function BMate() {
                       onAnswer={(answer) => void send(answer)}
                     />
                   ) : (
-                    <div key={t.key} className="d-flex mb-4">
-                      <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
-                        <div className="d-flex align-items-center gap-2 mb-2">
-                          <span className="fw-bold">{t.action!.tool === "export_report" ? "Excel file" : ranAutomatically(t.action!) ? "Small change" : "Proposed change"}</span>
-                          <Tag color={STATUS_LOOK[t.action!.status]?.color}>
-                            {t.action!.tool === "export_report" && t.action!.status === "done" ? "Ready" : ranAutomatically(t.action!) && t.action!.status === "done" ? "Done automatically" : STATUS_LOOK[t.action!.status]?.label ?? t.action!.status}
-                          </Tag>
-                        </div>
-                        <RichText text={t.action!.summary} />
-                        {t.action!.tool === "export_report" && t.action!.status === "done" && marketId && (
-                          <Button className="mt-3" type="primary" icon={<DownloadOutlined />} onClick={() => void downloadExport(t.action!, marketId)}>
-                            Download
-                          </Button>
-                        )}
-                        {ranAutomatically(t.action!) && t.action!.tool !== "export_report" && (
-                          <div className="text-muted fs-8 mt-2">
-                            Small and easy to take back, so it ran without Confirm.{" "}
-                            {t.action!.status !== "done"
-                              ? (t.action!.result as { text?: string } | null)?.text
-                              : /History page/.test(String((t.action!.result as { undo_hint?: string } | null)?.undo_hint ?? "History page"))
-                                ? <>Undo it on the <Link to="/history">History</Link> page.</>
-                                : (t.action!.result as { undo_hint?: string } | null)?.undo_hint}
-                          </div>
-                        )}
-                        {t.action!.status === "pending" ? (
-                          <div className="d-flex gap-2 mt-3">
-                            <Tooltip title="Runs this on the seller's Amazon account now.">
-                              <Button type="primary" icon={<CheckOutlined />} loading={deciding === t.action!.id} onClick={() => void decide(t.action!, true)}>
-                                Confirm
-                              </Button>
-                            </Tooltip>
-                            <Button icon={<CloseOutlined />} disabled={deciding === t.action!.id} onClick={() => void decide(t.action!, false)}>Cancel</Button>
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
+                    <ActionCard
+                      key={t.key}
+                      action={t.action!}
+                      marketId={marketId}
+                      deciding={deciding === t.action!.id}
+                      onDecide={(approve) => void decide(t.action!, approve)}
+                    />
                   ))
                 )}
-                {sending && (
-                  <div className="d-flex align-items-center gap-2 text-muted mb-4"><Spin size="small" /> B Mate is looking at the account...</div>
-                )}
+                {sending && <ThinkingIndicator />}
                 <div ref={bottom} />
               </div>
+            </div>
 
-              <div className="d-flex gap-2 mt-3">
+            <div className="w-100 mt-3" style={{ maxWidth: 1100, margin: "0 auto" }}>
+              <div className="border rounded-3 px-3 py-2 d-flex align-items-end gap-2" style={{ background: "var(--bs-body-bg, #fff)" }}>
                 <Input.TextArea
-                  autoSize={{ minRows: 1, maxRows: 5 }}
-                  placeholder="Ask about this account or say what to change. Enter to send, Shift+Enter for a new line."
+                  variant="borderless"
+                  autoSize={{ minRows: 1, maxRows: 6 }}
+                  placeholder="Ask about this account or say what to change"
                   disabled={!marketId}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   onPressEnter={(e) => { if (!e.shiftKey) { e.preventDefault(); void send(); } }}
+                  style={{ padding: "6px 0" }}
                 />
-                <Button type="primary" size="large" icon={<SendOutlined />} loading={sending} disabled={!marketId || !text.trim()} onClick={() => void send()}>
-                  Send
-                </Button>
+                <Tooltip title={sending ? "B Mate is answering" : "Send (Enter)"}>
+                  <Button
+                    type="primary"
+                    aria-label="Send"
+                    icon={sending ? <LoadingOutlined /> : <ArrowUpOutlined />}
+                    disabled={!marketId || (!sending && !text.trim())}
+                    onClick={() => void send()}
+                    style={{ width: 36, height: 36, minWidth: 36, padding: 0, borderRadius: 8, flexShrink: 0 }}
+                  />
+                </Tooltip>
               </div>
+              <div className="text-muted fs-8 text-center mt-2">Shift+Enter for a new line. Small changes run straight away; bigger ones wait for your Confirm.</div>
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+const THINKING_WORDS = [
+  "Thinking", "Pondering", "Crunching", "Mulling", "Brewing", "Digging", "Sifting", "Tallying",
+  "Reckoning", "Noodling", "Percolating", "Cooking", "Untangling", "Weighing", "Scanning", "Puzzling",
+  "Calculating", "Simmering", "Combing", "Musing",
+];
+
+/**
+ * Shown while B Mate works, like Claude: a small star that turns and pulses, a playful word that
+ * changes every couple of seconds, and the seconds so far.
+ */
+function ThinkingIndicator() {
+  const pick = (not?: string) => {
+    const pool = THINKING_WORDS.filter((w) => w !== not);
+    return pool[Math.floor(Math.random() * pool.length)]!;
+  };
+  const [word, setWord] = useState(() => pick());
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const words = window.setInterval(() => setWord((w) => pick(w)), 2400);
+    const clock = window.setInterval(() => setSeconds((n) => n + 1), 1000);
+    return () => { window.clearInterval(words); window.clearInterval(clock); };
+  }, []);
+  return (
+    <div className="d-flex align-items-center gap-2 mb-4" aria-live="polite">
+      <style>{`
+        @keyframes bmate-spark { 0% { transform: rotate(0deg) scale(1); opacity: .75 } 50% { transform: rotate(180deg) scale(1.25); opacity: 1 } 100% { transform: rotate(360deg) scale(1); opacity: .75 } }
+        @keyframes bmate-word { from { opacity: 0; transform: translateY(3px) } to { opacity: 1; transform: none } }
+        .bmate-spark { display: inline-block; color: #e8743b; font-size: 18px; line-height: 1; animation: bmate-spark 1.6s ease-in-out infinite; }
+        .bmate-word { animation: bmate-word .3s ease-out; }
+      `}</style>
+      <span className="bmate-spark" aria-hidden="true">✻</span>
+      <span key={word} className="bmate-word fw-semibold" style={{ color: "#e8743b" }}>{word}…</span>
+      <span className="text-muted fs-8">{seconds}s</span>
+    </div>
+  );
+}
+
+/** A proposed or finished change, an Excel file, or a small change that already ran. */
+function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Action; marketId: string | null; deciding: boolean; onDecide: (approve: boolean) => void }) {
+  const auto = ranAutomatically(a);
+  const isFile = a.tool === "export_report";
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-warning rounded px-4 py-3 bg-light-warning" style={{ maxWidth: "85%" }}>
+        <div className="d-flex align-items-center gap-2 mb-2">
+          <span className="fw-bold">{isFile ? "Excel file" : auto ? "Small change" : "Proposed change"}</span>
+          <Tag color={STATUS_LOOK[a.status]?.color}>
+            {isFile && a.status === "done" ? "Ready" : auto && a.status === "done" ? "Done automatically" : STATUS_LOOK[a.status]?.label ?? a.status}
+          </Tag>
+        </div>
+        <RichText text={a.summary} />
+        {isFile && a.status === "done" && marketId && (
+          <Button className="mt-3" type="primary" icon={<DownloadOutlined />} onClick={() => void downloadExport(a, marketId)}>
+            Download
+          </Button>
+        )}
+        {auto && !isFile && (
+          <div className="text-muted fs-8 mt-2">
+            Small and easy to take back, so it ran without Confirm.{" "}
+            {a.status !== "done"
+              ? (a.result as { text?: string } | null)?.text
+              : /History page/.test(String((a.result as { undo_hint?: string } | null)?.undo_hint ?? "History page"))
+                ? <>Undo it on the <Link to="/history">History</Link> page.</>
+                : (a.result as { undo_hint?: string } | null)?.undo_hint}
+          </div>
+        )}
+        {a.status === "pending" ? (
+          <div className="d-flex gap-2 mt-3">
+            <Tooltip title="Runs this on the seller's Amazon account now.">
+              <Button type="primary" icon={<CheckOutlined />} loading={deciding} onClick={() => onDecide(true)}>Confirm</Button>
+            </Tooltip>
+            <Button icon={<CloseOutlined />} disabled={deciding} onClick={() => onDecide(false)}>Cancel</Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

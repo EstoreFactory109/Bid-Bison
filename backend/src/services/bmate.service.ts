@@ -109,6 +109,28 @@ export function monthExample(today: string): string {
     + (later ? `, and "${name(later.m - 1)}" means ${later.y}-${String(later.m).padStart(2, '0')}-01 to ${later.y}-${String(later.m).padStart(2, '0')}-${new Date(Date.UTC(later.y, later.m, 0)).getUTCDate()} (it has not come yet this year)` : '');
 }
 
+/**
+ * Greetings, thanks and "ok" answered at once, without the model or any lookup: they were
+ * taking several seconds behind "B Mate is thinking". Null for anything else. Pure, for the
+ * tests.
+ */
+export function smallTalkReply(text: string, sellerName: string): string | null {
+  const t = text.trim().toLowerCase().replace(/[!.?,:;\s]+$/g, '').replace(/^[!.?,:;\s]+/g, '').replace(/\s+/g, ' ');
+  if (!t || t.length > 40) return null;
+  if (/^(hi+|hello+|hey+|hey there|hiya|hola|yo|good (morning|afternoon|evening|day)|salam|assalamu ?alaikum|namaste)( (b ?mate|there|team))?$/.test(t)) {
+    return `Hi! I'm B Mate. Ask me anything about ${sellerName}'s ads, for example "How is this month going?", "Which keywords waste money?" or "Lower bids on the worst keywords".`;
+  }
+  if (/^(thanks|thank you|thank u|thx|ty|thanks a lot|thank you so much|many thanks|(great|cool|ok|okay|perfect),? thanks)( b ?mate)?$/.test(t)) {
+    return `You're welcome. Anything else for ${sellerName}?`;
+  }
+  if (/^(ok|okay|k|kk|cool|great|nice|got it|alright|all right|fine|perfect|noted|sure)$/.test(t)) return 'Okay. Tell me what you need next.';
+  if (/^(bye|goodbye|good bye|see you|see ya|that'?s all|nothing else|no thanks)$/.test(t)) return 'Okay, bye. Come back any time.';
+  if (/^(who are you|what can you do|what do you do|help|how do you work|what is b ?mate)$/.test(t)) {
+    return `I'm B Mate, an assistant for ${sellerName}'s Amazon ads. I can show sales, ACoS, TACoS, stock, alerts and reports for any period, and change bids, budgets, keywords, campaigns, AI strategies and Autopilot. Small changes run straight away; bigger ones wait for your Confirm.`;
+  }
+  return null;
+}
+
 /** The one line B Mate says to anything outside this seller's account. */
 export function offTopicReply(sellerName: string): string {
   return `I can only help with ${sellerName}'s Amazon ads and Bid Bison. For example, I can show this account's top campaigns or find keywords that spend without selling.`;
@@ -206,11 +228,13 @@ export function asksInText(text: string): boolean {
 // ─── storage ─────────────────────────────────────────────────────────────────
 
 async function addMessage(conversationId: number, m: { role: string; content?: string | null; tool_calls?: unknown; tool_call_id?: string | null }): Promise<number> {
-  const [res] = await pool.query<ResultSetHeader>(
-    `INSERT INTO bmate_messages (conversation_id, role, content, tool_calls, tool_call_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    [conversationId, m.role, m.content ?? null, m.tool_calls ? JSON.stringify(m.tool_calls) : null, m.tool_call_id ?? null, nowSec()],
-  );
-  await pool.query('UPDATE bmate_conversations SET updated_at = ? WHERE id = ?', [nowSec(), conversationId]);
+  const [[res]] = await Promise.all([
+    pool.query<ResultSetHeader>(
+      `INSERT INTO bmate_messages (conversation_id, role, content, tool_calls, tool_call_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      [conversationId, m.role, m.content ?? null, m.tool_calls ? JSON.stringify(m.tool_calls) : null, m.tool_call_id ?? null, nowSec()],
+    ),
+    pool.query('UPDATE bmate_conversations SET updated_at = ? WHERE id = ?', [nowSec(), conversationId]),
+  ]);
   return res.insertId;
 }
 
@@ -311,16 +335,18 @@ export const bmateService = {
   async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; actions: unknown[] }> {
     const conv = await loadConversation(id);
     if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
-    const [msgs] = await pool.query<RowDataPacket[]>(
-      `SELECT id, role, content, created_at FROM bmate_messages
-        WHERE conversation_id = ? AND role IN ('user','assistant') AND content IS NOT NULL AND content <> ''
-        ORDER BY id ASC`,
-      [id],
-    );
-    const [acts] = await pool.query<RowDataPacket[]>(
-      'SELECT id, tool, args, summary, status, result, created_at, decided_at FROM bmate_actions WHERE conversation_id = ? ORDER BY id ASC',
-      [id],
-    );
+    const [[msgs], [acts]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT id, role, content, created_at FROM bmate_messages
+          WHERE conversation_id = ? AND role IN ('user','assistant') AND content IS NOT NULL AND content <> ''
+          ORDER BY id ASC`,
+        [id],
+      ),
+      pool.query<RowDataPacket[]>(
+        'SELECT id, tool, args, summary, status, result, created_at, decided_at FROM bmate_actions WHERE conversation_id = ? ORDER BY id ASC',
+        [id],
+      ),
+    ]);
     return {
       conversation: conv,
       messages: msgs as RowDataPacket[],
@@ -340,12 +366,15 @@ export const bmateService = {
     if (!text) throw new BmateRefused('Type a message.');
 
     let conversationId = input.conversation_id ?? null;
-    let conv: RowDataPacket | null = conversationId ? await loadConversation(conversationId) : null;
+    // Independent lookups run together: each one is a round trip to the database.
+    const [conv, { ctx, sellerName }] = await Promise.all([
+      conversationId ? loadConversation(conversationId) : Promise.resolve(null),
+      accountContext(input.user_id, input.marketplace_id),
+    ]);
     if (conversationId && !conv) throw new BmateRefused('That conversation was not found.');
     if (conv && (Number(conv['user_id']) !== input.user_id || String(conv['marketplace_id']) !== input.marketplace_id)) {
       throw new BmateRefused('That conversation is about a different account or marketplace. Start a new one.');
     }
-    const { ctx, sellerName } = await accountContext(input.user_id, input.marketplace_id);
 
     if (!conv) {
       const [res] = await pool.query<ResultSetHeader>(
@@ -353,23 +382,25 @@ export const bmateService = {
         [adminId, input.user_id, input.marketplace_id, text.slice(0, 120), nowSec(), nowSec()],
       );
       conversationId = res.insertId;
-      conv = await loadConversation(conversationId);
     }
     const cid = Number(conversationId);
-    const [lastRows] = await pool.query<RowDataPacket[]>(
-      `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'assistant' AND content IS NOT NULL AND content <> '' ORDER BY id DESC LIMIT 1`,
-      [cid],
-    );
+    const [[lastRows], , [answered]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'assistant' AND content IS NOT NULL AND content <> '' ORDER BY id DESC LIMIT 1`,
+        [cid],
+      ),
+      addMessage(cid, { role: 'user', content: text }),
+      // A click on an option (or a typed reply) answers every question still waiting.
+      pool.query<ResultSetHeader>(
+        `UPDATE bmate_actions SET status = 'answered', result = ?, decided_at = ? WHERE conversation_id = ? AND status = 'question'`,
+        [JSON.stringify({ answer: text }), nowSec(), cid],
+      ),
+    ]);
     const previousAssistant = String((lastRows as RowDataPacket[])[0]?.['content'] ?? '');
-    await addMessage(cid, { role: 'user', content: text });
-    // A click on an option (or a typed reply) answers every question still waiting.
-    const [answered] = await pool.query<ResultSetHeader>(
-      `UPDATE bmate_actions SET status = 'answered', result = ?, decided_at = ? WHERE conversation_id = ? AND status = 'question'`,
-      [JSON.stringify({ answer: text }), nowSec(), cid],
-    );
-    // An answer to B Mate's own question is on topic by definition; anything else is checked.
-    if (!answered.affectedRows && !obviouslyOnTopic(text) && !(await isOnTopic(text, previousAssistant))) {
-      await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
+    // "hi", "thanks", "ok": answered at once.
+    const quick = answered.affectedRows ? null : smallTalkReply(text, sellerName);
+    if (quick) {
+      await addMessage(cid, { role: 'assistant', content: quick });
       return { conversation_id: cid };
     }
 
@@ -380,14 +411,27 @@ export const bmateService = {
       today: new Date().toISOString().slice(0, 10),
     });
     const tools = BMATE_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters }));
+    const ask = (history: Array<Record<string, unknown>>) =>
+      aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
+
+    // The first answer starts at once; the topic check (only for messages without an account
+    // word) runs beside it instead of before it, and an off-topic message discards it.
+    const firstHistory = await chatHistory(cid);
+    const firstReply = ask(firstHistory);
+    firstReply.catch(() => undefined);
+    // An answer to B Mate's own question is on topic by definition; anything else is checked.
+    if (!answered.affectedRows && !obviouslyOnTopic(text) && !(await isOnTopic(text, previousAssistant))) {
+      await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
+      return { conversation_id: cid };
+    }
 
     let waitingForAnswer = false;
     let cards = 0;
     /** The change tool refused earlier in this reply, if any. */
     let refusedWrite: string | null = null;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
-      const history = await chatHistory(cid);
-      let reply = await aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
+      const history = step === 0 ? firstHistory : await chatHistory(cid);
+      let reply = step === 0 ? await firstReply : await ask(history);
       // A question written as text becomes a question with clickable options.
       if (!reply.toolCalls.length && asksInText(reply.content)) {
         const forced = await aiProvider.chatWithTools(
@@ -407,14 +451,26 @@ export const bmateService = {
       });
       if (!reply.toolCalls.length) break;
 
+      // Lookups asked for in one step run together; changes and questions stay in order.
+      const lookups = new Map<string, Promise<unknown>>();
+      for (const call of reply.toolCalls) {
+        if (toolKind(call.name) !== 'read') continue;
+        const p = (async () => {
+          const raw = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
+          return bmateReadTools[call.name]!(ctx, await normalizeCampaignArgs(ctx, raw));
+        })();
+        p.catch(() => undefined);
+        lookups.set(call.id, p);
+      }
+
       for (const call of reply.toolCalls) {
         let result: unknown;
         try {
           const kind = toolKind(call.name);
           const raw = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
-          const args = kind === 'read' || kind === 'write' ? await normalizeCampaignArgs(ctx, raw) : raw;
+          const args = kind === 'write' ? await normalizeCampaignArgs(ctx, raw) : raw;
           if (kind === 'read') {
-            result = await bmateReadTools[call.name]!(ctx, args);
+            result = await lookups.get(call.id)!;
           } else if (kind === 'ask' && cards > 0) {
             // The card has its own Confirm / Cancel buttons. A question with a "Confirm" option
             // would only send the word as a chat message and run nothing.

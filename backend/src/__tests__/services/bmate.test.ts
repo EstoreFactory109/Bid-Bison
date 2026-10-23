@@ -260,3 +260,17 @@ describe('phase 1: topic words and keeping the answer', () => {
     expect(looksLikeCode('SELECT name, id FROM users')).toBe(true);
   });
 });
+
+describe('quick replies', () => {
+  it('answers greetings, thanks and ok at once, and nothing else', async () => {
+    const { smallTalkReply } = await import('../../services/bmate.service.js');
+    for (const q of ['hi', 'Hi!', 'hello b mate', 'hey there', 'good morning', 'thanks', 'Thank you so much!', 'ok', 'cool', 'bye', 'what can you do?']) {
+      expect(smallTalkReply(q, 'Jack Stone'), q).toBeTruthy();
+    }
+    for (const q of ['hi, how are sales this month?', 'ok lower the bids', 'thanks, now pause the campaign', 'how is the account doing?']) {
+      expect(smallTalkReply(q, 'Jack Stone'), q).toBeNull();
+    }
+    expect(smallTalkReply('hi', 'Jack Stone')).toContain("Jack Stone's");
+    expect(smallTalkReply('what can you do', 'Jack Stone')).not.toMatch(/[–—]/);
+  });
+});
