@@ -53,7 +53,14 @@ export interface HistoryListQuery {
   autopilotRuleIds?: number[];
   /** Only the changes one rule / strategy made. */
   ruleId?: number | null;
+  /** Newest first (default) or oldest first. */
+  order?: HistoryOrder;
 }
+
+export type HistoryOrder = 'newest' | 'oldest';
+
+/** SQL direction for a History order. Pure, for the tests. */
+export const orderSql = (o?: HistoryOrder): 'ASC' | 'DESC' => (o === 'oldest' ? 'ASC' : 'DESC');
 
 /** Snapshot of one keyword / target as the app last saw it. */
 export interface TargetSnapshot {
@@ -174,7 +181,7 @@ export const changeEventRepository = {
           WHERE ${where.join(' AND ')}
        ) g
        WHERE g.rn = 1
-       ORDER BY g.created_at DESC, g.id DESC
+       ORDER BY g.created_at ${orderSql(q.order)}, g.id ${orderSql(q.order)}
        LIMIT ? OFFSET ?`,
       [...params, q.pageSize + 1, offset],
     );
@@ -246,7 +253,7 @@ export const changeEventRepository = {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT * FROM change_events
         WHERE ${where.join(' AND ')}
-        ORDER BY created_at DESC, id DESC
+        ORDER BY created_at ${orderSql(q.order)}, id ${orderSql(q.order)}
         LIMIT ? OFFSET ?`,
       [...params, q.pageSize + 1, offset],
     );
