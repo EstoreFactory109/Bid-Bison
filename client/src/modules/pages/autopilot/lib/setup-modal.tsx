@@ -1,4 +1,5 @@
 import { Button, Checkbox, InputNumber, Modal, Radio, Select, Steps, Switch } from "antd";
+import ProductMultiSelect from "../../../../component/product-multi-select";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
@@ -127,14 +128,6 @@ export default function AutopilotSetupModal({
   }, [open, marketplaceId]);
 
   const lists = useStockRuleLists(marketplaceId, open && scope === "some");
-  const asinOptions = useMemo(
-    () => (Array.isArray(lists.asinList) ? lists.asinList : []).map((a: any) => {
-      const asin = String(a?.asin ?? "").trim().toUpperCase();
-      const title = String(a?.title ?? "").trim();
-      return { value: asin, label: title ? `${asin} - ${title}` : asin };
-    }),
-    [lists.asinList],
-  );
 
   const bidStep = decimals === 0 ? 1 : 0.05;
 
@@ -335,12 +328,12 @@ export default function AutopilotSetupModal({
             <Choice active={scope === "some"} onClick={() => setScope("some")} title="Only these products" hint="Only campaigns advertising the products you pick." />
           </div>
           {scope === "some" && (
-            <Select
-              mode="tags" allowClear size="large" className="mt-3" style={{ width: "100%" }}
-              maxTagCount="responsive" tokenSeparators={[",", " ", "\n", "\t"]}
-              placeholder="Pick, type or paste ASINs" optionFilterProp="label"
-              loading={lists.loading} options={asinOptions} value={v.included_asins}
-              onChange={(x: string[]) => set("included_asins", (x || []).map((a) => String(a ?? "").trim().toUpperCase()).filter(Boolean))}
+            <ProductMultiSelect
+              className="mt-3"
+              products={Array.isArray(lists.asinList) ? lists.asinList : []}
+              loading={lists.loading}
+              value={v.included_asins}
+              onChange={(x) => set("included_asins", x)}
             />
           )}
         </Field>

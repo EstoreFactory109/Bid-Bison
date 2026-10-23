@@ -1888,14 +1888,14 @@ export const advertisingRepository = {
       return [[] as RowDataPacket[], null];
     });
 
-    const byAsin = new Map<string, { asin: string; sku: string | null; title: string | null }>();
+    const byAsin = new Map<string, { asin: string; sku: string | null; title: string | null; image: string | null }>();
     for (const r of [...(spRows as RowDataPacket[]), ...(sdRows as RowDataPacket[])]) {
       const asin = String(r['asin'] ?? '').trim().toUpperCase();
       if (!asin) continue;
       const existing = byAsin.get(asin);
       const sku = r['sku'] ? String(r['sku']) : null;
       if (existing) { if (!existing.sku && sku) existing.sku = sku; continue; }
-      byAsin.set(asin, { asin, sku, title: null });
+      byAsin.set(asin, { asin, sku, title: null, image: null });
     }
 
     if (!byAsin.size) return [];
@@ -1907,7 +1907,7 @@ export const advertisingRepository = {
     for (let i = 0; i < asins.length; i += 500) {
       const batch = asins.slice(i, i + 500);
       const [titleRows] = await pool.query<RowDataPacket[]>(
-        `SELECT asin1 AS asin, MAX(item_name) AS title
+        `SELECT asin1 AS asin, MAX(item_name) AS title, MAX(NULLIF(image_url, '')) AS image
          FROM product_report_data
          WHERE marketplace_id = ? AND asin1 IN (${batch.map(() => '?').join(',')})
          GROUP BY asin1`,
@@ -1919,6 +1919,8 @@ export const advertisingRepository = {
       for (const r of titleRows as RowDataPacket[]) {
         const entry = byAsin.get(String(r['asin'] ?? '').trim().toUpperCase());
         if (entry && r['title']) entry.title = String(r['title']);
+        // For the product pickers, so a seller recognises a product by its picture.
+        if (entry && r['image']) entry.image = String(r['image']);
       }
     }
 
