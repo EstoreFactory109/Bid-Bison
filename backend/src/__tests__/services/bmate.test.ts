@@ -340,3 +340,18 @@ describe('yes/no offers without an extra AI call', () => {
     expect(isYesNoQuestion('Would you like to see SP or SB keywords?')).toBe(false);
   });
 });
+
+describe('new campaign guards', () => {
+  it('sends a budget or bid far above the account usual back as a question', async () => {
+    const { checkAgainstNorms } = await import('../../services/bmate-tools.service.js');
+    expect(checkAgainstNorms(100, 0.5, { medianBudget: 15, avgCpc: 0.6 })).toMatch(/daily budget/);
+    expect(checkAgainstNorms(20, 3, { medianBudget: 15, avgCpc: 0.6 })).toMatch(/default bid/);
+    expect(checkAgainstNorms(20, 0.7, { medianBudget: 15, avgCpc: 0.6 })).toBeNull();
+    expect(checkAgainstNorms(500, 9, { medianBudget: null, avgCpc: null })).toBeNull();
+  });
+
+  it('does not keep a list of questions as if it were an answer', async () => {
+    const { splitTrailingQuestion } = await import('../../services/bmate.service.js');
+    expect(splitTrailingQuestion('To create new campaigns, I need a bit more information from you:\n1. **Which products?**\n2. **Auto or Manual?**').answer).toBe('');
+  });
+});

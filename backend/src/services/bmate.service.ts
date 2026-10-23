@@ -83,12 +83,13 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     'How to ask (always the ask_admin tool, one question at a time, options built from real numbers in this account, each option with a short description):',
     '- Keyword bids: first which keywords (e.g. "Spending with no sales: 12 keywords, £84", "Best sellers under target ACoS", "One campaign"), then how much (e.g. "Lower 20%", "Lower 10%", "Raise 10%", "Raise 20%"), then propose the card.',
     '- Campaign budget or on/off: which campaign (the top spenders or the ones running out of budget, with spend and ACoS), then the amount (e.g. "+20% to £X", "+50% to £Y", "Double to £Z").',
-    '- New campaign: ask one at a time: which product (the best-selling products, with sales), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, offer keywords from search terms that already sold.',
+    '- New campaign: for "all products" set all_products (the tool adds every active product). "All products" means ONE campaign holding all of them (unless the admin asks for one per product). Never make up the budget or bid: ask, offering amounts near the account\'s usual ones. Ask one at a time: which product (the best-selling products, with sales), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, offer keywords from search terms that already sold.',
     '- AI strategy change: which strategy (this account\'s strategies), then ALWAYS which preset to switch to (call list_strategy_presets; options of the same ad type other than the current one, plus "Keep it, change only the target ACoS"), then target ACoS (the strategy\'s current one, marked current, and two alternatives).',
     '- Bids: when current_bid is null (bid_note says why), base the new bid on avg_cpc and say so; never compute from 0.',
     '- Adding keywords or negatives: which campaign and ad group, then which terms (from search terms: the ones that sold for keywords, the ones that spent with no sale for negatives), then match type.',
     '- Use multi_select when the admin may pick several (keywords, products, campaigns).',
     '- When nothing is missing, do not ask: propose the card in one go and explain in one or two sentences why.',
+    '- After proposing cards, say in one or two lines what they do; do not repeat the card contents. When the admin then asks about "the campaigns" or "it", they mean what you just proposed.',
     '- End an answer with the answer. Do not add offers like "Would you like me to...?" unless a next step is really needed.',
     '- Be careful with money: prefer small, reversible steps (bid changes of 10 to 30 percent, pausing instead of deleting). Point out risks.',
     '- If a change tool refuses, explain the reason in plain words and suggest what to do.',
@@ -227,7 +228,9 @@ export function splitTrailingQuestion(text: string): { answer: string; question:
     lines.pop();
   }
   const kept = lines.join('\n').trim();
-  return { answer: kept.length >= 40 ? kept : '', question: removed.join(' ').replace(/\*\*/g, '').trim() };
+  // A list of the questions it is about to ask is not an answer either.
+  const onlyAsks = /\b((need|have) [^.\n]{0,30}\b(details|information|info|answers)|before i (can|create|make)|please (tell|provide|specify))\b/i.test(kept);
+  return { answer: kept.length >= 40 && !onlyAsks ? kept : '', question: removed.join(' ').replace(/\*\*/g, '').trim() };
 }
 
 /** "Would you like...?", "Should I...?": a question Yes / No answers. Pure, for the tests. */
@@ -336,7 +339,9 @@ export function trimHistory(rows: Array<Record<string, unknown>>): Array<Record<
     if (n < from) return;
     if (r['role'] === 'tool') {
       let content = String(r['content'] ?? '');
-      if (n < current && content.length > OLD_RESULT_CHARS) content = `${content.slice(0, OLD_RESULT_CHARS)}... (older result shortened; look it up again if needed)`;
+      // Change cards and questions stay whole: the admin may ask about them later.
+      const isCard = /"action_id"|"question_id"/.test(content);
+      if (n < current && !isCard && content.length > OLD_RESULT_CHARS) content = `${content.slice(0, OLD_RESULT_CHARS)}... (older result shortened; look it up again if needed)`;
       out.push({ role: 'tool', tool_call_id: r['tool_call_id'], content });
     } else if (r['role'] === 'assistant') {
       const calls = r['tool_calls'] ? JSON.parse(String(r['tool_calls'])) as Array<{ id: string; name: string; arguments: string }> : [];
@@ -522,12 +527,18 @@ export const bmateService = {
       return { conversation_id: cid };
     }
 
+    const [pendingRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tool, summary FROM bmate_actions WHERE conversation_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 5`, [cid],
+    );
+    const pending = (pendingRows as RowDataPacket[]).map((r) => `- card #${r['id']} (${r['tool']}), waiting for Confirm: ${String(r['summary']).replace(/\n/g, ' / ').slice(0, 600)}`);
     const sys = bmateSystemPrompt({
       sellerName,
       marketplaceName: getMarketplaceById(input.marketplace_id)?.name ?? input.marketplace_id,
       currency: currencySymbolFor(input.marketplace_id),
       today: new Date().toISOString().slice(0, 10),
-    });
+    }) + (pending.length
+      ? `\n\nChange cards you proposed in this chat that are still waiting (when the admin says "it", "the campaign" or "the campaigns", they usually mean these; answer from them, no lookup needed):\n${pending.join('\n')}`
+      : '');
     // Change tools only when the message may lead to one, or while answering B Mate's question
     // (a flow that usually ends in a change).
     const withWrites = answered.affectedRows > 0 || wantsChange(text);
@@ -553,6 +564,10 @@ export const bmateService = {
 
     let waitingForAnswer = false;
     let cards = 0;
+    let campaignsProposed = 0;
+    // "All products" means one campaign with all of them, unless the admin asked for one each.
+    const recentAdmin = [text, ...firstHistory.filter((m) => m['role'] === 'user').slice(-5).map((m) => String(m['content'] ?? ''))].join(' ');
+    const campaignPerProduct = /\b(each|separate|separately|per product|one (campaign )?(per|for each)|individual)\b/i.test(recentAdmin);
     /** The change tool refused earlier in this reply, if any. */
     let refusedWrite: string | null = null;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
@@ -636,11 +651,14 @@ export const bmateService = {
             // (in testing, a refused "apply strategy to campaign X" became a switch of an
             // unrelated strategy).
             result = { refused: `Your ${refusedWrite} was refused. Do not try a different kind of change instead: explain the reason to the admin in plain words and ask what they want (ask_admin).` };
+          } else if (call.name === 'create_sp_campaign' && campaignsProposed >= 1 && !campaignPerProduct) {
+            result = { refused: 'Put all the chosen products into ONE campaign (the asins list takes up to 50) instead of one campaign per product. Only make separate campaigns when the admin asks for one per product.' };
           } else if (kind === 'write' && cards >= MAX_CARDS_PER_REPLY) {
             result = { refused: `At most ${MAX_CARDS_PER_REPLY} change cards per reply. Stop and ask the admin which of the rest to do next.` };
           } else if (kind === 'write') {
             const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
             cards++;
+            if (call.name === 'create_sp_campaign') campaignsProposed++;
             const auto = prepared.auto === true && autoSmallChanges();
             const [res] = await pool.query<ResultSetHeader>(
               `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at, decided_at)

@@ -291,7 +291,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'create_sp_campaign',
-    description: 'Propose a new Sponsored Products campaign with one ad group. MANUAL needs keywords; AUTO needs none. Products are ASINs from list_products. Creates a confirmation card.',
+    description: 'Propose a new Sponsored Products campaign with one ad group. MANUAL needs keywords; AUTO needs none. Products are ASINs from list_products: several products ("all products") go into ONE campaign via the asins list, unless the admin asked for a campaign per product. daily_budget and default_bid must be what the admin chose (ask first). Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -299,7 +299,8 @@ export const BMATE_TOOLS: ToolDef[] = [
         daily_budget: { type: 'number' },
         targeting_type: { type: 'string', enum: ['MANUAL', 'AUTO'] },
         default_bid: { type: 'number' },
-        asins: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 50, description: 'Chosen ASINs. Leave empty with all_products.' },
+        all_products: { type: 'boolean', description: 'True when the admin wants all products: every active product with a SKU is added (up to 50).' },
         keywords: {
           type: 'array', maxItems: 200,
           items: {
@@ -314,7 +315,7 @@ export const BMATE_TOOLS: ToolDef[] = [
         },
         negative_keywords: { type: 'array', items: { type: 'string' }, maxItems: 200 },
       },
-      required: ['campaign_name', 'daily_budget', 'targeting_type', 'default_bid', 'asins'],
+      required: ['campaign_name', 'daily_budget', 'targeting_type', 'default_bid'],
       additionalProperties: false,
     },
   },
@@ -1194,8 +1195,31 @@ export const bmateWriteTools: Record<string, {
       if (!(budget >= 1)) throw new ToolRefused('The daily budget must be at least 1.');
       const bid = r2(Number(a['default_bid']));
       if (!(bid >= minBid(ctx))) throw new ToolRefused(`The default bid cannot be below ${money(ctx, minBid(ctx))}.`);
+      // A made-up $100 budget on three campaigns is $300 a day nobody asked for: an amount far
+      // above what this account normally uses is sent back to the admin as a question.
+      const norm = await accountNorms(ctx);
+      const tooHigh = checkAgainstNorms(budget, bid, norm);
+      if (tooHigh) throw new ToolRefused(`${tooHigh} Ask the admin (ask_admin) with amounts near the usual ones.`);
       const targeting = a['targeting_type'] === 'AUTO' ? 'AUTO' : 'MANUAL';
-      const asins = [...new Set(((a['asins'] as string[]) ?? []).map((x) => String(x).trim().toUpperCase()))];
+      let asins = [...new Set(((a['asins'] as string[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
+      let allNote = '';
+      if (a['all_products'] === true) {
+        // "All products" is every active product the seller sells, not the few the model saw.
+        const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+          `SELECT UPPER(asin1) AS asin FROM product_report_data
+            WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> '' AND seller_sku IS NOT NULL AND seller_sku <> ''
+              AND COALESCE(status, '') LIKE 'Active%'
+            GROUP BY UPPER(asin1) ORDER BY MAX(id) DESC LIMIT 1000`,
+          [ctx.marketplaceId],
+        );
+        const found = (rows as RowDataPacket[]).map((r) => String(r['asin']));
+        if (!found.length) throw new ToolRefused('This account has no active products with a SKU to advertise.');
+        allNote = found.length > 50
+          ? ` (50 of the account's ${found.length} active products; B Mate adds at most 50 per campaign, the rest can go in another campaign)`
+          : ' (all active products)';
+        asins = found.slice(0, 50);
+      }
+      if (!asins.length) throw new ToolRefused('Say which products (asins), or set all_products for all of them.');
       const keywords = ((a['keywords'] as Array<{ text: string; match_type: string; bid?: number }>) ?? [])
         .filter((k) => String(k.text ?? '').trim());
       if (targeting === 'MANUAL' && !keywords.length) throw new ToolRefused('A manual campaign needs keywords. Ask the admin which keywords to target, or make it AUTO.');
@@ -1215,7 +1239,7 @@ export const bmateWriteTools: Record<string, {
       const summary = [
         `Create Sponsored Products campaign "${name}" (${targeting === 'AUTO' ? 'automatic' : 'manual'} targeting)`,
         `Daily budget ${money(ctx, budget)}, default bid ${money(ctx, bid)}`,
-        `Products: ${asins.join(', ')}`,
+        `Products (${asins.length})${allNote}: ${asins.slice(0, 12).join(', ')}${asins.length > 12 ? ', ...' : ''}`,
         ...(keywords.length ? [`Keywords (${keywords.length}): ${keywords.slice(0, 15).map((k) => `"${k.text}" ${k.match_type.toLowerCase()} ${money(ctx, k.bid ?? bid)}`).join(', ')}${keywords.length > 15 ? ', ...' : ''}`] : []),
         ...(negs.length ? [`Negative keywords: ${negs.slice(0, 15).join(', ')}${negs.length > 15 ? ', ...' : ''}`] : []),
       ].join('\n');
@@ -1675,6 +1699,42 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
     },
   },
 };
+
+// ─── helpers for new campaigns ───────────────────────────────────────────────
+
+const normCache = new Map<string, { at: number; v: { medianBudget: number | null; avgCpc: number | null } }>();
+
+/** The account's usual daily budget (median of live campaigns) and 30-day CPC, cached 10 minutes. */
+async function accountNorms(ctx: ToolContext): Promise<{ medianBudget: number | null; avgCpc: number | null }> {
+  const key = `${ctx.dbName}|${ctx.marketplaceId}`;
+  const hit = normCache.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.v;
+  const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId });
+  const budgets = meta
+    .filter((m) => String(m['state'] ?? '').toUpperCase() === 'ENABLED' && Number(m['budget_amount']) > 0)
+    .map((m) => Number(m['budget_amount'])).sort((x, y) => x - y);
+  const medianBudget = budgets.length ? budgets[Math.floor(budgets.length / 2)]! : null;
+  const { flat } = await campaignTotals(ctx, daysAgo(30), yesterday());
+  let spend = 0, clicks = 0;
+  for (const v of flat.values()) { spend += v.kpi?.spend ?? 0; clicks += v.kpi?.clicks ?? 0; }
+  const v = { medianBudget, avgCpc: clicks > 0 ? r2(spend / clicks) : null };
+  normCache.set(key, { at: Date.now(), v });
+  return v;
+}
+
+/**
+ * Why a new campaign's budget or bid is far above the account's usual (more than 3x the median
+ * daily budget, or 3x the average CPC), or null when it is in line. Pure, for the tests.
+ */
+export function checkAgainstNorms(budget: number, bid: number, n: { medianBudget: number | null; avgCpc: number | null }): string | null {
+  if (n.medianBudget != null && budget > Math.max(3 * n.medianBudget, n.medianBudget + 10)) {
+    return `A ${budget.toFixed(2)} daily budget is more than 3 times this account's usual campaign budget (median ${n.medianBudget.toFixed(2)}).`;
+  }
+  if (n.avgCpc != null && bid > Math.max(3 * n.avgCpc, n.avgCpc + 0.3)) {
+    return `A ${bid.toFixed(2)} default bid is more than 3 times this account's average cost per click (${n.avgCpc.toFixed(2)}).`;
+  }
+  return null;
+}
 
 // ─── helpers for the new reads ───────────────────────────────────────────────
 
