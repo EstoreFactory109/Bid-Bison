@@ -355,3 +355,16 @@ describe('new campaign guards', () => {
     expect(splitTrailingQuestion('To create new campaigns, I need a bit more information from you:\n1. **Which products?**\n2. **Auto or Manual?**').answer).toBe('');
   });
 });
+
+describe('new campaign: products already advertised', () => {
+  it('says how many of the products already run elsewhere', async () => {
+    const { overlapSummary, MAX_PRODUCTS_PER_AD_GROUP } = await import('../../services/bmate-tools.service.js');
+    expect(MAX_PRODUCTS_PER_AD_GROUP).toBe(1000);
+    expect(overlapSummary([], 256)).toEqual([]);
+    const line = overlapSummary([
+      { asin: 'A1', campaign_id: '1', campaign: 'Auto' }, { asin: 'A1', campaign_id: '2', campaign: 'KW' }, { asin: 'A2', campaign_id: '2', campaign: 'KW' },
+    ], 256);
+    expect(line[0]).toMatch(/2 of these 256 products run in 2 live campaign/);
+    expect(line[0]).toMatch(/nothing existing changes/);
+  });
+});

@@ -1342,8 +1342,14 @@ export class AmazonAdvertisingClient {
       ...(a.sku  && { sku:  a.sku  }),
       state: a.state ?? 'ENABLED',
     }));
-    const raw = await this.post<unknown>('/sp/productAds', { productAds }, 'application/vnd.spProductAd.v3+json');
-    return this.normalizeUpdateResponse(raw);
+    // In batches, like the bulk updates: one request with hundreds of products can hit
+    // Amazon's per-call array limit. Results come back in the same order as `ads`.
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < productAds.length; i += BULK_UPDATE_CHUNK) {
+      const raw = await this.post<unknown>('/sp/productAds', { productAds: productAds.slice(i, i + BULK_UPDATE_CHUNK) }, 'application/vnd.spProductAd.v3+json');
+      out.push(...this.normalizeUpdateResponse(raw));
+    }
+    return out;
   }
 
   /**

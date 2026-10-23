@@ -299,8 +299,8 @@ export const BMATE_TOOLS: ToolDef[] = [
         daily_budget: { type: 'number' },
         targeting_type: { type: 'string', enum: ['MANUAL', 'AUTO'] },
         default_bid: { type: 'number' },
-        asins: { type: 'array', items: { type: 'string' }, maxItems: 50, description: 'Chosen ASINs. Leave empty with all_products.' },
-        all_products: { type: 'boolean', description: 'True when the admin wants all products: every active product with a SKU is added (up to 50).' },
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 1000, description: 'Chosen ASINs. Leave empty with all_products.' },
+        all_products: { type: 'boolean', description: 'True when the admin wants all products: every active product with a SKU is added (Amazon allows up to 1,000 per ad group).' },
         keywords: {
           type: 'array', maxItems: 200,
           items: {
@@ -1209,17 +1209,19 @@ export const bmateWriteTools: Record<string, {
           `SELECT UPPER(asin1) AS asin FROM product_report_data
             WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> '' AND seller_sku IS NOT NULL AND seller_sku <> ''
               AND COALESCE(status, '') LIKE 'Active%'
-            GROUP BY UPPER(asin1) ORDER BY MAX(id) DESC LIMIT 1000`,
+            GROUP BY UPPER(asin1) ORDER BY MAX(id) DESC LIMIT 1001`,
           [ctx.marketplaceId],
         );
         const found = (rows as RowDataPacket[]).map((r) => String(r['asin']));
         if (!found.length) throw new ToolRefused('This account has no active products with a SKU to advertise.');
-        allNote = found.length > 50
-          ? ` (50 of the account's ${found.length} active products; B Mate adds at most 50 per campaign, the rest can go in another campaign)`
+        // Amazon's limit is 1,000 products per ad group; the app's own screen has no other cap.
+        allNote = found.length > MAX_PRODUCTS_PER_AD_GROUP
+          ? ` (the first ${MAX_PRODUCTS_PER_AD_GROUP} of more than ${MAX_PRODUCTS_PER_AD_GROUP} active products: Amazon allows ${MAX_PRODUCTS_PER_AD_GROUP} per ad group)`
           : ' (all active products)';
-        asins = found.slice(0, 50);
+        asins = found.slice(0, MAX_PRODUCTS_PER_AD_GROUP);
       }
       if (!asins.length) throw new ToolRefused('Say which products (asins), or set all_products for all of them.');
+      if (asins.length > MAX_PRODUCTS_PER_AD_GROUP) throw new ToolRefused(`Amazon allows at most ${MAX_PRODUCTS_PER_AD_GROUP} products in one ad group.`);
       const keywords = ((a['keywords'] as Array<{ text: string; match_type: string; bid?: number }>) ?? [])
         .filter((k) => String(k.text ?? '').trim());
       if (targeting === 'MANUAL' && !keywords.length) throw new ToolRefused('A manual campaign needs keywords. Ask the admin which keywords to target, or make it AUTO.');
@@ -1240,6 +1242,7 @@ export const bmateWriteTools: Record<string, {
         `Create Sponsored Products campaign "${name}" (${targeting === 'AUTO' ? 'automatic' : 'manual'} targeting)`,
         `Daily budget ${money(ctx, budget)}, default bid ${money(ctx, bid)}`,
         `Products (${asins.length})${allNote}: ${asins.slice(0, 12).join(', ')}${asins.length > 12 ? ', ...' : ''}`,
+        ...(await overlapLine(ctx, asins)),
         ...(keywords.length ? [`Keywords (${keywords.length}): ${keywords.slice(0, 15).map((k) => `"${k.text}" ${k.match_type.toLowerCase()} ${money(ctx, k.bid ?? bid)}`).join(', ')}${keywords.length > 15 ? ', ...' : ''}`] : []),
         ...(negs.length ? [`Negative keywords: ${negs.slice(0, 15).join(', ')}${negs.length > 15 ? ', ...' : ''}`] : []),
       ].join('\n');
@@ -1701,6 +1704,36 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
 };
 
 // ─── helpers for new campaigns ───────────────────────────────────────────────
+
+/** Amazon's limit for Sponsored Products: products (ASINs) in one ad group. */
+export const MAX_PRODUCTS_PER_AD_GROUP = 1000;
+
+/**
+ * A line for the card when some of the products already run in live campaigns. Amazon allows
+ * it (the new campaign runs alongside, nothing existing changes), but the admin should know.
+ */
+async function overlapLine(ctx: ToolContext, asins: string[]): Promise<string[]> {
+  if (!asins.length) return [];
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT UPPER(pa.asin) AS asin, pa.campaign_id, MAX(c.campaign_name) AS campaign
+       FROM advertising_product_ads pa
+       JOIN all_campaign_list c ON c.campaign_id = pa.campaign_id AND c.marketplace_id = pa.marketplace_id
+      WHERE pa.marketplace_id = ? AND UPPER(pa.asin) IN (${marks(asins.length)})
+        AND UPPER(COALESCE(pa.product_ads_state, '')) = 'ENABLED' AND UPPER(COALESCE(c.state, '')) = 'ENABLED'
+      GROUP BY UPPER(pa.asin), pa.campaign_id`,
+    [ctx.marketplaceId, ...asins],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  return overlapSummary(rows as Array<Record<string, unknown>>, asins.length);
+}
+
+/** Pure, for the tests: rows of (asin, campaign_id, campaign) into the card line. */
+export function overlapSummary(rows: Array<Record<string, unknown>>, total: number): string[] {
+  if (!rows.length) return [];
+  const products = new Set(rows.map((r) => String(r['asin'])));
+  const campaigns = new Map(rows.map((r) => [String(r['campaign_id']), String(r['campaign'] ?? r['campaign_id'])]));
+  const names = [...campaigns.values()].slice(0, 3).join(', ');
+  return [`Already advertised: ${products.size} of these ${total} products run in ${campaigns.size} live campaign(s) (${names}${campaigns.size > 3 ? ', ...' : ''}). The new campaign runs alongside them; nothing existing changes.`];
+}
 
 const normCache = new Map<string, { at: number; v: { medianBudget: number | null; avgCpc: number | null } }>();
 
