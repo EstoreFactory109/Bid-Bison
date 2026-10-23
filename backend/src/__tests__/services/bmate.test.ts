@@ -286,7 +286,7 @@ describe('usage line under the chat box', () => {
     ];
     const u = usageSummary(rows);
     expect(u.model).toBe('gpt-4o-mini');
-    expect(u.last).toEqual({ seconds: 1.2, input_tokens: 12000, output_tokens: 600, context_tokens: 12800 });
+    expect(u.last).toEqual({ seconds: 1.2, input_tokens: 12000, output_tokens: 600, context_tokens: 12800, ai_calls: null });
     expect(u.total_tokens).toBe(22000);
     expect(u.context_used_pct).toBe(10);
   });
@@ -295,5 +295,48 @@ describe('usage line under the chat box', () => {
     const { usageSummary } = await import('../../services/bmate.service.js');
     expect(usageSummary([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'Hi!' }]))
       .toMatchObject({ last: null, total_tokens: 0, context_used_pct: null });
+  });
+});
+
+describe('using less AI', () => {
+  it('sends the change tools only when a change may follow', async () => {
+    const { wantsChange } = await import('../../services/bmate.service.js');
+    for (const q of ['How is this month going?', 'Which keywords waste money?', 'Show the stock', 'Are there any alerts?']) expect(wantsChange(q), q).toBe(false);
+    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign']) expect(wantsChange(q), q).toBe(true);
+  });
+
+  it('drops empty fields from tool results', async () => {
+    const { compactResult } = await import('../../services/bmate.service.js');
+    expect(compactResult({ a: 1, b: null, c: '', d: [], e: {}, f: [{ x: null, y: 0 }], g: { h: undefined, i: false } }))
+      .toEqual({ a: 1, f: [{ y: 0 }], g: { i: false } });
+  });
+
+  it('keeps the last 12 questions and shortens the data of earlier ones', async () => {
+    const { trimHistory } = await import('../../services/bmate.service.js');
+    const rows: Array<Record<string, unknown>> = [];
+    for (let q = 0; q < 15; q++) {
+      rows.push({ role: 'user', content: `q${q}` });
+      rows.push({ role: 'assistant', content: '', tool_calls: JSON.stringify([{ id: `c${q}`, name: 'list_campaigns', arguments: '{}' }]) });
+      rows.push({ role: 'tool', tool_call_id: `c${q}`, content: 'x'.repeat(2000) });
+      rows.push({ role: 'assistant', content: `a${q}` });
+    }
+    const out = trimHistory(rows);
+    expect(out.filter((m) => m['role'] === 'user').map((m) => m['content'])).toEqual(Array.from({ length: 12 }, (_, i) => `q${i + 3}`));
+    const tools = out.filter((m) => m['role'] === 'tool');
+    expect(String(tools[0]!['content']).length).toBeLessThan(500);
+    expect(String(tools[tools.length - 1]!['content']).length).toBe(2000);
+    expect(out[0]!['role']).toBe('user');
+  });
+});
+
+describe('yes/no offers without an extra AI call', () => {
+  it('splits the answer from the question at its end', async () => {
+    const { splitTrailingQuestion, isYesNoQuestion } = await import('../../services/bmate.service.js');
+    const s = splitTrailingQuestion('Yesterday the ad spend was £545.47 across 40 campaigns.\n\nWould you like a breakdown by campaign?');
+    expect(s).toEqual({ answer: 'Yesterday the ad spend was £545.47 across 40 campaigns.', question: 'Would you like a breakdown by campaign?' });
+    expect(isYesNoQuestion(s.question)).toBe(true);
+    expect(isYesNoQuestion('Should I lower these 5 bids by 10%?')).toBe(true);
+    expect(isYesNoQuestion('Which campaign should I change?')).toBe(false);
+    expect(isYesNoQuestion('Would you like to see SP or SB keywords?')).toBe(false);
   });
 });

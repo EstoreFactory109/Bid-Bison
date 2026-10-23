@@ -34,7 +34,7 @@ interface Usage {
   context_window: number;
   context_used_pct: number | null;
   total_tokens: number;
-  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null } | null;
+  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null; ai_calls: number | null } | null;
 }
 
 const SUGGESTIONS = [
@@ -444,11 +444,15 @@ function UsageLine({ usage }: { usage: Usage | null }) {
             : `0 / ${tokens(usage?.context_window ?? 128_000)} context`}
         </span>
       </Tooltip>
-      <span className="ms-auto">
-        {usage?.last
-          ? <>Last answer {usage.last.seconds}s · {tokens(usage.last.input_tokens + usage.last.output_tokens)} tokens · this chat {tokens(usage.total_tokens)}</>
-          : "Shift+Enter for a new line"}
-      </span>
+      {usage?.last ? (
+        <Tooltip title="Tokens used adds up every AI call of the answer: each call re-reads the instructions and the data found so far, so it is larger than the context of one call. Greetings use no AI at all.">
+          <span className="ms-auto">
+            Last answer {usage.last.seconds}s
+            {usage.last.ai_calls != null && <> · {usage.last.ai_calls === 0 ? "no AI" : `${usage.last.ai_calls} AI call${usage.last.ai_calls === 1 ? "" : "s"}`}</>}
+            {" "}· {tokens(usage.last.input_tokens + usage.last.output_tokens)} tokens used · this chat {tokens(usage.total_tokens)}
+          </span>
+        </Tooltip>
+      ) : <span className="ms-auto">Shift+Enter for a new line</span>}
     </div>
   );
 }

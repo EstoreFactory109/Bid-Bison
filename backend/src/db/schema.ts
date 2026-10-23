@@ -458,6 +458,7 @@ export const bmateMessages = mysqlTable('bmate_messages', {
   /** Prompt size of the turn's last model call: how full the model's context was. */
   context_tokens:  int('context_tokens'),
   model:           varchar('model', { length: 64 }),
+  ai_calls:        int('ai_calls'),
 }, (t) => [
   index('idx-bmate_messages-conversation').on(t.conversation_id, t.id),
 ]);

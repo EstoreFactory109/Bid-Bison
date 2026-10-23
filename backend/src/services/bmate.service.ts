@@ -24,7 +24,10 @@ import {
 } from './bmate-tools.service.js';
 
 const MAX_STEPS = 8;
-const HISTORY_TURNS = 40;
+/** Questions kept in what the model sees; older ones are dropped. */
+const HISTORY_TURNS = 12;
+/** Tool results of earlier questions are cut to this many characters (the current one stays whole). */
+const OLD_RESULT_CHARS = 400;
 /** More cards than this in one answer is a wall nobody reads; the rest wait for the admin. */
 const MAX_CARDS_PER_REPLY = 3;
 const MAX_TOOL_RESULT_CHARS = 14_000;
@@ -86,6 +89,7 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Adding keywords or negatives: which campaign and ad group, then which terms (from search terms: the ones that sold for keywords, the ones that spent with no sale for negatives), then match type.',
     '- Use multi_select when the admin may pick several (keywords, products, campaigns).',
     '- When nothing is missing, do not ask: propose the card in one go and explain in one or two sentences why.',
+    '- End an answer with the answer. Do not add offers like "Would you like me to...?" unless a next step is really needed.',
     '- Be careful with money: prefer small, reversible steps (bid changes of 10 to 30 percent, pausing instead of deleting). Point out risks.',
     '- If a change tool refuses, explain the reason in plain words and suggest what to do.',
     '',
@@ -197,19 +201,39 @@ export async function isOnTopic(message: string, previousAssistant: string): Pro
  * question. Pure, for the tests.
  */
 export function withoutTrailingQuestion(text: string): string {
+  return splitTrailingQuestion(text).answer;
+}
+
+/**
+ * A reply split into its answer and the question at its end. `answer` is empty when the
+ * reply was only the question (under 40 characters left). Pure, for the tests.
+ */
+export function splitTrailingQuestion(text: string): { answer: string; question: string } {
   const lines = text.trim().split('\n');
   const asks = (l: string): boolean => /\?\s*(\*\*)?\s*$/.test(l.trim()) || /\b(let me know|please (provide|specify|choose|select|confirm))\b/i.test(l);
+  const removed: string[] = [];
   while (lines.length) {
     const last = lines[lines.length - 1]!;
     if (!last.trim()) { lines.pop(); continue; }
     if (!asks(last)) break;
     // "Sales were £X. Would you like more?" on one line: drop only the question sentence.
     const cut = last.replace(/[^.!?]*\?\s*(\*\*)?\s*$/, '').trim();
-    if (cut && cut !== last.trim() && !asks(cut)) { lines[lines.length - 1] = cut; break; }
+    if (cut && cut !== last.trim() && !asks(cut)) {
+      removed.unshift(last.trim().slice(cut.length).trim());
+      lines[lines.length - 1] = cut;
+      break;
+    }
+    removed.unshift(last.trim());
     lines.pop();
   }
   const kept = lines.join('\n').trim();
-  return kept.length >= 40 ? kept : '';
+  return { answer: kept.length >= 40 ? kept : '', question: removed.join(' ').replace(/\*\*/g, '').trim() };
+}
+
+/** "Would you like...?", "Should I...?": a question Yes / No answers. Pure, for the tests. */
+export function isYesNoQuestion(q: string): boolean {
+  const t = q.trim();
+  return /^(would|do|does|shall|should|can|could|want|is|are|will|may)\b/i.test(t) && /\?$/.test(t) && !/\bor\b(?! not\b)/i.test(t) && t.length <= 200;
 }
 
 /**
@@ -244,7 +268,7 @@ async function loadConversation(id: number): Promise<RowDataPacket | null> {
 }
 
 /** What one admin message cost and how long the answer took. */
-interface TurnUsage { started: number; input: number; output: number; context: number; model: string | null }
+interface TurnUsage { started: number; input: number; output: number; context: number; model: string | null; calls: number }
 
 /**
  * Stored on the admin's message row. Best-effort: the columns arrive with the schema sync at
@@ -252,15 +276,15 @@ interface TurnUsage { started: number; input: number; output: number; context: n
  */
 async function recordTurn(messageId: number, u: TurnUsage): Promise<void> {
   await pool.query(
-    'UPDATE bmate_messages SET turn_ms = ?, input_tokens = ?, output_tokens = ?, context_tokens = ?, model = ? WHERE id = ?',
-    [Date.now() - u.started, u.input, u.output, u.context || null, u.model, messageId],
+    'UPDATE bmate_messages SET turn_ms = ?, input_tokens = ?, output_tokens = ?, context_tokens = ?, model = ?, ai_calls = ? WHERE id = ?',
+    [Date.now() - u.started, u.input, u.output, u.context || null, u.model, u.calls, messageId],
   ).catch((err) => logger.warn(`bmate: could not record turn usage: ${(err as Error).message}`));
 }
 
 /** The line under the chat box: the last answer's time and tokens, and the chat's totals. Pure, for the tests. */
 export function usageSummary(rows: Array<Record<string, unknown>>): {
   model: string | null; context_window: number;
-  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null } | null;
+  last: { seconds: number; input_tokens: number; output_tokens: number; context_tokens: number | null; ai_calls: number | null } | null;
   total_tokens: number; context_used_pct: number | null;
 } {
   const turns = rows.filter((r) => r['role'] === 'user' && r['turn_ms'] != null);
@@ -274,6 +298,7 @@ export function usageSummary(rows: Array<Record<string, unknown>>): {
     last: last ? {
       seconds: Math.round(Number(last['turn_ms']) / 100) / 10,
       input_tokens: Number(last['input_tokens'] ?? 0), output_tokens: Number(last['output_tokens'] ?? 0), context_tokens: ctx,
+      ai_calls: last['ai_calls'] == null ? null : Number(last['ai_calls']),
     } : null,
     total_tokens: total,
     context_used_pct: ctx == null ? null : Math.min(100, Math.round((ctx / window) * 1000) / 10),
@@ -288,16 +313,31 @@ export function contextWindowOf(model: string | null): number {
   return 128_000;
 }
 
-/** The stored turns as chat messages, oldest first, with tool turns kept intact. */
+/**
+ * The stored turns as chat messages, oldest first, for the model. To keep every call small:
+ * only the last HISTORY_TURNS questions, and the looked-up data of earlier questions cut down
+ * (the model has already answered from it). The current question's data stays whole.
+ */
 async function chatHistory(conversationId: number): Promise<Array<Record<string, unknown>>> {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT * FROM (SELECT * FROM bmate_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) x ORDER BY id ASC`,
-    [conversationId, HISTORY_TURNS * 4],
+    [conversationId, HISTORY_TURNS * 12],
   );
+  return trimHistory(rows as Array<Record<string, unknown>>);
+}
+
+/** Pure, for the tests: the rows of chatHistory turned into what the model is sent. */
+export function trimHistory(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const userAt = rows.map((r, n) => (r['role'] === 'user' ? n : -1)).filter((n) => n >= 0);
+  const from = userAt.length > HISTORY_TURNS ? userAt[userAt.length - HISTORY_TURNS]! : (userAt[0] ?? 0);
+  const current = userAt.length ? userAt[userAt.length - 1]! : 0;
   const out: Array<Record<string, unknown>> = [];
-  for (const r of rows as RowDataPacket[]) {
+  rows.forEach((r, n) => {
+    if (n < from) return;
     if (r['role'] === 'tool') {
-      out.push({ role: 'tool', tool_call_id: r['tool_call_id'], content: String(r['content'] ?? '') });
+      let content = String(r['content'] ?? '');
+      if (n < current && content.length > OLD_RESULT_CHARS) content = `${content.slice(0, OLD_RESULT_CHARS)}... (older result shortened; look it up again if needed)`;
+      out.push({ role: 'tool', tool_call_id: r['tool_call_id'], content });
     } else if (r['role'] === 'assistant') {
       const calls = r['tool_calls'] ? JSON.parse(String(r['tool_calls'])) as Array<{ id: string; name: string; arguments: string }> : [];
       out.push({
@@ -307,10 +347,38 @@ async function chatHistory(conversationId: number): Promise<Array<Record<string,
     } else {
       out.push({ role: 'user', content: String(r['content'] ?? '') });
     }
-  }
+  });
   // A window that starts in the middle of a tool exchange would be rejected by the API.
-  while (out.length && (out[0]!['role'] === 'tool')) out.shift();
+  while (out.length && out[0]!['role'] !== 'user') out.shift();
   return out;
+}
+
+/**
+ * Tool results without empty fields (null, '', [], {}), so the model reads fewer tokens. Pure,
+ * for the tests.
+ */
+export function compactResult(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(compactResult);
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      const c = compactResult(x);
+      if (c === null || c === undefined || c === '') continue;
+      if (Array.isArray(c) && !c.length) continue;
+      if (c && typeof c === 'object' && !Array.isArray(c) && !Object.keys(c).length) continue;
+      out[k] = c;
+    }
+    return out;
+  }
+  return v;
+}
+
+/**
+ * Whether a message may lead to a change. When it cannot, the change tools are left out of
+ * the call: their descriptions are about 1,900 tokens on every call. Pure, for the tests.
+ */
+export function wantsChange(text: string): boolean {
+  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|export|download|excel|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes)\b/i.test(text);
 }
 
 async function accountContext(userId: number, marketplaceId: string): Promise<{ ctx: ToolContext; sellerName: string }> {
@@ -432,7 +500,7 @@ export const bmateService = {
       conversationId = res.insertId;
     }
     const cid = Number(conversationId);
-    const usage: TurnUsage = { started: Date.now(), input: 0, output: 0, context: 0, model: null };
+    const usage: TurnUsage = { started: Date.now(), input: 0, output: 0, context: 0, model: null, calls: 0 };
     const [[lastRows], userMessageId, [answered]] = await Promise.all([
       pool.query<RowDataPacket[]>(
         `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'assistant' AND content IS NOT NULL AND content <> '' ORDER BY id DESC LIMIT 1`,
@@ -460,7 +528,12 @@ export const bmateService = {
       currency: currencySymbolFor(input.marketplace_id),
       today: new Date().toISOString().slice(0, 10),
     });
-    const tools = BMATE_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters }));
+    // Change tools only when the message may lead to one, or while answering B Mate's question
+    // (a flow that usually ends in a change).
+    const withWrites = answered.affectedRows > 0 || wantsChange(text);
+    const tools = BMATE_TOOLS
+      .filter((t) => withWrites || t.kind !== 'write')
+      .map(({ name, description, parameters }) => ({ name, description, parameters }));
     const ask = (history: Array<Record<string, unknown>>) =>
       aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
 
@@ -470,7 +543,9 @@ export const bmateService = {
     const firstReply = ask(firstHistory);
     firstReply.catch(() => undefined);
     // An answer to B Mate's own question is on topic by definition; anything else is checked.
-    if (!answered.affectedRows && !obviouslyOnTopic(text) && !(await isOnTopic(text, previousAssistant))) {
+    const checkTopic = !answered.affectedRows && !obviouslyOnTopic(text);
+    if (checkTopic) usage.calls += 1;
+    if (checkTopic && !(await isOnTopic(text, previousAssistant))) {
       await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
       await recordTurn(userMessageId, usage);
       return { conversation_id: cid };
@@ -485,11 +560,24 @@ export const bmateService = {
       let reply = step === 0 ? await firstReply : await ask(history);
       const count = (r: { usage: { inputTokens: number; outputTokens: number }; model: string }): void => {
         usage.input += r.usage.inputTokens; usage.output += r.usage.outputTokens;
-        usage.context = r.usage.inputTokens; usage.model = r.model;
+        usage.context = r.usage.inputTokens; usage.model = r.model; usage.calls += 1;
       };
       count(reply);
       // A question written as text becomes a question with clickable options.
-      if (!reply.toolCalls.length && asksInText(reply.content)) {
+      const split = !reply.toolCalls.length && asksInText(reply.content) ? splitTrailingQuestion(reply.content) : null;
+      if (split?.answer && isYesNoQuestion(split.question)) {
+        // A real answer ending in a yes/no offer: the Yes / No buttons are built here, with no
+        // extra AI call (that call used to cost a whole context on most answers).
+        reply = {
+          ...reply,
+          content: split.answer,
+          toolCalls: [{ id: `local_${Date.now()}`, name: 'ask_admin', arguments: JSON.stringify({ question: split.question, options: [{ label: 'Yes' }, { label: 'No' }] }) }],
+        };
+      } else if (split?.answer && !withWrites) {
+        // An information answer that ends by asking what next: the answer is enough, the admin
+        // can simply ask. No extra AI call for a question nobody needed.
+        reply = { ...reply, content: split.answer };
+      } else if (split) {
         const forced = await aiProvider.chatWithTools(
           [
             { role: 'system', content: sys }, ...history,
@@ -541,6 +629,8 @@ export const bmateService = {
             );
             waitingForAnswer = true;
             result = { status: 'waiting_for_admin_answer', question_id: res.insertId, note: 'The admin sees the options as buttons. Stop here and wait for their answer.' };
+          } else if (kind === 'write' && !withWrites) {
+            result = { refused: 'Changes are not available for this message. Tell the admin what you would change and ask them to say it (for example "lower those bids").' };
           } else if (kind === 'write' && refusedWrite && call.name !== refusedWrite) {
             // A refused change is explained to the admin, not swapped for a different change
             // (in testing, a refused "apply strategy to campaign X" became a switch of an
@@ -589,7 +679,7 @@ export const bmateService = {
             : { error: 'The lookup failed. Tell the admin and try a different way.' };
           if (!(err instanceof ToolRefused)) logger.warn(`bmate: tool ${call.name} failed — ${(err as Error).message}`);
         }
-        let content = JSON.stringify(result);
+        let content = JSON.stringify(compactResult(result));
         if (content.length > MAX_TOOL_RESULT_CHARS) content = `${content.slice(0, MAX_TOOL_RESULT_CHARS)}... (cut, ask for fewer rows)`;
         await addMessage(cid, { role: 'tool', tool_call_id: call.id, content });
       }
