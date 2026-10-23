@@ -1,4 +1,4 @@
-import { Select } from "antd";
+import { Checkbox, Select } from "antd";
 import { useMemo } from "react";
 
 /** A product the seller advertises, as `rule-management/get-advertised-asins` returns it. */
@@ -74,10 +74,14 @@ export default function ProductMultiSelect({ products, value, onChange, loading,
       getPopupContainer={getPopupContainer}
       listHeight={340}
       listItemHeight={56}
+      // A tick box on the left of each product instead of antd's small check on the right,
+      // so what is picked reads at a glance. The click still goes to the option itself.
+      menuItemSelectedIcon={null}
       optionRender={(o) => {
         const p = byAsin.get(String(o.value));
         return (
           <div className="d-flex align-items-center gap-3 py-1" style={{ minWidth: 0 }}>
+            <Checkbox checked={value.includes(String(o.value))} tabIndex={-1} style={{ pointerEvents: "none" }} />
             <Thumb src={p?.image} size={40} />
             <div style={{ minWidth: 0 }}>
               <div className="text-truncate fw-semibold" style={{ maxWidth: "100%" }} title={p?.title ?? undefined}>{p?.title || String(o.value)}</div>
