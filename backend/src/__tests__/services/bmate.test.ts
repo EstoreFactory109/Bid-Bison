@@ -70,7 +70,8 @@ describe('ask_admin, questions with clickable options', () => {
 describe('B Mate scope', () => {
   it('tells the model to refuse anything outside this account and Bid Bison', async () => {
     const src = (await import('node:fs')).readFileSync(new URL('../../services/bmate.service.ts', import.meta.url), 'utf8');
-    expect(src).toMatch(/ONLY this seller's Amazon advertising/);
+    expect(src).toMatch(/ONLY this seller's Amazon account/);
+    expect(src).toMatch(/MIXES in-scope requests with out-of-scope ones/);
     expect(src).toMatch(/ASK with the ask_admin tool/);
   });
 });
@@ -366,5 +367,37 @@ describe('new campaign: products already advertised', () => {
     ], 256);
     expect(line[0]).toMatch(/2 of these 256 products run in 2 live campaign/);
     expect(line[0]).toMatch(/nothing existing changes/);
+  });
+});
+
+describe('listings and orders', () => {
+  it('gives Amazon\'s reason when it has one, and labels a guess as a guess', async () => {
+    const { listingWhy } = await import('../../services/bmate-tools.service.js');
+    expect(listingWhy({ status: 'Active' })).toEqual({});
+    expect(listingWhy({ status: 'Inactive' }, { status_text: 'Inactive', reason: 'Missing image' })).toMatchObject({ reason: 'Inactive: Missing image', reason_source: "Amazon's listing-issue report" });
+    expect(listingWhy({ status: 'Inactive', quantity: 0 })).toMatchObject({ likely_reason: 'no stock (quantity 0)', reason_source: 'inferred, not stated by Amazon' });
+    expect(listingWhy({ status: 'Inactive', quantity: 5 })).toMatchObject({ likely_reason: null });
+  });
+
+  it('groups order lines into orders without buyer details', async () => {
+    const { groupOrders } = await import('../../services/bmate-tools.service.js');
+    const out = groupOrders([
+      { amazon_order_id: 'O1', day: '2026-10-21', status: 'Pending', channel: 'Amazon', country: 'US', currency: 'USD', sku: 'A', asin: 'B1', qty: 1, price: 10 },
+      { amazon_order_id: 'O1', day: '2026-10-21', status: 'Pending', channel: 'Amazon', country: 'US', currency: 'USD', sku: 'B', asin: 'B2', qty: 2, price: 5.5 },
+      { amazon_order_id: 'O2', day: '2026-10-20', status: 'Shipped', channel: 'Merchant', country: 'US', currency: 'USD', sku: 'A', asin: 'B1', qty: 1, price: 10 },
+    ]);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ order_id: 'O1', total: 15.5, ship_country: 'US' });
+    expect((out[0]!['items'] as unknown[]).length).toBe(2);
+    expect(Object.keys(out[0]!)).not.toEqual(expect.arrayContaining(['ship_city', 'ship_postal_code', 'buyer_name']));
+  });
+});
+
+describe('restock suggestion', () => {
+  it('covers 30 days at the recent rate, after stock and inbound', async () => {
+    const { restockFor30Days } = await import('../../services/bmate-tools.service.js');
+    expect(restockFor30Days(1, 1, 0)).toBe(29);
+    expect(restockFor30Days(3.19, 173, 0)).toBe(0);
+    expect(restockFor30Days(2.5, 10, 20)).toBe(45);
   });
 });

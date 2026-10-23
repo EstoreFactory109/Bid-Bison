@@ -394,10 +394,10 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_stock',
-    description: 'Stock per advertised product: units available, inbound, average units sold a day and days of stock left. Use only_low for products running out (14 days or less).',
+    description: 'Stock per advertised product: units available, inbound, average units sold a day and days of stock left. only_low: running out (14 days or less). max_units: fewer than or equal to that many units in stock.',
     parameters: {
       type: 'object',
-      properties: { asin: { type: 'string' }, only_low: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      properties: { asin: { type: 'string' }, only_low: { type: 'boolean' }, max_units: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
       additionalProperties: false,
     },
   },
@@ -407,6 +407,39 @@ export const BMATE_TOOLS: ToolDef[] = [
     parameters: {
       type: 'object',
       properties: { alert_type: { type: 'string', description: 'One type from the counts, to list its items.' }, limit: { type: 'integer', minimum: 1, maximum: 30 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'get_product',
+    description: 'One product by SKU or ASIN, from the seller\'s own listings (SP-API): title, ASIN, SKU, price, listing status, quantity, FBA stock, days of stock left, Amazon listing issues when that report has them, and 30-day ad spend and sales. Says plainly when the SKU or ASIN does not exist in this account.',
+    parameters: { type: 'object', properties: { sku: { type: 'string' }, asin: { type: 'string' } }, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'list_listings',
+    description: 'The seller\'s listings by status (active, inactive, incomplete), with price, quantity and why a listing is inactive when Amazon\'s listing-issue report has it (otherwise a labelled likely reason).',
+    parameters: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['active', 'inactive', 'incomplete', 'all'], description: 'Default inactive.' },
+        search: { type: 'string', description: 'Part of a title, SKU or ASIN.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'list_orders',
+    description: 'The seller\'s orders from the orders report (SP-API): date, status, items (SKU, ASIN, quantity, price), total, fulfilment channel and ship country. No buyer names, addresses or contact details. Status unshipped means pending or not yet shipped.',
+    parameters: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['unshipped', 'shipped', 'cancelled', 'all'], description: 'Default all.' },
+        days: { type: 'integer', minimum: 1, maximum: 90, description: 'Days back, default 7.' },
+        sku: { type: 'string' },
+        asin: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
       additionalProperties: false,
     },
   },
@@ -1044,11 +1077,14 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         in_stock: s ? s.qty : null, inbound: inbound.get(asin) ?? null,
         avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : null,
         days_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : null,
+        // A suggestion only (30 days of recent sales, minus what is in stock and on its way); B Mate never orders stock.
+        suggested_restock_30d: d.ok && !d.infinite ? restockFor30Days(d.avgDailyUnits, s ? s.qty : 0, inbound.get(asin) ?? 0) : null,
         note: d.ok ? null : d.explain,
       };
     });
     const daysOf = (p: { days_left: unknown }): number => (typeof p.days_left === 'number' ? p.days_left : Infinity);
     if (a['only_low']) out = out.filter((p) => daysOf(p) <= 14);
+    if (a['max_units'] != null) out = out.filter((p) => p.in_stock != null && p.in_stock <= Number(a['max_units']));
     out.sort((x, y) => daysOf(x) - daysOf(y));
     return { as_of: 'latest inventory report', sales_window: `${start} to ${end}`, products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
   },
@@ -1062,6 +1098,109 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     return {
       alert_type: a['alert_type'], total: (list.pagination as { totalCount?: number } | undefined)?.totalCount ?? list.records.length,
       items: list.records.map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v != null && v !== '').slice(0, 12))),
+    };
+  },
+
+  async get_product(ctx, a) {
+    const sku = String(a['sku'] ?? '').trim();
+    const asin = String(a['asin'] ?? '').trim().toUpperCase();
+    if (!sku && !asin) throw new ToolRefused('Give a sku or an asin.');
+    const listings = await latestListings(ctx, sku ? { sku } : { asin });
+    if (!listings.length) {
+      return { found: false, looked_for: sku ? { sku } : { asin }, note: `No product with ${sku ? `SKU ${sku}` : `ASIN ${asin}`} in this account's listings report. It does not exist here, or it was never listed in this marketplace.` };
+    }
+    const asins = [...new Set(listings.map((l) => String(l['asin1'] ?? '').toUpperCase()).filter(Boolean))];
+    const pool = getTenantPool(ctx.dbName);
+    const [{ stock }, sales, issues, ads] = await Promise.all([
+      loadStockByAsin(pool, ctx.marketplaceId, asins),
+      loadDailyUnitsByAsin(pool, ctx.marketplaceId, asins, daysAgo(30), yesterday()),
+      listingIssues(ctx, listings.map((l) => String(l['seller_sku']))),
+      pool.query<RowDataPacket[]>(
+        `SELECT advertised_sku AS sku, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders
+           FROM sp_advertised_product_report WHERE marketplace_id = ? AND report_date >= ? AND advertised_sku IN (${marks(listings.length)})
+          GROUP BY advertised_sku`,
+        [ctx.marketplaceId, daysAgo(30), ...listings.map((l) => String(l['seller_sku']))],
+      ).then(([r]) => new Map((r as RowDataPacket[]).map((x) => [String(x['sku']), x]))).catch(() => new Map<string, RowDataPacket>()),
+    ]);
+    return {
+      found: true,
+      products: listings.slice(0, 10).map((l) => {
+        const asinOf = String(l['asin1'] ?? '').toUpperCase();
+        const s = stock.get(asinOf);
+        const d = computeDaysOfStock({ stockQty: s ? s.qty : null, dailyUnits: sales.units.get(asinOf) ?? [], windowDays: 30 });
+        const ad = ads.get(String(l['seller_sku']));
+        return {
+          sku: l['seller_sku'], asin: asinOf || null, title: String(l['item_name'] ?? '').slice(0, 160) || null,
+          price: l['price'] == null ? null : Number(l['price']), listing_status: l['status'] ?? null,
+          ...listingWhy(l, issues.get(String(l['seller_sku']))),
+          quantity: l['quantity'] == null ? null : Number(l['quantity']), fulfilment: l['fulfillment_channel'] ?? null,
+          fba_stock: s ? s.qty : null, avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : null,
+          days_of_stock_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : null,
+          ads_30d: ad ? { spend: r2(Number(ad['spend'] ?? 0)), sales: r2(Number(ad['sales'] ?? 0)), orders: Number(ad['orders'] ?? 0) } : 'not advertised in the last 30 days',
+        };
+      }),
+      currency: currencySymbolFor(ctx.marketplaceId),
+    };
+  },
+
+  async list_listings(ctx, a) {
+    const status = ['active', 'incomplete', 'all'].includes(String(a['status'])) ? String(a['status']) : 'inactive';
+    const rows = await latestListings(ctx, { status: status === 'all' ? null : status, search: a['search'] ? String(a['search']) : null, limit: clampInt(a['limit'], 1, 50, 20) });
+    const counts = await listingCounts(ctx);
+    const issues = await listingIssues(ctx, rows.map((r) => String(r['seller_sku'])));
+    return {
+      counts_by_status: counts, showing: status, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(issues.size ? {} : { reasons_note: "Amazon's listing-issue report has no rows for this account, so exact reasons are not available; likely reasons are labelled as such." }),
+      listings: rows.map((r) => ({
+        sku: r['seller_sku'], asin: r['asin1'] ?? null, title: String(r['item_name'] ?? '').slice(0, 100) || null,
+        price: r['price'] == null ? null : Number(r['price']), status: r['status'] ?? null,
+        quantity: r['quantity'] == null ? null : Number(r['quantity']), fulfilment: r['fulfillment_channel'] ?? null,
+        ...listingWhy(r, issues.get(String(r['seller_sku']))),
+      })),
+    };
+  },
+
+  async list_orders(ctx, a) {
+    const days = clampInt(a['days'], 1, 90, 7);
+    const status = String(a['status'] ?? 'all');
+    const where = ['marketplace_id = ?', 'purchase_date_n >= ?'];
+    const params: unknown[] = [ctx.marketplaceId, daysAgo(days)];
+    if (status === 'unshipped') { where.push(`order_status IN (${marks(UNSHIPPED.length)})`); params.push(...UNSHIPPED); }
+    else if (status === 'shipped') where.push(`order_status = 'Shipped'`);
+    else if (status === 'cancelled') where.push(`order_status LIKE 'Cancel%'`);
+    if (a['sku']) { where.push('sku = ?'); params.push(String(a['sku']).trim()); }
+    if (a['asin']) { where.push('UPPER(asin) = ?'); params.push(String(a['asin']).trim().toUpperCase()); }
+    const pool = getTenantPool(ctx.dbName);
+    // Only order and item facts: buyer names, addresses and contact details are never read.
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT amazon_order_id, MAX(purchase_date_n) AS day, MAX(order_status) AS status, MAX(fulfillment_channel) AS channel, MAX(ship_country) AS country,
+              sku, MAX(asin) AS asin, MAX(quantity) AS qty, MAX(item_price) AS price, MAX(currency) AS currency
+         FROM order_report_data WHERE ${where.join(' AND ')}
+        GROUP BY amazon_order_id, sku ORDER BY day DESC, amazon_order_id LIMIT 500`,
+      params,
+    );
+    const [counts] = await pool.query<RowDataPacket[]>(
+      `SELECT order_status AS status, COUNT(DISTINCT amazon_order_id) AS orders FROM order_report_data
+        WHERE marketplace_id = ? AND purchase_date_n >= ? GROUP BY order_status`,
+      [ctx.marketplaceId, daysAgo(days)],
+    );
+    const [fresh] = await pool.query<RowDataPacket[]>('SELECT MAX(purchase_date_n) AS d FROM order_report_data WHERE marketplace_id = ?', [ctx.marketplaceId]);
+    const orders = groupOrders(rows as Array<Record<string, unknown>>).slice(0, clampInt(a['limit'], 1, 50, 20));
+    const latest = (fresh as RowDataPacket[])[0]?.['d'];
+    // From the per-status totals (not the listed rows, which are capped), filtered like the list.
+    const inFilter = (st: string): boolean => status === 'unshipped' ? UNSHIPPED.includes(st)
+      : status === 'shipped' ? st === 'Shipped' : status === 'cancelled' ? /^cancel/i.test(st) : true;
+    const matching = a['sku'] || a['asin']
+      ? new Set((rows as RowDataPacket[]).map((r) => String(r['amazon_order_id']))).size
+      : (counts as RowDataPacket[]).filter((c) => inFilter(String(c['status'] ?? ''))).reduce((n, c) => n + Number(c['orders']), 0);
+    return {
+      period: `${daysAgo(days)} to today`, filter: status,
+      matching_orders: matching,
+      ...(status === 'unshipped' ? { unshipped_means: UNSHIPPED.join(', ') } : {}),
+      orders_by_status: Object.fromEntries((counts as RowDataPacket[]).map((c) => [String(c['status'] ?? 'unknown'), Number(c['orders'])])),
+      data_through: latest instanceof Date ? ymd(latest) : latest ? String(latest).slice(0, 10) : null,
+      note: 'From the orders report, refreshed daily: statuses can lag Seller Central by up to a day. Buyer details are not shown.',
+      orders,
     };
   },
 
@@ -1702,6 +1841,107 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
     },
   },
 };
+
+// ─── helpers for listings and orders ─────────────────────────────────────────
+
+/** Units to order to cover 30 days at the recent rate, after stock on hand and inbound. Pure, for the tests. */
+export function restockFor30Days(avgDailyUnits: number, inStock: number, inbound: number): number {
+  return Math.max(0, Math.ceil(avgDailyUnits * 30 - inStock - inbound));
+}
+
+/** Order statuses that mean "not shipped yet" in the orders report. */
+const UNSHIPPED = ['Pending', 'Unshipped', 'PartiallyShipped', 'Shipping'];
+
+/**
+ * The newest row of each SKU in the listings report (it keeps every snapshot), filtered by SKU,
+ * ASIN, status or a search, newest first.
+ */
+async function latestListings(
+  ctx: ToolContext,
+  f: { sku?: string; asin?: string; status?: string | null; search?: string | null; limit?: number },
+): Promise<RowDataPacket[]> {
+  const where = ['p.marketplace_id = ?'];
+  const params: unknown[] = [ctx.marketplaceId, ctx.marketplaceId];
+  if (f.sku) { where.push('p.seller_sku = ?'); params.push(f.sku); }
+  if (f.asin) { where.push('UPPER(p.asin1) = ?'); params.push(f.asin); }
+  if (f.status) { where.push("LOWER(COALESCE(p.status, '')) = ?"); params.push(f.status); }
+  if (f.search) {
+    where.push('(p.item_name LIKE ? OR p.seller_sku LIKE ? OR p.asin1 LIKE ?)');
+    const like = `%${f.search}%`;
+    params.push(like, like, like);
+  }
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT p.seller_sku, p.asin1, p.item_name, p.price, p.status, p.quantity, p.stock_quantity, p.fulfillment_channel, p.ineligible_status
+       FROM product_report_data p
+       JOIN (SELECT seller_sku, MAX(id) AS max_id FROM product_report_data WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> '' GROUP BY seller_sku) latest
+         ON latest.max_id = p.id
+      WHERE ${where.join(' AND ')}
+      ORDER BY p.id DESC LIMIT ?`,
+    [...params, f.limit ?? 20],
+  );
+  return rows as RowDataPacket[];
+}
+
+async function listingCounts(ctx: ToolContext): Promise<Record<string, number>> {
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT COALESCE(p.status, 'unknown') AS status, COUNT(*) AS n
+       FROM product_report_data p
+       JOIN (SELECT seller_sku, MAX(id) AS max_id FROM product_report_data WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> '' GROUP BY seller_sku) latest
+         ON latest.max_id = p.id
+      GROUP BY COALESCE(p.status, 'unknown')`,
+    [ctx.marketplaceId],
+  );
+  return Object.fromEntries((rows as RowDataPacket[]).map((r) => [String(r['status']), Number(r['n'])]));
+}
+
+/** Amazon's own listing issues per SKU, newest first, when that report exists for the account. */
+async function listingIssues(ctx: ToolContext, skus: string[]): Promise<Map<string, RowDataPacket>> {
+  const out = new Map<string, RowDataPacket>();
+  if (!skus.length) return out;
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT sku, status_text, reason, issue_description, status_change_date FROM merchants_listings_fyp_report
+      WHERE marketplace_id = ? AND sku IN (${marks(skus.length)}) ORDER BY id DESC`,
+    [ctx.marketplaceId, ...skus],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of rows as RowDataPacket[]) if (!out.has(String(r['sku']))) out.set(String(r['sku']), r);
+  return out;
+}
+
+/**
+ * Why a listing is not active: Amazon's stated reason when its listing-issue report has one,
+ * otherwise a likely reason clearly labelled as such, never presented as fact. Pure, for the tests.
+ */
+export function listingWhy(l: Record<string, unknown>, issue?: Record<string, unknown>): Record<string, unknown> {
+  if (String(l['status'] ?? '').toLowerCase() === 'active') return {};
+  if (issue) {
+    return { reason: [issue['status_text'], issue['reason'], issue['issue_description']].filter(Boolean).join(': ').slice(0, 300), reason_source: "Amazon's listing-issue report" };
+  }
+  if (l['ineligible_status']) return { likely_reason: String(l['ineligible_status']).slice(0, 200), reason_source: 'listings report (ineligible status)' };
+  const qty = Number(l['quantity'] ?? l['stock_quantity'] ?? NaN);
+  if (Number.isFinite(qty) && qty <= 0) return { likely_reason: 'no stock (quantity 0)', reason_source: 'inferred, not stated by Amazon' };
+  return { likely_reason: null, reason_source: 'not available for this account' };
+}
+
+/** Order lines (one row per order and SKU) grouped into orders. Pure, for the tests. */
+export function groupOrders(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const by = new Map<string, Record<string, unknown> & { items: Array<Record<string, unknown>>; total: number }>();
+  for (const r of rows) {
+    const id = String(r['amazon_order_id']);
+    let o = by.get(id);
+    if (!o) {
+      const day = r['day'];
+      o = {
+        order_id: id, date: day instanceof Date ? ymd(day) : String(day ?? '').slice(0, 10), status: r['status'] ?? null,
+        fulfilment: r['channel'] ?? null, ship_country: r['country'] ?? null, currency: r['currency'] ?? null, items: [], total: 0,
+      };
+      by.set(id, o);
+    }
+    const price = Number(r['price'] ?? 0);
+    o.items.push({ sku: r['sku'] ?? null, asin: r['asin'] ?? null, quantity: Number(r['qty'] ?? 0), price: r2(price) });
+    o.total = r2(o.total + price);
+  }
+  return [...by.values()];
+}
 
 // ─── helpers for new campaigns ───────────────────────────────────────────────
 
