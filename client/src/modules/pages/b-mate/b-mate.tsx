@@ -31,7 +31,6 @@ interface Action {
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
 /** How the chat is using the model, for the line under the chat box. */
 interface Usage {
-  model: string | null;
   context_window: number;
   context_used_pct: number | null;
   total_tokens: number;
@@ -141,9 +140,9 @@ function RichText({ text }: { text: string }) {
 }
 
 /**
- * The height that fills the window below this element and above the footer, like the other
- * pages, recomputed on resize. Banners above the page change where it starts, so it is
- * measured rather than fixed.
+ * The height that fills the window from this element's top to the bottom of the screen, like
+ * the other pages (the footer sits below, as it does under a long page). Recomputed on resize;
+ * banners above the page change where it starts, so it is measured rather than fixed.
  */
 function useFitHeight(ref: RefObject<HTMLDivElement>): number {
   const [h, setH] = useState(() => (typeof window === "undefined" ? 640 : window.innerHeight - 170));
@@ -152,8 +151,7 @@ function useFitHeight(ref: RefObject<HTMLDivElement>): number {
       const el = ref.current;
       if (!el) return;
       const top = el.getBoundingClientRect().top + window.scrollY;
-      const footer = document.getElementById("kt_app_footer")?.getBoundingClientRect().height ?? 48;
-      setH(Math.max(420, Math.floor(window.innerHeight - top - footer - 12)));
+      setH(Math.max(420, Math.floor(window.innerHeight - top - 16)));
     };
     fit();
     window.addEventListener("resize", fit);
@@ -421,8 +419,11 @@ function ThinkingIndicator() {
 
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
+/** Shown instead of the underlying AI model's name. */
+const BMATE_VERSION = "B-Mate 0.1";
+
 /**
- * Under the chat box, like the Claude VS Code extension: the model, how full its context is,
+ * Under the chat box, like the Claude VS Code extension: B Mate's version, how full its context is,
  * and what the last answer took (time and tokens), plus the whole chat's tokens.
  */
 function UsageLine({ usage }: { usage: Usage | null }) {
@@ -430,15 +431,17 @@ function UsageLine({ usage }: { usage: Usage | null }) {
   const tone = pct >= 80 ? "#f1416c" : pct >= 50 ? "#ffc700" : "#50cd89";
   return (
     <div className="d-flex align-items-center flex-wrap gap-3 text-muted fs-8 mt-2 px-1">
-      <span className="d-inline-flex align-items-center gap-1"><RobotOutlined /> {usage?.model ?? "B Mate"}</span>
+      <span className="d-inline-flex align-items-center gap-1"><RobotOutlined /> {BMATE_VERSION}</span>
       <Tooltip title={usage?.last?.context_tokens != null
-        ? `${tokens(usage.last.context_tokens)} of ${tokens(usage.context_window)} tokens of context used by the last answer`
+        ? `${usage.last.context_tokens.toLocaleString("en-GB")} of ${usage.context_window.toLocaleString("en-GB")} tokens of context used by the last answer (${usage.context_used_pct}%)`
         : "How much of the model's memory this chat uses"}>
         <span className="d-inline-flex align-items-center gap-2">
           <span style={{ width: 56, height: 5, borderRadius: 3, background: "var(--bs-gray-300, #e4e6ef)", overflow: "hidden", display: "inline-block" }}>
             <span style={{ width: `${Math.max(pct, usage?.last ? 2 : 0)}%`, height: "100%", background: tone, display: "block" }} />
           </span>
-          {usage?.context_used_pct != null ? `${usage.context_used_pct}% context` : "0% context"}
+          {usage?.last?.context_tokens != null
+            ? `${tokens(usage.last.context_tokens)} / ${tokens(usage.context_window)} context`
+            : `0 / ${tokens(usage?.context_window ?? 128_000)} context`}
         </span>
       </Tooltip>
       <span className="ms-auto">

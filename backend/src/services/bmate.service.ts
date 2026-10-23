@@ -377,7 +377,7 @@ export const bmateService = {
   },
 
   /** What the chat screen shows: the readable turns and every proposed change. */
-  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; usage: ReturnType<typeof usageSummary>; actions: unknown[] }> {
+  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; usage: Omit<ReturnType<typeof usageSummary>, 'model'>; actions: unknown[] }> {
     const conv = await loadConversation(id);
     if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
     const [[msgs], [acts]] = await Promise.all([
@@ -396,7 +396,8 @@ export const bmateService = {
     return {
       conversation: conv,
       messages: (msgs as RowDataPacket[]).map((m) => ({ id: m['id'], role: m['role'], content: m['content'], created_at: m['created_at'] })),
-      usage: usageSummary(msgs as RowDataPacket[]),
+      // The screen shows B Mate's own version, never the AI model behind it.
+      usage: (({ model: _model, ...rest }) => rest)(usageSummary(msgs as RowDataPacket[])),
       actions: (acts as RowDataPacket[]).map((a) => ({
         ...a,
         // Only a question's own options go to the screen; a change's internal payload does not.
