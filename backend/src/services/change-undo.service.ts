@@ -141,7 +141,7 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
 export const changeUndoService = {
   async list(
     dbName: string,
-    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; ruleId?: number | null; search: string; page: number },
+    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; ruleId?: number | null; search: string; page: number; order?: 'newest' | 'oldest' },
   ): Promise<HistoryPage> {
     const page = Math.max(1, Math.floor(q.page) || 1);
     // Autopilot works through ordinary rules, so its changes are stored as source "rule";
@@ -150,7 +150,7 @@ export const changeUndoService = {
     const { rows, hasMore } = await changeEventRepository.listGroups(dbName, {
       autopilotRuleIds: [...owned],
       marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null, ruleId: q.ruleId ?? null,
-      search: q.search.trim().slice(0, 100),
+      search: q.search.trim().slice(0, 100), order: q.order === 'oldest' ? 'oldest' : 'newest',
       page, pageSize: HISTORY_PAGE_SIZE,
     });
 

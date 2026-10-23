@@ -106,6 +106,8 @@ export default function History() {
   const [marketplaceList, setMarketplaceList] = useState<any[]>([]);
   const [marketplaceId, setMarketplaceId] = useState<string | null>(null);
   const [who, setWho] = useState<Who>("all");
+  // Newest first by default; "Oldest first" reads the account's story from the start.
+  const [order, setOrder] = useState<"newest" | "oldest">("newest");
   const [when, setWhen] = useState<When>("30d");
   const [picked, setPicked] = useState<[Dayjs, Dayjs] | null>(null);
   // "Pick a date" opens the calendar straight away; one click, not two.
@@ -168,6 +170,7 @@ export default function History() {
       ...(win.until != null ? { until: win.until } : {}),
       ...(search ? { q: search } : {}),
       ...(ruleFilter ? { rule_id: ruleFilter.id } : {}),
+      order,
       page: nextPage,
     }, true);
 
@@ -211,7 +214,7 @@ export default function History() {
   useEffect(() => {
     void load(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketplaceId, who, when, search, picked, ruleFilter]);
+  }, [marketplaceId, who, when, search, picked, ruleFilter, order]);
 
   // Rows grouped under Today / Yesterday / a date, keeping the newest-first order.
   const groups = useMemo(() => {
@@ -271,6 +274,17 @@ export default function History() {
           )}
           <div className="d-flex flex-wrap gap-3 align-items-center mb-6">
             <Segmented size="large" options={WHO_OPTIONS} value={who} onChange={(v) => setWho(v as Who)} />
+            <Select
+              size="large"
+              value={order}
+              onChange={(v) => setOrder(v)}
+              style={{ width: 150 }}
+              aria-label="Sort changes"
+              options={[
+                { value: "newest", label: "Newest first" },
+                { value: "oldest", label: "Oldest first" },
+              ]}
+            />
             <Segmented size="large" options={WHEN_OPTIONS} value={when} onChange={(v) => {
                 setWhen(v as When);
                 setPickerOpen(v === "pick");

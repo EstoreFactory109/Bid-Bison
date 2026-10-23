@@ -1,4 +1,5 @@
 import { Button, Collapse, InputNumber, Radio, Select, Switch } from "antd";
+import ProductMultiSelect from "../../../../component/product-multi-select";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
@@ -123,14 +124,6 @@ export default function StartWizard({
 
   // The product list is only fetched once the seller says "only these products".
   const lists = useStockRuleLists(marketplaceId, scope === "some");
-  const asinOptions = useMemo(
-    () => (Array.isArray(lists.asinList) ? lists.asinList : []).map((a: any) => {
-      const asin = String(a?.asin ?? "").trim().toUpperCase();
-      const title = String(a?.title ?? "").trim();
-      return { value: asin, label: title ? `${asin} - ${title}` : asin };
-    }),
-    [lists.asinList],
-  );
 
   const problems: string[] = [];
   if (!(targetAcos && targetAcos > 0)) problems.push("Type your target ACoS in step 2.");
@@ -173,24 +166,11 @@ export default function StartWizard({
         </div>
         {scope === "some" && (
           <div className="mt-3">
-            <Select
-              mode="tags"
-              allowClear
-              size="large"
-              style={{ width: "100%" }}
-              maxTagCount="responsive"
-              tokenSeparators={[",", " ", "\n", "\t"]}
-              placeholder="Pick, type or paste ASINs"
-              optionFilterProp="label"
+            <ProductMultiSelect
+              products={Array.isArray(lists.asinList) ? lists.asinList : []}
               loading={lists.loading}
-              options={asinOptions}
               value={asins}
-              onChange={(v: string[]) => setAsins((v || []).map((a) => String(a ?? "").trim().toUpperCase()).filter(Boolean))}
-              notFoundContent={
-                <div className="text-muted fs-8 px-3 py-2">
-                  {lists.loading ? "Loading your products…" : "Type or paste an ASIN to add it."}
-                </div>
-              }
+              onChange={setAsins}
             />
           </div>
         )}

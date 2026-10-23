@@ -1,4 +1,5 @@
 import { Input, Radio, Select, Switch, Tooltip } from "antd";
+import ProductMultiSelect from "../../../../component/product-multi-select";
 import React, { useEffect, useMemo, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -351,32 +352,17 @@ const StockRuleModal = ({
                 <label className="fw-bolder mb-1 text-gray-700">
                   ASINs <span className="text-muted fw-normal">(optional)</span>
                 </label>
-                <Select
-                  mode="tags"
-                  allowClear
-                  size="large"
-                  style={{ width: "100%" }}
-                  maxTagCount="responsive"
-                  tokenSeparators={[",", " ", "\n", "\t"]}
-                  placeholder="Pick, type or paste ASINs"
-                  optionFilterProp="label"
-                  options={asinOptions}
-                  // A tag input with no options shows an empty "No data" panel, which
-                  // reads as a broken dropdown. Say which of the two it actually is.
-                  notFoundContent={
-                    <div className="text-muted fs-8 px-3 py-2">
-                      {asinOptions.length
-                        ? "No advertised product matches that, type it to add it anyway."
-                        : asinListFailed
-                        ? "Could not load your advertised products just now. You can still type or paste ASINs."
-                        : "No advertised products found for this marketplace yet, the advertising report may not have synced. You can still type or paste ASINs."}
-                    </div>
-                  }
+                <ProductMultiSelect
+                  products={Array.isArray(advertisedAsinList) ? advertisedAsinList : []}
                   value={asins}
-                  onChange={(v: string[]) =>
-                    setAsins((v || []).map((a) => String(a ?? "").trim().toUpperCase()).filter(Boolean))
-                  }
+                  onChange={setAsins}
+                  // Inside the modal body, so the list scrolls with it.
                   getPopupContainer={() => document.getElementById("stock-rule-modal-body") as HTMLElement}
+                  emptyText={asinOptions.length
+                    ? "No advertised product matches that, type it to add it anyway."
+                    : asinListFailed
+                    ? "Could not load your advertised products just now. You can still type or paste ASINs."
+                    : "No advertised products found for this marketplace yet, the advertising report may not have synced. You can still type or paste ASINs."}
                 />
                 {!asinOptions.length && (
                   <div className="text-muted fs-8 mt-1">

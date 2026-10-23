@@ -74,6 +74,7 @@ export const changeUndoController = {
         ruleId: Number.isInteger(ruleRaw) && ruleRaw > 0 ? ruleRaw : null,
         search: String(req.query['q'] ?? ''),
         page: Number(req.query['page'] ?? 1),
+        order: req.query['order'] === 'oldest' ? 'oldest' : 'newest',
       });
       res.json({ success: true, message: 'OK', data });
     } catch (err) {
