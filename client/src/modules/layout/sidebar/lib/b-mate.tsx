@@ -1,4 +1,5 @@
 import { GetLinks } from "../../../../core";
+import BetaBadge from "../../../../component/beta-badge";
 
 export default [
   {
@@ -8,6 +9,6 @@ export default [
         <i className="ki-outline ki-message-programming fs-1"></i>
       </span>
     ),
-    label: GetLinks("/b-mate", "B Mate"),
+    label: GetLinks("/b-mate", <>B Mate<BetaBadge /></>),
   },
 ];

@@ -6,6 +6,7 @@ import { httpClient } from "../../../core/api/httpClient";
 import { API_BASE_URL } from "../../../core/api/endpointConfig";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import { isAdminSession } from "../../../core/auth/adminSession";
+import BetaBadge from "../../../component/beta-badge";
 import { DisplayNotification } from "../../../config";
 
 /**
@@ -300,7 +301,7 @@ function BMateChat() {
               <Button type="text" icon={showChats ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={() => setShowChats((v) => !v)} />
             </Tooltip>
             <div className="fw-bold fs-5 text-truncate">
-              <RobotOutlined className="me-2 text-primary" />B Mate
+              <RobotOutlined className="me-2 text-primary" />B Mate<BetaBadge />
               <span className="text-muted fw-normal fs-7 ms-2">for {account.name}{market ? ` · ${market.name}` : ""}</span>
             </div>
             {!showChats && <Button className="ms-auto" icon={<PlusOutlined />} onClick={newChat}>New chat</Button>}
