@@ -210,7 +210,7 @@ class AiProvider {
   async chatWithTools(
     messages: Array<Record<string, unknown>>,
     tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
-    opts: { maxTokens?: number; temperature?: number; timeoutMs?: number; /** Force this one tool. */ forceTool?: string } = {},
+    opts: { maxTokens?: number; temperature?: number; timeoutMs?: number; /** Force this one tool. */ forceTool?: string; /** Force at least one tool call (any tool). */ requireTool?: boolean } = {},
   ): Promise<{
     content: string;
     toolCalls: Array<{ id: string; name: string; arguments: string }>;
@@ -228,7 +228,7 @@ class AiProvider {
           model: this.model,
           max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
           messages,
-          ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: opts.forceTool ? { type: 'function', function: { name: opts.forceTool } } : 'auto' } : {}),
+          ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: opts.forceTool ? { type: 'function', function: { name: opts.forceTool } } : opts.requireTool ? 'required' : 'auto' } : {}),
           ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
         };
         const response = await withTimeout(

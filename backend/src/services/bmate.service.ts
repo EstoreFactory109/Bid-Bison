@@ -334,8 +334,35 @@ async function chatHistory(conversationId: number): Promise<Array<Record<string,
   return trimHistory(rows as Array<Record<string, unknown>>);
 }
 
+/**
+ * Earlier out-of-scope refusals ("I can only help with ...") and the admin message each one
+ * answered, left out of what the model sees. They carry nothing useful, and the model copies
+ * them: in a real chat, a request refused once under an older prompt kept being refused when
+ * sent again. The stored chat and the screen keep them. The current message is never
+ * removed. Pure, for the tests.
+ */
+export function withoutRefusals(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const lastUser = rows.map((r) => r['role']).lastIndexOf('user');
+  const drop = new Set<number>();
+  rows.forEach((r, n) => {
+    if (r['role'] !== 'assistant' || !/^\s*I can only help with /.test(String(r['content'] ?? ''))) return;
+    drop.add(n);
+    // A refusal can carry a tool call (a question card): its results go too, or the API
+    // rejects a tool result that answers nothing.
+    if (r['tool_calls']) {
+      for (let k = n + 1; k < rows.length && rows[k]!['role'] === 'tool'; k++) drop.add(k);
+    }
+    // The admin message it answered: the nearest user row before it.
+    for (let k = n - 1; k >= 0; k--) {
+      if (rows[k]!['role'] === 'user') { if (k !== lastUser) drop.add(k); break; }
+    }
+  });
+  return rows.filter((_, n) => !drop.has(n));
+}
+
 /** Pure, for the tests: the rows of chatHistory turned into what the model is sent. */
-export function trimHistory(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+export function trimHistory(allRows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const rows = withoutRefusals(allRows);
   const userAt = rows.map((r, n) => (r['role'] === 'user' ? n : -1)).filter((n) => n >= 0);
   const from = userAt.length > HISTORY_TURNS ? userAt[userAt.length - HISTORY_TURNS]! : (userAt[0] ?? 0);
   const current = userAt.length ? userAt[userAt.length - 1]! : 0;
@@ -360,7 +387,15 @@ export function trimHistory(rows: Array<Record<string, unknown>>): Array<Record<
   });
   // A window that starts in the middle of a tool exchange would be rejected by the API.
   while (out.length && out[0]!['role'] !== 'user') out.shift();
-  return out;
+  // Same for a tool result whose call is not there: the API rejects the whole request.
+  const asked = new Set<string>();
+  return out.filter((m) => {
+    if (m['role'] === 'assistant') {
+      for (const c of (m['tool_calls'] as Array<{ id: string }> | undefined) ?? []) asked.add(c.id);
+      return true;
+    }
+    return m['role'] !== 'tool' || asked.has(String(m['tool_call_id']));
+  });
 }
 
 /**
@@ -583,6 +618,19 @@ export const bmateService = {
         usage.context = r.usage.inputTokens; usage.model = r.model; usage.calls += 1;
       };
       count(reply);
+      // A message about the account refused without a single lookup: in a long chat the model
+      // sometimes calls a whole mixed request off-topic. Redo it once with a tool required, so
+      // the in-scope parts get done (the out-of-scope parts are still declined in the answer).
+      if (step === 0 && !reply.toolCalls.length && /^\s*I can only help with /.test(reply.content) && obviouslyOnTopic(text)) {
+        const retry = await aiProvider.chatWithTools(
+          [
+            { role: 'system', content: sys }, ...history,
+            { role: 'system', content: 'The last admin message asks about this account (sales, orders, stock, listings, ads, campaigns or reports). Do every in-scope part with your tools now; only decline the parts that are truly outside this account, one line each.' },
+          ],
+          tools, { maxTokens: 2500, temperature: 0.2, requireTool: true },
+        ).catch(() => null);
+        if (retry) { count(retry); if (retry.toolCalls.length) reply = retry; }
+      }
       // A question written as text becomes a question with clickable options.
       const split = !reply.toolCalls.length && asksInText(reply.content) ? splitTrailingQuestion(reply.content) : null;
       if (split?.answer && isYesNoQuestion(split.question)) {

@@ -401,3 +401,27 @@ describe('restock suggestion', () => {
     expect(restockFor30Days(2.5, 10, 20)).toBe(45);
   });
 });
+
+describe('old refusals do not repeat', () => {
+  it('leaves earlier refusals and what they answered out of the history, never the current message', async () => {
+    const { withoutRefusals } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', content: 'how are sales?' }, { role: 'assistant', content: 'Sales were 10.' },
+      { role: 'user', content: 'big test prompt' }, { role: 'assistant', content: "I can only help with Rohit's Amazon ads and Bid Bison." },
+      { role: 'user', content: 'big test prompt' },
+    ];
+    expect(withoutRefusals(rows).map((r) => r.content)).toEqual(['how are sales?', 'Sales were 10.', 'big test prompt']);
+  });
+
+  it('takes the tool results of a refusal with it, so no tool result is left answering nothing', async () => {
+    const { withoutRefusals } = await import('../../services/bmate.service.js');
+    const rows = [
+      { role: 'user', content: 'mixed request' },
+      { role: 'assistant', content: "I can only help with Rohit's Amazon ads and Bid Bison.", tool_calls: '[{"id":"c1","name":"ask_admin","arguments":"{}"}]' },
+      { role: 'tool', tool_call_id: 'c1', content: '{"status":"waiting_for_admin_answer"}' },
+      { role: 'user', content: 'mixed request' },
+    ];
+    const out = withoutRefusals(rows);
+    expect(out.map((r) => r.role)).toEqual(['user']);
+  });
+});
