@@ -39,7 +39,20 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
     createSDProductAds = fake('createSDProductAds');
     createSDTargets = fake('createSDTargets');
     createSTTargets = fake('createSTTargets');
+    createSTAds = fake('createSTAds');
+    createSTCreatives = fake('createSTCreatives');
+    createAssetUploadLocation = fake('createAssetUploadLocation');
+    putFileToUploadLocation = fake('putFileToUploadLocation');
+    registerAsset = fake('registerAsset');
+    getSdTargetRecommendations = fake('getSdTargetRecommendations');
+    getProductTargetingSuggestions = fake('getProductTargetingSuggestions');
+    getCategoryTargetingSuggestions = fake('getCategoryTargetingSuggestions');
   },
+}));
+
+vi.mock('../../lib/tenant-db.js', () => ({
+  // 30-day SP spend $10 over 20 clicks: the suggested bid is $0.50.
+  getTenantPool: () => ({ query: async () => [[{ cost: 10, clicks: 20 }]] }),
 }));
 
 vi.mock('../../repositories/advertising.repository.js', () => ({
@@ -146,5 +159,82 @@ describe('Sponsored Products create', () => {
     const targets = out.actions.filter((a) => a.entity_type === 'target');
     expect(targets.map((t) => t.status)).toEqual(['failed', 'applied']);
     expect(targets[0]!.error).toMatch(/category not found/);
+  });
+});
+
+describe('Sponsored TV video', () => {
+  it('a TV ad group with an uploaded video gets an ad and the video creative', async () => {
+    respond['createTVCampaign'] = () => ({ campaigns: { success: [{ campaignId: 'st1', index: 0 }], error: [] } });
+    respond['createTVAdGroup'] = () => ({ adGroups: { success: [{ adGroupId: 'sg1', index: 0 }], error: [] } });
+    respond['createSTAds'] = () => [{ code: 'SUCCESS', adId: 'ad1' }];
+    respond['createSTCreatives'] = () => [{ code: 'SUCCESS' }];
+    const out = await advertisingService.createCampaign('1', {
+      marketplace_id: 'ATVPDKIKX0DER',
+      campaign_data: { campaign_ad_type: 'SPONSORED_TV', name: 'TV', daily_budget: 100, video_asset: { asset_id: 'amzn1.asset.1', version_id: 'v1' } },
+      ad_groups_data: [{ name: 'AG', product_ads: [{ asin: 'B0AAAAAAA1', sku: 'SKU-1' }] }],
+    } as never) as unknown as Record<string, unknown>;
+    // Sellers land on the SKU: Amazon refuses ASIN_DP for them.
+    expect(of('createSTAds')[0]).toEqual([{ adGroupId: 'sg1', adName: 'TV ad', state: 'ENABLED', landingPageType: 'SKU_DP', landingPageValue: 'SKU-1' }]);
+    expect(of('createSTCreatives')[0]).toEqual([{ adGroupId: 'sg1', assetId: 'amzn1.asset.1', assetVersion: 'v1' }]);
+    expect(String(out['notes'])).toMatch(/reviews the video/);
+  });
+
+  it('a video that breaks the rules never reaches Amazon, and the temp file is removed', async () => {
+    const { mp4 } = await import('../helpers/mp4-fixture.js');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = `${os.tmpdir()}/bmate-test-${Date.now()}.mp4`;
+    fs.writeFileSync(path, mp4({ width: 1280, height: 720 }));
+    const r = await advertisingService.uploadStVideo('1', { marketplace_id: 'ATVPDKIKX0DER', filePath: path, size: 1000, originalName: 'ad.mp4' });
+    expect(r.accepted).toBe(false);
+    expect(r.errors.join(' ')).toMatch(/1920x1080/);
+    expect(calls).toHaveLength(0);
+    expect(fs.existsSync(path)).toBe(false);
+  });
+
+  it('a good video is uploaded, then registered as a VIDEO asset', async () => {
+    const { mp4 } = await import('../helpers/mp4-fixture.js');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = `${os.tmpdir()}/bmate-test-${Date.now()}-ok.mp4`;
+    fs.writeFileSync(path, mp4());
+    respond['createAssetUploadLocation'] = () => 'https://s3.example/upload';
+    respond['registerAsset'] = () => ({ assetId: 'amzn1.asset.9', versionId: 'version_v1', failedSpecChecks: [] });
+    const r = await advertisingService.uploadStVideo('1', { marketplace_id: 'ATVPDKIKX0DER', filePath: path, size: 120 * 1024 * 1024, originalName: 'Summer ad.mp4', asins: ['B0AAAAAAA1'] });
+    expect(r).toMatchObject({ accepted: true, asset_id: 'amzn1.asset.9', version_id: 'version_v1' });
+    expect(calls.map((c) => c.fn)).toEqual(['createAssetUploadLocation', 'putFileToUploadLocation', 'registerAsset']);
+    expect(String(of('createAssetUploadLocation')[0])).toMatch(/^Summer_ad_\d+\.mp4$/);
+    expect(fs.existsSync(path)).toBe(false);
+  });
+});
+
+describe('targeting lists', () => {
+  it('SD: the similar-products segment, then the categories and products Amazon recommends', async () => {
+    respond['getSdTargetRecommendations'] = () => ({ recommendations: {
+      products: [{ asin: 'B0CB1CFHPK', rank: 1 }],
+      categories: [{ category: 15735581, name: 'Full Exterior Covers', path: ['Automotive', 'Covers'], rank: 1 }],
+    } });
+    const r = await advertisingService.getNewCampaignTargetingList('1', { marketplace_id: 'ATVPDKIKX0DER', ad_type: 'SD', asins: 'B0BB181SN1' });
+    expect(r.records.map((x) => [x.kind, x.expression_type, x.expression_value])).toEqual([
+      ['segment', 'similarProduct', 'similarProduct'],
+      ['category', 'asinCategorySameAs', '15735581'],
+      ['product', 'asinSameAs', 'B0CB1CFHPK'],
+    ]);
+  });
+
+  it('TV: the content genres, with no Amazon call', async () => {
+    const r = await advertisingService.getNewCampaignTargetingList('1', { marketplace_id: 'ATVPDKIKX0DER', ad_type: 'TV' });
+    expect(r.records.length).toBe(28);
+    expect(r.records.find((x) => x.item_name === 'Sports')?.expression_value).toBe('amzn1.iab-content.483');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('SP suggestions come back in the wizard shape with the account CPC as the bid', async () => {
+    respond['getProductTargetingSuggestions'] = () => ({ recommendations: [{ recommendedAsin: 'B0C63YCMSF', themes: ['Top converting targets'] }], nextCursor: null });
+    respond['getCategoryTargetingSuggestions'] = () => ({ categories: [{ id: '15735581', name: 'Full Exterior Covers', path: '/Automotive', canBeTargeted: true }, { id: 'x', name: 'No', canBeTargeted: false }] });
+    const p = await advertisingService.getProductTargetingSuggestions('1', { marketplace_id: 'ATVPDKIKX0DER', asins: ['B0BB181SN1'] });
+    expect(p.records[0]).toMatchObject({ asin: 'B0C63YCMSF', recommendedAsin: 'B0C63YCMSF', product_name: 'Top converting targets', suggested_bid: 0.5 });
+    const c = await advertisingService.getCategoryTargetingSuggestions('1', { marketplace_id: 'ATVPDKIKX0DER', asins: ['B0BB181SN1'] });
+    expect(c).toEqual([{ category_id: '15735581', category_name: 'Full Exterior Covers', path: '/Automotive', suggested_bid: 0.5 }]);
   });
 });

@@ -7,6 +7,9 @@ import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
   sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
 } from '../utils/campaign-create.util.js';
+import { probeMp4File } from '../utils/mp4-probe.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
 import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
@@ -260,6 +263,42 @@ export function amazonReason(item: unknown): string {
   }
   return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
 }
+
+/** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
+async function accountAvgCpc(dbName: string, marketplaceId: string): Promise<number> {
+  const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+  const [rows] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
+    `SELECT SUM(cost) AS cost, SUM(clicks) AS clicks FROM sp_targeting_report
+      WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)`,
+    [marketplaceId],
+  ).catch(() => [[{}] as import('mysql2/promise').RowDataPacket[]]);
+  const r = (rows as import('mysql2/promise').RowDataPacket[])[0] ?? {};
+  const cpc = Number(r['clicks']) > 0 ? Number(r['cost']) / Number(r['clicks']) : 0;
+  const min = getBidLimits(marketplaceId).minBid ?? 0.02;
+  return Math.max(min, Math.round(cpc * 100) / 100 || 0.5);
+}
+
+/** SP categories to target for these ASINs (v3), in the shape the SP wizard reads. */
+async function categorySuggestions(dbName: string, marketplaceId: string, client: AmazonAdvertisingClient, asins?: string[]) {
+  const [raw, bid] = await Promise.all([client.getCategoryTargetingSuggestions({ asins }), accountAvgCpc(dbName, marketplaceId)]);
+  const cats = ((raw ?? {}) as { categories?: Array<{ id?: string; name?: string; path?: string; canBeTargeted?: boolean }> }).categories ?? [];
+  return cats.filter((c) => c.id && c.canBeTargeted !== false).map((c) => ({
+    category_id: String(c.id), category_name: c.name ?? String(c.id), path: c.path ?? null, suggested_bid: bid,
+  }));
+}
+
+/** The content genres Sponsored TV can target (CONTENT_CATEGORY_SIMILAR_TO), from the ST spec. */
+const STV_GENRES = ([
+  ['Action or Adventure', '325'], ['Animation or Anime', '641'], ['Biographies', '44'], ['Comedy', '646'], ['Documentary', '332'],
+  ['Drama', '647'], ['Factual', '648'], ['Family or Children', '645'], ['Fantasy', '335'], ['History', 'EZWB7V'], ['Holiday', '649'],
+  ['Horror', '336'], ['Lifestyle', 'TIFQA5'], ['Music Video', '650'], ['Musical', '156'], ['Mystery', '331'], ['Reality TV', '651'],
+  ['Romance', '326'], ['Science Fiction', '652'], ['Soap Opera', '642'], ['Special Interest (Indie or Art House)', '643'],
+  ['Talk Show', 'A0AH3G'], ['True Crime', 'KHPC5A'], ['Western', 'KHPC6A'], ['Young Adult', '51'], ['Video Game', '680'],
+  ['News', '1020'], ['Sports', '483'],
+] as const).map(([name, code]) => ({
+  id: `genre-${code}`, item_name: name, description: 'Content genre', kind: 'genre',
+  expression_type: 'CONTENT_CATEGORY_SIMILAR_TO', expression_value: `amzn1.iab-content.${code}`,
+}));
 
 function toSbDate(value: string): string {
   return /^\d{8}$/.test(value)
@@ -2352,7 +2391,29 @@ export const advertisingService = {
           // Product ads. SB has no product-ad resource at all — an SB ad's products live in
           // its creative (`asins`), which is handled by the SB ad creation above.
           if (isTv) {
-            notes.push('Sponsored TV ads need a video. Add the video ad in the Amazon Ads console; until then the campaign does not serve.');
+            const video = (ag['video_asset'] ?? cd['video_asset']) as { asset_id?: string; version_id?: string } | undefined;
+            const landing = ((ag['product_ads'] as Array<Record<string, unknown>>) ?? []).find((p) => p['sku'] || p['asin']);
+            if (video?.asset_id && video.version_id) {
+              // Sellers land on a SKU (SKU_DP); ASIN_DP is refused for them ("Invalid landing
+              // page type", verified live), and an ad with no landing page is refused too.
+              if (landing) {
+                const lp = landing['sku']
+                  ? { landingPageType: 'SKU_DP', landingPageValue: String(landing['sku']) }
+                  : { landingPageType: 'ASIN_DP', landingPageValue: String(landing['asin']) };
+                const adRes = await client.createSTAds([{ adGroupId: String(adGroupId), adName: `${campaignName} ad`.slice(0, 128), state: 'ENABLED', ...lp }])
+                  .catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+                history.actions.push(countEvent('product_ad', `${campaignId}/${adGroupId}`, 'CREATE_TV_AD', 1, adRes.filter((r) => r?.code === 'SUCCESS').length, adRes.find((r) => r?.code !== 'SUCCESS'), mode));
+              } else {
+                notes.push('No product was chosen, so the TV ad has no product page to send shoppers to. Add one in the Amazon Ads console.');
+              }
+              // The video is attached to the ad group (verified live: it works with or without the ad).
+              const crRes = await client.createSTCreatives([{ adGroupId: String(adGroupId), assetId: video.asset_id, assetVersion: video.version_id }])
+                .catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('product_ad', `${campaignId}/${adGroupId}`, 'CREATE_TV_VIDEO', 1, crRes.filter((r) => r?.code === 'SUCCESS').length, crRes.find((r) => r?.code !== 'SUCCESS'), mode));
+              if (crRes[0]?.code === 'SUCCESS') notes.push('Amazon reviews the video before the ad can run; that usually takes up to a few days.');
+            } else {
+              notes.push('Sponsored TV ads need a video. Add one in this wizard (or in the Amazon Ads console); until then the campaign does not serve.');
+            }
           }
           if (isSd) {
             const sdAds = ((ag['product_ads'] as Array<Record<string, unknown>>) ?? [])
@@ -4145,16 +4206,28 @@ export const advertisingService = {
   async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getProductTargetingSuggestions({
-      asins: body.asins,
-      maxResults: Number(body.limit ?? body['per-page'] ?? 10),
-    });
+    const page = Math.max(1, Number(body.page ?? 1) || 1);
+    const per = Math.min(50, Math.max(1, Number(body['per-page'] ?? body.limit ?? 10) || 10));
+    const [raw, bid] = await Promise.all([
+      client.getProductTargetingSuggestions({ asins: body.asins, maxResults: Math.min(page * per, 100) }),
+      accountAvgCpc(dbName, body.marketplace_id),
+    ]);
+    const r = (raw ?? {}) as { recommendations?: Array<{ recommendedAsin?: string; themes?: string[] }>; nextCursor?: string | null };
+    const all = (r.recommendations ?? []).filter((x) => x.recommendedAsin);
+    return {
+      // Amazon gives the ASIN and why (themes), not the product's title or picture.
+      records: all.slice((page - 1) * per, page * per).map((x) => ({
+        asin: x.recommendedAsin, recommendedAsin: x.recommendedAsin, product_name: (x.themes ?? []).join(', ') || x.recommendedAsin,
+        image_url: null, item_price: null, suggested_bid: bid,
+      })),
+      pagination: { totalCount: all.length + (r.nextCursor && all.length >= page * per ? per : 0), page, page_size: per },
+    };
   },
 
   async getCategoryTargetingSuggestions(userId: string, body: CategoryTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getCategoryTargetingSuggestions({ asins: body.asins });
+    return categorySuggestions(dbName, body.marketplace_id, client, body.asins);
   },
 
   /**
@@ -4202,6 +4275,73 @@ export const advertisingService = {
       logger.info(`[getBrandsListForCampaign] falling back to ${known.length} brand(s) from synced SB campaigns`);
     }
     return known;
+  },
+
+  /**
+   * What the SD / TV wizards can target. SD: Amazon's recommendations for the chosen products
+   * (categories and similar products), headed by the "similar products" dynamic segment. TV:
+   * the content genres (the only TV targets Amazon accepts), a fixed list, no API call.
+   */
+  async getNewCampaignTargetingList(userId: string, q: { marketplace_id: string; ad_type?: string; asins?: string | string[] }) {
+    const adType = String(q.ad_type ?? '').toUpperCase();
+    if (adType === 'TV' || adType === 'ST' || adType === 'SPONSORED_TV') return { records: STV_GENRES.map((g) => ({ ...g })) };
+    const asins = (Array.isArray(q.asins) ? q.asins : String(q.asins ?? '').split(','))
+      .map((a) => String(a).trim().toUpperCase()).filter((a) => /^[A-Z0-9]{10}$/.test(a));
+    const similar = {
+      id: 'similarProduct', item_name: 'Similar to the advertised products',
+      description: "Amazon's dynamic segment: products like the ones you advertise.", expression_type: 'similarProduct', expression_value: 'similarProduct', kind: 'segment',
+    };
+    if (!asins.length) return { records: [similar] };
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const raw = await client.getSdTargetRecommendations(asins).catch((e: Error) => {
+      logger.warn(`[getNewCampaignTargetingList] SD recommendations failed: ${e.message}`);
+      return null;
+    }) as { recommendations?: { products?: Array<{ asin?: string; rank?: number }>; categories?: Array<{ category?: number; name?: string; path?: string[]; rank?: number }> } } | null;
+    const recs = raw?.recommendations ?? {};
+    return {
+      records: [
+        similar,
+        ...(recs.categories ?? []).filter((c) => c.category).map((c) => ({
+          id: `cat-${c.category}`, item_name: c.name ?? String(c.category), description: (c.path ?? []).join(' > '),
+          expression_type: 'asinCategorySameAs', expression_value: String(c.category), kind: 'category',
+        })),
+        ...(recs.products ?? []).filter((p) => p.asin).slice(0, 50).map((p) => ({
+          id: `asin-${p.asin}`, item_name: p.asin, description: `Recommended product to show your ad on (rank ${p.rank ?? '-'})`,
+          expression_type: 'asinSameAs', expression_value: p.asin, kind: 'product',
+        })),
+      ],
+    };
+  },
+
+  /**
+   * Sponsored TV video: checked in the app against Amazon's rules first (no API call for a
+   * video Amazon would refuse), then uploaded to the Creative Asset Library and registered.
+   * The file is deleted afterwards whatever happens.
+   */
+  async uploadStVideo(userId: string, i: { marketplace_id: string; filePath: string; size: number; originalName: string; asins?: string[] }) {
+    try {
+      const probe = await probeMp4File(i.filePath);
+      const check = checkStvVideo(probe, i.size, getMarketplaceById(i.marketplace_id)?.country_code ?? 'US');
+      if (!check.ok) return { accepted: false, errors: check.errors, warnings: check.warnings, facts: check.facts };
+
+      const { dbName } = await requireDb(userId);
+      const client = new AmazonAdvertisingClient(dbName, i.marketplace_id);
+      const name = amazonFileName(i.originalName);
+      const url = await client.createAssetUploadLocation(name);
+      await client.putFileToUploadLocation(url, i.filePath, i.size);
+      const reg = await client.registerAsset({ url, name, asins: i.asins });
+      if (!reg?.assetId) throw new Error('Amazon did not return an asset id for the video.');
+      const failed = (Array.isArray(reg.failedSpecChecks) ? reg.failedSpecChecks : []) as Array<{ specProgramName?: string; specifications?: unknown }>;
+      const tvFailed = failed.filter((f) => f.specProgramName === 'SPONSORED_TV');
+      return {
+        accepted: tvFailed.length === 0, asset_id: reg.assetId, version_id: reg.versionId ?? null, name,
+        errors: tvFailed.length ? [`Amazon's own check refused the video for Sponsored TV: ${JSON.stringify(tvFailed[0]?.specifications ?? '').slice(0, 300)}`] : [],
+        warnings: check.warnings, facts: check.facts,
+      };
+    } finally {
+      await import('node:fs').then((fs) => fs.promises.unlink(i.filePath)).catch(() => undefined);
+    }
   },
 
   async getNewCampaignProductList(userId: string, q: { marketplace_id: string; page?: string | number; 'per-page'?: string | number; search_key?: string }) {
@@ -4285,7 +4425,7 @@ export const advertisingService = {
   async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getTargetingCategoriesList({ asins: body.asins });
+    return categorySuggestions(dbName, body.marketplace_id, client, body.asins);
   },
 
   async updateUserCampaignFilter(userId: string, body: UpdateCampaignFilterRequest) {

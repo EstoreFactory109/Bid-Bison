@@ -4,13 +4,13 @@ import SDCreateCampaign from "./lib/create_campaign";
 import SDAdgroup from "./lib/ad_group";
 import SDAdFormat from "./lib/ad_format";
 import SDProducts from "./lib/add_products";
-import SDManualTargeting from "./lib/manual_targeting";
 import { DefaultPerPage } from "../../../../../config";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
 import { withPicks } from "../with-picks";
+import TargetingPicker from "../targeting-picker";
 
 const SponsoredDisplay = (props) => {
   const { setMode, selected_marketplace } = props;
@@ -200,12 +200,12 @@ const SponsoredDisplay = (props) => {
                 />
               )}
               {selectedStep === "step5" && (
-                <SDManualTargeting
-                  targeting_list={targeting_list}
-                  set_selected_targeting_list={set_selected_targeting_list}
-                  selected_targeting_list={selected_targeting_list}
-                  all_common_hide_show={all_common_hide_show}
-                  set_all_common_hide_show={set_all_common_hide_show}
+                <TargetingPicker
+                  marketplaceId={selected_marketplace}
+                  adType="SD"
+                  asins={(selected_product_list ?? []).map((p: any) => p?.asin1).filter(Boolean)}
+                  selected={selected_targeting_list}
+                  setSelected={set_selected_targeting_list}
                 />
               )}
             </div>

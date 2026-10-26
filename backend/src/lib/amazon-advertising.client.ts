@@ -1602,6 +1602,62 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
+  /**
+   * SD targeting recommendations for the advertised ASINs: categories and similar products to
+   * target. POST /sd/targets/recommendations (sponsored-display 3.0 spec, v3.4 media type).
+   */
+  async getSdTargetRecommendations(asins: string[], tactic: 'T00020' | 'T00030' = 'T00020'): Promise<unknown> {
+    const ct = 'application/vnd.sdtargetingrecommendations.v3.4+json';
+    return this.post<unknown>('/sd/targets/recommendations', {
+      tactic, products: asins.slice(0, 50).map((asin) => ({ asin })), typeFilter: ['PRODUCT', 'CATEGORY'],
+    }, ct);
+  }
+
+  // ── Creative assets (video upload) ─────────────────────────────────────────
+  // Creative Asset Library spec: POST /assets/upload gives a 15-minute upload URL that only
+  // takes PUT; the file is PUT there, then POST /assets/register turns it into an asset.
+
+  async createAssetUploadLocation(fileName: string): Promise<string> {
+    const r = await this.post<{ url?: string }>('/assets/upload', { fileName }, 'application/json', 'application/vnd.creativeassetsuploadresponse.v3+json');
+    if (!r?.url) throw new Error('Amazon did not return an upload location for the video.');
+    return r.url;
+  }
+
+  /** PUT the file to the upload URL as a stream, so a 500MB video never sits in memory. */
+  async putFileToUploadLocation(url: string, filePath: string, size: number, contentType = 'video/mp4'): Promise<void> {
+    const { createReadStream } = await import('node:fs');
+    await new Promise<void>((resolve, reject) => {
+      const req = https.request(url, { method: 'PUT', headers: { 'Content-Type': contentType, 'Content-Length': size } }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => (res.statusCode && res.statusCode < 300 ? resolve() : reject(new Error(`Video upload to Amazon failed (${res.statusCode}): ${body.slice(0, 300)}`))));
+      });
+      req.on('error', reject);
+      createReadStream(filePath).on('error', reject).pipe(req);
+    });
+  }
+
+  async registerAsset(i: { url: string; name: string; asins?: string[] }): Promise<{ assetId?: string; versionId?: string; failedSpecChecks?: unknown }> {
+    return this.post('/assets/register', {
+      url: i.url, name: i.name, assetType: 'VIDEO', assetSubTypeList: ['BACKGROUND_VIDEO'],
+      ...(i.asins?.length ? { asinList: i.asins.slice(0, 100) } : {}),
+    }, 'application/json', 'application/vnd.creativeassetsregisterresponse.v3+json');
+  }
+
+  /** Sponsored TV ads (the shell a video creative hangs on). */
+  async createSTAds(ads: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!ads.length) return [];
+    const raw = await this.post<unknown>('/st/ads', { ads }, 'application/vnd.stAd.v1+json');
+    return this.normalizeCreateResponse(raw, 'ads', ads.length);
+  }
+
+  /** Sponsored TV creatives: a registered video asset attached to an ad group. */
+  async createSTCreatives(creatives: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!creatives.length) return [];
+    const raw = await this.post<unknown>('/st/creatives', { creatives }, 'application/vnd.stCreative.v1+json');
+    return this.normalizeCreateResponse(raw, 'creatives', creatives.length);
+  }
+
   /** Sponsored TV targeting clauses (categories, content genres). */
   async createSTTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
     if (!targets.length) return [];
@@ -1759,12 +1815,22 @@ export class AmazonAdvertisingClient {
     return this.post<unknown>('/v2/sp/targets/keywords/recommendations', payload);
   }
 
-  async getProductTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/products/recommendations', payload);
+  /**
+   * SP product targets to suggest for the advertised ASINs. v3 (the v2 route answers 404):
+   * returns `{ recommendations: [{ recommendedAsin, themes }], nextCursor }`.
+   */
+  async getProductTargetingSuggestions(payload: { asins?: string[]; maxResults?: number; cursor?: string }): Promise<unknown> {
+    return this.post<unknown>('/sp/targets/products/recommendations', {
+      adAsins: (payload.asins ?? []).slice(0, 50), count: Math.min(Math.max(Number(payload.maxResults) || 10, 1), 100),
+      ...(payload.cursor ? { cursor: payload.cursor } : {}),
+    }, 'application/vnd.spproductrecommendation.v3+json');
   }
 
-  async getCategoryTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  /** SP categories to suggest. v3: returns `{ categories: [{ id, name, path, canBeTargeted }] }`. */
+  async getCategoryTargetingSuggestions(payload: { asins?: string[] }): Promise<unknown> {
+    return this.post<unknown>('/sp/targets/categories/recommendations', {
+      asins: (payload.asins ?? []).slice(0, 50), includeAncestor: false,
+    }, 'application/vnd.spproducttargeting.v3+json');
   }
 
   /**
@@ -1843,8 +1909,8 @@ export class AmazonAdvertisingClient {
     return this.get<unknown>('/v1/brands/search', params);
   }
 
-  async getTargetingCategoriesList(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  async getTargetingCategoriesList(payload: { asins?: string[] }): Promise<unknown> {
+    return this.getCategoryTargetingSuggestions(payload);
   }
 
   async createStoresAssets(

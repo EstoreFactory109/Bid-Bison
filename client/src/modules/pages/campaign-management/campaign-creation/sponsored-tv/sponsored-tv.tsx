@@ -4,7 +4,6 @@ import SDSteps from "./lib/steps";
 import STVCreateCampaign from "./lib/create_campaign";
 import STVAdgroup from "./lib/ad_group";
 import STVProducts from "./lib/add_products";
-import STVManualTargeting from "./lib/manual_targeting";
 import STVAddSettings from "./lib/add-settings";
 
 import { DefaultPerPage } from "../../../../../config";
@@ -13,6 +12,8 @@ import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
 import { withPicks } from "../with-picks";
+import TargetingPicker from "../targeting-picker";
+import TvVideoUpload from "../tv-video-upload";
 
 const SponsoredTV = (props) => {
   const { setMode, selected_marketplace } = props;
@@ -163,12 +164,20 @@ const SponsoredTV = (props) => {
                 />
               )}
               {selectedStep === "step4" && (
-                <STVManualTargeting
-                  targeting_list={targeting_list}
-                  set_selected_targeting_list={set_selected_targeting_list}
-                  selected_targeting_list={selected_targeting_list}
-                  all_common_hide_show={all_common_hide_show}
-                  set_all_common_hide_show={set_all_common_hide_show}
+                <TargetingPicker
+                  marketplaceId={selected_marketplace}
+                  adType="TV"
+                  asins={[]}
+                  selected={selected_targeting_list}
+                  setSelected={set_selected_targeting_list}
+                />
+              )}
+              {selectedStep === "step5" && (
+                <TvVideoUpload
+                  marketplaceId={selected_marketplace}
+                  asins={(selected_product_list ?? []).map((p: any) => p?.asin1).filter(Boolean)}
+                  value={(all_data as any)?.video_asset ?? null}
+                  onChange={(v) => set_all_data({ ...all_data, video_asset: v } as any)}
                 />
               )}
               {selectedStep === "step5" && (
