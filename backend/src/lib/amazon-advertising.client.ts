@@ -1,5 +1,5 @@
 import https from 'node:https';
-import { toSpTargetType } from '../utils/campaign-create.util.js';
+import { toSdCampaignUpdate, toSpTargetType, toStCampaignUpdate } from '../utils/campaign-create.util.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -708,15 +708,31 @@ export class AmazonAdvertisingClient {
     return this.normalizeUpdateResponse(raw);
   }
 
-  // SD (Sponsored Display) — v3 under /sd/campaigns
+  /**
+   * SD campaigns: PUT /sd/campaigns with the SD shape (sponsored-display 3.0 spec): numeric
+   * campaignId, lower-case state, budget as a plain number, YYYYMMDD dates. The SP-style body
+   * this used to send was refused ("Unrecognized state: PAUSED", 422 for the budget object,
+   * verified live), so SD pause/enable and budget changes never reached Amazon.
+   */
   async bulkUpdateSDCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/sd/campaigns', payloads, 'application/json');
+    const raw = await this.put('/sd/campaigns', payloads.map(toSdCampaignUpdate), 'application/json');
     return this.normalizeUpdateResponse(raw);
   }
 
-  // Sponsored TV — /tv/campaigns
+  /**
+   * Sponsored TV campaigns: PUT /st/campaigns (vnd.stCampaign.v1). `/tv/campaigns` is not an
+   * Ads API route. An end date needs the start date with it, so that is read first.
+   */
   async bulkUpdateTVCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/tv/campaigns', payloads, 'application/json');
+    const ct = 'application/vnd.stCampaign.v1+json';
+    const needStart = payloads.filter((p) => p.endDate).map((p) => String(p.campaignId));
+    const starts = new Map<string, string>();
+    if (needStart.length) {
+      const live = await this.post<{ campaigns?: Array<{ campaignId?: string; startDate?: string }> }>('/st/campaigns/list', { campaignIdFilter: { include: needStart } }, ct).catch(() => null);
+      for (const c of live?.campaigns ?? []) if (c.campaignId && c.startDate) starts.set(String(c.campaignId), c.startDate);
+    }
+    const campaigns = payloads.map((p) => toStCampaignUpdate(p, starts.get(String(p.campaignId))));
+    const raw = await this.put('/st/campaigns', { campaigns }, ct);
     return this.normalizeUpdateResponse(raw);
   }
 

@@ -183,3 +183,36 @@ export function toStTargets(adGroupId: string, picked: Array<{ expression_type?:
     .filter((t) => t.value && (t.type === 'CONTENT_CATEGORY_SIMILAR_TO' || t.value.startsWith('amzn1.iab-content.')))
     .map((t) => ({ adGroupId: String(adGroupId), state: 'ENABLED', expression: [{ type: 'CONTENT_CATEGORY_SIMILAR_TO', value: t.value }] }));
 }
+
+// ── Updates ──────────────────────────────────────────────────────────────────
+
+interface CampaignUpdateIn {
+  campaignId: string; name?: string; state?: string; budget?: { budgetType: string; budget: number };
+  endDate?: string; portfolioId?: string;
+}
+
+/** An app-side campaign update in the SD shape (PUT /sd/campaigns). ARCHIVED stays possible. */
+export function toSdCampaignUpdate(p: CampaignUpdateIn): Record<string, unknown> {
+  const end = toCompactDate(p.endDate);
+  return {
+    campaignId: Number(p.campaignId),
+    ...(p.name ? { name: p.name } : {}),
+    ...(p.state ? { state: String(p.state).toLowerCase() } : {}),
+    ...(p.budget ? { budget: Number(p.budget.budget) } : {}),
+    ...(end ? { endDate: end } : {}),
+    ...(p.portfolioId && Number(p.portfolioId) ? { portfolioId: Number(p.portfolioId) } : {}),
+  };
+}
+
+/** An app-side campaign update in the ST shape (PUT /st/campaigns). ST has no ARCHIVED state. */
+export function toStCampaignUpdate(p: CampaignUpdateIn, liveStartDate?: string): Record<string, unknown> {
+  const state = String(p.state ?? '').toUpperCase();
+  const end = toDashedDate(p.endDate);
+  return {
+    campaignId: String(p.campaignId),
+    ...(p.name ? { name: p.name } : {}),
+    ...(state === 'ENABLED' || state === 'PAUSED' ? { state } : {}),
+    ...(p.budget ? { budgetSettings: { budget: { budgetValue: { amount: Number(p.budget.budget) }, recurrenceType: 'DAILY' } } } : {}),
+    ...(end && liveStartDate ? { startDate: liveStartDate, endDate: `${end}T23:59:59Z` } : {}),
+  };
+}

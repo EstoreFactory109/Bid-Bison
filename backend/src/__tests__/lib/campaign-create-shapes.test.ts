@@ -78,3 +78,29 @@ describe('client routes', () => {
     expect(posts[0]!.body).toEqual({ campaigns: [{ name: 'x' }] });
   });
 });
+
+describe('campaign updates per ad type', () => {
+  it('SD: numeric id, lower-case state, plain budget (the SP shape was refused)', async () => {
+    const { toSdCampaignUpdate } = await import('../../utils/campaign-create.util.js');
+    expect(toSdCampaignUpdate({ campaignId: '217026889449677', state: 'PAUSED', budget: { budgetType: 'DAILY', budget: 7 }, endDate: '2026-12-01' }))
+      .toEqual({ campaignId: 217026889449677, state: 'paused', budget: 7, endDate: '20261201' });
+  });
+
+  it('TV: /st shape, end date only with the live start date, no ARCHIVED', async () => {
+    const { toStCampaignUpdate } = await import('../../utils/campaign-create.util.js');
+    expect(toStCampaignUpdate({ campaignId: '5', state: 'ARCHIVED', budget: { budgetType: 'DAILY', budget: 100 } }))
+      .toEqual({ campaignId: '5', budgetSettings: { budget: { budgetValue: { amount: 100 }, recurrenceType: 'DAILY' } } });
+    expect(toStCampaignUpdate({ campaignId: '5', endDate: '2026-12-01' }, '2026-10-26T09:20:21.013Z'))
+      .toEqual({ campaignId: '5', startDate: '2026-10-26T09:20:21.013Z', endDate: '2026-12-01T23:59:59Z' });
+  });
+
+  it('the client sends them to the right routes', async () => {
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER', 'p1');
+    const puts: Array<{ path: string; body: any; ct?: string }> = [];
+    (client as any).put = vi.fn(async (path: string, body: any, ct?: string) => { puts.push({ path, body, ct }); return []; });
+    await client.bulkUpdateSDCampaigns([{ campaignId: '1', state: 'ENABLED' }]);
+    await client.bulkUpdateTVCampaigns([{ campaignId: '2', state: 'PAUSED' }]);
+    expect(puts[0]).toEqual({ path: '/sd/campaigns', body: [{ campaignId: 1, state: 'enabled' }], ct: 'application/json' });
+    expect(puts[1]).toEqual({ path: '/st/campaigns', body: { campaigns: [{ campaignId: '2', state: 'PAUSED' }] }, ct: 'application/vnd.stCampaign.v1+json' });
+  });
+});
