@@ -154,6 +154,14 @@ export function buildSummary(i: SummaryInput): {
   return { stats, status: status.filter(Boolean), suggestions: [...new Set(suggestions)].slice(0, 6) };
 }
 
+/** What a tool call is doing, in a few plain words for the live view. Pure, for the tests. */
+export function toolStep(tool: string): string {
+  if (tool === 'ask_admin' || tool === 'pick_products') return 'Preparing a question';
+  if (toolKind(tool) === 'write') return 'Preparing the change';
+  const words = tool.replace(/^(list|get)_/, '').replace(/_/g, ' ');
+  return `Looking up ${words}`;
+}
+
 /** Proposals where a newer one from a later message replaces the older one still waiting. */
 const REPLACEABLE_TOOLS = new Set(['create_sp_campaign', 'autopilot_settings']);
 
@@ -699,7 +707,13 @@ export const bmateService = {
   },
 
   /** One admin message in, B Mate's answer (and any proposed changes) out. */
-  async chat(adminId: number, input: { conversation_id?: number | null; user_id: number; marketplace_id: string; message: string }): Promise<{ conversation_id: number }> {
+  async chat(
+    adminId: number,
+    input: { conversation_id?: number | null; user_id: number; marketplace_id: string; message: string },
+    /** Called with a plain line ("Looking up campaigns") as the work moves on, for the live view. */
+    onProgress?: (step: string) => void,
+  ): Promise<{ conversation_id: number }> {
+    const progress = (step: string): void => { try { onProgress?.(step); } catch { /* the view is optional */ } };
     if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs an OpenAI key (OPENAI_API_KEY) on the server.');
     const text = input.message.trim().slice(0, 4000);
     if (!text) throw new BmateRefused('Type a message.');
@@ -804,6 +818,7 @@ export const bmateService = {
     /** The change tool refused earlier in this reply, if any. */
     let refusedWrite: string | null = null;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
+      if (step > 0) progress('Writing the answer');
       const history = step === 0 ? firstHistory : await chatHistory(cid);
       let reply = step === 0 ? await firstReply : await ask(history);
       const count = (r: { usage: { inputTokens: number; outputTokens: number }; model: string }): void => {
@@ -859,6 +874,7 @@ export const bmateService = {
       if (!reply.toolCalls.length) break;
 
       // Lookups asked for in one step run together; changes and questions stay in order.
+      progress([...new Set(reply.toolCalls.map((c) => toolStep(c.name)))].join(', '));
       const lookups = new Map<string, Promise<unknown>>();
       for (const call of reply.toolCalls) {
         if (toolKind(call.name) !== 'read') continue;

@@ -679,3 +679,13 @@ describe('create_sd_campaign checks', () => {
     expect(toolKind('create_sd_campaign')).toBe('write');
   });
 });
+
+describe('toolStep (live progress)', () => {
+  it('says what a tool call is doing in plain words', async () => {
+    const { toolStep } = await import('../../services/bmate.service.js');
+    expect(toolStep('list_keywords')).toBe('Looking up keywords');
+    expect(toolStep('sales_summary')).toBe('Looking up sales summary');
+    expect(toolStep('change_keyword_bids')).toBe('Preparing the change');
+    expect(toolStep('pick_products')).toBe('Preparing a question');
+  });
+});

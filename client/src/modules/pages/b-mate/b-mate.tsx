@@ -63,6 +63,46 @@ const STATUS_LOOK: Record<string, { color: string; label: string }> = {
 };
 
 /**
+ * Sends a message through the streaming endpoint: calls onStep with each progress line and
+ * resolves with the finished conversation, or the error message. Null when the stream could
+ * not be opened at all (the caller then uses the plain request).
+ */
+async function chatStream(
+  body: Record<string, unknown>,
+  onStep: (step: string) => void,
+): Promise<{ data: any } | { error: string } | null> {
+  const { token } = getAuthToken();
+  const res = await fetch(`${API_BASE_URL}bmate/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) return null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut: number;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const chunk = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const event = /^event: (.*)$/m.exec(chunk)?.[1]?.trim();
+      const raw = /^data: (.*)$/m.exec(chunk)?.[1];
+      if (!event || raw == null) continue;
+      let data: any = null;
+      try { data = JSON.parse(raw); } catch { continue; }
+      if (event === "step" && data?.text) onStep(String(data.text));
+      if (event === "done") return { data };
+      if (event === "error") return { error: String(data?.message || "Something went wrong.") };
+    }
+  }
+  return { error: "The answer was interrupted. Please try again." };
+}
+
+/**
  * Downloads an Excel file B Mate prepared, from the app's own report-export endpoint. It is a
  * header-authenticated GET, so it is fetched with the session token rather than opened as a link.
  */
@@ -186,6 +226,8 @@ function BMateChat() {
   const [actions, setActions] = useState<Action[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
+  // What B Mate is doing right now, streamed from the server while it works.
+  const [step, setStep] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState<number | null>(null);
@@ -245,9 +287,24 @@ function BMateChat() {
     setText("");
     // Shown straight away; replaced by the stored conversation when the answer arrives.
     setMessages((prev) => [...prev, { id: -Date.now(), role: "user", content: m, created_at: Math.floor(Date.now() / 1000) }]);
-    const res = await httpClient.post<any>("bmate/chat", {
-      conversation_id: convId, marketplace_id: marketId, message: m,
-    }, true);
+    setStep(null);
+    const body = { conversation_id: convId, marketplace_id: marketId, message: m };
+    // Live progress first; the plain request is the fallback when streaming is not possible.
+    const streamed = await chatStream(body, setStep).catch(() => null);
+    if (streamed && "data" in streamed) {
+      setSending(false);
+      applyConversation(streamed.data);
+      void loadConversations();
+      return;
+    }
+    if (streamed && "error" in streamed) {
+      setSending(false);
+      DisplayNotification("error", "B Mate", streamed.error);
+      // The message may have been stored before the failure; show the chat as it is now.
+      if (convId) void openConversation(convId);
+      return;
+    }
+    const res = await httpClient.post<any>("bmate/chat", body, true);
     setSending(false);
     if (res.status) {
       applyConversation((res.data as any)?.data);
@@ -428,7 +485,7 @@ function BMateChat() {
                     </div>
                   ))
                 )}
-                {sending && <ThinkingIndicator />}
+                {sending && <ThinkingIndicator step={step} />}
                 <div ref={bottom} />
               </div>
             </div>
@@ -475,7 +532,7 @@ const THINKING_WORDS = [
  * Shown while B Mate works, like Claude: a small star that turns and pulses, a playful word that
  * changes every couple of seconds, and the seconds so far.
  */
-function ThinkingIndicator() {
+function ThinkingIndicator({ step }: { step?: string | null }) {
   const pick = (not?: string) => {
     const pool = THINKING_WORDS.filter((w) => w !== not);
     return pool[Math.floor(Math.random() * pool.length)]!;
@@ -498,6 +555,7 @@ function ThinkingIndicator() {
       <span className="bmate-spark" aria-hidden="true">✻</span>
       <span key={word} className="bmate-word fw-semibold" style={{ color: "#e8743b" }}>{word}…</span>
       <span className="text-muted fs-8">{seconds}s</span>
+      {step && <span key={step} className="bmate-word text-muted fs-7 text-truncate" style={{ minWidth: 0 }}>· {step}</span>}
     </div>
   );
 }
