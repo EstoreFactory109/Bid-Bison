@@ -87,7 +87,7 @@ export interface HistoryPage {
 const UNDOABLE_FIELDS: Record<string, string[]> = {
   keyword:          ['bid', 'state', 'created'],
   target:           ['bid', 'state', 'created'],
-  campaign:         ['budget', 'state'],
+  campaign:         ['budget', 'state', 'name'],
   ad_group:         ['bid', 'state'],
   portfolio:        ['budget'],
   product_ad:       ['state'],
@@ -259,6 +259,11 @@ export const changeUndoService = {
         throw new UndoRefused((err as Error).message);
       }
       undoEvent = { ...context(row), field: 'strategy', old_value: row.new_value, new_value: preset.name };
+    } else if (row.entity_type === 'campaign' && row.field === 'name') {
+      if (!row.old_value) throw new UndoRefused("We don't know the name it had before.");
+      await renameCampaign(dbName, marketplaceId, row, row.old_value);
+      await updateLocalCopy(dbName, marketplaceId, row, 'name', row.old_value);
+      undoEvent = { ...context(row), entity_label: row.old_value, campaign_name: row.old_value, field: 'name', old_value: row.new_value, new_value: row.old_value };
     } else if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
       await removeNegative(dbName, userId, marketplaceId, row);
       undoEvent = { ...context(row), field: 'removed' };
@@ -283,6 +288,18 @@ export const changeUndoService = {
     return { undo_id: undoId, message: doneMessage(row, currencySymbolFor(marketplaceId)) };
   },
 };
+
+/** Puts a campaign's old name back on Amazon, through the update route of its ad type. */
+async function renameCampaign(dbName: string, marketplaceId: string, row: ChangeEventRow, name: string): Promise<void> {
+  const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+  const id = String(row.entity_id);
+  const ad = String(row.ad_type ?? 'SP').toUpperCase();
+  const res = ad === 'SB' ? await client.bulkUpdateSBCampaigns([{ campaignId: id, name } as never])
+    : ad === 'SD' ? await client.bulkUpdateSDCampaigns([{ campaignId: id, name }])
+      : await client.updateCampaign({ campaignId: id, name });
+  const r = (Array.isArray(res) ? res : []) as Array<{ code?: string; details?: string }>;
+  if (!r.some((x) => x?.code === 'SUCCESS')) throw new UndoRefused(`Amazon did not accept it: ${r[0]?.details ?? r[0]?.code ?? 'no answer'}`);
+}
 
 /** An undo the seller is told "no" to, with a reason meant for them. */
 export class UndoRefused extends Error {}
@@ -314,6 +331,7 @@ export function doneMessage(row: ChangeEventRow, currency: string): string {
   if (row.field === 'strategy') return `Done! It is back on "${noEmDash(row.old_value)}". Bids follow it from the next run.`;
   if (row.field === 'bid') return `Done! The bid is ${money(row.old_value)} again.`;
   if (row.field === 'budget') return `Done! The budget is ${money(row.old_value)} again.`;
+  if (row.field === 'name') return `Done! It is called "${noEmDash(row.old_value)}" again.`;
   return `Done! It is ${String(row.old_value).toUpperCase() === 'PAUSED' ? 'paused' : 'on'} again.`;
 }
 
@@ -340,6 +358,7 @@ async function driftReason(dbName: string, row: ChangeEventRow): Promise<string 
     if (!snap || snap.synced_at == null || snap.synced_at < after) return null;
     if (row.field === 'budget' && snap.budget != null && Math.abs(snap.budget - Number(row.new_value)) >= 0.005) return different;
     if (row.field === 'state' && snap.state && snap.state !== row.new_value.toUpperCase()) return different;
+    if (row.field === 'name' && snap.name && snap.name !== row.new_value) return different;
   }
   return null;
 }
@@ -451,6 +470,11 @@ async function updateLocalCopy(
       );
     } else if (row.entity_type === 'campaign' && field === 'state') {
       await advertisingRepository.bulkUpdateCampaignStates(dbName, [{ campaign_id: id, state: value }]);
+    } else if (row.entity_type === 'campaign' && field === 'name') {
+      await pool.query(
+        'UPDATE all_campaign_list SET campaign_name = ? WHERE campaign_id = ? AND marketplace_id = ?',
+        [value, id, marketplaceId],
+      );
     } else if (row.entity_type === 'campaign' && field === 'budget') {
       await pool.query(
         'UPDATE all_campaign_list SET budget_amount = ? WHERE campaign_id = ? AND marketplace_id = ?',

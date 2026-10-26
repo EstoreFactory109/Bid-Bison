@@ -435,6 +435,8 @@ export const bmateConversations = mysqlTable('bmate_conversations', {
   title:          varchar('title', { length: 255 }),
   created_at:     bigint('created_at', { mode: 'number' }).notNull(),
   updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+  // Set when the admin deletes the chat from the list. The rows stay for audit.
+  deleted_at:     bigint('deleted_at', { mode: 'number' }),
 }, (t) => [
   index('idx-bmate_conversations-user').on(t.user_id, t.updated_at),
 ]);

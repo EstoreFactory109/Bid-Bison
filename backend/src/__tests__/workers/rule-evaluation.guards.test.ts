@@ -936,3 +936,22 @@ describe('normalizeFormSubRule, negative_criteria thresholds', () => {
     expect('negative_criteria' in normalizeFormSubRule({ criteria: '[]' })).toBe(false);
   });
 });
+
+describe('a bid rule made by B Mate reads like one the Rule Book form made', () => {
+  it('normalizes to the engine shape: decrease %, floor, campaigns, criteria', async () => {
+    const { bidRuleForm } = await import('../../services/bmate-tools.service.js');
+    const { body } = bidRuleForm(
+      { conditions: [{ metric: 'acos', operator: '>', value: 40 }, { metric: 'clicks', operator: '>=', value: 10 }], action: 'lower_percent', amount: 20, limit: 0.3, lookback_days: 14 },
+      { minBid: 0.02, name: 'Cut high ACoS', campaigns: [{ campaign_id: '111', campaign_name: 'Shoes', campaign_type: 'SPONSORED_PRODUCTS' }], marketplaceId: 'ATVPDKIKX0DER' },
+    );
+    expect(body).toMatchObject({ rule_type: 'bid', rule_mode: 'auto-run', rule_status: 'INACTIVE', advertising_type: 'SPONSORED_PRODUCTS' });
+    const sub = (body['sub_rules'] as Array<Record<string, unknown>>)[0]!;
+    const n = normalizeFormSubRule(JSON.parse(JSON.stringify(sub)));
+    expect(n['bid_change_type']).toBe('DECREASE');
+    expect(n['bid_value_type']).toBe('PERCENTAGE');
+    expect(n['bid_value']).toBe(20);
+    expect(n['min_bid']).toBe(0.3);
+    expect(n['campaign_list']).toEqual({ '111': 'Shoes' });
+    expect((n['criteria'] as Array<{ attribute: string; value: unknown }>).map((c) => [c.attribute, Number(c.value)])).toEqual([['acos', 40], ['clicks', 10]]);
+  });
+});

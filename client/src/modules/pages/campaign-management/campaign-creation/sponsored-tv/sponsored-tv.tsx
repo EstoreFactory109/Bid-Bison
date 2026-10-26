@@ -4,7 +4,6 @@ import SDSteps from "./lib/steps";
 import STVCreateCampaign from "./lib/create_campaign";
 import STVAdgroup from "./lib/ad_group";
 import STVProducts from "./lib/add_products";
-import STVManualTargeting from "./lib/manual_targeting";
 import STVAddSettings from "./lib/add-settings";
 
 import { DefaultPerPage } from "../../../../../config";
@@ -12,13 +11,15 @@ import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
+import { withPicks } from "../with-picks";
+import TargetingPicker from "../targeting-picker";
+import TvVideoUpload from "../tv-video-upload";
 
 const SponsoredTV = (props) => {
   const { setMode, selected_marketplace } = props;
   const [selectedStep, setSelectedStep] = useState("step1");
   const [product_list, set_product_list] = useState([]);
   const [selected_product_list, set_selected_product_list] = useState([]);
-  const [targeting_list, set_targeting_list] = useState([]);
   const [selected_targeting_list, set_selected_targeting_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
 
@@ -54,7 +55,6 @@ const SponsoredTV = (props) => {
 
   useEffect(() => {
     GetProductList(all_filters);
-    GetTargetingList(all_filters);
   }, []);
 
   const GetProductList = async (filters) => {
@@ -72,20 +72,6 @@ const SponsoredTV = (props) => {
     }
   };
 
-  const GetTargetingList = async (filters) => {
-    const response = await MakeApiCall(
-      `advertising/new-campaign-creation/targeting-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
-      "get",
-      null,
-      true
-    );
-    if (response?.status) {
-      set_targeting_list((response?.data as any)?.records ?? []);
-      setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
-    } else {
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
 
   const [loading, set_loading] = useState(false);
 
@@ -114,7 +100,9 @@ const SponsoredTV = (props) => {
           targeting_type: "MANUAL",
           budget: Number(all_data?.daily_budget),
         },
-        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+        // The targets picked in the targeting step go with the ad group (they used to stay on
+        // the page). Sponsored TV ads need a video, added in the Amazon Ads console.
+        ad_groups_data: withPicks(all_data?.ad_group, all_data?.name, selected_product_list, selected_targeting_list),
       },
       true
     );
@@ -160,12 +148,20 @@ const SponsoredTV = (props) => {
                 />
               )}
               {selectedStep === "step4" && (
-                <STVManualTargeting
-                  targeting_list={targeting_list}
-                  set_selected_targeting_list={set_selected_targeting_list}
-                  selected_targeting_list={selected_targeting_list}
-                  all_common_hide_show={all_common_hide_show}
-                  set_all_common_hide_show={set_all_common_hide_show}
+                <TargetingPicker
+                  marketplaceId={selected_marketplace}
+                  adType="TV"
+                  asins={[]}
+                  selected={selected_targeting_list}
+                  setSelected={set_selected_targeting_list}
+                />
+              )}
+              {selectedStep === "step5" && (
+                <TvVideoUpload
+                  marketplaceId={selected_marketplace}
+                  asins={(selected_product_list ?? []).map((p: any) => p?.asin1).filter(Boolean)}
+                  value={(all_data as any)?.video_asset ?? null}
+                  onChange={(v) => set_all_data({ ...all_data, video_asset: v } as any)}
                 />
               )}
               {selectedStep === "step5" && (

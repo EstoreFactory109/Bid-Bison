@@ -165,7 +165,8 @@ const SPStep5 = (props) => {
     );
     if (response?.status) {
       set_category_targeting_loading(false);
-      set_sugg_category_targeting(response?.data);
+      // The body is { success, message, data: [...] }.
+      set_sugg_category_targeting((response?.data as any)?.data ?? []);
       // DisplayNotification("success", "Success", response?.message);
     } else {
       set_category_targeting_loading(false);

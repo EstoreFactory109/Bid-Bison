@@ -4,6 +4,12 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { targetingReportRepository } from '../repositories/targeting-report.repository.js';
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
+import {
+  sdAudienceItems, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
+} from '../utils/campaign-create.util.js';
+import { probeMp4File } from '../utils/mp4-probe.util.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
 import { normalizeDateRange, getDefaultDateRange } from '../utils/date-range.util.js';
@@ -222,6 +228,78 @@ const SB_GOALS: Record<string, string> = {
 };
 
 /** YYYYMMDD → YYYY-MM-DD. Anything already dashed (or unrecognized) passes through. */
+/**
+ * One audit event for a batch of child entities created with a campaign (keywords, targets,
+ * negatives, SD product ads). These used to fail with only a log line, so a campaign reported
+ * success while its targeting was missing.
+ */
+function countEvent(
+  entity: 'keyword' | 'target' | 'product_ad', id: string, action: string, total: number, created: number,
+  firstFailure: { details?: unknown; code?: unknown } | undefined, mode: ExecutionMode,
+): ReturnType<typeof createAuditEvent> {
+  const ev = createAuditEvent(entity, id, action, null, { count: total, created, failed: total - created }, mode);
+  if (created < total) {
+    ev.status = created === 0 ? 'failed' : 'applied';
+    ev.error = `${total - created} of ${total} not added: ${firstFailure ? amazonReason(firstFailure) : 'Amazon refused them'}`;
+    logger.warn(`[createCampaign] ${entity} ${action}: ${ev.error}`);
+  }
+  return ev;
+}
+
+/**
+ * Amazon's reason for refusing one item, wherever this API put it: SP/SB v3 `details` or
+ * nested `errors[].errorValue.<kind>.message`, SD v2 `description`, plain `message`. A bare
+ * code ("INVALID_ARGUMENT", "Unknown error") said a field was wrong without saying which.
+ */
+export function amazonReason(item: unknown): string {
+  const e = (item ?? {}) as Record<string, any>;
+  const nested = Array.isArray(e['errors']) ? e['errors'][0] : null;
+  const fromNested = nested
+    ? (nested.message ?? Object.values((nested.errorValue ?? {}) as Record<string, any>).map((v) => v?.message).find(Boolean))
+    : null;
+  let details: unknown = e['description'] ?? e['message'] ?? fromNested;
+  if (!details && typeof e['details'] === 'string') {
+    try { details = amazonReason(JSON.parse(e['details'])); } catch { details = e['details']; }
+  }
+  return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
+}
+
+/** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
+async function accountAvgCpc(dbName: string, marketplaceId: string): Promise<number> {
+  const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+  const [rows] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
+    `SELECT SUM(cost) AS cost, SUM(clicks) AS clicks FROM sp_targeting_report
+      WHERE marketplace_id = ? AND report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)`,
+    [marketplaceId],
+  ).catch(() => [[{}] as import('mysql2/promise').RowDataPacket[]]);
+  const r = (rows as import('mysql2/promise').RowDataPacket[])[0] ?? {};
+  const cpc = Number(r['clicks']) > 0 ? Number(r['cost']) / Number(r['clicks']) : 0;
+  const min = getBidLimits(marketplaceId).minBid ?? 0.02;
+  return Math.max(min, Math.round(cpc * 100) / 100 || 0.5);
+}
+
+/** SP categories to target for these ASINs (v3), in the shape the SP wizard reads. */
+async function categorySuggestions(dbName: string, marketplaceId: string, client: AmazonAdvertisingClient, asins?: string[]) {
+  const [raw, bid] = await Promise.all([client.getCategoryTargetingSuggestions({ asins }), accountAvgCpc(dbName, marketplaceId)]);
+  const cats = ((raw ?? {}) as { categories?: Array<{ id?: string; name?: string; path?: string; canBeTargeted?: boolean }> }).categories ?? [];
+  return cats.filter((c) => c.id && c.canBeTargeted !== false).map((c) => ({
+    category_id: String(c.id), category_name: c.name ?? String(c.id), path: c.path ?? null, suggested_bid: bid,
+  }));
+}
+
+/** The content genres Sponsored TV can target (CONTENT_CATEGORY_SIMILAR_TO), from the ST spec. */
+const STV_GENRES = ([
+  ['Action or Adventure', '325'], ['Animation or Anime', '641'], ['Biographies', '44'], ['Comedy', '646'], ['Documentary', '332'],
+  ['Drama', '647'], ['Factual', '648'], ['Family or Children', '645'], ['Fantasy', '335'], ['History', 'EZWB7V'], ['Holiday', '649'],
+  ['Horror', '336'], ['Lifestyle', 'TIFQA5'], ['Music Video', '650'], ['Musical', '156'], ['Mystery', '331'], ['Reality TV', '651'],
+  ['Romance', '326'], ['Science Fiction', '652'], ['Soap Opera', '642'], ['Special Interest (Indie or Art House)', '643'],
+  ['Talk Show', 'A0AH3G'], ['True Crime', 'KHPC5A'], ['Western', 'KHPC6A'], ['Young Adult', '51'], ['Video Game', '680'],
+  ['News', '1020'], ['Sports', '483'],
+] as const).map(([name, code]) => ({
+  id: `genre-${code}`, item_name: name, description: 'Content genre', kind: 'genre',
+  expression_type: 'CONTENT_CATEGORY_SIMILAR_TO', expression_value: `amzn1.iab-content.${code}`,
+}));
+
 function toSbDate(value: string): string {
   return /^\d{8}$/.test(value)
     ? `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`
@@ -627,7 +705,7 @@ function matchTypeLabel(v: unknown): string {
 function campaignChanges(
   marketplaceId: string,
   campaignId: string,
-  sent: { state?: string; budget?: number },
+  sent: { state?: string; budget?: number; name?: string },
   before: { name: string | null; ad_type: string | null; state: string | null; budget: number | null } | undefined,
 ): ChangeEventInput[] {
   const common = {
@@ -643,6 +721,11 @@ function campaignChanges(
   const out: ChangeEventInput[] = [];
   if (sent.state !== undefined) out.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: sent.state });
   if (sent.budget !== undefined) out.push({ ...common, field: 'budget', old_value: before?.budget ?? null, new_value: sent.budget });
+  // A rename is recorded too, so it shows in History and can be undone (it used to leave no
+  // trace: one wrong rename could not be found or taken back).
+  if (sent.name !== undefined && sent.name !== '' && sent.name !== before?.name) {
+    out.push({ ...common, field: 'name', old_value: before?.name ?? null, new_value: sent.name });
+  }
   return out;
 }
 
@@ -1929,6 +2012,12 @@ export const advertisingService = {
     const isDryRun     = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode         = isDryRun ? 'dry_run' : 'live';
     const isSb         = adType === 'SPONSORED_BRANDS' || adType === 'SB';
+    const isSd         = adType === 'SPONSORED_DISPLAY' || adType === 'SD';
+    const isTv         = adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION' || adType === 'ST';
+    const sdStrat      = sdStrategy(cd['optimization_strategy']);
+    // Things the seller should know that are not failures (e.g. a TV campaign still needs its
+    // video in the Amazon console). Returned with the result.
+    const notes: string[] = [];
 
     // Sponsored Brands only. The creative (ad format, headline, brand logo, ASINs, landing
     // page) is not a campaign property in the SB v4 API — it belongs to the ad — so it is
@@ -1961,6 +2050,23 @@ export const advertisingService = {
       if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
     }
 
+    // SD and ST have their own shapes (see utils/campaign-create.util.ts); the SP-style body
+    // above was rejected by both.
+    const adGroupsForShape = (raw['ad_groups_data'] as Record<string, unknown>[]) ?? [];
+    if (isSd) {
+      for (const k of Object.keys(campPayload)) delete campPayload[k];
+      Object.assign(campPayload, toSdCampaign({
+        name: campaignName, budget, state, startDate, endDate, portfolioId, strategy: sdStrat, tactic: cd['tactic'],
+      }));
+    } else if (isTv) {
+      const hasTargets = adGroupsForShape.some((ag) => toStTargets('0', (ag['product_targeting'] as Record<string, unknown>[]) ?? []).length > 0);
+      for (const k of Object.keys(campPayload)) delete campPayload[k];
+      Object.assign(campPayload, toStCampaign({
+        name: campaignName, budget, currency: getMarketplaceById(marketplaceId)?.currency_code ?? null,
+        state, startDate, endDate, hasTargets,
+      }));
+    }
+
     // SB campaigns are scoped to a brand. Amazon rejects the create without it, so fail
     // here with a message that names the field rather than surfacing Amazon's generic 400.
     if (isSb) {
@@ -1990,11 +2096,11 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         let rawResult: unknown;
-        if (adType === 'SPONSORED_BRANDS') {
+        if (isSb) {
           rawResult = await client.createSBCampaign(campPayload);
-        } else if (adType === 'SPONSORED_DISPLAY') {
+        } else if (isSd) {
           rawResult = await client.createSDCampaign(campPayload);
-        } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+        } else if (isTv) {
           rawResult = await client.createTVCampaign(campPayload);
         } else {
           rawResult = await client.createCampaign(campPayload);
@@ -2007,7 +2113,7 @@ export const advertisingService = {
           ?? (Array.isArray(rawResult) ? (rawResult as Record<string, unknown>[]) : []);
         const errorList = (v3obj?.['error'] as Record<string, unknown>[] | undefined) ?? [];
         if (errorList.length && !successList.length) {
-          const details = String(errorList[0]?.['details'] ?? errorList[0]?.['message'] ?? 'Unknown error');
+          const details = amazonReason(errorList[0]);
           throw new Error(`Amazon rejected campaign: ${details}`);
         }
         const first = successList[0] ?? {};
@@ -2017,7 +2123,7 @@ export const advertisingService = {
         // the generic "no campaignId" message, which hides why Amazon refused.
         const firstCode = String(first['code'] ?? 'SUCCESS');
         if (firstCode !== 'SUCCESS' && !first['campaignId']) {
-          throw new Error(`Amazon rejected campaign: ${String(first['details'] ?? firstCode)}`);
+          throw new Error(`Amazon rejected campaign: ${amazonReason(first)}`);
         }
         campaignId = first['campaignId'] as string | undefined;
         if (!campaignId) throw new Error('Amazon did not return a campaignId, campaign may be missing required fields');
@@ -2075,24 +2181,29 @@ export const advertisingService = {
     const createdSbAds: SbAdRecord[] = [];
     if (!isDryRun && campaignId && adGroupsData.length) {
       for (const ag of adGroupsData) {
-        const agPayload: Record<string, unknown> = {
-          campaignId,
-          name:  String(ag['name'] ?? 'Ad Group 1'),
-          state: String(ag['state'] ?? 'ENABLED'),
-          // SB ad groups have no default bid — SB bids live on the keywords — and the v4
-          // ad-group resource rejects the unknown property, so it is SP/SD/TV only.
-          ...(isSb ? {} : { defaultBid: Number(ag['default_bid']) || 0.02 }),
-        };
+        const agName0 = String(ag['name'] ?? 'Ad Group 1');
+        const agPayload: Record<string, unknown> = isSd
+          ? toSdAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: sdDefaultBid(sdStrat, ag['default_bid'], cd['cost_per_click']), strategy: sdStrat })
+          : isTv
+            ? toStAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: Number(ag['default_bid']) || undefined })
+            : {
+              campaignId,
+              name:  agName0,
+              state: String(ag['state'] ?? 'ENABLED'),
+              // SB ad groups have no default bid — SB bids live on the keywords — and the v4
+              // ad-group resource rejects the unknown property, so it is SP only.
+              ...(isSb ? {} : { defaultBid: Number(ag['default_bid']) || 0.02 }),
+            };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
         let adGroupId: string | undefined;
         try {
           let agRaw: unknown;
-          if (adType === 'SPONSORED_BRANDS') {
+          if (isSb) {
             agRaw = await client.createSBAdGroup(agPayload);
-          } else if (adType === 'SPONSORED_DISPLAY') {
+          } else if (isSd) {
             agRaw = await client.createSDAdGroup(agPayload);
-          } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+          } else if (isTv) {
             agRaw = await client.createTVAdGroup(agPayload);
           } else {
             agRaw = await client.createSPAdGroup(agPayload);
@@ -2101,12 +2212,14 @@ export const advertisingService = {
           const agR = agRaw as Record<string, unknown>;
           const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
             ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
+          const agErrors = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['error'] as Record<string, unknown>[] | undefined) ?? [];
+          if (!agSuccess.length && agErrors.length) throw new Error(`Amazon rejected ad group: ${amazonReason(agErrors[0])}`);
           const agFirst = agSuccess[0] ?? {};
           // Same as the campaign create above: SB v4 returns a normalized array whose
           // rejection carries the reason in `details`, not in a separate error list.
           const agCode = String(agFirst['code'] ?? 'SUCCESS');
           if (agCode !== 'SUCCESS' && !agFirst['adGroupId']) {
-            throw new Error(`Amazon rejected ad group: ${String(agFirst['details'] ?? agCode)}`);
+            throw new Error(`Amazon rejected ad group: ${amazonReason(agFirst)}`);
           }
           adGroupId = agFirst['adGroupId'] as string | undefined;
           if (!adGroupId) throw new Error('Amazon did not return an adGroupId, ad group may be missing required fields');
@@ -2169,7 +2282,10 @@ export const advertisingService = {
           }
 
           // Keywords
-          const kwList = (ag['keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          const kwList = (isSd || isTv) ? [] : (ag['keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          if ((isSd || isTv) && ((ag['keyword_targeting'] as unknown[])?.length)) {
+            notes.push(`${isSd ? 'Sponsored Display' : 'Sponsored TV'} has no keyword targeting; the keywords were not added.`);
+          }
           if (kwList.length) {
             const kwItems = kwList
               .map(k => ({
@@ -2207,8 +2323,13 @@ export const advertisingService = {
                     }).catch(() => null);
                   }
                 }
+                const kwOk = kwItems.filter((_k, idx) => String((kwResp[idx] ?? {})['code'] ?? '') === 'SUCCESS').length;
+                history.actions.push(countEvent('keyword', `${campaignId}/${adGroupId}`, 'CREATE', kwItems.length, kwOk,
+                  kwResp.find((r) => String(r?.['code'] ?? '') !== 'SUCCESS'), mode));
               } catch (err) {
                 logger.warn(`[createCampaign] keyword creation failed: ${err instanceof Error ? err.message : String(err)}`);
+                history.actions.push(countEvent('keyword', `${campaignId}/${adGroupId}`, 'CREATE', kwItems.length, 0,
+                  { details: err instanceof Error ? err.message : String(err) }, mode));
               }
             }
           }
@@ -2218,7 +2339,24 @@ export const advertisingService = {
           // the one this codebase has never been able to get a working media type for
           // (see the note on bulkUpdateSbTargetBids). Skipping with a warning beats issuing
           // a call that is guaranteed to fail.
-          const ptList = isSb ? [] : (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
+          if (isSd) {
+            const sdTargets = toSdTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? []);
+            const res = await client.createSDTargets(sdTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+            history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', sdTargets.length,
+              res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
+            if (!((ag['product_targeting'] as unknown[])?.length)) notes.push('No targets were chosen, so the ad group targets "similar products" (Amazon\'s contextual default).');
+          }
+          if (isTv) {
+            const picked = (ag['product_targeting'] as Array<Record<string, unknown>>) ?? [];
+            const stTargets = toStTargets(adGroupId, picked);
+            if (picked.length > stTargets.length) notes.push('Sponsored TV targets content genres only; product and category targets were left out.');
+            if (stTargets.length) {
+              const res = await client.createSTTargets(stTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', stTargets.length,
+                res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
+            }
+          }
+          const ptList = (isSb || isSd || isTv) ? [] : (ag['product_targeting'] as Record<string, unknown>[]) ?? [];
           if (isSb && ((ag['product_targeting'] as unknown[])?.length)) {
             logger.warn(`[createCampaign] SB product targeting is not supported - ${(ag['product_targeting'] as unknown[]).length} target(s) skipped for ad group ${adGroupId}`);
           }
@@ -2244,18 +2382,57 @@ export const advertisingService = {
                 state:           'ENABLED' as const,
               }));
             if (categoryTargets.length) {
-              await client.createCategoryTargets(categoryTargets).catch(e =>
-                logger.warn(`[createCampaign] category targets failed: ${e.message}`));
+              const res = await client.createCategoryTargets(categoryTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', categoryTargets.length,
+                res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
             }
             if (asinTargets.length) {
-              await client.createProductTargets(asinTargets).catch(e =>
-                logger.warn(`[createCampaign] product targets failed: ${e.message}`));
+              const res = await client.createProductTargets(asinTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', asinTargets.length,
+                res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
             }
           }
 
           // Product ads. SB has no product-ad resource at all — an SB ad's products live in
           // its creative (`asins`), which is handled by the SB ad creation above.
-          const productAds = isSb ? [] : (ag['product_ads'] as Record<string, unknown>[]) ?? [];
+          if (isTv) {
+            const video = (ag['video_asset'] ?? cd['video_asset']) as { asset_id?: string; version_id?: string } | undefined;
+            const landing = ((ag['product_ads'] as Array<Record<string, unknown>>) ?? []).find((p) => p['sku'] || p['asin']);
+            if (video?.asset_id && video.version_id) {
+              // Sellers land on a SKU (SKU_DP); ASIN_DP is refused for them ("Invalid landing
+              // page type", verified live), and an ad with no landing page is refused too.
+              if (landing) {
+                const lp = landing['sku']
+                  ? { landingPageType: 'SKU_DP', landingPageValue: String(landing['sku']) }
+                  : { landingPageType: 'ASIN_DP', landingPageValue: String(landing['asin']) };
+                const adRes = await client.createSTAds([{ adGroupId: String(adGroupId), adName: `${campaignName} ad`.slice(0, 128), state: 'ENABLED', ...lp }])
+                  .catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+                history.actions.push(countEvent('product_ad', `${campaignId}/${adGroupId}`, 'CREATE_TV_AD', 1, adRes.filter((r) => r?.code === 'SUCCESS').length, adRes.find((r) => r?.code !== 'SUCCESS'), mode));
+              } else {
+                notes.push('No product was chosen, so the TV ad has no product page to send shoppers to. Add one in the Amazon Ads console.');
+              }
+              // The video is attached to the ad group (verified live: it works with or without the ad).
+              const crRes = await client.createSTCreatives([{ adGroupId: String(adGroupId), assetId: video.asset_id, assetVersion: video.version_id }])
+                .catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('product_ad', `${campaignId}/${adGroupId}`, 'CREATE_TV_VIDEO', 1, crRes.filter((r) => r?.code === 'SUCCESS').length, crRes.find((r) => r?.code !== 'SUCCESS'), mode));
+              if (crRes[0]?.code === 'SUCCESS') notes.push('Amazon reviews the video before the ad can run; that usually takes up to a few days.');
+            } else {
+              notes.push('Sponsored TV ads need a video. Add one in this wizard (or in the Amazon Ads console); until then the campaign does not serve.');
+            }
+          }
+          if (isSd) {
+            const sdAds = ((ag['product_ads'] as Array<Record<string, unknown>>) ?? [])
+              .map((p) => toSdProductAd(campaignId!, adGroupId!, { sku: p['sku'], asin: p['asin'] }))
+              .filter((x): x is Record<string, unknown> => x !== null);
+            if (sdAds.length) {
+              const res = await client.createSDProductAds(sdAds).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+              history.actions.push(countEvent('product_ad', `${campaignId}/${adGroupId}`, 'CREATE', sdAds.length,
+                res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
+            } else {
+              notes.push('No products were chosen, so the Sponsored Display ad group has no ads and will not serve.');
+            }
+          }
+          const productAds = (isSb || isSd || isTv) ? [] : (ag['product_ads'] as Record<string, unknown>[]) ?? [];
           const adItems = productAds
             .filter(p => p['asin'] || p['sku'])
             .map(p => ({
@@ -2295,7 +2472,7 @@ export const advertisingService = {
 
           // Negative keywords
           // SP/SD only — createNegativeKeywords posts to /sp/negativeKeywords.
-          const negKwList = isSb ? [] : (ag['negative_keyword_targeting'] as Record<string, unknown>[]) ?? [];
+          const negKwList = (isSb || isSd || isTv) ? [] : (ag['negative_keyword_targeting'] as Record<string, unknown>[]) ?? [];
           const negItems = negKwList
             .map(k => ({
               campaign_id:  campaignId!,
@@ -2305,8 +2482,9 @@ export const advertisingService = {
             }))
             .filter(k => k.keyword_text);
           if (negItems.length) {
-            await client.createNegativeKeywords(negItems).catch(e =>
-              logger.warn(`[createCampaign] negative keywords failed: ${e.message}`));
+            const res = await client.createNegativeKeywords(negItems).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
+            history.actions.push(countEvent('keyword', `${campaignId}/${adGroupId}`, 'CREATE_NEGATIVE', negItems.length,
+              res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
           }
         }
       }
@@ -2324,7 +2502,8 @@ export const advertisingService = {
       }]).catch((e) => logger.warn(`[createCampaign] sb_campaigns_list creative upsert failed: ${e.message}`));
     }
 
-    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+    const summary = formatMutationSummary(finalizeMutationHistory(history));
+    return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 
   // ── Sponsored Brands creative ──────────────────────────────────────────────
@@ -2514,8 +2693,15 @@ export const advertisingService = {
           event.status = 'applied';
           event.new_value = { ...payload, api_result: result };
           changeEventService.recordInBackground(dbName, campaignChanges(
-            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget }, before,
+            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before,
           ));
+          if (body.campaign_name) {
+            // The list shows the new name straight away instead of after the nightly sync.
+            await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query(
+              'UPDATE all_campaign_list SET campaign_name = ? WHERE campaign_id = ? AND marketplace_id = ?',
+              [body.campaign_name, body.campaign_id, body.marketplace_id],
+            ).catch(() => undefined);
+          }
           // Write confirmed state change to DB
           if (body.state) {
             try {
@@ -2938,7 +3124,26 @@ export const advertisingService = {
         // An ASIN-shaped term ("b0…", from the Keyword Harvesting page) is a product, not a
         // keyword: it becomes a manual product target (ASIN_SAME_AS) in the chosen ad group.
         // Results are put back in the request's order so every per-item check below lines up.
-        const results = await createKeywordsOrAsinTargets(client, body.keywords);
+        // Sponsored Brands keywords have their own Amazon resource (/sb/keywords); sending
+        // them to the SP create was refused. Split by the campaign's ad type, results back in
+        // the request's order.
+        // Any failure here falls back to the old behaviour (everything as SP).
+        const adTypes = new Map((await Promise.resolve()
+          .then(() => advertisingRepository.getCampaignAdTypes(dbName, body.keywords.map((k) => String(k.campaign_id))))
+          .catch(() => [] as Array<{ campaign_id: string; ad_type: string }>))
+          .map((r) => [String(r.campaign_id), String(r.ad_type ?? '')]));
+        const isSbKw = (k: { campaign_id: unknown }) => /BRAND/i.test(adTypes.get(String(k.campaign_id)) ?? '');
+        const sbIdx = body.keywords.map((k, i) => (isSbKw(k) ? i : -1)).filter((i) => i >= 0);
+        const otherIdx = body.keywords.map((k, i) => (isSbKw(k) ? -1 : i)).filter((i) => i >= 0);
+        const results: Array<AdApiUpdateResponse | undefined> = new Array(body.keywords.length);
+        if (otherIdx.length) {
+          const r = await createKeywordsOrAsinTargets(client, otherIdx.map((i) => body.keywords[i]!));
+          otherIdx.forEach((i, j) => { results[i] = r[j]; });
+        }
+        if (sbIdx.length) {
+          const r = await client.createSBKeywords(sbIdx.map((i) => body.keywords[i]!));
+          sbIdx.forEach((i, j) => { results[i] = r[j]; });
+        }
         for (let i = 0; i < body.keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -2975,7 +3180,7 @@ export const advertisingService = {
           const c = results[i]?.code;
           return !c || String(c).toUpperCase() === 'SUCCESS';
         });
-        await advertisingRepository.logHarvestedKeywords(dbName, dedupeAsinLogRows(accepted.map(k => {
+        await Promise.resolve().then(() => advertisingRepository.logHarvestedKeywords(dbName, dedupeAsinLogRows(accepted.map(k => {
           const asin = asinFromSearchTerm(k.keyword_text);
           return {
             marketplace_id: body.marketplace_id,
@@ -2983,7 +3188,10 @@ export const advertisingService = {
             keyword_text: asin ?? k.keyword_text,
             match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'EXACT'), bid: k.bid,
           };
-        })));
+        })))).catch((e: Error) => {
+          // The keywords already exist on Amazon; a failed log line must not report them failed.
+          logger.warn(`[createKeywords] harvest log not written: ${e.message}`);
+        });
       } catch (err) {
         for (const kw of body.keywords) {
           const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode);
@@ -3197,7 +3405,12 @@ export const advertisingService = {
         if (spTargets.length)
           keep(await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
         if (sbKeywords.length)
-          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+          // Amazon refuses an SB keyword bid without its ad group ("Keyword was specified
+          // without an ad group id"), so it comes from the request or the synced keyword.
+          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
+            keywordId: u.keyword_id, bid: u.bid,
+            adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
+          }))));
         if (sdTargets.length)
           keep(await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
 
@@ -3542,6 +3755,11 @@ export const advertisingService = {
             'target', body.targets[i]!.value, 'CREATE_PRODUCT_TARGET',
             null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
           );
+          // A per-item refusal is a failure, not "applied".
+          if (results[i]?.code !== 'SUCCESS') {
+            event.status = 'failed';
+            event.error = String(results[i]?.details ?? results[i]?.code ?? 'Amazon did not confirm it');
+          }
           history.actions.push(event);
         }
       } catch (err) {
@@ -3576,6 +3794,11 @@ export const advertisingService = {
             'target', body.targets[i]!.category_id, 'CREATE_CATEGORY_TARGET',
             null, { ...body.targets[i]!, api_result: results[i] ?? null }, mode,
           );
+          // A per-item refusal is a failure, not "applied".
+          if (results[i]?.code !== 'SUCCESS') {
+            event.status = 'failed';
+            event.error = String(results[i]?.details ?? results[i]?.code ?? 'Amazon did not confirm it');
+          }
           history.actions.push(event);
         }
       } catch (err) {
@@ -4022,16 +4245,28 @@ export const advertisingService = {
   async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getProductTargetingSuggestions({
-      asins: body.asins,
-      maxResults: Number(body.limit ?? body['per-page'] ?? 10),
-    });
+    const page = Math.max(1, Number(body.page ?? 1) || 1);
+    const per = Math.min(50, Math.max(1, Number(body['per-page'] ?? body.limit ?? 10) || 10));
+    const [raw, bid] = await Promise.all([
+      client.getProductTargetingSuggestions({ asins: body.asins, maxResults: Math.min(page * per, 100) }),
+      accountAvgCpc(dbName, body.marketplace_id),
+    ]);
+    const r = (raw ?? {}) as { recommendations?: Array<{ recommendedAsin?: string; themes?: string[] }>; nextCursor?: string | null };
+    const all = (r.recommendations ?? []).filter((x) => x.recommendedAsin);
+    return {
+      // Amazon gives the ASIN and why (themes), not the product's title or picture.
+      records: all.slice((page - 1) * per, page * per).map((x) => ({
+        asin: x.recommendedAsin, recommendedAsin: x.recommendedAsin, product_name: (x.themes ?? []).join(', ') || x.recommendedAsin,
+        image_url: null, item_price: null, suggested_bid: bid,
+      })),
+      pagination: { totalCount: all.length + (r.nextCursor && all.length >= page * per ? per : 0), page, page_size: per },
+    };
   },
 
   async getCategoryTargetingSuggestions(userId: string, body: CategoryTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getCategoryTargetingSuggestions({ asins: body.asins });
+    return categorySuggestions(dbName, body.marketplace_id, client, body.asins);
   },
 
   /**
@@ -4079,6 +4314,76 @@ export const advertisingService = {
       logger.info(`[getBrandsListForCampaign] falling back to ${known.length} brand(s) from synced SB campaigns`);
     }
     return known;
+  },
+
+  /**
+   * What the SD / TV wizards can target. SD: Amazon's recommendations for the chosen products
+   * (categories and similar products), headed by the "similar products" dynamic segment. TV:
+   * the content genres (the only TV targets Amazon accepts), a fixed list, no API call.
+   */
+  async getNewCampaignTargetingList(userId: string, q: { marketplace_id: string; ad_type?: string; asins?: string | string[]; tactic?: string }) {
+    const adType = String(q.ad_type ?? '').toUpperCase();
+    if (adType === 'TV' || adType === 'ST' || adType === 'SPONSORED_TV') return { records: STV_GENRES.map((g) => ({ ...g })) };
+    const asins = (Array.isArray(q.asins) ? q.asins : String(q.asins ?? '').split(','))
+      .map((a) => String(a).trim().toUpperCase()).filter((a) => /^[A-Z0-9]{10}$/.test(a));
+    const similar = {
+      id: 'similarProduct', item_name: 'Similar to the advertised products',
+      description: "Amazon's dynamic segment: products like the ones you advertise.", expression_type: 'similarProduct', expression_value: 'similarProduct', kind: 'segment',
+    };
+    const tactic = String(q.tactic ?? '').toUpperCase() === 'T00030' ? 'T00030' : 'T00020';
+    if (!asins.length) return { records: tactic === 'T00030' ? [...sdAudienceItems({}), similar] : [similar] };
+    const { dbName } = await requireDb(userId);
+    const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
+    const raw = await client.getSdTargetRecommendations(asins, tactic).catch((e: Error) => {
+      logger.warn(`[getNewCampaignTargetingList] SD recommendations failed: ${e.message}`);
+      return null;
+    }) as { recommendations?: { products?: Array<{ asin?: string; rank?: number }>; categories?: Array<{ category?: number; name?: string; path?: string[]; rank?: number }>; audiences?: Array<{ category?: string; audiences?: Array<{ audience?: string; name?: string }> }> } } | null;
+    const recs = raw?.recommendations ?? {};
+    return {
+      records: [
+        // Audience campaigns lead with the audiences; they can also take contextual targets.
+        ...(tactic === 'T00030' ? sdAudienceItems(recs) : []),
+        similar,
+        ...(recs.categories ?? []).filter((c) => c.category).map((c) => ({
+          id: `cat-${c.category}`, item_name: c.name ?? String(c.category), description: (c.path ?? []).join(' > '),
+          expression_type: 'asinCategorySameAs', expression_value: String(c.category), kind: 'category',
+        })),
+        ...(recs.products ?? []).filter((p) => p.asin).slice(0, 50).map((p) => ({
+          id: `asin-${p.asin}`, item_name: p.asin, description: `Recommended product to show your ad on (rank ${p.rank ?? '-'})`,
+          expression_type: 'asinSameAs', expression_value: p.asin, kind: 'product',
+        })),
+      ],
+    };
+  },
+
+  /**
+   * Sponsored TV video: checked in the app against Amazon's rules first (no API call for a
+   * video Amazon would refuse), then uploaded to the Creative Asset Library and registered.
+   * The file is deleted afterwards whatever happens.
+   */
+  async uploadStVideo(userId: string, i: { marketplace_id: string; filePath: string; size: number; originalName: string; asins?: string[] }) {
+    try {
+      const probe = await probeMp4File(i.filePath);
+      const check = checkStvVideo(probe, i.size, getMarketplaceById(i.marketplace_id)?.country_code ?? 'US');
+      if (!check.ok) return { accepted: false, errors: check.errors, warnings: check.warnings, facts: check.facts };
+
+      const { dbName } = await requireDb(userId);
+      const client = new AmazonAdvertisingClient(dbName, i.marketplace_id);
+      const name = amazonFileName(i.originalName);
+      const url = await client.createAssetUploadLocation(name);
+      await client.putFileToUploadLocation(url, i.filePath, i.size);
+      const reg = await client.registerAsset({ url, name, asins: i.asins });
+      if (!reg?.assetId) throw new Error('Amazon did not return an asset id for the video.');
+      const failed = (Array.isArray(reg.failedSpecChecks) ? reg.failedSpecChecks : []) as Array<{ specProgramName?: string; specifications?: unknown }>;
+      const tvFailed = failed.filter((f) => f.specProgramName === 'SPONSORED_TV');
+      return {
+        accepted: tvFailed.length === 0, asset_id: reg.assetId, version_id: reg.versionId ?? null, name,
+        errors: tvFailed.length ? [`Amazon's own check refused the video for Sponsored TV: ${JSON.stringify(tvFailed[0]?.specifications ?? '').slice(0, 300)}`] : [],
+        warnings: check.warnings, facts: check.facts,
+      };
+    } finally {
+      await import('node:fs').then((fs) => fs.promises.unlink(i.filePath)).catch(() => undefined);
+    }
   },
 
   async getNewCampaignProductList(userId: string, q: { marketplace_id: string; page?: string | number; 'per-page'?: string | number; search_key?: string }) {
@@ -4162,7 +4467,7 @@ export const advertisingService = {
   async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getTargetingCategoriesList({ asins: body.asins });
+    return categorySuggestions(dbName, body.marketplace_id, client, body.asins);
   },
 
   async updateUserCampaignFilter(userId: string, body: UpdateCampaignFilterRequest) {

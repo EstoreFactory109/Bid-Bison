@@ -14,13 +14,16 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { advertisingService } from './advertising.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
-import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { changeUndoService } from './change-undo.service.js';
-import { autopilotService, flattenBuckets } from './autopilot.service.js';
+import { autopilotService, flattenBuckets, normalizeAsins } from './autopilot.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 import { listPresetsForClient, getPresetByKey } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
@@ -29,6 +32,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
 import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { describeForTool } from './bmate-describe.js';
+import { sdAudienceItems } from '../utils/campaign-create.util.js';
 
 export interface ToolContext {
   userId: string;
@@ -165,6 +169,18 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'ask', name: 'pick_products',
+    description: 'Ask the admin to pick products, shown as a searchable list of EVERY product with pictures, title, ASIN and SKU. Use it whenever the admin must choose products: for a new campaign (source catalog: every product in the store, like the manual campaign page) or for Autopilot (source advertised). Never list products as ask_admin options. Their answer comes back as "All products" or "Products: <ASINs>". After calling this, stop and wait.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Short and clear, ending with a question mark.' },
+        source: { type: 'string', enum: ['catalog', 'advertised'], description: 'catalog = every product in the store (new campaigns); advertised = products already in ads (Autopilot). Default catalog.' },
+      },
+      required: ['question'], additionalProperties: false,
+    },
+  },
+  {
     kind: 'read', name: 'account_overview',
     description: 'The account at a glance: seller name, plan status, connected marketplaces, total store sales in the last 30 days, ad KPIs (this month, last 30 days vs the 30 before), Autopilot status and AI strategies. Call this first when you need context.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -290,6 +306,76 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'write', name: 'create_sd_campaign',
+    description: 'Propose a new Sponsored Display campaign for chosen products (ASINs, max 100). goal: page_visits (cost per click, default), conversions (cost per click) or reach (cost per 1,000 viewable impressions). who: related_pages (shown on similar product pages, default) or past_shoppers (shoppers who viewed your products in the last 30 days or bought them in the last year). daily_budget and default_bid must be what the admin chose; the bid must be under half the budget. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        campaign_name: { type: 'string' },
+        asins: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 },
+        daily_budget: { type: 'number' },
+        default_bid: { type: 'number' },
+        goal: { type: 'string', enum: ['page_visits', 'conversions', 'reach'] },
+        who: { type: 'string', enum: ['related_pages', 'past_shoppers'] },
+      },
+      required: ['campaign_name', 'asins', 'daily_budget', 'default_bid'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'create_bid_rule',
+    description: 'Propose a NEW Rule Book rule that changes Sponsored Products keyword bids when conditions hold, e.g. "lower bids 20% on keywords with ACoS over 40% and at least 10 clicks in the last 14 days". Created switched OFF; run_rule_now with test shows what it would do, switch_automation turns it on. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 200 },
+        conditions: {
+          type: 'array', minItems: 1, maxItems: 4,
+          items: {
+            type: 'object',
+            properties: {
+              metric: { type: 'string', enum: ['acos', 'roas', 'spend', 'sales', 'clicks', 'orders', 'impressions', 'cpc', 'ctr', 'cvr'] },
+              operator: { type: 'string', enum: ['>', '>=', '<', '<=', '='] },
+              value: { type: 'number', description: 'Percent for acos, ctr, cvr (40 = 40%); money for spend, sales, cpc.' },
+            },
+            required: ['metric', 'operator', 'value'], additionalProperties: false,
+          },
+        },
+        lookback_days: { type: 'integer', enum: [7, 14, 30, 60], description: 'Days of data the conditions look at. Default 14.' },
+        action: { type: 'string', enum: ['raise_percent', 'lower_percent', 'raise_amount', 'lower_amount', 'set_bid'] },
+        amount: { type: 'number', description: 'The percent or money amount for the action.' },
+        limit: { type: 'number', description: 'Highest bid when raising, lowest bid when lowering. Required.' },
+        run_daily: { type: 'boolean', description: 'Check every day once switched on (default true); false = only when run by hand.' },
+      },
+      required: ['name', 'campaign_ids', 'conditions', 'action', 'amount', 'limit'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'create_dayparting_schedule',
+    description: 'Propose a NEW day-parting schedule: raise or lower Sponsored Products bids by a percent on chosen days and hours (marketplace local time), every other hour unchanged. It is created switched OFF; switch_automation turns it on. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+        days: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }, description: 'Default every day.' },
+        from_hour: { type: 'integer', minimum: 0, maximum: 23, description: 'First hour changed, 0-23.' },
+        to_hour: { type: 'integer', minimum: 1, maximum: 24, description: 'Hour it stops (exclusive), 1-24. 18 to 22 means 18:00 to 21:59.' },
+        change_percent: { type: 'number', description: 'Bid change in those hours, e.g. 30 for +30%, -50 for -50%. Between -90 and +200.' },
+      },
+      required: ['name', 'campaign_ids', 'from_hour', 'to_hour', 'change_percent'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'archive_campaigns',
+    description: 'Propose ARCHIVING campaigns (up to 20): they stop for good and cannot be turned on again; Amazon keeps them for reports. Only when the admin asks to archive or remove campaigns; to stop one for now, use change_campaign with PAUSED. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: { campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 } },
+      required: ['campaign_ids'], additionalProperties: false,
+    },
+  },
+  {
     kind: 'write', name: 'create_sp_campaign',
     description: 'Propose a new Sponsored Products campaign with one ad group. MANUAL needs keywords; AUTO needs none. Products are ASINs from list_products: several products ("all products") go into ONE campaign via the asins list, unless the admin asked for a campaign per product. daily_budget and default_bid must be what the admin chose (ask first). Creates a confirmation card.',
     parameters: {
@@ -386,6 +472,26 @@ export const BMATE_TOOLS: ToolDef[] = [
     kind: 'read', name: 'list_automations',
     description: 'Everything that changes this account automatically: AI strategies (with preset, target ACoS, campaigns), custom rules from the Rule Book, day-parting schedules, and Autopilot (mode, paused, latest plans). Returns the ids needed to switch them on or off, change or delete them.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'ai_results',
+    description: 'What the AI has done and achieved on this account: its 48-hour checks (how many, the last one, the next), bid decisions, verdicts on earlier changes (worked / no real change / worse, and the success rate once there are enough), wasted spend stopped, keywords found and their sales, and before/after performance. Every number is a count from real checks.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'strategy_results',
+    description: 'Results of one AI strategy (id from list_automations): its campaigns over the last 30 days vs the 30 before, equal windows before and after it was applied, what it changed (bids raised/lowered, budgets, pauses, keywords added, terms blocked) and its products.',
+    parameters: { type: 'object', properties: { strategy_id: { type: 'integer' } }, required: ['strategy_id'], additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'autopilot_status',
+    description: 'Autopilot on this marketplace: whether it is available, its status sentence (running, waiting for data, needs approval, paused, off), its settings (mode, target ACoS, bid limits, monthly budget, products, keyword harvesting and blocking, day-parting), this month\'s results and what it achieved, and its latest plans.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'autopilot_plan',
+    description: 'One Autopilot plan in detail: which AI strategy it picks for each campaign and why, keyword harvesting and blocking, and what it left out. Without plan_id: the plan waiting for approval, otherwise the newest.',
+    parameters: { type: 'object', properties: { plan_id: { type: 'integer' } }, additionalProperties: false },
   },
   {
     kind: 'read', name: 'sales_summary',
@@ -604,11 +710,32 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'autopilot',
-    description: 'Propose pausing or resuming Autopilot, or approving its plan waiting for approval (plan id from list_automations). Creates a confirmation card.',
+    description: 'Propose an Autopilot action: pause, resume, make a new plan now (generate_plan), approve a plan waiting for approval (approve_plan), throw away a plan waiting for approval (discard_plan), or stop an applied plan (revert_plan). plan_id from autopilot_status. Creates a confirmation card (pause runs straight away).',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['pause', 'resume', 'approve_plan'] }, plan_id: { type: 'integer' } },
+      properties: { action: { type: 'string', enum: ['pause', 'resume', 'generate_plan', 'approve_plan', 'discard_plan', 'revert_plan'] }, plan_id: { type: 'integer' } },
       required: ['action'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'autopilot_settings',
+    description: 'Propose setting up Autopilot (switching it on) or changing its settings. Pass only what changes. mode: suggest = "Ask me first" (plans wait for approval), auto = "Do it for me", off = switch it off. Bid floor and ceiling left out are set by the AI. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['off', 'suggest', 'auto'] },
+        target_acos: { type: 'number', description: 'Percent, e.g. 30.' },
+        break_even_acos: { type: 'number', description: 'Percent.' },
+        bid_floor: { type: 'number' },
+        bid_ceiling: { type: 'number' },
+        monthly_budget_cap: { type: 'number', description: 'Most ad spend per calendar month. 0 removes the cap.' },
+        all_products: { type: 'boolean', description: 'True: Autopilot looks after every product.' },
+        included_asins: { type: 'array', items: { type: 'string' }, maxItems: 500, description: 'Only these products (ASINs).' },
+        harvesting_enabled: { type: 'boolean', description: 'Add search terms that sell as new keywords.' },
+        negation_enabled: { type: 'boolean', description: 'Block search terms that spend with no sale.' },
+        dayparting_enabled: { type: 'boolean', description: 'Raise and lower bids by hour of the day.' },
+      },
+      additionalProperties: false,
     },
   },
   {
@@ -1204,6 +1331,75 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     };
   },
 
+  async ai_results(ctx) {
+    const { aiActivityService } = await import('./ai-activity.service.js');
+    const [summary, scoreboard, checks] = await Promise.all([
+      aiActivityService.summary(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      aiActivityService.scoreboard(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      aiActivityService.checks(ctx.dbName, ctx.marketplaceId, 3).catch(() => []),
+    ]);
+    if (!summary?.total_checks) return { has_results: false, note: 'The AI has not run a check on this marketplace yet, so there are no results to report.' };
+    return {
+      has_results: true,
+      strategies_on: summary.active_strategies, checks_done: summary.total_checks, running_now: summary.running,
+      next_check_at: summary.next_check_at, last_checks: checks,
+      verdicts: scoreboard?.success ?? summary.outcomes,
+      success_rate_note: scoreboard?.success?.rate == null ? `Not enough verdicts yet for a success rate (needs ${scoreboard?.success?.min_needed ?? 5}).` : undefined,
+      wasted_spend_stopped: scoreboard?.saved, keywords_found: scoreboard?.found, bid_decisions: scoreboard?.decisions,
+      before_after: scoreboard?.performance ?? null,
+      caveat: 'Before/after numbers also move for reasons other than the AI (season, prices, stock); say so when quoting them.',
+    };
+  },
+
+  async strategy_results(ctx, a) {
+    const id = Number(a['strategy_id']);
+    const { master } = await advertisingRepository.getMasterRuleById(ctx.dbName, id);
+    const m = master as Record<string, unknown> | null;
+    if (!m || String(m['marketplace_id']) !== ctx.marketplaceId) return { found: false, note: 'No AI strategy with that id here. Use list_automations.' };
+    const r = await rulePresetService.getInsights(ctx.userId, id).catch((e: Error) => ({ error: e.message }));
+    if ('error' in r) return { found: false, note: r.error };
+    return {
+      found: true, strategy: noEmDash(String(m['name'] ?? id)), campaigns: r.campaigns, target_acos: r.target_acos, data_through: r.data_through,
+      last_30_vs_prev_30: r.kpis, before_vs_after_applied: r.compare,
+      changes: { ...r.changes, recent: r.changes.recent.slice(0, 5) },
+      products: { total: r.products.total, asins: r.products.items.slice(0, 10).map((p) => p.asin) },
+    };
+  },
+
+  async autopilot_status(ctx) {
+    const [enabled, settings, status, kpis, outcomes, plans] = await Promise.all([
+      appSettingsRepository.getAutopilotEnabled().catch(() => false),
+      autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.status(ctx.userId, ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.kpis(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.outcomes(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotService.listPlans(ctx.userId, { marketplace_id: ctx.marketplaceId }, 5, 0).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+    ]);
+    return {
+      available: enabled,
+      status: status ? { state: status.state, title: noEmDash(status.title), detail: status.detail ? noEmDash(status.detail) : null, plan_id: status.plan_id } : null,
+      settings: settings ? autopilotSettingsView(settings) : { mode: 'off', mode_label: AUTOPILOT_MODE_LABEL.off },
+      this_month: kpis, results: outcomes,
+      latest_plans: ((plans as { rows: Array<Record<string, unknown>> }).rows ?? []).map((p) => ({
+        plan_id: Number(p['id']), status: p['status'], summary: p['summary'] ? noEmDash(String(p['summary'])) : null,
+        campaigns: p['assignment_count'] ?? null, created_at: p['created_at'] ?? null,
+      })),
+    };
+  },
+
+  async autopilot_plan(ctx, a) {
+    let plan = a['plan_id'] != null ? await autopilotRepository.getPlanById(ctx.dbName, Number(a['plan_id'])) : null;
+    if (a['plan_id'] == null) {
+      const { rows } = await autopilotService.listPlans(ctx.userId, { marketplace_id: ctx.marketplaceId }, 10, 0);
+      const pick = rows.find((p) => p.status === 'staged') ?? rows[0];
+      plan = pick ? await autopilotRepository.getPlanById(ctx.dbName, pick.id) : null;
+    }
+    if (!plan || plan.marketplace_id !== ctx.marketplaceId) return { found: false, note: 'No Autopilot plan on this marketplace yet.' };
+    const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => []);
+    const names = new Map(meta.map((m) => [String(m['campaign_id']), String(m['campaign_name'] ?? '')]));
+    return planView(plan, names);
+  },
+
   async list_strategy_presets() {
     return {
       presets: listPresetsForClient().map((p) => ({
@@ -1255,8 +1451,6 @@ export const bmateWriteTools: Record<string, {
         const m = meta.get(String(u.keyword_id));
         if (!m) throw new ToolRefused(`Keyword ${u.keyword_id} was not found in this account. Use list_keywords to get real ids.`);
         const ctype = String(m['campaign_type'] ?? 'SPONSORED_PRODUCTS').toUpperCase();
-        // The app's SB bid path does not send the ad group Amazon requires, so it would fail.
-        if (ctype.includes('BRAND')) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" is a Sponsored Brands keyword. B Mate cannot change Sponsored Brands bids yet.`);
         // Sponsored Display bid changes have not been checked live: always ask first.
         if (ctype.includes('DISPLAY')) small = false;
         const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
@@ -1264,7 +1458,8 @@ export const bmateWriteTools: Record<string, {
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
         if (old != null && r2(old) === bid) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" already bids ${money(ctx, bid)}. Nothing would change; pick a different amount.`);
         if (old != null && bid > old * 5 && bid - old > 1) throw new ToolRefused(`${money(ctx, bid)} is more than 5 times the current ${money(ctx, old)} bid for "${labelOf(m, u.keyword_id)}". Ask the admin to confirm such a big jump in chat first, then use a smaller step.`);
-        clean.push({ keyword_id: String(u.keyword_id), bid, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
+        // Sponsored Brands needs the ad group with the bid (verified live).
+        clean.push({ keyword_id: String(u.keyword_id), bid, ...(ctype.includes('BRAND') && m['ad_group_id'] ? { ad_group_id: String(m['ad_group_id']) } : {}), campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         if (!smallMove(old, bid)) small = false;
         const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
         lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
@@ -1365,17 +1560,7 @@ export const bmateWriteTools: Record<string, {
         .filter((k) => String(k.text ?? '').trim());
       if (targeting === 'MANUAL' && !keywords.length) throw new ToolRefused('A manual campaign needs keywords. Ask the admin which keywords to target, or make it AUTO.');
       // SP product ads need the seller's SKU; find it from the account's own reports.
-      const pool = getTenantPool(ctx.dbName);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT UPPER(asin) AS asin, MAX(sku) AS sku FROM (
-           SELECT advertised_asin AS asin, advertised_sku AS sku FROM sp_advertised_product_report WHERE marketplace_id = ? AND advertised_asin IN (${marks(asins.length)})
-           UNION ALL SELECT asin1, seller_sku FROM product_report_data WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)})
-         ) x WHERE sku IS NOT NULL AND sku <> '' GROUP BY UPPER(asin)`,
-        [ctx.marketplaceId, ...asins, ctx.marketplaceId, ...asins],
-      );
-      const skuOf = new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), String(r['sku'])]));
-      const missing = asins.filter((x) => !skuOf.has(x));
-      if (missing.length) throw new ToolRefused(`No SKU found in this account for ${missing.join(', ')}. Use list_products to pick products this seller sells.`);
+      const skuOf = await skusFor(ctx, asins);
       const negs = ((a['negative_keywords'] as string[]) ?? []).map((t) => String(t).trim()).filter(Boolean);
       const summary = [
         `Create Sponsored Products campaign "${name}" (${targeting === 'AUTO' ? 'automatic' : 'manual'} targeting)`,
@@ -1467,6 +1652,145 @@ export const bmateWriteTools: Record<string, {
     },
     async execute(ctx, a) {
       return advertisingService.updateCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
+    },
+  },
+
+  create_sd_campaign: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['campaign_name'] ?? '').trim().slice(0, 128)) ?? '';
+      if (!name) throw new ToolRefused('The campaign needs a name.');
+      const budget = r2(Number(a['daily_budget']));
+      const bid = r2(Number(a['default_bid']));
+      const check = sdCampaignCheck(budget, bid);
+      if (check) throw new ToolRefused(check);
+      const norm = await accountNorms(ctx);
+      const tooHigh = checkAgainstNorms(budget, bid, norm);
+      if (tooHigh) throw new ToolRefused(`${tooHigh} Ask the admin (ask_admin) with amounts near the usual ones.`);
+      const asins = [...new Set(((a['asins'] as unknown[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))].slice(0, 100);
+      if (!asins.length) throw new ToolRefused('Say which products to advertise.');
+      const skuOf = await skusFor(ctx, asins);
+      const goal = a['goal'] === 'reach' ? 'REACH' : a['goal'] === 'conversions' ? 'CONVERSIONS' : 'PAGE_VISITS';
+      const past = a['who'] === 'past_shoppers';
+      const targets = past
+        ? sdAudienceItems({}).filter((t) => t['id'] === 'views-exact-30' || t['id'] === 'purchases-exact-365')
+        : [];
+      return {
+        summary: [
+          `Create Sponsored Display campaign "${name}"`,
+          `Daily budget ${money(ctx, budget)}, bid ${money(ctx, bid)} ${goal === 'REACH' ? 'per 1,000 viewable impressions' : 'per click'}, goal: ${goal === 'REACH' ? 'reach' : goal === 'CONVERSIONS' ? 'conversions' : 'page visits'}`,
+          past ? 'Shown to shoppers who viewed these products (last 30 days) or bought them (last year)' : 'Shown on product pages similar to these products',
+          `Products (${asins.length}): ${asins.slice(0, 8).join(', ')}${asins.length > 8 ? ', ...' : ''}`,
+        ].join('\n'),
+        args: {
+          campaign_data: {
+            campaign_ad_type: 'SPONSORED_DISPLAY', name, daily_budget: budget, state: 'ENABLED',
+            optimization_strategy: goal, cost_per_click: bid, tactic: past ? 'T00030' : 'T00020',
+          },
+          ad_groups_data: [{
+            name: `${name} - Ad Group`, state: 'ENABLED', default_bid: bid,
+            product_ads: asins.map((x) => ({ asin: x, sku: skuOf.get(x) })),
+            product_targeting: targets.map((t) => ({ expression_type: t['expression_type'], expression_value: t['expression_value'], expression: t['expression'] })),
+          }],
+        },
+      };
+    },
+    async execute(ctx, a) {
+      return advertisingService.createCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
+    },
+  },
+
+  create_bid_rule: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['name'] ?? '').trim().slice(0, 100)) ?? '';
+      if (!name) throw new ToolRefused('Give the rule a name.');
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const campaigns: Array<{ campaign_id: string; campaign_name: string; campaign_type: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        if (shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? '')) !== 'SP') throw new ToolRefused(`"${noEmDash(String(m['campaign_name'] ?? id))}" is not Sponsored Products. Rule Book bid rules from chat are for Sponsored Products keywords.`);
+        campaigns.push({ campaign_id: id, campaign_name: String(m['campaign_name'] ?? id), campaign_type: 'SPONSORED_PRODUCTS' });
+      }
+      const rule = bidRuleForm(a, { minBid: minBid(ctx), name, campaigns, marketplaceId: ctx.marketplaceId });
+      return { summary: `Create Rule Book rule "${name}" (starts switched OFF):\n${rule.lines.map((l) => `- ${l}`).join('\n')}\n- ${campaigns.length} campaign(s)`, args: rule.body };
+    },
+    async execute(ctx, a) {
+      const r = await advertisingService.createRule(ctx.userId, { ...(a as object), marketplace_id: ctx.marketplaceId } as never);
+      return { message: `Rule created (id ${r.id}), switched off. Test it with a test run, then switch it on.`, id: r.id };
+    },
+  },
+
+  create_dayparting_schedule: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['name'] ?? '').trim().slice(0, 100)) ?? '';
+      if (!name) throw new ToolRefused('Give the schedule a name.');
+      const plan = daypartingPlan(a);
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const campaigns: Array<{ campaign_id: string; campaign_name: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        const cname = String(m['campaign_name'] ?? id);
+        if (shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? '')) !== 'SP') {
+          throw new ToolRefused(`"${noEmDash(cname)}" is not a Sponsored Products campaign. Day-parting changes Sponsored Products keyword bids only.`);
+        }
+        campaigns.push({ campaign_id: id, campaign_name: cname });
+      }
+      return {
+        summary: `Create day-parting schedule "${name}" (starts switched OFF):\n`
+          + `- Bids ${plan.percent > 0 ? '+' : ''}${plan.percent}% on ${plan.dayLabel}, ${plan.hourLabel} (marketplace time); other hours unchanged\n`
+          + `- ${campaigns.length} campaign(s): ${campaigns.slice(0, 5).map((c) => `"${noEmDash(c.campaign_name)}"`).join(', ')}${campaigns.length > 5 ? ', ...' : ''}`,
+        args: {
+          profile_name: name, campaign_type: 'SPONSORED_PRODUCTS', marketplace_id: ctx.marketplaceId,
+          campaign_list: campaigns.map((c) => ({ ...c, campaign_type: 'SPONSORED_PRODUCTS', marketplace_id: ctx.marketplaceId, ad_group: [], keyword_type: [], keyword: [] })),
+          dayparting_configuration: plan.grid,
+          days_data: Object.fromEntries(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => [d, 1])),
+          timing_data: Object.fromEntries(HOUR_LABELS.map((h) => [h, 1])),
+        },
+      };
+    },
+    async execute(ctx, a) {
+      const r = await advertisingService.createDayparting(ctx.userId, { ...a, marketplace_id: ctx.marketplaceId });
+      return { message: `Schedule created (id ${r.id}), switched off. Switch it on when ready.`, id: r.id };
+    },
+  },
+
+  archive_campaigns: {
+    async prepare(ctx, a) {
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const items: Array<{ campaign_id: string; ad_type: string; name: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        const ad = shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? 'SPONSORED_PRODUCTS'));
+        const name = noEmDash(String(m['campaign_name'] ?? id)) ?? id;
+        if (String(m['state'] ?? '').toUpperCase() === 'ARCHIVED') throw new ToolRefused(`"${name}" is already archived.`);
+        if (ad === 'TV') throw new ToolRefused(`"${name}" is a Sponsored TV campaign. Amazon does not allow archiving those through the API; pause it, or archive it in the Amazon Ads console.`);
+        items.push({ campaign_id: id, ad_type: ad, name });
+      }
+      return {
+        summary: `ARCHIVE ${items.length} campaign(s). This cannot be undone: they stop for good and cannot be turned on again.\n${items.map((x) => `- "${x.name}" (${x.ad_type})`).join('\n')}`,
+        args: { items },
+      };
+    },
+    async execute(ctx, a) {
+      const items = (a['items'] as Array<{ campaign_id: string; ad_type: 'SP' | 'SB' | 'SD'; name: string }>) ?? [];
+      const client = new AmazonAdvertisingClient(ctx.dbName, ctx.marketplaceId);
+      const done: string[] = [];
+      const failed: string[] = [];
+      for (const type of ['SP', 'SB', 'SD'] as const) {
+        const group = items.filter((x) => x.ad_type === type);
+        if (!group.length) continue;
+        const res = await client.archiveCampaigns(type, group.map((x) => x.campaign_id)).catch((e: Error) => group.map(() => ({ code: 'ERROR', details: e.message })));
+        group.forEach((x, i) => (res[i]?.code === 'SUCCESS' ? done : failed).push(x.campaign_id));
+      }
+      const pool = getTenantPool(ctx.dbName);
+      for (const id of done) {
+        await pool.query('UPDATE all_campaign_list SET state = ? WHERE campaign_id = ? AND marketplace_id = ?', ['ARCHIVED', id, ctx.marketplaceId]).catch(() => undefined);
+      }
+      const { changeEventService } = await import('./change-event.service.js');
+      changeEventService.recordInBackground(ctx.dbName, items.filter((x) => done.includes(x.campaign_id)).map((x) => ({
+        marketplace_id: ctx.marketplaceId, ad_type: x.ad_type, entity_type: 'campaign' as const, entity_id: x.campaign_id,
+        entity_label: x.name, campaign_id: x.campaign_id, campaign_name: x.name, field: 'state' as const, new_value: 'ARCHIVED', source: 'you' as const,
+      })));
+      return { affected_count: done.length, failed_count: failed.length, actions: [...done.map(() => ({ status: 'applied' })), ...failed.map(() => ({ status: 'failed', error: 'Amazon did not archive it' }))] };
     },
   },
 
@@ -1747,7 +2071,7 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
   autopilot: {
     async prepare(ctx, a) {
       const s = await autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null);
-      if (!s || s.mode === 'off') throw new ToolRefused('Autopilot is not set up on this marketplace. It is set up on the Autopilot page.');
+      if (!s || s.mode === 'off') throw new ToolRefused('Autopilot is off on this marketplace. Set it up first (autopilot_settings).');
       const action = String(a['action']);
       if (action === 'pause') {
         if (s.paused_at != null) throw new ToolRefused('Autopilot is already paused.');
@@ -1757,15 +2081,62 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
         if (s.paused_at == null) throw new ToolRefused('Autopilot is not paused.');
         return { summary: 'Resume Autopilot', args: { action } };
       }
+      if (action === 'generate_plan') {
+        if (s.paused_at != null) throw new ToolRefused('Autopilot is paused. Resume it first.');
+        if (!(await appSettingsRepository.getAutopilotEnabled().catch(() => false))) throw new ToolRefused('Autopilot is not available on this platform yet.');
+        return {
+          summary: s.mode === 'auto'
+            ? 'Make a new Autopilot plan now. Autopilot is on "Do it for me", so the plan is applied straight away'
+            : 'Make a new Autopilot plan now. It waits for approval; nothing changes on Amazon until it is approved',
+          args: { action },
+        };
+      }
       const planId = Number(a['plan_id']);
-      const plan = await autopilotRepository.getPlanById(ctx.dbName, planId);
-      if (!plan || plan.marketplace_id !== ctx.marketplaceId) throw new ToolRefused('That plan was not found. Use list_automations.');
-      return { summary: `Approve and apply Autopilot plan #${planId}`, args: { action, plan_id: planId } };
+      const plan = Number.isFinite(planId) ? await autopilotRepository.getPlanById(ctx.dbName, planId) : null;
+      if (!plan || plan.marketplace_id !== ctx.marketplaceId) throw new ToolRefused('That plan was not found. Use autopilot_status.');
+      const refusal = planActionRefusal(action, plan.status);
+      if (refusal) throw new ToolRefused(refusal);
+      const n = plan.applied_master_ids.length;
+      if (action === 'approve_plan') return { summary: `Approve and apply Autopilot plan #${planId}`, args: { action, plan_id: planId } };
+      if (action === 'discard_plan') return { summary: `Throw away Autopilot plan #${planId} (it was never applied; nothing changes on Amazon)`, args: { action, plan_id: planId } };
+      return {
+        summary: `Stop Autopilot plan #${planId}: its ${n} strateg${n === 1 ? 'y switches' : 'ies switch'} off and the strategies it replaced switch back on. Bids already sent to Amazon stay as they are`,
+        args: { action, plan_id: planId },
+      };
     },
     async execute(ctx, a) {
-      if (a['action'] === 'pause') return autopilotService.pause(ctx.userId, ctx.marketplaceId, 'Paused by a Bid Bison admin');
-      if (a['action'] === 'resume') { await autopilotService.resume(ctx.userId, ctx.marketplaceId); return { message: 'Autopilot resumed.' }; }
+      const action = a['action'];
+      if (action === 'pause') return autopilotService.pause(ctx.userId, ctx.marketplaceId, 'Paused by a Bid Bison admin');
+      if (action === 'resume') { await autopilotService.resume(ctx.userId, ctx.marketplaceId); return { message: 'Autopilot resumed.' }; }
+      if (action === 'generate_plan') {
+        const r = await autopilotService.generatePlan(ctx.userId, ctx.dbName, ctx.marketplaceId, 'manual');
+        return { message: `Plan #${r.planId} made, status ${r.status}.`, plan_id: r.planId, status: r.status };
+      }
+      // Checked again here: the plan may have moved on since the card was made.
+      const plan = await autopilotRepository.getPlanById(ctx.dbName, Number(a['plan_id']));
+      const refusal = plan ? planActionRefusal(String(action), plan.status) : 'That plan was not found.';
+      if (refusal) throw new ToolRefused(refusal);
+      if (action === 'discard_plan') { await autopilotService.discardPlan(ctx.userId, Number(a['plan_id'])); return { message: `Plan #${a['plan_id']} thrown away.` }; }
+      if (action === 'revert_plan') {
+        const r = await autopilotService.revertPlan(ctx.userId, Number(a['plan_id']));
+        return { message: `Plan #${a['plan_id']} stopped: ${r.deactivated} switched off, ${r.restored} switched back on. Bids already sent to Amazon are unchanged.` };
+      }
       return autopilotService.activatePlan(ctx.userId, Number(a['plan_id']), ctx.dbName);
+    },
+  },
+
+  autopilot_settings: {
+    async prepare(ctx, a) {
+      const existing = await autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null);
+      const change = autopilotSettingsChange(existing, a, { minBid: getBidLimits(ctx.marketplaceId).minBid, symbol: currencySymbolFor(ctx.marketplaceId) });
+      if (change.mode !== 'off' && !(await appSettingsRepository.getAutopilotEnabled().catch(() => false))) {
+        throw new ToolRefused('Autopilot is not available on this platform yet, so it cannot be switched on.');
+      }
+      return { summary: change.lines.join('\n'), args: change.input };
+    },
+    async execute(ctx, a) {
+      const saved = await autopilotService.saveSettings(ctx.userId, ctx.marketplaceId, a as Partial<AutopilotSettings>);
+      return { message: `Autopilot settings saved. Mode: ${AUTOPILOT_MODE_LABEL[saved.mode]}.`, settings: autopilotSettingsView(saved) };
     },
   },
 
@@ -2076,6 +2447,137 @@ export function portfolioOutcome(raw: unknown): { actions: Array<{ status: strin
   return { actions: [...new Array(ok).fill({ status: 'success', error: null }), ...errs.map((e) => ({ status: 'failed', error: msg(e) }))] };
 }
 
+const RULE_METRIC: Record<string, { key: string; label: string; unit: '%' | 'money' | '' }> = {
+  acos: { key: 'acos', label: 'ACoS', unit: '%' }, roas: { key: 'roas', label: 'ROAS', unit: '' },
+  spend: { key: 'spends', label: 'Spend', unit: 'money' }, sales: { key: 'sales', label: 'Sales', unit: 'money' },
+  clicks: { key: 'clicks', label: 'Clicks', unit: '' }, orders: { key: 'unit_ordered', label: 'Orders', unit: '' },
+  impressions: { key: 'impressions', label: 'Impressions', unit: '' }, cpc: { key: 'cpc', label: 'CPC', unit: 'money' },
+  ctr: { key: 'ctr', label: 'CTR', unit: '%' }, cvr: { key: 'cvr', label: 'CVR', unit: '%' },
+};
+const RULE_ACTION: Record<string, { token: string; words: string }> = {
+  raise_percent: { token: 'increase_bids_percent', words: 'raise bids by' },
+  lower_percent: { token: 'decrease_bids_percent', words: 'lower bids by' },
+  raise_amount: { token: 'increase_bids_value', words: 'raise bids by' },
+  lower_amount: { token: 'decrease_bids_value', words: 'lower bids by' },
+  set_bid: { token: 'set_bids', words: 'set bids to' },
+};
+
+/**
+ * A Rule Book keyword bid rule in EXACTLY the shape the Rule Book form sends (copied from
+ * rules the form saved): master rule_type 'bid', sub rule_type 'keywords', criteria with
+ * measurement_type 'in_total', the form's action token, the single limit box in max_bid
+ * (a floor for decreases, a ceiling otherwise), a lookback time period. The engine reads
+ * this through normalizeFormSubRule. Created OFF (rule_status INACTIVE). Pure, for the tests.
+ */
+export function bidRuleForm(a: Record<string, unknown>, c: { minBid: number; name: string; campaigns: Array<{ campaign_id: string; campaign_name: string; campaign_type: string }>; marketplaceId: string }): { body: Record<string, unknown>; lines: string[] } {
+  const conds = (a['conditions'] as Array<{ metric: string; operator: string; value: number }>) ?? [];
+  if (!conds.length) throw new ToolRefused('Say when the rule should act, e.g. ACoS over 40% with at least 10 clicks.');
+  const criteria = conds.map((x) => {
+    const m = RULE_METRIC[x.metric];
+    if (!m) throw new ToolRefused(`"${x.metric}" is not a metric a rule can check.`);
+    if (!['>', '>=', '<', '<=', '='].includes(x.operator)) throw new ToolRefused(`"${x.operator}" is not a comparison a rule can use.`);
+    if (!Number.isFinite(Number(x.value)) || Number(x.value) < 0) throw new ToolRefused(`The value for ${m.label} must be a number of 0 or more.`);
+    return { attribute: m.key, measurement_type: 'in_total', operator: x.operator, value: String(Number(x.value)) };
+  });
+  const act = RULE_ACTION[String(a['action'])];
+  if (!act) throw new ToolRefused('The action must raise, lower or set bids.');
+  const amount = Number(a['amount']);
+  const limit = Number(a['limit']);
+  const isPct = String(a['action']).endsWith('_percent');
+  if (!(amount > 0)) throw new ToolRefused('Say how much to change the bids.');
+  if (isPct && amount > 100 && String(a['action']).startsWith('lower')) throw new ToolRefused('A bid cannot be lowered by more than 100%.');
+  if (isPct && amount > 200) throw new ToolRefused('Keep a raise at 200% or less per run.');
+  if (!(limit >= c.minBid)) throw new ToolRefused(`Give a bid limit of at least ${c.minBid} (the lowest bid when lowering, the highest when raising).`);
+  const lookback = [7, 14, 30, 60].includes(Number(a['lookback_days'])) ? Number(a['lookback_days']) : 14;
+  const daily = a['run_daily'] !== false;
+  const show = (x: { metric: string; operator: string; value: number }) => {
+    const m = RULE_METRIC[x.metric]!;
+    return `${m.label} ${x.operator} ${m.unit === 'money' ? `${Number(x.value).toFixed(2)}` : x.value}${m.unit === '%' ? '%' : ''}`;
+  };
+  const lines = [
+    `When: ${conds.map(show).join(' and ')} (last ${lookback} days)`,
+    `Then: ${act.words} ${isPct ? `${amount}%` : amount.toFixed(2)}, ${String(a['action']).startsWith('lower') ? 'never below' : 'never above'} ${limit.toFixed(2)}`,
+    daily ? 'Checks every day once switched on' : 'Runs only when run by hand',
+  ];
+  const sub = {
+    id: 0, rule_name: c.name, rule_status: 'ACTIVE', rule_type: 'keywords',
+    filtered_by: { campaign_list: c.campaigns }, criteria,
+    bid_change_type: act.token, bid_value: amount, max_bid: limit,
+    asin_included: [], negative_criteria: [], move_to_negative_targeting_type: [], move_to_negative_targeting_ids: [],
+    time_periods: { type: 'lookback_period', days: lookback, delay_days: 1, start_date: '', end_date: '' },
+    exclude_campaigns: [],
+  };
+  return {
+    lines,
+    body: {
+      name: c.name, marketplace_id: c.marketplaceId, advertising_type: 'SPONSORED_PRODUCTS', rule_type: 'bid',
+      rule_mode: daily ? 'auto-run' : 'manual', schedule_type: 'daily', schedule_day: null, schedule_day_name: null, schedule_week_days: null,
+      rule_status: 'INACTIVE', campaign_list: [], sub_rules: [sub], delete_sub_rules: [],
+    },
+  };
+}
+
+/** Amazon's SD rules for a new campaign's money (verified live). Null when fine. Pure, for the tests. */
+export function sdCampaignCheck(budget: number, bid: number): string | null {
+  if (!(budget >= 1)) return 'A Sponsored Display daily budget must be at least 1.';
+  if (!(bid >= 0.02)) return 'The bid must be at least 0.02.';
+  if (bid >= budget / 2) return `Amazon needs the bid under half the daily budget: with a budget of ${budget}, keep the bid under ${(budget / 2).toFixed(2)}.`;
+  return null;
+}
+
+/** The hour labels the day-parting page keys its grid by. */
+const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => (h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`));
+const DAY_NAMES: Record<string, string> = { mon: 'monday', tue: 'tuesday', wed: 'wednesday', thu: 'thursday', fri: 'friday', sat: 'saturday', sun: 'sunday' };
+
+/**
+ * A day-parting grid in the page's shape (7 days x 24 hours, `cell_value` = bid multiplier,
+ * 1 = unchanged) from plain words: days, an hour window and a percent. Pure, for the tests.
+ */
+export function daypartingPlan(a: Record<string, unknown>): {
+  grid: Array<{ day_name: string; time_value: string; cell_value: number }>; percent: number; dayLabel: string; hourLabel: string;
+} {
+  const from = Math.floor(Number(a['from_hour']));
+  const to = Math.floor(Number(a['to_hour']));
+  const percent = Math.round(Number(a['change_percent']) * 10) / 10;
+  if (!(from >= 0 && from <= 23 && to >= 1 && to <= 24 && to > from)) throw new ToolRefused('The hours must be a window like 18 to 22 (from 0 to 23, to 1 to 24, to after from).');
+  if (!Number.isFinite(percent) || percent === 0) throw new ToolRefused('Say how much to change bids in those hours, e.g. +30 or -50 percent.');
+  if (percent < -90 || percent > 200) throw new ToolRefused('Keep the change between -90% and +200%.');
+  const picked = Array.isArray(a['days']) && (a['days'] as unknown[]).length
+    ? [...new Set((a['days'] as unknown[]).map((d) => String(d).slice(0, 3).toLowerCase()).filter((d) => DAY_NAMES[d]))]
+    : Object.keys(DAY_NAMES);
+  if (!picked.length) throw new ToolRefused('Pick at least one day.');
+  const mult = Math.round((1 + percent / 100) * 100) / 100;
+  const grid = Object.entries(DAY_NAMES).flatMap(([key, day]) => Array.from({ length: 24 }, (_, h) => ({
+    day_name: day, time_value: `${String(h).padStart(2, '0')}:00`,
+    cell_value: picked.includes(key) && h >= from && h < to ? mult : 1,
+  })));
+  const order = Object.keys(DAY_NAMES);
+  const dayLabel = picked.length === 7 ? 'every day'
+    : picked.sort((x, y) => order.indexOf(x) - order.indexOf(y)).map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
+  return { grid, percent, dayLabel, hourLabel: `${String(from).padStart(2, '0')}:00 to ${String(to - 1).padStart(2, '0')}:59` };
+}
+
+/** SP / SB / SD / TV from the stored ad type. Pure, for the tests. */
+export function shortAdType(t: string): 'SP' | 'SB' | 'SD' | 'TV' {
+  const u = t.toUpperCase();
+  return u.includes('BRAND') ? 'SB' : u.includes('DISPLAY') ? 'SD' : u.includes('TV') || u.includes('TELEVISION') ? 'TV' : 'SP';
+}
+
+/** Each ASIN's seller SKU from the account's own reports; refuses ASINs this seller has no SKU for. */
+async function skusFor(ctx: ToolContext, asins: string[]): Promise<Map<string, string>> {
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT UPPER(asin) AS asin, MAX(sku) AS sku FROM (
+       SELECT advertised_asin AS asin, advertised_sku AS sku FROM sp_advertised_product_report WHERE marketplace_id = ? AND advertised_asin IN (${marks(asins.length)})
+       UNION ALL SELECT asin1, seller_sku FROM product_report_data WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)})
+     ) x WHERE sku IS NOT NULL AND sku <> '' GROUP BY UPPER(asin)`,
+    [ctx.marketplaceId, ...asins, ctx.marketplaceId, ...asins],
+  );
+  const skuOf = new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), String(r['sku'])]));
+  const missing = asins.filter((x) => !skuOf.has(x));
+  if (missing.length) throw new ToolRefused(`No SKU found in this account for ${missing.join(', ')}. Use list_products to pick products this seller sells.`);
+  return skuOf;
+}
+
 async function campaignMeta(ctx: ToolContext, cid: string): Promise<RowDataPacket> {
   const meta = (await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }))
     .find((m) => String(m['campaign_id']) === cid);
@@ -2122,3 +2624,138 @@ export function outcomeLine(result: unknown): { ok: boolean; text: string } {
   return { ok: true, text: `Done. ${done} change(s) applied on Amazon.` };
 }
 
+
+// ─── Autopilot ───────────────────────────────────────────────────────────────
+
+/** The same labels the Autopilot page uses. */
+export const AUTOPILOT_MODE_LABEL: Record<AutopilotSettings['mode'], string> = { off: 'Off', suggest: 'Ask me first', auto: 'Do it for me' };
+
+/** The settings a seller would recognise, for the model. Pure, for the tests. */
+export function autopilotSettingsView(s: AutopilotSettings): Record<string, unknown> {
+  return {
+    mode: s.mode, mode_label: AUTOPILOT_MODE_LABEL[s.mode], paused: s.paused_at != null,
+    target_acos: s.target_acos, break_even_acos: s.break_even_acos, bid_floor: s.bid_floor, bid_ceiling: s.bid_ceiling,
+    monthly_budget_cap: s.monthly_budget_cap,
+    products: s.included_asins.length ? s.included_asins : 'all products',
+    harvesting_enabled: s.harvesting_enabled, negation_enabled: s.negation_enabled, dayparting_enabled: s.dayparting_enabled,
+  };
+}
+
+/**
+ * Why an action may not run on a plan in this state, or null. The service does not check:
+ * discarding an APPLIED plan would delete strategies that are running. Pure, for the tests.
+ */
+export function planActionRefusal(action: string, status: string): string | null {
+  if (action === 'approve_plan' || action === 'discard_plan') {
+    return status === 'staged' ? null : `That plan is ${status}, not waiting for approval.`;
+  }
+  if (action === 'revert_plan') return status === 'applied' ? null : `That plan is ${status}; only an applied plan can be stopped.`;
+  return null;
+}
+
+/**
+ * Checks an autopilot_settings request against the current settings and turns it into the
+ * saveSettings input plus one card line per change. Pure, for the tests.
+ */
+export function autopilotSettingsChange(
+  existing: AutopilotSettings | null,
+  a: Record<string, unknown>,
+  m: { minBid: number | null; symbol: string },
+): { input: Partial<AutopilotSettings>; lines: string[]; mode: AutopilotSettings['mode'] } {
+  const input: Partial<AutopilotSettings> = {};
+  const lines: string[] = [];
+  const cur = existing?.mode ?? 'off';
+  const money = (n: number): string => `${m.symbol}${n.toFixed(2)}`;
+  const num = (k: string): number | undefined => {
+    if (a[k] == null) return undefined;
+    const n = Number(a[k]);
+    if (!Number.isFinite(n)) throw new ToolRefused(`${k.replace(/_/g, ' ')} must be a number.`);
+    return n;
+  };
+
+  const mode = a['mode'] != null ? String(a['mode']) as AutopilotSettings['mode'] : cur;
+  if (!['off', 'suggest', 'auto'].includes(mode)) throw new ToolRefused('Mode must be off, suggest ("Ask me first") or auto ("Do it for me").');
+  if (mode !== cur) {
+    input.mode = mode;
+    lines.push(cur === 'off'
+      ? `Switch Autopilot ON, mode "${AUTOPILOT_MODE_LABEL[mode]}"${mode === 'auto' ? ' (it changes bids on Amazon by itself)' : ' (plans wait for approval)'}`
+      : mode === 'off'
+        ? 'Switch Autopilot OFF (its strategies and schedules stop)'
+        : `Mode: "${AUTOPILOT_MODE_LABEL[cur]}" to "${AUTOPILOT_MODE_LABEL[mode]}"`);
+  }
+
+  const target = num('target_acos');
+  if (target !== undefined) {
+    if (!(target > 0 && target <= 1000)) throw new ToolRefused('Target ACoS is a percentage above 0, e.g. 30 for 30%.');
+    if (target !== existing?.target_acos) { input.target_acos = target; lines.push(`Target ACoS: ${existing?.target_acos ?? 'not set'}${existing?.target_acos != null ? '%' : ''} to ${target}%`); }
+  }
+  if (mode !== 'off' && (input.target_acos ?? existing?.target_acos) == null) {
+    throw new ToolRefused('Autopilot needs a target ACoS before it can run. Ask the admin for one.');
+  }
+  const be = num('break_even_acos');
+  if (be !== undefined) {
+    if (!(be > 0)) throw new ToolRefused('Break-even ACoS must be a percentage above 0.');
+    input.break_even_acos = be; lines.push(`Break-even ACoS: ${be}%`);
+  }
+
+  const floor = num('bid_floor');
+  const ceiling = num('bid_ceiling');
+  if (floor !== undefined && !(floor > 0)) throw new ToolRefused('Bid floor must be above 0.');
+  if (floor !== undefined && m.minBid != null && floor < m.minBid) throw new ToolRefused(`Bid floor must be at least ${money(m.minBid)} on this marketplace.`);
+  if (ceiling !== undefined && !(ceiling > 0)) throw new ToolRefused('Bid ceiling must be above 0.');
+  const f = floor ?? existing?.bid_floor ?? null;
+  const c = ceiling ?? existing?.bid_ceiling ?? null;
+  if (f != null && c != null && (floor !== undefined || ceiling !== undefined) && c <= f) throw new ToolRefused('Bid ceiling must be above the bid floor.');
+  if (floor !== undefined) { input.bid_floor = floor; lines.push(`Lowest bid: ${money(floor)}`); }
+  if (ceiling !== undefined) { input.bid_ceiling = ceiling; lines.push(`Highest bid: ${money(ceiling)}`); }
+  if (mode !== 'off' && cur === 'off' && f == null && c == null) lines.push('Bid limits: set by the AI (marketplace minimum to 3x the average cost per click)');
+
+  const cap = num('monthly_budget_cap');
+  if (cap !== undefined) {
+    if (cap < 0) throw new ToolRefused('The monthly budget cannot be negative.');
+    input.monthly_budget_cap = cap === 0 ? null : cap;
+    lines.push(cap === 0 ? 'Remove the monthly budget cap' : `Monthly budget cap: ${money(cap)}`);
+  }
+
+  if (a['all_products'] === true) {
+    input.included_asins = [];
+    lines.push('Products: all products');
+  } else if (Array.isArray(a['included_asins'])) {
+    const asins = normalizeAsins(a['included_asins']);
+    if (!asins.length) throw new ToolRefused('Those do not look like ASINs (10 letters and numbers, like B0C1234567).');
+    input.included_asins = asins;
+    lines.push(`Products: ${asins.length} chosen (${asins.slice(0, 5).join(', ')}${asins.length > 5 ? ', ...' : ''})`);
+  }
+
+  for (const [k, label] of [['harvesting_enabled', 'Add search terms that sell as keywords'], ['negation_enabled', 'Block search terms that spend with no sale'], ['dayparting_enabled', 'Change bids by hour of the day']] as const) {
+    if (typeof a[k] === 'boolean' && a[k] !== existing?.[k]) { input[k] = a[k] as boolean; lines.push(`${label}: ${a[k] ? 'on' : 'off'}`); }
+  }
+
+  if (!lines.length) throw new ToolRefused('Nothing would change: Autopilot already has these settings.');
+  return { input, lines: [`Autopilot settings:`, ...lines.map((l) => `- ${l}`)], mode };
+}
+
+/** A plan as the admin would read it: each campaign's strategy and why. Pure, for the tests. */
+export function planView(plan: AutopilotPlanRow, names: Map<string, string>): Record<string, unknown> {
+  const parse = <T>(raw: string | null): T | null => { try { return raw ? JSON.parse(raw) as T : null; } catch { return null; } };
+  const p = parse<{ summary?: string; assignments?: Array<{ campaignId: string; presetKey: string; reason?: string; confidence?: string }>; harvesting?: Record<string, unknown>; negation?: Record<string, unknown>; notes?: string[] }>(plan.validated_plan);
+  const rejections = parse<Array<{ code: string; campaignId?: string; detail: string }>>(plan.rejections) ?? [];
+  const assignments = p?.assignments ?? [];
+  return {
+    found: true, plan_id: plan.id, status: plan.status,
+    waiting_for_approval: plan.status === 'staged',
+    summary: p?.summary ? noEmDash(p.summary) : null,
+    created_at: plan.created_at, applied_at: plan.applied_at,
+    campaigns: assignments.slice(0, 25).map((x) => ({
+      campaign_id: x.campaignId, campaign: names.get(String(x.campaignId)) ?? x.campaignId,
+      strategy: noEmDash(getPresetByKey(x.presetKey)?.name ?? x.presetKey), why: x.reason ? noEmDash(x.reason) : null, confidence: x.confidence ?? null,
+    })),
+    campaign_count: assignments.length,
+    harvesting: p?.harvesting ?? null, negation: p?.negation ?? null,
+    notes: (p?.notes ?? []).map((n) => noEmDash(String(n))).slice(0, 10),
+    left_out: rejections.filter((r) => r.code !== 'VALUE_CLAMPED').slice(0, 10).map((r) => ({
+      campaign: r.campaignId ? names.get(String(r.campaignId)) ?? r.campaignId : null, why: noEmDash(r.detail),
+    })),
+    error: plan.error,
+  };
+}

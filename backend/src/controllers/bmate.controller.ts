@@ -30,6 +30,15 @@ export const bmateController = {
     } catch (err) { fail(res, err, 'marketplaces'); }
   },
 
+  async summary(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) throw new BmateRefused('Pick a marketplace first.');
+      const data = await bmateService.summary(accountId(req), marketplaceId);
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'summary'); }
+  },
+
   async conversations(req: Request, res: Response): Promise<void> {
     try {
       const data = await bmateService.listConversations(accountId(req));
@@ -44,6 +53,14 @@ export const bmateController = {
     } catch (err) { fail(res, err, 'conversation'); }
   },
 
+  async deleteConversation(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.deleteConversation(Number(req.params['id']), accountId(req));
+      logger.info(`bmate: conversation ${data.id} deleted by admin ${adminId(req)} (${data.cancelled} open card(s) cancelled)`);
+      res.json({ success: true, message: 'Chat deleted.', data });
+    } catch (err) { fail(res, err, 'deleteConversation'); }
+  },
+
   async chat(req: Request, res: Response): Promise<void> {
     try {
       const b = req.body ?? {};
@@ -56,6 +73,39 @@ export const bmateController = {
       const data = await bmateService.getConversation(out.conversation_id, accountId(req));
       res.json({ success: true, message: 'OK', data });
     } catch (err) { fail(res, err, 'chat'); }
+  },
+
+  /**
+   * Same as chat, but streams what B Mate is doing as server-sent events
+   * (`step` lines, then `done` with the conversation, or `error`). The answer itself is
+   * stored exactly as in chat; this only shows progress while it works.
+   */
+  async chatStream(req: Request, res: Response): Promise<void> {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    // nginx buffers responses by default, which would hold every step until the end.
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    const send = (event: string, data: unknown): void => { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+    try {
+      const b = req.body ?? {};
+      const marketplaceId = String(b.marketplace_id ?? '');
+      if (!marketplaceId) throw new BmateRefused('Pick a marketplace first.');
+      send('step', { text: 'Reading the account' });
+      const out = await bmateService.chat(adminId(req), {
+        conversation_id: b.conversation_id ? Number(b.conversation_id) : null,
+        user_id: accountId(req), marketplace_id: marketplaceId, message: String(b.message ?? ''),
+      }, (text) => send('step', { text }));
+      send('done', await bmateService.getConversation(out.conversation_id, accountId(req)));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!(err instanceof BmateRefused)) logger.error(`bmate: chatStream failed: ${message}`);
+      send('error', { message: err instanceof BmateRefused ? message : 'B Mate hit a problem. Please try again.' });
+    } finally {
+      res.end();
+    }
   },
 
   async decide(req: Request, res: Response): Promise<void> {

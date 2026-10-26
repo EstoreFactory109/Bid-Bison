@@ -1,4 +1,5 @@
 import https from 'node:https';
+import { toSdCampaignUpdate, toSpTargetType, toStCampaignUpdate } from '../utils/campaign-create.util.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -338,6 +339,15 @@ export function mergeDynamicBidding(
     strategy: change.strategy ?? live?.strategy ?? 'LEGACY_FOR_SALES',
     placementBidding: [...byPlacement].filter(([, pct]) => pct > 0).map(([placement, percentage]) => ({ placement, percentage })),
   };
+}
+
+/**
+ * SP v3 campaign dates are YYYY-MM-DD. The create path's fallback (and v2-era callers) send
+ * YYYYMMDD, which v3 rejects with INVALID_ARGUMENT on startDate. Pure, for the tests.
+ */
+export function toV3Date(value: unknown): unknown {
+  const v = typeof value === 'string' ? value.trim() : value;
+  return typeof v === 'string' && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : v;
 }
 
 export class AmazonAdvertisingClient {
@@ -698,15 +708,31 @@ export class AmazonAdvertisingClient {
     return this.normalizeUpdateResponse(raw);
   }
 
-  // SD (Sponsored Display) — v3 under /sd/campaigns
+  /**
+   * SD campaigns: PUT /sd/campaigns with the SD shape (sponsored-display 3.0 spec): numeric
+   * campaignId, lower-case state, budget as a plain number, YYYYMMDD dates. The SP-style body
+   * this used to send was refused ("Unrecognized state: PAUSED", 422 for the budget object,
+   * verified live), so SD pause/enable and budget changes never reached Amazon.
+   */
   async bulkUpdateSDCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/sd/campaigns', payloads, 'application/json');
+    const raw = await this.put('/sd/campaigns', payloads.map(toSdCampaignUpdate), 'application/json');
     return this.normalizeUpdateResponse(raw);
   }
 
-  // Sponsored TV — /tv/campaigns
+  /**
+   * Sponsored TV campaigns: PUT /st/campaigns (vnd.stCampaign.v1). `/tv/campaigns` is not an
+   * Ads API route. An end date needs the start date with it, so that is read first.
+   */
   async bulkUpdateTVCampaigns(payloads: CampaignUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const raw = await this.put('/tv/campaigns', payloads, 'application/json');
+    const ct = 'application/vnd.stCampaign.v1+json';
+    const needStart = payloads.filter((p) => p.endDate).map((p) => String(p.campaignId));
+    const starts = new Map<string, string>();
+    if (needStart.length) {
+      const live = await this.post<{ campaigns?: Array<{ campaignId?: string; startDate?: string }> }>('/st/campaigns/list', { campaignIdFilter: { include: needStart } }, ct).catch(() => null);
+      for (const c of live?.campaigns ?? []) if (c.campaignId && c.startDate) starts.set(String(c.campaignId), c.startDate);
+    }
+    const campaigns = payloads.map((p) => toStCampaignUpdate(p, starts.get(String(p.campaignId))));
+    const raw = await this.put('/st/campaigns', { campaigns }, ct);
     return this.normalizeUpdateResponse(raw);
   }
 
@@ -745,13 +771,13 @@ export class AmazonAdvertisingClient {
       name:          payload['name'],
       state:         payload['state'],
       targetingType: payload['targetingType'],
-      startDate:     payload['startDate'],
+      startDate:     toV3Date(payload['startDate']),
       budget: {
         budgetType: payload['budgetType'] ?? 'DAILY',
         budget:     payload['budget'],
       },
     };
-    if (payload['endDate'])    v3['endDate']    = payload['endDate'];
+    if (payload['endDate'])    v3['endDate']    = toV3Date(payload['endDate']);
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
     if (payload['bidding'])    v3['bidding']    = payload['bidding'];
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
@@ -878,9 +904,12 @@ export class AmazonAdvertisingClient {
         campaignId:  String(k.campaign_id),
         adGroupId:   String(k.ad_group_id),
         keywordText: k.keyword_text,
-        matchType:   k.match_type,
+        // /sb/keywords takes lower-case match types ("EXACT" was refused: "Keyword was
+        // specified without a valid match type", verified live).
+        // No `state`: the create refuses it ("The noted field is not allowed"); new SB
+        // keywords start enabled.
+        matchType:   String(k.match_type ?? 'exact').toLowerCase(),
         bid:         k.bid ?? this.defaultBid,
-        state:       k.state ?? 'ENABLED',
       }));
       return this.normalizeUpdateResponse(
         await this.post('/sb/keywords', body, 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT));
@@ -927,12 +956,17 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
-  async createTVCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/tv/campaigns', [payload]);
+  /**
+   * Sponsored TV campaign. The old `/tv/campaigns` is not an Ads API route (403 SigV4
+   * fallthrough); the API is `/st/*` with vnd.st*.v1 media types. The response is the v3
+   * shape `{ campaigns: { success: [{ campaignId, index }], error } }`.
+   */
+  async createTVCampaign(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/st/campaigns', { campaigns: [payload] }, 'application/vnd.stCampaign.v1+json');
   }
 
-  async createTVAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/tv/adGroups', [payload]);
+  async createTVAdGroup(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/st/adGroups', { adGroups: [payload] }, 'application/vnd.stAdGroup.v1+json');
   }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
@@ -1531,28 +1565,143 @@ export class AmazonAdvertisingClient {
 
   // ── Product / category targeting ────────────────────────────────────────────
 
+  /**
+   * SP manual product targets (ASIN, brand, expanded ASIN...). SP v3: POST /sp/targets with a
+   * `targetingClauses` body and UPPER_SNAKE types. The v2 route this used to call answers
+   * 404 Method Not Found, so every product target from campaign creation and the targeting
+   * page was silently lost. Results are index-aligned to `targets`.
+   */
   async createProductTargets(targets: ProductTargetItem[]): Promise<AdApiUpdateResponse[]> {
-    const body = targets.map(t => ({
-      campaignId: t.campaign_id,
-      adGroupId:  t.ad_group_id,
-      state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? this.defaultBid,
-      expression: [{ type: t.expression_type, value: t.value }],
-      expressionType: 'MANUAL',
-    }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+    return this.createSpTargetingClauses(targets.map(t => ({
+      campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, state: t.state, bid: t.bid,
+      type: toSpTargetType(t.expression_type), value: t.value,
+    })));
   }
 
+  /** SP category targets (ASIN_CATEGORY_SAME_AS), on the same v3 route. */
   async createCategoryTargets(targets: CategoryTargetItem[]): Promise<AdApiUpdateResponse[]> {
-    const body = targets.map(t => ({
-      campaignId: t.campaign_id,
-      adGroupId:  t.ad_group_id,
-      state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? this.defaultBid,
-      expression: [{ type: 'asinCategorySameAs', value: t.category_id }],
-      expressionType: 'MANUAL',
-    }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+    return this.createSpTargetingClauses(targets.map(t => ({
+      campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, state: t.state, bid: t.bid,
+      type: 'ASIN_CATEGORY_SAME_AS', value: t.category_id,
+    })));
+  }
+
+  private async createSpTargetingClauses(items: Array<{ campaign_id: string; ad_group_id: string; state?: string; bid?: number; type: string; value: string }>): Promise<AdApiUpdateResponse[]> {
+    if (!items.length) return [];
+    return this.runChunkedUpdate(items, t => String(t.value), async (batch) => {
+      const targetingClauses = batch.map(t => ({
+        campaignId:     String(t.campaign_id),
+        adGroupId:      String(t.ad_group_id),
+        expression:     [{ type: t.type, value: String(t.value).trim() }],
+        expressionType: 'MANUAL',
+        state:          String(t.state ?? 'ENABLED').toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ENABLED',
+        bid:            t.bid ?? this.defaultBid,
+      }));
+      const raw = await this.post<unknown>('/sp/targets', { targetingClauses }, SP_TARGETING_CLAUSE_V3);
+      return this.normalizeCreateResponse(raw, 'targetingClauses', batch.length);
+    });
+  }
+
+  // ── Sponsored Display product ads and targets (their own /sd routes) ─────────
+
+  /** SD product ads, 100 per call. Body is a plain array; the response is a plain array. */
+  async createSDProductAds(ads: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < ads.length; i += BULK_UPDATE_CHUNK) {
+      out.push(...await this.post<AdApiUpdateResponse[]>('/sd/productAds', ads.slice(i, i + BULK_UPDATE_CHUNK)));
+    }
+    return out;
+  }
+
+  async createSDTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < targets.length; i += BULK_UPDATE_CHUNK) {
+      out.push(...await this.post<AdApiUpdateResponse[]>('/sd/targets', targets.slice(i, i + BULK_UPDATE_CHUNK)));
+    }
+    return out;
+  }
+
+  /**
+   * SD targeting recommendations for the advertised ASINs: categories and similar products to
+   * target. POST /sd/targets/recommendations (sponsored-display 3.0 spec, v3.4 media type).
+   */
+  async getSdTargetRecommendations(asins: string[], tactic: 'T00020' | 'T00030' = 'T00020'): Promise<unknown> {
+    const ct = 'application/vnd.sdtargetingrecommendations.v3.4+json';
+    return this.post<unknown>('/sd/targets/recommendations', {
+      tactic, products: asins.slice(0, 50).map((asin) => ({ asin })),
+      // Audience campaigns (T00030) get Amazon's audiences; asking them for PRODUCT as well
+      // is refused outright ("Invalid request body", verified live).
+      typeFilter: tactic === 'T00030' ? ['CATEGORY', 'AUDIENCE'] : ['PRODUCT', 'CATEGORY'],
+    }, ct);
+  }
+
+  // ── Creative assets (video upload) ─────────────────────────────────────────
+  // Creative Asset Library spec: POST /assets/upload gives a 15-minute upload URL that only
+  // takes PUT; the file is PUT there, then POST /assets/register turns it into an asset.
+
+  async createAssetUploadLocation(fileName: string): Promise<string> {
+    const r = await this.post<{ url?: string }>('/assets/upload', { fileName }, 'application/json', 'application/vnd.creativeassetsuploadresponse.v3+json');
+    if (!r?.url) throw new Error('Amazon did not return an upload location for the video.');
+    return r.url;
+  }
+
+  /** PUT the file to the upload URL as a stream, so a 500MB video never sits in memory. */
+  async putFileToUploadLocation(url: string, filePath: string, size: number, contentType = 'video/mp4'): Promise<void> {
+    const { createReadStream } = await import('node:fs');
+    await new Promise<void>((resolve, reject) => {
+      const req = https.request(url, { method: 'PUT', headers: { 'Content-Type': contentType, 'Content-Length': size } }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => (res.statusCode && res.statusCode < 300 ? resolve() : reject(new Error(`Video upload to Amazon failed (${res.statusCode}): ${body.slice(0, 300)}`))));
+      });
+      req.on('error', reject);
+      createReadStream(filePath).on('error', reject).pipe(req);
+    });
+  }
+
+  async registerAsset(i: { url: string; name: string; asins?: string[] }): Promise<{ assetId?: string; versionId?: string; failedSpecChecks?: unknown }> {
+    return this.post('/assets/register', {
+      url: i.url, name: i.name, assetType: 'VIDEO', assetSubTypeList: ['BACKGROUND_VIDEO'],
+      ...(i.asins?.length ? { asinList: i.asins.slice(0, 100) } : {}),
+    }, 'application/json', 'application/vnd.creativeassetsregisterresponse.v3+json');
+  }
+
+  /** Sponsored TV ads (the shell a video creative hangs on). */
+  async createSTAds(ads: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!ads.length) return [];
+    const raw = await this.post<unknown>('/st/ads', { ads }, 'application/vnd.stAd.v1+json');
+    return this.normalizeCreateResponse(raw, 'ads', ads.length);
+  }
+
+  /** Sponsored TV creatives: a registered video asset attached to an ad group. */
+  async createSTCreatives(creatives: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!creatives.length) return [];
+    const raw = await this.post<unknown>('/st/creatives', { creatives }, 'application/vnd.stCreative.v1+json');
+    return this.normalizeCreateResponse(raw, 'creatives', creatives.length);
+  }
+
+  /**
+   * Archive campaigns of one ad type (verified live, Oct 2026). Archiving cannot be undone.
+   *   SP: POST /sp/campaigns/delete (a v3 update refuses state ARCHIVED)
+   *   SB: POST /sb/v4/campaigns/delete
+   *   SD: PUT /sd/campaigns with state 'archived'
+   * Sponsored TV has no archive or delete through the API ("not supported on the DSP path").
+   */
+  async archiveCampaigns(adType: 'SP' | 'SB' | 'SD', ids: string[]): Promise<AdApiUpdateResponse[]> {
+    if (!ids.length) return [];
+    if (adType === 'SD') return this.bulkUpdateSDCampaigns(ids.map((id) => ({ campaignId: id, state: 'ARCHIVED' })));
+    const [path, ct] = adType === 'SB'
+      ? ['/sb/v4/campaigns/delete', AmazonAdvertisingClient.SB_CAMPAIGN_V4]
+      : ['/sp/campaigns/delete', 'application/vnd.spCampaign.v3+json'];
+    const raw = await this.post<unknown>(path, { campaignIdFilter: { include: ids.map(String) } }, ct);
+    return this.normalizeCreateResponse(raw, 'campaigns', ids.length);
+  }
+
+  /** Sponsored TV targeting clauses (categories, content genres). */
+  async createSTTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!targets.length) return [];
+    const raw = await this.post<unknown>('/st/targets', { targetingClauses: targets }, 'application/vnd.stTargetingClause.v1+json');
+    return this.normalizeCreateResponse(raw, 'targetingClauses', targets.length);
   }
 
   /**
@@ -1705,12 +1854,22 @@ export class AmazonAdvertisingClient {
     return this.post<unknown>('/v2/sp/targets/keywords/recommendations', payload);
   }
 
-  async getProductTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/products/recommendations', payload);
+  /**
+   * SP product targets to suggest for the advertised ASINs. v3 (the v2 route answers 404):
+   * returns `{ recommendations: [{ recommendedAsin, themes }], nextCursor }`.
+   */
+  async getProductTargetingSuggestions(payload: { asins?: string[]; maxResults?: number; cursor?: string }): Promise<unknown> {
+    return this.post<unknown>('/sp/targets/products/recommendations', {
+      adAsins: (payload.asins ?? []).slice(0, 50), count: Math.min(Math.max(Number(payload.maxResults) || 10, 1), 100),
+      ...(payload.cursor ? { cursor: payload.cursor } : {}),
+    }, 'application/vnd.spproductrecommendation.v3+json');
   }
 
-  async getCategoryTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  /** SP categories to suggest. v3: returns `{ categories: [{ id, name, path, canBeTargeted }] }`. */
+  async getCategoryTargetingSuggestions(payload: { asins?: string[] }): Promise<unknown> {
+    return this.post<unknown>('/sp/targets/categories/recommendations', {
+      asins: (payload.asins ?? []).slice(0, 50), includeAncestor: false,
+    }, 'application/vnd.spproducttargeting.v3+json');
   }
 
   /**
@@ -1789,8 +1948,8 @@ export class AmazonAdvertisingClient {
     return this.get<unknown>('/v1/brands/search', params);
   }
 
-  async getTargetingCategoriesList(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/categories/recommendations', payload);
+  async getTargetingCategoriesList(payload: { asins?: string[] }): Promise<unknown> {
+    return this.getCategoryTargetingSuggestions(payload);
   }
 
   async createStoresAssets(

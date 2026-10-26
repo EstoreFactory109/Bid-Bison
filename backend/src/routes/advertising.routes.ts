@@ -2,7 +2,7 @@ import { Router } from "express";
 import { authMiddleware } from "../middleware/auth.middleware.js";
 import { adminMiddleware } from "../middleware/admin.middleware.js";
 import { advertisingController } from "../controllers/advertising.controller.js";
-import { upload } from "../utils/upload.util.js";
+import { upload, videoUpload } from "../utils/upload.util.js";
 import { exportLimiter } from "../middleware/rate-limit.middleware.js";
 
 const router = Router();
@@ -278,6 +278,14 @@ router.put("/advertising/update-portfolio", authMiddleware, (req, res) =>
 );
 
 // ── Wave 10: File uploads ──────────────────────────────────────────────────────
+// Sponsored TV video: on disk, MP4 only, up to Amazon's 500MB.
+router.post("/advertising/st/video", authMiddleware, (req, res, next) =>
+  videoUpload.single("video")(req, res, (err: unknown) => {
+    if (!err) return next();
+    const tooBig = (err as { code?: string })?.code === "LIMIT_FILE_SIZE";
+    res.status(tooBig ? 413 : 400).json({ success: false, message: tooBig ? "The video is larger than 500 MB, the most Amazon accepts." : (err as Error).message });
+  }), (req, res) => advertisingController.uploadStVideo(req, res),
+);
 router.post("/advertising/check-product-by-file", authMiddleware, upload.single("file"), (req, res) =>
   advertisingController.checkProductByFile(req, res),
 );

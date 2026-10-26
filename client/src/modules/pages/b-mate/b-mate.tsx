@@ -1,5 +1,5 @@
-import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
-import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip } from "antd";
+import { ArrowUpOutlined, CheckOutlined, PushpinFilled, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
@@ -7,6 +7,7 @@ import { API_BASE_URL } from "../../../core/api/endpointConfig";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import { isAdminSession } from "../../../core/auth/adminSession";
 import BetaBadge from "../../../component/beta-badge";
+import ProductMultiSelect, { type PickerProduct } from "../../../component/product-multi-select";
 import { DisplayNotification } from "../../../config";
 
 /**
@@ -28,9 +29,15 @@ interface Msg { id: number; role: "user" | "assistant"; content: string; created
 interface Action {
   id: number; tool: string; summary: string; status: string; result: unknown; created_at: number;
   /** Only on a question: its clickable options. */
-  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean } | null;
+  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean; source?: "catalog" | "advertised" } | null;
 }
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
+/** The account at a glance shown in an empty chat. */
+interface Summary {
+  stats: Array<{ label: string; value: string; note?: string; tone?: "good" | "bad" | "neutral" }>;
+  status: string[];
+  suggestions: string[];
+}
 /** How the chat is using the model, for the line under the chat box. */
 interface Usage {
   context_window: number;
@@ -54,6 +61,46 @@ const STATUS_LOOK: Record<string, { color: string; label: string }> = {
   failed: { color: "red", label: "Failed" },
   cancelled: { color: "default", label: "Cancelled" },
 };
+
+/**
+ * Sends a message through the streaming endpoint: calls onStep with each progress line and
+ * resolves with the finished conversation, or the error message. Null when the stream could
+ * not be opened at all (the caller then uses the plain request).
+ */
+async function chatStream(
+  body: Record<string, unknown>,
+  onStep: (step: string) => void,
+): Promise<{ data: any } | { error: string } | null> {
+  const { token } = getAuthToken();
+  const res = await fetch(`${API_BASE_URL}bmate/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) return null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut: number;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const chunk = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const event = /^event: (.*)$/m.exec(chunk)?.[1]?.trim();
+      const raw = /^data: (.*)$/m.exec(chunk)?.[1];
+      if (!event || raw == null) continue;
+      let data: any = null;
+      try { data = JSON.parse(raw); } catch { continue; }
+      if (event === "step" && data?.text) onStep(String(data.text));
+      if (event === "done") return { data };
+      if (event === "error") return { error: String(data?.message || "Something went wrong.") };
+    }
+  }
+  return { error: "The answer was interrupted. Please try again." };
+}
 
 /**
  * Downloads an Excel file B Mate prepared, from the app's own report-export endpoint. It is a
@@ -178,6 +225,9 @@ function BMateChat() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  // What B Mate is doing right now, streamed from the server while it works.
+  const [step, setStep] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState<number | null>(null);
@@ -203,6 +253,17 @@ function BMateChat() {
     })();
   }, []);
 
+  // The account at a glance for an empty chat, from the app's own numbers (no AI call).
+  useEffect(() => {
+    if (!marketId) return;
+    let cancelled = false;
+    setSummary(null);
+    httpClient.get<any>(`bmate/summary?marketplace_id=${marketId}`, {}, true).then((res) => {
+      if (!cancelled && res.status) setSummary((res as any).data?.data ?? null);
+    });
+    return () => { cancelled = true; };
+  }, [marketId]);
+
   const applyConversation = (data: any) => {
     setConvId(Number(data?.conversation?.id) || null);
     setMessages(data?.messages ?? []);
@@ -226,9 +287,24 @@ function BMateChat() {
     setText("");
     // Shown straight away; replaced by the stored conversation when the answer arrives.
     setMessages((prev) => [...prev, { id: -Date.now(), role: "user", content: m, created_at: Math.floor(Date.now() / 1000) }]);
-    const res = await httpClient.post<any>("bmate/chat", {
-      conversation_id: convId, marketplace_id: marketId, message: m,
-    }, true);
+    setStep(null);
+    const body = { conversation_id: convId, marketplace_id: marketId, message: m };
+    // Live progress first; the plain request is the fallback when streaming is not possible.
+    const streamed = await chatStream(body, setStep).catch(() => null);
+    if (streamed && "data" in streamed) {
+      setSending(false);
+      applyConversation(streamed.data);
+      void loadConversations();
+      return;
+    }
+    if (streamed && "error" in streamed) {
+      setSending(false);
+      DisplayNotification("error", "B Mate", streamed.error);
+      // The message may have been stored before the failure; show the chat as it is now.
+      if (convId) void openConversation(convId);
+      return;
+    }
+    const res = await httpClient.post<any>("bmate/chat", body, true);
     setSending(false);
     if (res.status) {
       applyConversation((res.data as any)?.data);
@@ -261,6 +337,26 @@ function BMateChat() {
 
   const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); };
 
+  // Removed from the list for everyone; the turns stay on the server for audit, and a change
+  // still waiting in the chat is cancelled.
+  const deleteChat = (c: Conv) => {
+    Modal.confirm({
+      title: "Delete this chat?",
+      content: `"${c.title || "Chat"}" will be removed from the list. Any change still waiting in it is cancelled.`,
+      okText: "Delete",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const res = await httpClient.delete<any>(`bmate/conversations/${c.id}`, true);
+        if (!res.status) {
+          DisplayNotification("error", "B Mate", (res as any)?.message || "The chat could not be deleted.");
+          return;
+        }
+        setConvs((prev) => prev.filter((x) => x.id !== c.id));
+        if (c.id === convId) newChat();
+      },
+    });
+  };
+
   return (
     <div ref={root} className="container-fluid" style={{ height, minHeight: 420, overflowX: "hidden" }}>
       <div className="d-flex gap-4 h-100">
@@ -283,11 +379,29 @@ function BMateChat() {
                     key={c.id}
                     role="button"
                     onClick={() => void openConversation(c.id)}
-                    className={`rounded px-3 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
+                    className={`d-flex align-items-start rounded ps-3 pe-1 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
                     style={{ cursor: "pointer" }}
                   >
-                    <div className="text-truncate">{c.title || "Chat"}</div>
-                    <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                    <div className="flex-grow-1" style={{ minWidth: 0 }}>
+                      <div className="text-truncate">{c.title || "Chat"}</div>
+                      <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                    </div>
+                    <Dropdown
+                      trigger={["click"]}
+                      placement="bottomRight"
+                      menu={{
+                        items: [{ key: "delete", danger: true, icon: <DeleteOutlined />, label: "Delete" }],
+                        onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); if (key === "delete") deleteChat(c); },
+                      }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        aria-label="Chat options"
+                        icon={<MoreOutlined />}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </Dropdown>
                   </div>
                 )) : <div className="text-muted fs-8">None yet.</div>}
               </div>
@@ -308,6 +422,12 @@ function BMateChat() {
           </div>
 
           <div className="card-body d-flex flex-column pt-0" style={{ minHeight: 0 }}>
+            <PinnedBar
+              actions={actions}
+              deciding={deciding}
+              busy={sending}
+              onDecide={(a, approve) => void decide(a, approve)}
+            />
             <div className="flex-grow-1 pe-2" style={{ minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
               <div style={{ maxWidth: 1100, margin: "0 auto" }}>
                 {!marketId ? (
@@ -317,8 +437,9 @@ function BMateChat() {
                     <RobotOutlined className="text-primary" style={{ fontSize: 44 }} />
                     <div className="fs-3 fw-bold mt-3">Hi, I am B Mate.</div>
                     <div className="text-muted mb-6">Ask me anything about {account.name}, or tell me what to change.</div>
+                    <AccountSummary summary={summary} />
                     <div className="d-flex flex-wrap gap-2 justify-content-center">
-                      {SUGGESTIONS.map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
+                      {(summary?.suggestions?.length ? summary.suggestions : SUGGESTIONS).map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
                     </div>
                   </div>
                 ) : (
@@ -334,6 +455,16 @@ function BMateChat() {
                         <RichText text={t.msg!.content} />
                       </div>
                     </div>
+                  ) : (
+                    <div key={t.key} id={`bmate-action-${t.action!.id}`}>
+                  {t.action!.tool === "pick_products" ? (
+                    <ProductPickCard
+                      key={t.key}
+                      action={t.action!}
+                      marketId={marketId}
+                      active={t.action!.status === "question" && !sending}
+                      onAnswer={(answer) => void send(answer)}
+                    />
                   ) : t.action!.tool === "ask_admin" ? (
                     <QuestionCard
                       key={t.key}
@@ -350,9 +481,11 @@ function BMateChat() {
                       deciding={deciding === t.action!.id}
                       onDecide={(approve) => void decide(t.action!, approve)}
                     />
+                  )}
+                    </div>
                   ))
                 )}
-                {sending && <ThinkingIndicator />}
+                {sending && <ThinkingIndicator step={step} />}
                 <div ref={bottom} />
               </div>
             </div>
@@ -399,7 +532,7 @@ const THINKING_WORDS = [
  * Shown while B Mate works, like Claude: a small star that turns and pulses, a playful word that
  * changes every couple of seconds, and the seconds so far.
  */
-function ThinkingIndicator() {
+function ThinkingIndicator({ step }: { step?: string | null }) {
   const pick = (not?: string) => {
     const pool = THINKING_WORDS.filter((w) => w !== not);
     return pool[Math.floor(Math.random() * pool.length)]!;
@@ -422,6 +555,7 @@ function ThinkingIndicator() {
       <span className="bmate-spark" aria-hidden="true">✻</span>
       <span key={word} className="bmate-word fw-semibold" style={{ color: "#e8743b" }}>{word}…</span>
       <span className="text-muted fs-8">{seconds}s</span>
+      {step && <span key={step} className="bmate-word text-muted fs-7 text-truncate" style={{ minWidth: 0 }}>· {step}</span>}
     </div>
   );
 }
@@ -466,6 +600,82 @@ function UsageLine({ usage }: { usage: Usage | null }) {
   );
 }
 
+/** First line of a card's summary, for the pinned bar. */
+const firstLine = (t: string): string => (t.split("\n").find((l) => l.trim()) ?? t).replace(/[\u2014\u2013]/g, "-");
+
+const jumpTo = (id: number) => document.getElementById(`bmate-action-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+
+/**
+ * Everything still waiting for the admin, pinned above the chat like a pinned chat message:
+ * changes with Confirm / Cancel right there, and an open question with a link to it. Clicking
+ * the text jumps to the full card. Hidden when nothing is waiting.
+ */
+function PinnedBar({ actions, deciding, busy, onDecide }: {
+  actions: Action[]; deciding: number | null; busy: boolean; onDecide: (a: Action, approve: boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const waiting = actions.filter((a) => a.status === "pending" || a.status === "question");
+  if (!waiting.length) return null;
+  const shown = expanded ? waiting : waiting.slice(-1);
+  return (
+    <div className="border border-warning rounded bg-light-warning px-3 py-2 mb-3 flex-shrink-0" style={{ maxWidth: 1100, width: "100%", margin: "0 auto" }}>
+      <div className="d-flex align-items-center gap-2 fs-8 fw-semibold text-gray-700 mb-1">
+        <PushpinFilled className="text-warning" />
+        {waiting.length === 1 ? "Waiting for you" : `${waiting.length} waiting for you`}
+        {waiting.length > 1 && (
+          <Button type="link" size="small" className="ms-auto p-0 fs-8" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? "Show less" : "Show all"}
+          </Button>
+        )}
+      </div>
+      <div style={{ maxHeight: expanded ? 220 : undefined, overflowY: expanded ? "auto" : undefined }}>
+        {shown.map((a) => (
+          <div key={a.id} className="d-flex align-items-center gap-2 py-1" style={{ minWidth: 0 }}>
+            <span
+              role="button"
+              className="flex-grow-1 text-truncate fs-7 text-gray-900"
+              style={{ cursor: "pointer", minWidth: 0 }}
+              title="Show the full card"
+              onClick={() => jumpTo(a.id)}
+            >
+              {a.status === "question" ? <QuestionCircleOutlined className="me-1 text-primary" /> : null}
+              {firstLine(a.summary)}
+            </span>
+            {a.status === "pending" ? (
+              <>
+                <Button size="small" type="primary" icon={<CheckOutlined />} loading={deciding === a.id} disabled={busy} onClick={() => onDecide(a, true)}>Confirm</Button>
+                <Button size="small" icon={<CloseOutlined />} disabled={deciding === a.id || busy} onClick={() => onDecide(a, false)}>Cancel</Button>
+              </>
+            ) : (
+              <Button size="small" onClick={() => jumpTo(a.id)}>Answer</Button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** This month's numbers and what is going on, above the suggested questions. */
+function AccountSummary({ summary }: { summary: Summary | null }) {
+  if (!summary || (!summary.stats.length && !summary.status.length)) return null;
+  const color = (t?: string) => (t === "good" ? "#50cd89" : t === "bad" ? "#f1416c" : undefined);
+  return (
+    <div className="mb-6 mx-auto" style={{ maxWidth: 820 }}>
+      <div className="d-flex flex-wrap gap-3 justify-content-center">
+        {summary.stats.map((s) => (
+          <div key={s.label} className="border rounded px-4 py-3 text-start" style={{ minWidth: 150 }}>
+            <div className="text-muted fs-8">{s.label}</div>
+            <div className="fw-bold fs-4" style={{ color: color(s.tone) }}>{s.value}</div>
+            {s.note && <div className="text-muted fs-8">{s.note}</div>}
+          </div>
+        ))}
+      </div>
+      {summary.status.length > 0 && <div className="text-muted fs-7 mt-3">{summary.status.join(" · ")}</div>}
+    </div>
+  );
+}
+
 /** A proposed or finished change, an Excel file, or a small change that already ran. */
 function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Action; marketId: string | null; deciding: boolean; onDecide: (approve: boolean) => void }) {
   const auto = ranAutomatically(a);
@@ -503,6 +713,73 @@ function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Actio
             <Button icon={<CloseOutlined />} disabled={deciding} onClick={() => onDecide(false)}>Cancel</Button>
           </div>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * B Mate asking which products, as a searchable list with pictures. For a new campaign it is
+ * every product in the store (the manual campaign page's list); for Autopilot, the products
+ * already in ads (the Autopilot page's list). The answer goes back as a chat message
+ * ("All products" or "Products: <ASINs>").
+ */
+function ProductPickCard({ action, marketId, active, onAnswer }: { action: Action; marketId: string; active: boolean; onAnswer: (answer: string) => void }) {
+  const [products, setProducts] = useState<PickerProduct[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const answered = (action.result as { answer?: string } | null)?.answer ?? null;
+  const open = action.status === "question";
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoading(true);
+    const catalog = action.args?.source !== "advertised";
+    const url = catalog
+      ? `report/product-list?no_pagination=1&marketplace_id=${marketId}`
+      : `rule-management/get-advertised-asins?marketplace_id=${marketId}`;
+    httpClient.get<any>(url, {}, true).then((res) => {
+      if (cancelled) return;
+      const body = (res as any).data;
+      const raw = catalog ? body?.records : body?.data;
+      const rows: any[] = res.status ? (Array.isArray(raw) ? raw : raw?.data || raw?.records || []) : [];
+      setProducts(catalog
+        ? rows.map((r) => ({ asin: r?.asin1 ?? r?.asin, sku: r?.seller_sku ?? null, title: r?.item_name ?? null, image: r?.image_url ?? null }))
+        : rows);
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [open, marketId, action.args?.source]);
+
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ width: 640, maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
+        <div className="fw-bold fs-6 mb-3"><QuestionCircleOutlined className="me-2 text-primary" />{action.summary.replace(/[\u2014\u2013]/g, "-")}</div>
+        {open ? (
+          <>
+            <ProductMultiSelect
+              products={products}
+              value={picked}
+              onChange={setPicked}
+              loading={loading}
+              size="middle"
+              emptyText="No product found. Type or paste an ASIN to add it."
+            />
+            <div className="d-flex gap-2 mt-3">
+              <Button type="primary" disabled={!active || !picked.length} onClick={() => onAnswer(`Products: ${picked.join(", ")}`)}>
+                Use {picked.length || ""} product{picked.length === 1 ? "" : "s"}
+              </Button>
+              <Button disabled={!active} onClick={() => onAnswer("All products")}>All products</Button>
+            </div>
+            <div className="text-muted fs-8 mt-2">Or type your own answer below.</div>
+          </>
+        ) : (
+          <div className="fs-7">
+            <Tag color={action.status === "cancelled" ? "default" : "green"} bordered={false} className="m-0">{action.status === "cancelled" ? "Cancelled" : "Answered"}</Tag>
+            {answered && <span className="ms-2">{answered}</span>}
+          </div>
+        )}
       </div>
     </div>
   );

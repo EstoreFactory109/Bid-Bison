@@ -82,3 +82,11 @@ suite("History wording", () => {
     for (const t of [bid]) expect(t).not.toMatch(/—/);
   });
 });
+
+suite("Campaign renames", () => {
+  it("say the old and new name, and offer to rename it back", () => {
+    const i = item({ entity_type: "campaign", entity_label: "b-mate-campaign-test001", field: "name", old_value: "SP-Manual-Auto-TACTIK", new_value: "b-mate-campaign-test001" });
+    expect(describe(i, "$").title).toBe('Campaign renamed from "SP-Manual-Auto-TACTIK" to "b-mate-campaign-test001"');
+    expect(undoQuestion(i, "$").question).toBe('Rename it back to "SP-Manual-Auto-TACTIK"?');
+  });
+});

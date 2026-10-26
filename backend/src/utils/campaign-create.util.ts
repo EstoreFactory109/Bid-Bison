@@ -1,0 +1,256 @@
+/**
+ * campaign-create.util.ts — request bodies for creating Sponsored Display (SD) and Sponsored
+ * TV (ST) campaigns, and the SP v3 targeting-clause type, shaped to Amazon's own OpenAPI
+ * specs (sponsored-display 3.0, SponsoredTV_prod_3p, SponsoredProducts_prod_3p).
+ *
+ * The SD and ST shapes differ from SP v3 in ways that each made a create fail outright:
+ *   - SD: state/budgetType lower case, dates YYYYMMDD, `tactic` + `costType` on the campaign,
+ *     `bidOptimization` on the ad group, product ads and targets on their own /sd routes.
+ *   - ST: /st/* routes with vnd.st*.v1 media types, budget nested in budgetSettings, costType
+ *     CPM, the ad group bid nested in defaultBid.
+ * Pure, for the tests.
+ */
+
+const today = (): string => new Date().toISOString().slice(0, 10);
+
+/** YYYY-MM-DD or YYYYMMDD -> YYYYMMDD (what SD wants). */
+export function toCompactDate(value: unknown): string | undefined {
+  const v = String(value ?? '').trim();
+  if (/^\d{8}$/.test(v)) return v;
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10).replace(/-/g, '');
+  return undefined;
+}
+
+/** YYYY-MM-DD or YYYYMMDD -> YYYY-MM-DD. */
+export function toDashedDate(value: unknown): string | undefined {
+  const v = String(value ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  if (/^\d{8}$/.test(v)) return `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}`;
+  return undefined;
+}
+
+/** SP v3 targeting types are UPPER_SNAKE ("asinSameAs" was the v2 spelling). */
+export function toSpTargetType(type: string): string {
+  const t = String(type ?? '').trim();
+  if (/^[A-Z0-9_]+$/.test(t)) return t;
+  return t.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+}
+
+/** SD targeting types are lowerCamel ("ASIN_CATEGORY_SAME_AS" -> "asinCategorySameAs"). */
+export function toSdTargetType(type: string): string {
+  const t = String(type ?? '').trim();
+  if (!/_/.test(t) && !/^[A-Z0-9]+$/.test(t)) return t;
+  return t.toLowerCase().replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+}
+
+// ── Sponsored Display ────────────────────────────────────────────────────────
+
+export type SdStrategy = 'REACH' | 'PAGE_VISITS' | 'CONVERSIONS';
+
+export function sdStrategy(raw: unknown): SdStrategy {
+  const v = String(raw ?? '').trim().toUpperCase();
+  return v === 'REACH' || v === 'CONVERSIONS' ? v : 'PAGE_VISITS';
+}
+
+/** Reach bids per 1,000 viewable impressions (vcpm); page visits and conversions per click. */
+export const sdCostType = (s: SdStrategy): 'cpc' | 'vcpm' => (s === 'REACH' ? 'vcpm' : 'cpc');
+
+export function sdBidOptimization(s: SdStrategy): 'reach' | 'clicks' | 'conversions' {
+  return s === 'REACH' ? 'reach' : s === 'CONVERSIONS' ? 'conversions' : 'clicks';
+}
+
+export function toSdCampaign(i: {
+  name: string; budget: number; state?: unknown; startDate?: unknown; endDate?: unknown;
+  portfolioId?: unknown; strategy: SdStrategy; tactic?: unknown;
+}): Record<string, unknown> {
+  const state = String(i.state ?? 'enabled').toLowerCase();
+  const tactic = String(i.tactic ?? '').toUpperCase() === 'T00030' ? 'T00030' : 'T00020';
+  const end = toCompactDate(i.endDate);
+  return {
+    name: i.name,
+    state: ['enabled', 'paused'].includes(state) ? state : 'enabled',
+    budgetType: 'daily',
+    budget: i.budget,
+    startDate: toCompactDate(i.startDate) ?? toCompactDate(today())!,
+    ...(end && { endDate: end }),
+    costType: sdCostType(i.strategy),
+    tactic,
+    ...(i.portfolioId && Number(i.portfolioId) ? { portfolioId: Number(i.portfolioId) } : {}),
+  };
+}
+
+export function toSdAdGroup(i: { campaignId: string; name: string; state?: unknown; defaultBid: number; strategy: SdStrategy }): Record<string, unknown> {
+  const state = String(i.state ?? 'enabled').toLowerCase();
+  return {
+    campaignId: Number(i.campaignId),
+    name: i.name,
+    state: ['enabled', 'paused'].includes(state) ? state : 'enabled',
+    defaultBid: i.defaultBid,
+    bidOptimization: sdBidOptimization(i.strategy),
+  };
+}
+
+/**
+ * The ad group's default bid. The SD page sends a target cost (`cost_per_click`: 3 for reach,
+ * 1 for page visits, 15 for conversions) and a placeholder 0.02 ad-group bid. A conversions
+ * target is a cost per ORDER, not a bid, so it is not used as one.
+ */
+export function sdDefaultBid(s: SdStrategy, agBid: unknown, costPerClick: unknown): number {
+  const ag = Number(agBid);
+  if (Number.isFinite(ag) && ag > 0.02) return ag;
+  const cpc = Number(costPerClick);
+  if (s !== 'CONVERSIONS' && Number.isFinite(cpc) && cpc > 0) return cpc;
+  return 1;
+}
+
+/**
+ * Audience targets for an SD audience campaign (T00030), in Amazon's clause grammar
+ * (sponsored-display spec, /sd/targets): remarketing to people who viewed or bought,
+ * people who viewed a recommended category, and Amazon's own audiences. Pure, for the tests.
+ */
+export function sdAudienceItems(recs: {
+  categories?: Array<{ category?: number | string; name?: string }>;
+  audiences?: Array<{ category?: string; audiences?: Array<{ audience?: string; name?: string }> }>;
+}): Array<Record<string, unknown>> {
+  const look = (n: number) => ({ type: 'lookback', value: String(n) });
+  const remarketing = [
+    ['views-exact-30', 'Viewed your advertised products', 'Shoppers who looked at your products in the last 30 days', 'views', [{ type: 'exactProduct' }, look(30)]],
+    ['views-exact-90', 'Viewed your advertised products (90 days)', 'Same, over the last 90 days: a bigger, cooler audience', 'views', [{ type: 'exactProduct' }, look(90)]],
+    ['views-similar-30', 'Viewed products like yours', 'Shoppers who looked at similar products in the last 30 days', 'views', [{ type: 'similarProduct' }, look(30)]],
+    ['purchases-exact-365', 'Bought your advertised products', 'Past buyers of your products in the last year, for repeat sales', 'purchases', [{ type: 'exactProduct' }, look(365)]],
+    ['purchases-related-180', 'Bought related products', 'Shoppers who bought related products in the last 180 days', 'purchases', [{ type: 'relatedProduct' }, look(180)]],
+  ] as const;
+  return [
+    ...remarketing.map(([id, name, desc, kind, value]) => ({
+      id, item_name: name, description: desc, kind: 'remarketing', expression_type: kind, expression_value: id,
+      expression: [{ type: kind, value }],
+    })),
+    ...(recs.categories ?? []).filter((c) => c.category).slice(0, 20).map((c) => ({
+      id: `views-cat-${c.category}`, item_name: `Viewed ${c.name ?? c.category}`, description: 'Shoppers who looked at this category in the last 30 days',
+      kind: 'audience_category', expression_type: 'views', expression_value: String(c.category),
+      expression: [{ type: 'views', value: [{ type: 'asinCategorySameAs', value: String(c.category) }, look(30)] }],
+    })),
+    ...(recs.audiences ?? []).flatMap((g) => (g.audiences ?? []).filter((a) => a.audience).map((a) => ({
+      id: `aud-${a.audience}`, item_name: String(a.name ?? a.audience).replace(/^(LS|IM|Life) - /, ''), description: `Amazon audience (${g.category ?? 'other'})`,
+      kind: 'audience', expression_type: 'audience', expression_value: String(a.audience),
+      expression: [{ type: 'audience', value: [{ type: 'audienceSameAs', value: String(a.audience) }] }],
+    }))).slice(0, 60),
+  ];
+}
+
+/** One SD product ad. Sellers advertise by SKU, vendors by ASIN. */
+export function toSdProductAd(campaignId: string, adGroupId: string, p: { sku?: unknown; asin?: unknown }): Record<string, unknown> | null {
+  const sku = String(p.sku ?? '').trim();
+  const asin = String(p.asin ?? '').trim();
+  if (!sku && !asin) return null;
+  return { campaignId: Number(campaignId), adGroupId: Number(adGroupId), state: 'enabled', ...(sku ? { sku } : { asin }) };
+}
+
+/**
+ * SD targeting clauses. Contextual (T00020) ad groups take manual clauses only; with nothing
+ * chosen, the ad group gets "similar products" (Amazon's contextual default), so the campaign
+ * can serve at all.
+ */
+export function toSdTargets(adGroupId: string, picked: Array<{ expression_type?: unknown; expression_value?: unknown; expression?: unknown; bid?: unknown }>): Array<Record<string, unknown>> {
+  const out = picked
+    // An audience clause (views / purchases / audience) arrives as a whole `expression`.
+    .filter((t) => Array.isArray(t.expression) || (t.expression_type && (t.expression_value || toSdTargetType(String(t.expression_type)) === 'similarProduct')))
+    .map((t) => {
+      const type = toSdTargetType(String(t.expression_type ?? ''));
+      const bid = Number(t.bid);
+      return {
+        adGroupId: Number(adGroupId),
+        state: 'enabled',
+        expressionType: 'manual',
+        expression: Array.isArray(t.expression)
+          ? t.expression
+          : [type === 'similarProduct' ? { type } : { type, value: String(t.expression_value) }],
+        ...(Number.isFinite(bid) && bid >= 0.02 ? { bid } : {}),
+      };
+    });
+  return out.length ? out : [{ adGroupId: Number(adGroupId), state: 'enabled', expressionType: 'manual', expression: [{ type: 'similarProduct' }] }];
+}
+
+// ── Sponsored TV ─────────────────────────────────────────────────────────────
+
+const ST_CURRENCIES = new Set(['AED', 'AUD', 'BRL', 'CAD', 'EGP', 'EUR', 'GBP', 'INR', 'JPY', 'MXN', 'PLN', 'SAR', 'SEK', 'SGD', 'TRY', 'USD']);
+
+export function toStCampaign(i: {
+  name: string; budget: number; currency: string | null; state?: unknown; startDate?: unknown; endDate?: unknown; hasTargets: boolean;
+}): Record<string, unknown> {
+  const start = toDashedDate(i.startDate);
+  const end = toDashedDate(i.endDate);
+  const currency = String(i.currency ?? '').toUpperCase();
+  return {
+    name: i.name,
+    state: String(i.state ?? 'ENABLED').toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ENABLED',
+    // Without targets of its own a MANUAL campaign has nothing to serve against.
+    targetingType: i.hasTargets ? 'MANUAL' : 'AUTO_RELEVANT_TO_MY_BUSINESS',
+    costType: 'CPM',
+    budgetSettings: {
+      budget: {
+        budgetValue: { amount: i.budget, ...(ST_CURRENCIES.has(currency) ? { budgetCurrencyCode: currency } : {}) },
+        recurrenceType: 'DAILY',
+      },
+    },
+    // date-time in the spec. An end date needs a start date; a start date alone is optional
+    // (Amazon uses today), so today is never sent, which avoids a time-zone "past date".
+    ...(end && start ? { startDate: `${start}T00:00:00Z`, endDate: `${end}T23:59:59Z` } : {}),
+    ...(!end && start && start > today() ? { startDate: `${start}T00:00:00Z` } : {}),
+  };
+}
+
+export function toStAdGroup(i: { campaignId: string; name: string; state?: unknown; defaultBid?: number }): Record<string, unknown> {
+  return {
+    campaignId: String(i.campaignId),
+    name: i.name,
+    state: String(i.state ?? 'ENABLED').toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ENABLED',
+    ...(i.defaultBid && i.defaultBid > 0 ? { defaultBid: { bid: i.defaultBid } } : {}),
+  };
+}
+
+/**
+ * ST targets: content genres (CONTENT_CATEGORY_SIMILAR_TO, e.g. "amzn1.iab-content.483").
+ * The spec also lists ASIN_CATEGORY_SIMILAR_TO, but Amazon answers "The input expression type
+ * ASIN_CATEGORY_SIMILAR_TO is not currently supported" (probed live, Oct 2026), and ST has no
+ * product targeting, so anything else is left out rather than sent to fail.
+ */
+export function toStTargets(adGroupId: string, picked: Array<{ expression_type?: unknown; expression_value?: unknown }>): Array<Record<string, unknown>> {
+  return picked
+    .map((t) => ({ type: String(t.expression_type ?? '').toUpperCase(), value: String(t.expression_value ?? '').trim() }))
+    .filter((t) => t.value && (t.type === 'CONTENT_CATEGORY_SIMILAR_TO' || t.value.startsWith('amzn1.iab-content.')))
+    .map((t) => ({ adGroupId: String(adGroupId), state: 'ENABLED', expression: [{ type: 'CONTENT_CATEGORY_SIMILAR_TO', value: t.value }] }));
+}
+
+// ── Updates ──────────────────────────────────────────────────────────────────
+
+interface CampaignUpdateIn {
+  campaignId: string; name?: string; state?: string; budget?: { budgetType: string; budget: number };
+  endDate?: string; portfolioId?: string;
+}
+
+/** An app-side campaign update in the SD shape (PUT /sd/campaigns). ARCHIVED stays possible. */
+export function toSdCampaignUpdate(p: CampaignUpdateIn): Record<string, unknown> {
+  const end = toCompactDate(p.endDate);
+  return {
+    campaignId: Number(p.campaignId),
+    ...(p.name ? { name: p.name } : {}),
+    ...(p.state ? { state: String(p.state).toLowerCase() } : {}),
+    ...(p.budget ? { budget: Number(p.budget.budget) } : {}),
+    ...(end ? { endDate: end } : {}),
+    ...(p.portfolioId && Number(p.portfolioId) ? { portfolioId: Number(p.portfolioId) } : {}),
+  };
+}
+
+/** An app-side campaign update in the ST shape (PUT /st/campaigns). ST has no ARCHIVED state. */
+export function toStCampaignUpdate(p: CampaignUpdateIn, liveStartDate?: string): Record<string, unknown> {
+  const state = String(p.state ?? '').toUpperCase();
+  const end = toDashedDate(p.endDate);
+  return {
+    campaignId: String(p.campaignId),
+    ...(p.name ? { name: p.name } : {}),
+    ...(state === 'ENABLED' || state === 'PAUSED' ? { state } : {}),
+    ...(p.budget ? { budgetSettings: { budget: { budgetValue: { amount: Number(p.budget.budget) }, recurrenceType: 'DAILY' } } } : {}),
+    ...(end && liveStartDate ? { startDate: liveStartDate, endDate: `${end}T23:59:59Z` } : {}),
+  };
+}

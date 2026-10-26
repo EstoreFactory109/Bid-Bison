@@ -1311,7 +1311,8 @@ export const advertisingController = {
       const body = req.body as ProductTargetingSuggestionsRequest;
       if (!body.marketplace_id) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
       const data = await advertisingService.getProductTargetingSuggestions(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Data Found.', data });
+      // The SP wizard reads `records` / `pagination` from the top of the body.
+      res.status(200).json({ success: true, message: 'Data Found.', ...data, data });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
     }
@@ -1355,8 +1356,37 @@ export const advertisingController = {
     }
   },
 
+  // GET /advertising/new-campaign-creation/targeting-list?marketplace_id=&ad_type=SD|TV&asins=A,B
   async getNewCampaignTargetingList(req: Request, res: Response): Promise<void> {
-    res.status(200).json({ success: true, message: 'Data Found.', records: [], pagination: { totalCount: 0, page: 1, page_size: 10, page_count: 1 } });
+    try {
+      const q = req.query as Record<string, string>;
+      if (!q['marketplace_id']) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.getNewCampaignTargetingList(req.user!.id, { marketplace_id: q['marketplace_id'], ad_type: q['ad_type'], asins: q['asins'], tactic: q['tactic'] });
+      res.status(200).json({ success: true, message: 'Data Found.', ...data, pagination: { totalCount: data.records.length, page: 1, page_size: data.records.length, page_count: 1 } });
+    } catch (err) {
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+    }
+  },
+
+  // POST /advertising/st/video (multipart: video, marketplace_id, asins). The checks run in the
+  // app first; a video Amazon would refuse never reaches Amazon.
+  async uploadStVideo(req: Request, res: Response): Promise<void> {
+    const file = (req as Request & { file?: { path: string; size: number; originalname: string } }).file;
+    try {
+      const b = (req.body ?? {}) as Record<string, string>;
+      if (!file) { res.status(400).json({ success: false, message: 'Choose an MP4 video to upload.' }); return; }
+      if (!b['marketplace_id']) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await advertisingService.uploadStVideo(req.user!.id, {
+        marketplace_id: b['marketplace_id'], filePath: file.path, size: file.size, originalName: file.originalname,
+        asins: String(b['asins'] ?? '').split(',').map((a) => a.trim()).filter(Boolean),
+      });
+      res.status(data.accepted ? 200 : 422).json({
+        success: data.accepted, message: data.accepted ? 'Video uploaded to Amazon.' : (data.errors[0] ?? 'The video does not meet the Amazon video rules.'), data,
+      });
+    } catch (err) {
+      logger.warn(`[uploadStVideo] ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'The video could not be uploaded.' });
+    }
   },
 
   async getAdGroupListForCreation(req: Request, res: Response): Promise<void> {

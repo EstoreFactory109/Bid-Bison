@@ -4,19 +4,20 @@ import SDCreateCampaign from "./lib/create_campaign";
 import SDAdgroup from "./lib/ad_group";
 import SDAdFormat from "./lib/ad_format";
 import SDProducts from "./lib/add_products";
-import SDManualTargeting from "./lib/manual_targeting";
 import { DefaultPerPage } from "../../../../../config";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
+import { withPicks } from "../with-picks";
+import { Segmented } from "antd";
+import TargetingPicker from "../targeting-picker";
 
 const SponsoredDisplay = (props) => {
   const { setMode, selected_marketplace } = props;
   const [selectedStep, setSelectedStep] = useState("step1");
   const [product_list, set_product_list] = useState([]);
   const [selected_product_list, set_selected_product_list] = useState([]);
-  const [targeting_list, set_targeting_list] = useState([]);
   const [selected_targeting_list, set_selected_targeting_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
 
@@ -63,7 +64,6 @@ const SponsoredDisplay = (props) => {
 
   useEffect(() => {
     GetProductList(all_filters);
-    GetTargetingList(all_filters);
   }, []);
 
   const GetProductList = async (filters) => {
@@ -81,19 +81,6 @@ const SponsoredDisplay = (props) => {
     }
   };
 
-  const GetTargetingList = async (filters) => {
-    const response = await MakeApiCall(
-      `advertising/new-campaign-creation/targeting-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
-      "get",
-      null,
-      true
-    );
-    if (response?.status) {
-      set_targeting_list((response?.data as any)?.records ?? []);
-    } else {
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
 
   const updateOptimizationStrategy = (key, value) => {
     const common_data = {
@@ -128,9 +115,13 @@ const SponsoredDisplay = (props) => {
           ...all_data,
           campaign_ad_type: "SPONSORED_DISPLAY",
           targeting_type: "MANUAL",
+          // T00020 = contextual (products, categories), T00030 = audiences; chosen in step 5.
+          tactic: (all_data as any)?.tactic === "T00030" ? "T00030" : "T00020",
           budget: Number(all_data?.daily_budget),
         },
-        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+        // The products and targets picked in steps 4 and 5 go with the ad group; they used
+        // to stay on the page, so the campaign was created with nothing to advertise.
+        ad_groups_data: withPicks(all_data?.ad_group, all_data?.name, selected_product_list, selected_targeting_list),
       },
       true
     );
@@ -195,12 +186,30 @@ const SponsoredDisplay = (props) => {
                 />
               )}
               {selectedStep === "step5" && (
-                <SDManualTargeting
-                  targeting_list={targeting_list}
-                  set_selected_targeting_list={set_selected_targeting_list}
-                  selected_targeting_list={selected_targeting_list}
-                  all_common_hide_show={all_common_hide_show}
-                  set_all_common_hide_show={set_all_common_hide_show}
+                <div className="d-flex align-items-center gap-3 mb-4">
+                  <span className="fw-bold fs-6">Who should see the ads?</span>
+                  <Segmented
+                    value={(all_data as any)?.tactic === "T00030" ? "T00030" : "T00020"}
+                    onChange={(v) => {
+                      // The two kinds are separate campaigns on Amazon, so picks do not carry over.
+                      set_all_data({ ...all_data, tactic: v } as any);
+                      set_selected_targeting_list([]);
+                    }}
+                    options={[
+                      { value: "T00020", label: "Shoppers on related product pages" },
+                      { value: "T00030", label: "Audiences (viewed, bought, interests)" },
+                    ]}
+                  />
+                </div>
+              )}
+              {selectedStep === "step5" && (
+                <TargetingPicker
+                  marketplaceId={selected_marketplace}
+                  tactic={(all_data as any)?.tactic === "T00030" ? "T00030" : "T00020"}
+                  adType="SD"
+                  asins={(selected_product_list ?? []).map((p: any) => p?.asin1).filter(Boolean)}
+                  selected={selected_targeting_list}
+                  setSelected={set_selected_targeting_list}
                 />
               )}
             </div>

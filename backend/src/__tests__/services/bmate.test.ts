@@ -17,7 +17,7 @@ describe('B Mate tools', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const t of BMATE_TOOLS) {
       if (t.kind === 'read') expect(typeof bmateReadTools[t.name]).toBe('function');
-      else if (t.kind === 'ask') expect(t.name).toBe('ask_admin');
+      else if (t.kind === 'ask') expect(['ask_admin', 'pick_products']).toContain(t.name);
       else {
         expect(typeof bmateWriteTools[t.name]?.prepare).toBe('function');
         expect(typeof bmateWriteTools[t.name]?.execute).toBe('function');
@@ -303,7 +303,7 @@ describe('using less AI', () => {
   it('sends the change tools only when a change may follow', async () => {
     const { wantsChange } = await import('../../services/bmate.service.js');
     for (const q of ['How is this month going?', 'Which keywords waste money?', 'Show the stock', 'Are there any alerts?']) expect(wantsChange(q), q).toBe(false);
-    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign']) expect(wantsChange(q), q).toBe(true);
+    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign', 'Throw away the Autopilot plan', 'Set up Autopilot']) expect(wantsChange(q), q).toBe(true);
   });
 
   it('drops empty fields from tool results', async () => {
@@ -423,5 +423,269 @@ describe('old refusals do not repeat', () => {
     ];
     const out = withoutRefusals(rows);
     expect(out.map((r) => r.role)).toEqual(['user']);
+  });
+});
+
+describe('Autopilot in B Mate', () => {
+  const m = { minBid: 0.02, symbol: '$' };
+  const base = {
+    marketplace_id: 'ATVPDKIKX0DER', mode: 'suggest', target_acos: 30, break_even_acos: null, bid_floor: 0.2, bid_ceiling: 2,
+    aggressiveness: 'balanced', max_actions_per_run: 50, max_bid_change_pct: 30, excluded_campaigns: [],
+    harvesting_enabled: true, negation_enabled: true, harvest_min_clicks: null, harvest_max_acos_multiple: null,
+    negation_min_clicks_no_sale: null, negation_match_type: null, dayparting_enabled: false, dayparting_min_mult: 0.6,
+    dayparting_max_mult: 1.4, dayparting_last_planned_at: null, last_planned_at: null, paused_at: null, paused_reason: null,
+    included_asins: [], monthly_budget_cap: null,
+  } as never;
+
+  it('sets Autopilot up from off, needs a target ACoS, and lets the AI pick bid limits', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(() => autopilotSettingsChange(null, { mode: 'suggest' }, m)).toThrow(/target ACoS/);
+    const c = autopilotSettingsChange(null, { mode: 'suggest', target_acos: 25, all_products: true, monthly_budget_cap: 3000 }, m);
+    expect(c.input).toEqual({ mode: 'suggest', target_acos: 25, included_asins: [], monthly_budget_cap: 3000 });
+    expect(c.lines.join('\n')).toMatch(/Switch Autopilot ON, mode "Ask me first"/);
+    expect(c.lines.join('\n')).toMatch(/set by the AI/);
+    expect(c.lines.join('\n')).not.toMatch(/[—–]/);
+  });
+
+  it('passes only what changes, and refuses a request that changes nothing', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    const c = autopilotSettingsChange(base, { target_acos: 30, monthly_budget_cap: 0, dayparting_enabled: true }, m);
+    expect(c.input).toEqual({ monthly_budget_cap: null, dayparting_enabled: true });
+    expect(() => autopilotSettingsChange(base, { target_acos: 30, harvesting_enabled: true }, m)).toThrow(/Nothing would change/);
+  });
+
+  it('checks bid limits and ASINs before a card is made', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(() => autopilotSettingsChange(base, { bid_floor: 0.01 }, m)).toThrow(/at least \$0.02/);
+    expect(() => autopilotSettingsChange(base, { bid_ceiling: 0.1 }, m)).toThrow(/above the bid floor/);
+    expect(() => autopilotSettingsChange(base, { included_asins: ['nope'] }, m)).toThrow(/ASINs/);
+    expect(autopilotSettingsChange(base, { included_asins: ['b0c1234567', 'B0C1234567'] }, m).input.included_asins).toEqual(['B0C1234567']);
+    expect(() => autopilotSettingsChange(base, { target_acos: 0 }, m)).toThrow(/percentage/);
+  });
+
+  it('switching off needs no target ACoS', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(autopilotSettingsChange({ ...(base as object), target_acos: null } as never, { mode: 'off' }, m).input).toEqual({ mode: 'off' });
+  });
+
+  it('only discards or approves a plan waiting for approval, and only stops an applied one', async () => {
+    const { planActionRefusal } = await import('../../services/bmate-tools.service.js');
+    expect(planActionRefusal('discard_plan', 'staged')).toBeNull();
+    expect(planActionRefusal('discard_plan', 'applied')).toMatch(/not waiting/);
+    expect(planActionRefusal('approve_plan', 'discarded')).toMatch(/not waiting/);
+    expect(planActionRefusal('revert_plan', 'applied')).toBeNull();
+    expect(planActionRefusal('revert_plan', 'staged')).toMatch(/only an applied plan/);
+  });
+
+  it('shows a plan with campaign names, strategy names and what was left out', async () => {
+    const { planView } = await import('../../services/bmate-tools.service.js');
+    const v = planView({
+      id: 12, marketplace_id: 'ATVPDKIKX0DER', status: 'staged', source: 'ai', trigger: 'manual', snapshot: null, raw_plan: null,
+      validated_plan: JSON.stringify({ summary: 'Scale the winners', assignments: [{ campaignId: '111', presetKey: 'no-such-preset', reason: 'Low ACoS', confidence: 'high' }], harvesting: null, negation: null, notes: [] }),
+      rejections: JSON.stringify([{ code: 'CAMPAIGN_EXCLUDED', campaignId: '222', detail: 'Excluded by the seller' }, { code: 'VALUE_CLAMPED', detail: 'x' }]),
+      applied_master_ids: [], superseded_master_ids: [], model: null, input_tokens: null, output_tokens: null, error: null,
+      created_at: 1, staged_at: 1, applied_at: null,
+    }, new Map([['111', 'Brand Exact'], ['222', 'Auto Broad']]));
+    expect(v['waiting_for_approval']).toBe(true);
+    expect(v['campaigns']).toEqual([{ campaign_id: '111', campaign: 'Brand Exact', strategy: 'no-such-preset', why: 'Low ACoS', confidence: 'high' }]);
+    expect(v['left_out']).toEqual([{ campaign: 'Auto Broad', why: 'Excluded by the seller' }]);
+  });
+
+  it('describes the plan actions so the admin knows what is not undone', async () => {
+    const def = BMATE_TOOLS.find((t) => t.name === 'autopilot')!;
+    expect(JSON.stringify(def.parameters)).toMatch(/generate_plan.*discard_plan.*revert_plan/);
+    expect(toolKind('autopilot_settings')).toBe('write');
+    expect(toolKind('autopilot_status')).toBe('read');
+    expect(toolKind('pick_products')).toBe('ask');
+  });
+});
+
+describe('deleting a chat', () => {
+  it('hides the chat and cancels its waiting cards, for the account that owns it only', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: null }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([{ affectedRows: 2 }]);
+    expect(await bmateService.deleteConversation(7, 192)).toEqual({ id: 7, cancelled: 2 });
+    expect(String(q.mock.calls[1]![0])).toMatch(/SET deleted_at = \?/);
+    expect(String(q.mock.calls[2]![0])).toMatch(/status = 'cancelled'.*status IN \('pending', 'question'\)/s);
+
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 593, deleted_at: null }]]);
+    await expect(bmateService.deleteConversation(7, 192)).rejects.toThrow(/not found/);
+
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: 123 }]]);
+    await expect(bmateService.getConversation(7, 192)).rejects.toThrow(/not found/);
+  });
+
+  it('still lists chats before the schema sync adds deleted_at', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockRejectedValueOnce(Object.assign(new Error('Unknown column'), { code: 'ER_BAD_FIELD_ERROR' }))
+      .mockResolvedValueOnce([[{ id: 1 }]]);
+    expect(await bmateService.listConversations(192)).toEqual([{ id: 1 }]);
+  });
+});
+
+describe('wantsAllProducts', () => {
+  it('reads the latest product choice: "all products" unless a later pick named products', async () => {
+    const { wantsAllProducts } = await import('../../services/bmate.service.js');
+    expect(wantsAllProducts(['all keywords please', 'all products,', 'Manual'])).toBe(true);
+    expect(wantsAllProducts(['but i said to add all products, there are 263 products'])).toBe(true);
+    expect(wantsAllProducts(['Products: B0C1234567', 'all products'])).toBe(false);
+    expect(wantsAllProducts(['create a campaign for my best seller'])).toBe(false);
+  });
+});
+
+describe('asksForProducts', () => {
+  it('sends "which products?" questions to the product picker, not other questions', async () => {
+    const { asksForProducts } = await import('../../services/bmate.service.js');
+    expect(asksForProducts('Which products do you want to include in the campaign?')).toBe(true);
+    expect(asksForProducts('Which product would you like to create a manual campaign for?')).toBe(true);
+    expect(asksForProducts('What should be the daily budget for the new campaign?')).toBe(false);
+    expect(asksForProducts('Which keywords should target these products?')).toBe(false);
+  });
+});
+
+describe('mentionsCampaign', () => {
+  it('only treats a change as aimed at an existing campaign when the admin named it', async () => {
+    const { mentionsCampaign } = await import('../../services/bmate.service.js');
+    expect(mentionsCampaign("change the name, it'll be b-mate-campaign-test001", 'sp-manual-auto-tactik-top-tj-bulktierbid')).toBe(false);
+    expect(mentionsCampaign('rename SP-Manual-Auto-TACTIK-Top-TJ-BulkTierBid to test', 'SP-Manual-Auto-TACTIK-Top-TJ-BulkTierBid')).toBe(true);
+    expect(mentionsCampaign('rename it', '')).toBe(false);
+  });
+
+  it('treats questions about cards and publishing as on topic', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    expect(obviouslyOnTopic("where is the card, can't show the card, give me again, and publish it")).toBe(true);
+  });
+});
+
+describe('asksWhereCard', () => {
+  it('spots "where is the card" and "publish it", and points to the pinned cards', async () => {
+    const { asksWhereCard, whereCardReply } = await import('../../services/bmate.service.js');
+    expect(asksWhereCard("where is the card, can't show the card, give me again, and publish it")).toBe(true);
+    expect(asksWhereCard('i want to publish the campaign so give me the card where i need to accept')).toBe(true);
+    expect(asksWhereCard('publish it')).toBe(true);
+    expect(asksWhereCard('how are sales this month?')).toBe(false);
+    const r = whereCardReply(['Create Sponsored Products campaign "x"\nDaily budget $10.00']);
+    expect(r).toMatch(/Waiting for you/);
+    expect(r).toMatch(/- Create Sponsored Products campaign "x"/);
+    expect(r).not.toMatch(/Daily budget/);
+    expect(r).not.toMatch(/[\u2014\u2013]/);
+  });
+});
+
+describe('buildSummary (empty chat)', () => {
+  it('shows this month, the 30-day trend and what is waiting, and suggests what matters now', async () => {
+    const { buildSummary } = await import('../../services/bmate.service.js');
+    const s = buildSummary({
+      currency: '$',
+      kpis: {
+        this_month: { spend: 9164.67, sales: 99151.99, orders: 625, acos: 9.24, from: '2026-10-01', to: '2026-10-25' },
+        last_30: { spend: 12000, sales: 90000, acos: 13.3 }, prev_30: { spend: 10000, sales: 100000, acos: 10 },
+        target_acos: 20, data_through: '2026-10-25',
+      },
+      alerts: { low_stock: 3, high_acos: 2 },
+      autopilot: { state: 'needs_approval', title: 'Your plan is ready. Approve it to start.' },
+      strategiesOn: 2,
+    });
+    expect(s.stats.map((x) => x.value)).toEqual(['$9,165', '$99,152', '9.2%', '-10%']);
+    expect(s.stats[2]).toMatchObject({ note: 'target 20%', tone: 'good' });
+    expect(s.status).toEqual(['5 alerts waiting', 'Your plan is ready. Approve it to start.', '2 AI strategies on', 'Data up to 2026-10-25']);
+    expect(s.suggestions.slice(0, 4)).toEqual(['Show the Autopilot plan waiting for approval', 'Show my 5 alerts', 'Why did ACoS go up in the last 30 days?', 'Why are ad sales down?']);
+    expect(s.suggestions.length).toBeLessThanOrEqual(6);
+  });
+
+  it('copes with a new account that has no numbers yet', async () => {
+    const { buildSummary } = await import('../../services/bmate.service.js');
+    const s = buildSummary({ currency: '$', kpis: null, alerts: {}, autopilot: { state: 'off', title: 'Autopilot is off.' }, strategiesOn: 0 });
+    expect(s.stats).toEqual([]);
+    expect(s.suggestions).toContain('Set up Autopilot for this account');
+  });
+});
+
+describe('results questions', () => {
+  it('are on topic and have tools', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    expect(obviouslyOnTopic('What has the AI achieved?')).toBe(true);
+    expect(toolKind('ai_results')).toBe('read');
+    expect(toolKind('strategy_results')).toBe('read');
+  });
+});
+
+describe('archive_campaigns', () => {
+  it('maps stored ad types, and the client archives each type on its own route', async () => {
+    const { shortAdType } = await import('../../services/bmate-tools.service.js');
+    expect(['SPONSORED_PRODUCTS', 'SPONSORED_BRANDS', 'SPONSORED_DISPLAY', 'SPONSORED_TV'].map(shortAdType)).toEqual(['SP', 'SB', 'SD', 'TV']);
+    const { AmazonAdvertisingClient } = await import('../../lib/amazon-advertising.client.js');
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER', 'p1');
+    const calls: Array<[string, string, unknown]> = [];
+    (client as any).post = vi.fn(async (path: string, body: unknown) => { calls.push(['post', path, body]); return { campaigns: { success: [{ index: 0, campaignId: '1' }], error: [] } }; });
+    (client as any).put = vi.fn(async (path: string, body: unknown) => { calls.push(['put', path, body]); return [{ code: 'SUCCESS', campaignId: 2 }]; });
+    await client.archiveCampaigns('SP', ['1']);
+    await client.archiveCampaigns('SB', ['1']);
+    await client.archiveCampaigns('SD', ['2']);
+    expect(calls).toEqual([
+      ['post', '/sp/campaigns/delete', { campaignIdFilter: { include: ['1'] } }],
+      ['post', '/sb/v4/campaigns/delete', { campaignIdFilter: { include: ['1'] } }],
+      ['put', '/sd/campaigns', [{ campaignId: 2, state: 'archived' }]],
+    ]);
+  });
+
+  it('is a change tool that always waits for Confirm', () => {
+    const def = BMATE_TOOLS.find((t) => t.name === 'archive_campaigns')!;
+    expect(def.kind).toBe('write');
+    expect(def.description).toMatch(/cannot be turned on again/);
+  });
+});
+
+describe('daypartingPlan', () => {
+  it('turns days, an hour window and a percent into the page grid', async () => {
+    const { daypartingPlan } = await import('../../services/bmate-tools.service.js');
+    const p = daypartingPlan({ days: ['fri', 'mon'], from_hour: 18, to_hour: 22, change_percent: 30 });
+    expect(p.grid).toHaveLength(168);
+    const at = (d: string, h: string) => p.grid.find((g) => g.day_name === d && g.time_value === h)!.cell_value;
+    expect(at('monday', '18:00')).toBe(1.3);
+    expect(at('monday', '21:00')).toBe(1.3);
+    expect(at('monday', '22:00')).toBe(1);
+    expect(at('tuesday', '19:00')).toBe(1);
+    expect(at('friday', '20:00')).toBe(1.3);
+    expect(p.dayLabel).toBe('Mon, Fri');
+    expect(p.hourLabel).toBe('18:00 to 21:59');
+  });
+
+  it('refuses a backwards window, no change, or a change out of range', async () => {
+    const { daypartingPlan } = await import('../../services/bmate-tools.service.js');
+    expect(() => daypartingPlan({ from_hour: 22, to_hour: 18, change_percent: 20 })).toThrow(/window/);
+    expect(() => daypartingPlan({ from_hour: 1, to_hour: 5, change_percent: 0 })).toThrow(/how much/);
+    expect(() => daypartingPlan({ from_hour: 1, to_hour: 5, change_percent: -95 })).toThrow(/-90%/);
+    expect(daypartingPlan({ from_hour: 0, to_hour: 24, change_percent: -50 }).dayLabel).toBe('every day');
+  });
+});
+
+describe('create_sd_campaign checks', () => {
+  it('keeps the bid under half the budget, as Amazon requires', async () => {
+    const { sdCampaignCheck } = await import('../../services/bmate-tools.service.js');
+    expect(sdCampaignCheck(5, 1)).toBeNull();
+    expect(sdCampaignCheck(1, 1)).toMatch(/under half/);
+    expect(sdCampaignCheck(0.5, 0.1)).toMatch(/at least 1/);
+    expect(toolKind('create_sd_campaign')).toBe('write');
+  });
+});
+
+describe('toolStep (live progress)', () => {
+  it('says what a tool call is doing in plain words', async () => {
+    const { toolStep } = await import('../../services/bmate.service.js');
+    expect(toolStep('list_keywords')).toBe('Looking up keywords');
+    expect(toolStep('sales_summary')).toBe('Looking up sales summary');
+    expect(toolStep('change_keyword_bids')).toBe('Preparing the change');
+    expect(toolStep('pick_products')).toBe('Preparing a question');
   });
 });
