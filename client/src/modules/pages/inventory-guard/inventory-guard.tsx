@@ -222,6 +222,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
           <div className="text-muted fs-8">
             {row?.rule_mode === "manual" ? "Manual, runs on demand" : "Checked daily"}
           </div>
+          {/* On but manual looks like it is watching stock and is not: it only runs on Run. */}
+          {row?.rule_mode === "manual" && row?.rule_status === "ACTIVE" && (
+            <Tooltip title={'This rule is on, but it never runs by itself. Edit it and turn on "Checked daily" so it watches your stock every day.'}>
+              <Tag color="orange" bordered={false} className="mt-1">Not running automatically</Tag>
+            </Tooltip>
+          )}
         </div>
       ),
     },
