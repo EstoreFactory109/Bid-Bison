@@ -581,3 +581,32 @@ describe('asksWhereCard', () => {
     expect(r).not.toMatch(/[\u2014\u2013]/);
   });
 });
+
+describe('buildSummary (empty chat)', () => {
+  it('shows this month, the 30-day trend and what is waiting, and suggests what matters now', async () => {
+    const { buildSummary } = await import('../../services/bmate.service.js');
+    const s = buildSummary({
+      currency: '$',
+      kpis: {
+        this_month: { spend: 9164.67, sales: 99151.99, orders: 625, acos: 9.24, from: '2026-10-01', to: '2026-10-25' },
+        last_30: { spend: 12000, sales: 90000, acos: 13.3 }, prev_30: { spend: 10000, sales: 100000, acos: 10 },
+        target_acos: 20, data_through: '2026-10-25',
+      },
+      alerts: { low_stock: 3, high_acos: 2 },
+      autopilot: { state: 'needs_approval', title: 'Your plan is ready. Approve it to start.' },
+      strategiesOn: 2,
+    });
+    expect(s.stats.map((x) => x.value)).toEqual(['$9,165', '$99,152', '9.2%', '-10%']);
+    expect(s.stats[2]).toMatchObject({ note: 'target 20%', tone: 'good' });
+    expect(s.status).toEqual(['5 alerts waiting', 'Your plan is ready. Approve it to start.', '2 AI strategies on', 'Data up to 2026-10-25']);
+    expect(s.suggestions.slice(0, 4)).toEqual(['Show the Autopilot plan waiting for approval', 'Show my 5 alerts', 'Why did ACoS go up in the last 30 days?', 'Why are ad sales down?']);
+    expect(s.suggestions.length).toBeLessThanOrEqual(6);
+  });
+
+  it('copes with a new account that has no numbers yet', async () => {
+    const { buildSummary } = await import('../../services/bmate.service.js');
+    const s = buildSummary({ currency: '$', kpis: null, alerts: {}, autopilot: { state: 'off', title: 'Autopilot is off.' }, strategiesOn: 0 });
+    expect(s.stats).toEqual([]);
+    expect(s.suggestions).toContain('Set up Autopilot for this account');
+  });
+});

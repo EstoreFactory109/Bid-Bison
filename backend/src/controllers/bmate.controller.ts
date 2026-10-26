@@ -30,6 +30,15 @@ export const bmateController = {
     } catch (err) { fail(res, err, 'marketplaces'); }
   },
 
+  async summary(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) throw new BmateRefused('Pick a marketplace first.');
+      const data = await bmateService.summary(accountId(req), marketplaceId);
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'summary'); }
+  },
+
   async conversations(req: Request, res: Response): Promise<void> {
     try {
       const data = await bmateService.listConversations(accountId(req));

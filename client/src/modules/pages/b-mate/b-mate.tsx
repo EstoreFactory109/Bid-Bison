@@ -32,6 +32,12 @@ interface Action {
   args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean; source?: "catalog" | "advertised" } | null;
 }
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
+/** The account at a glance shown in an empty chat. */
+interface Summary {
+  stats: Array<{ label: string; value: string; note?: string; tone?: "good" | "bad" | "neutral" }>;
+  status: string[];
+  suggestions: string[];
+}
 /** How the chat is using the model, for the line under the chat box. */
 interface Usage {
   context_window: number;
@@ -179,6 +185,7 @@ function BMateChat() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState<number | null>(null);
@@ -203,6 +210,17 @@ function BMateChat() {
       void loadConversations();
     })();
   }, []);
+
+  // The account at a glance for an empty chat, from the app's own numbers (no AI call).
+  useEffect(() => {
+    if (!marketId) return;
+    let cancelled = false;
+    setSummary(null);
+    httpClient.get<any>(`bmate/summary?marketplace_id=${marketId}`, {}, true).then((res) => {
+      if (!cancelled && res.status) setSummary((res as any).data?.data ?? null);
+    });
+    return () => { cancelled = true; };
+  }, [marketId]);
 
   const applyConversation = (data: any) => {
     setConvId(Number(data?.conversation?.id) || null);
@@ -362,8 +380,9 @@ function BMateChat() {
                     <RobotOutlined className="text-primary" style={{ fontSize: 44 }} />
                     <div className="fs-3 fw-bold mt-3">Hi, I am B Mate.</div>
                     <div className="text-muted mb-6">Ask me anything about {account.name}, or tell me what to change.</div>
+                    <AccountSummary summary={summary} />
                     <div className="d-flex flex-wrap gap-2 justify-content-center">
-                      {SUGGESTIONS.map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
+                      {(summary?.suggestions?.length ? summary.suggestions : SUGGESTIONS).map((s) => <Button key={s} onClick={() => void send(s)}>{s}</Button>)}
                     </div>
                   </div>
                 ) : (
@@ -575,6 +594,26 @@ function PinnedBar({ actions, deciding, busy, onDecide }: {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** This month's numbers and what is going on, above the suggested questions. */
+function AccountSummary({ summary }: { summary: Summary | null }) {
+  if (!summary || (!summary.stats.length && !summary.status.length)) return null;
+  const color = (t?: string) => (t === "good" ? "#50cd89" : t === "bad" ? "#f1416c" : undefined);
+  return (
+    <div className="mb-6 mx-auto" style={{ maxWidth: 820 }}>
+      <div className="d-flex flex-wrap gap-3 justify-content-center">
+        {summary.stats.map((s) => (
+          <div key={s.label} className="border rounded px-4 py-3 text-start" style={{ minWidth: 150 }}>
+            <div className="text-muted fs-8">{s.label}</div>
+            <div className="fw-bold fs-4" style={{ color: color(s.tone) }}>{s.value}</div>
+            {s.note && <div className="text-muted fs-8">{s.note}</div>}
+          </div>
+        ))}
+      </div>
+      {summary.status.length > 0 && <div className="text-muted fs-7 mt-3">{summary.status.join(" · ")}</div>}
     </div>
   );
 }

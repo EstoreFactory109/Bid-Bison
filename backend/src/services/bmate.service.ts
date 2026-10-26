@@ -91,6 +91,69 @@ export function whereCardReply(summaries: string[]): string {
   ].join('\n');
 }
 
+const SUMMARY_TTL_MS = 5 * 60_000;
+const summaryCache = new Map<string, { at: number; value: ReturnType<typeof buildSummary> }>();
+
+export interface SummaryInput {
+  currency: string;
+  kpis: {
+    this_month?: { spend: number; sales: number; orders: number; acos: number | null; from: string; to: string };
+    last_30?: { spend: number; sales: number; acos: number | null };
+    prev_30?: { spend: number; sales: number; acos: number | null } | null;
+    target_acos?: number | null;
+    data_through?: string | null;
+  } | null;
+  alerts: Record<string, number>;
+  autopilot: { state?: string; title?: string } | null;
+  strategiesOn: number;
+}
+
+/**
+ * The account at a glance when a chat opens, and questions worth asking now. Built from the
+ * app's own numbers, no AI call. Pure, for the tests.
+ */
+export function buildSummary(i: SummaryInput): {
+  stats: Array<{ label: string; value: string; note?: string; tone?: 'good' | 'bad' | 'neutral' }>;
+  status: string[];
+  suggestions: string[];
+} {
+  const money = (n: number) => `${i.currency}${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  const pct = (n: number | null | undefined) => (n == null ? '-' : `${n.toFixed(1)}%`);
+  const change = (now?: number | null, before?: number | null) =>
+    now != null && before != null && before > 0 ? Math.round(((now - before) / before) * 100) : null;
+  const stats: Array<{ label: string; value: string; note?: string; tone?: 'good' | 'bad' | 'neutral' }> = [];
+  const m = i.kpis?.this_month;
+  if (m) {
+    stats.push({ label: 'Ad spend this month', value: money(m.spend) });
+    stats.push({ label: 'Ad sales this month', value: money(m.sales) });
+    const t = i.kpis?.target_acos ?? null;
+    stats.push({ label: 'ACoS this month', value: pct(m.acos), ...(t != null && m.acos != null ? { note: `target ${t}%`, tone: m.acos <= t ? 'good' as const : 'bad' as const } : {}) });
+  }
+  const l = i.kpis?.last_30;
+  const p = i.kpis?.prev_30;
+  const salesChange = change(l?.sales, p?.sales);
+  if (salesChange != null) {
+    stats.push({ label: 'Ad sales, last 30 days', value: `${salesChange >= 0 ? '+' : ''}${salesChange}%`, note: 'vs the 30 days before', tone: salesChange >= 0 ? 'good' : 'bad' });
+  }
+  const status: string[] = [];
+  const alertTotal = Object.values(i.alerts).reduce((a, b) => a + Number(b || 0), 0);
+  if (alertTotal) status.push(`${alertTotal} alert${alertTotal === 1 ? '' : 's'} waiting`);
+  if (i.autopilot?.title) status.push(noEmDash(i.autopilot.title) ?? '');
+  if (i.strategiesOn) status.push(`${i.strategiesOn} AI strateg${i.strategiesOn === 1 ? 'y' : 'ies'} on`);
+  if (i.kpis?.data_through) status.push(`Data up to ${i.kpis.data_through}`);
+
+  const suggestions: string[] = [];
+  if (i.autopilot?.state === 'needs_approval') suggestions.push('Show the Autopilot plan waiting for approval');
+  if (alertTotal) suggestions.push(`Show my ${alertTotal} alert${alertTotal === 1 ? '' : 's'}`);
+  const acosNow = l?.acos ?? null;
+  const acosBefore = p?.acos ?? null;
+  if (acosNow != null && acosBefore != null && acosNow > acosBefore * 1.1) suggestions.push('Why did ACoS go up in the last 30 days?');
+  if (salesChange != null && salesChange <= -10) suggestions.push('Why are ad sales down?');
+  suggestions.push('Which keywords waste the most money?', 'Show search terms that spend without selling', 'Which keywords should get a higher bid?');
+  if (i.autopilot?.state === 'off') suggestions.push('Set up Autopilot for this account');
+  return { stats, status: status.filter(Boolean), suggestions: [...new Set(suggestions)].slice(0, 6) };
+}
+
 /** Proposals where a newer one from a later message replaces the older one still waiting. */
 const REPLACEABLE_TOOLS = new Set(['create_sp_campaign', 'autopilot_settings']);
 
@@ -543,6 +606,32 @@ export const bmateService = {
       name: getMarketplaceById(String(r['marketplace_id']))?.name ?? null,
       currency: currencySymbolFor(String(r['marketplace_id'])),
     }));
+  },
+
+  /** What the empty chat shows: the account at a glance and questions worth asking now. */
+  async summary(userId: number, marketplaceId: string): Promise<ReturnType<typeof buildSummary>> {
+    // Several seconds of queries; the numbers move daily, so a few minutes' reuse is fine.
+    const key = `${userId}:${marketplaceId}`;
+    const hit = summaryCache.get(key);
+    if (hit && hit.at > Date.now() - SUMMARY_TTL_MS) return hit.value;
+    const { ctx } = await accountContext(userId, marketplaceId);
+    const { autopilotInsightsService } = await import('./autopilot-insights.service.js');
+    const { rulePresetService } = await import('./rule-preset.service.js');
+    const [kpis, alerts, autopilot, strategies] = await Promise.all([
+      autopilotInsightsService.kpis(ctx.dbName, marketplaceId).catch(() => null),
+      advertisingRepository.getAlertCountsByType(ctx.dbName, marketplaceId).catch(() => ({})),
+      autopilotInsightsService.status(ctx.userId, ctx.dbName, marketplaceId).catch(() => null),
+      rulePresetService.listActiveStrategies(ctx.userId, marketplaceId).catch(() => ({ records: [] as unknown[] })),
+    ]);
+    const value = buildSummary({
+      currency: currencySymbolFor(marketplaceId),
+      kpis: kpis as SummaryInput['kpis'],
+      alerts: alerts as Record<string, number>,
+      autopilot: autopilot ? { state: autopilot.state, title: autopilot.title } : null,
+      strategiesOn: ((strategies.records ?? []) as Array<Record<string, unknown>>).filter((r) => r['rule_status'] === 'ACTIVE').length,
+    });
+    summaryCache.set(key, { at: Date.now(), value });
+    return value;
   },
 
   async listConversations(userId: number): Promise<RowDataPacket[]> {
