@@ -305,6 +305,35 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'write', name: 'create_bid_rule',
+    description: 'Propose a NEW Rule Book rule that changes Sponsored Products keyword bids when conditions hold, e.g. "lower bids 20% on keywords with ACoS over 40% and at least 10 clicks in the last 14 days". Created switched OFF; run_rule_now with test shows what it would do, switch_automation turns it on. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 200 },
+        conditions: {
+          type: 'array', minItems: 1, maxItems: 4,
+          items: {
+            type: 'object',
+            properties: {
+              metric: { type: 'string', enum: ['acos', 'roas', 'spend', 'sales', 'clicks', 'orders', 'impressions', 'cpc', 'ctr', 'cvr'] },
+              operator: { type: 'string', enum: ['>', '>=', '<', '<=', '='] },
+              value: { type: 'number', description: 'Percent for acos, ctr, cvr (40 = 40%); money for spend, sales, cpc.' },
+            },
+            required: ['metric', 'operator', 'value'], additionalProperties: false,
+          },
+        },
+        lookback_days: { type: 'integer', enum: [7, 14, 30, 60], description: 'Days of data the conditions look at. Default 14.' },
+        action: { type: 'string', enum: ['raise_percent', 'lower_percent', 'raise_amount', 'lower_amount', 'set_bid'] },
+        amount: { type: 'number', description: 'The percent or money amount for the action.' },
+        limit: { type: 'number', description: 'Highest bid when raising, lowest bid when lowering. Required.' },
+        run_daily: { type: 'boolean', description: 'Check every day once switched on (default true); false = only when run by hand.' },
+      },
+      required: ['name', 'campaign_ids', 'conditions', 'action', 'amount', 'limit'], additionalProperties: false,
+    },
+  },
+  {
     kind: 'write', name: 'create_dayparting_schedule',
     description: 'Propose a NEW day-parting schedule: raise or lower Sponsored Products bids by a percent on chosen days and hours (marketplace local time), every other hour unchanged. It is created switched OFF; switch_automation turns it on. Creates a confirmation card.',
     parameters: {
@@ -1619,6 +1648,26 @@ export const bmateWriteTools: Record<string, {
     },
   },
 
+  create_bid_rule: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['name'] ?? '').trim().slice(0, 100)) ?? '';
+      if (!name) throw new ToolRefused('Give the rule a name.');
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const campaigns: Array<{ campaign_id: string; campaign_name: string; campaign_type: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        if (shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? '')) !== 'SP') throw new ToolRefused(`"${noEmDash(String(m['campaign_name'] ?? id))}" is not Sponsored Products. Rule Book bid rules from chat are for Sponsored Products keywords.`);
+        campaigns.push({ campaign_id: id, campaign_name: String(m['campaign_name'] ?? id), campaign_type: 'SPONSORED_PRODUCTS' });
+      }
+      const rule = bidRuleForm(a, { minBid: minBid(ctx), name, campaigns, marketplaceId: ctx.marketplaceId });
+      return { summary: `Create Rule Book rule "${name}" (starts switched OFF):\n${rule.lines.map((l) => `- ${l}`).join('\n')}\n- ${campaigns.length} campaign(s)`, args: rule.body };
+    },
+    async execute(ctx, a) {
+      const r = await advertisingService.createRule(ctx.userId, { ...(a as object), marketplace_id: ctx.marketplaceId } as never);
+      return { message: `Rule created (id ${r.id}), switched off. Test it with a test run, then switch it on.`, id: r.id };
+    },
+  },
+
   create_dayparting_schedule: {
     async prepare(ctx, a) {
       const name = noEmDash(String(a['name'] ?? '').trim().slice(0, 100)) ?? '';
@@ -2345,6 +2394,76 @@ export function portfolioOutcome(raw: unknown): { actions: Array<{ status: strin
   };
   if (!ok && !errs.length) return { actions: [{ status: 'success', error: null }] };
   return { actions: [...new Array(ok).fill({ status: 'success', error: null }), ...errs.map((e) => ({ status: 'failed', error: msg(e) }))] };
+}
+
+const RULE_METRIC: Record<string, { key: string; label: string; unit: '%' | 'money' | '' }> = {
+  acos: { key: 'acos', label: 'ACoS', unit: '%' }, roas: { key: 'roas', label: 'ROAS', unit: '' },
+  spend: { key: 'spends', label: 'Spend', unit: 'money' }, sales: { key: 'sales', label: 'Sales', unit: 'money' },
+  clicks: { key: 'clicks', label: 'Clicks', unit: '' }, orders: { key: 'unit_ordered', label: 'Orders', unit: '' },
+  impressions: { key: 'impressions', label: 'Impressions', unit: '' }, cpc: { key: 'cpc', label: 'CPC', unit: 'money' },
+  ctr: { key: 'ctr', label: 'CTR', unit: '%' }, cvr: { key: 'cvr', label: 'CVR', unit: '%' },
+};
+const RULE_ACTION: Record<string, { token: string; words: string }> = {
+  raise_percent: { token: 'increase_bids_percent', words: 'raise bids by' },
+  lower_percent: { token: 'decrease_bids_percent', words: 'lower bids by' },
+  raise_amount: { token: 'increase_bids_value', words: 'raise bids by' },
+  lower_amount: { token: 'decrease_bids_value', words: 'lower bids by' },
+  set_bid: { token: 'set_bids', words: 'set bids to' },
+};
+
+/**
+ * A Rule Book keyword bid rule in EXACTLY the shape the Rule Book form sends (copied from
+ * rules the form saved): master rule_type 'bid', sub rule_type 'keywords', criteria with
+ * measurement_type 'in_total', the form's action token, the single limit box in max_bid
+ * (a floor for decreases, a ceiling otherwise), a lookback time period. The engine reads
+ * this through normalizeFormSubRule. Created OFF (rule_status INACTIVE). Pure, for the tests.
+ */
+export function bidRuleForm(a: Record<string, unknown>, c: { minBid: number; name: string; campaigns: Array<{ campaign_id: string; campaign_name: string; campaign_type: string }>; marketplaceId: string }): { body: Record<string, unknown>; lines: string[] } {
+  const conds = (a['conditions'] as Array<{ metric: string; operator: string; value: number }>) ?? [];
+  if (!conds.length) throw new ToolRefused('Say when the rule should act, e.g. ACoS over 40% with at least 10 clicks.');
+  const criteria = conds.map((x) => {
+    const m = RULE_METRIC[x.metric];
+    if (!m) throw new ToolRefused(`"${x.metric}" is not a metric a rule can check.`);
+    if (!['>', '>=', '<', '<=', '='].includes(x.operator)) throw new ToolRefused(`"${x.operator}" is not a comparison a rule can use.`);
+    if (!Number.isFinite(Number(x.value)) || Number(x.value) < 0) throw new ToolRefused(`The value for ${m.label} must be a number of 0 or more.`);
+    return { attribute: m.key, measurement_type: 'in_total', operator: x.operator, value: String(Number(x.value)) };
+  });
+  const act = RULE_ACTION[String(a['action'])];
+  if (!act) throw new ToolRefused('The action must raise, lower or set bids.');
+  const amount = Number(a['amount']);
+  const limit = Number(a['limit']);
+  const isPct = String(a['action']).endsWith('_percent');
+  if (!(amount > 0)) throw new ToolRefused('Say how much to change the bids.');
+  if (isPct && amount > 100 && String(a['action']).startsWith('lower')) throw new ToolRefused('A bid cannot be lowered by more than 100%.');
+  if (isPct && amount > 200) throw new ToolRefused('Keep a raise at 200% or less per run.');
+  if (!(limit >= c.minBid)) throw new ToolRefused(`Give a bid limit of at least ${c.minBid} (the lowest bid when lowering, the highest when raising).`);
+  const lookback = [7, 14, 30, 60].includes(Number(a['lookback_days'])) ? Number(a['lookback_days']) : 14;
+  const daily = a['run_daily'] !== false;
+  const show = (x: { metric: string; operator: string; value: number }) => {
+    const m = RULE_METRIC[x.metric]!;
+    return `${m.label} ${x.operator} ${m.unit === 'money' ? `${Number(x.value).toFixed(2)}` : x.value}${m.unit === '%' ? '%' : ''}`;
+  };
+  const lines = [
+    `When: ${conds.map(show).join(' and ')} (last ${lookback} days)`,
+    `Then: ${act.words} ${isPct ? `${amount}%` : amount.toFixed(2)}, ${String(a['action']).startsWith('lower') ? 'never below' : 'never above'} ${limit.toFixed(2)}`,
+    daily ? 'Checks every day once switched on' : 'Runs only when run by hand',
+  ];
+  const sub = {
+    id: 0, rule_name: c.name, rule_status: 'ACTIVE', rule_type: 'keywords',
+    filtered_by: { campaign_list: c.campaigns }, criteria,
+    bid_change_type: act.token, bid_value: amount, max_bid: limit,
+    asin_included: [], negative_criteria: [], move_to_negative_targeting_type: [], move_to_negative_targeting_ids: [],
+    time_periods: { type: 'lookback_period', days: lookback, delay_days: 1, start_date: '', end_date: '' },
+    exclude_campaigns: [],
+  };
+  return {
+    lines,
+    body: {
+      name: c.name, marketplace_id: c.marketplaceId, advertising_type: 'SPONSORED_PRODUCTS', rule_type: 'bid',
+      rule_mode: daily ? 'auto-run' : 'manual', schedule_type: 'daily', schedule_day: null, schedule_day_name: null, schedule_week_days: null,
+      rule_status: 'INACTIVE', campaign_list: [], sub_rules: [sub], delete_sub_rules: [],
+    },
+  };
 }
 
 /** The hour labels the day-parting page keys its grid by. */
