@@ -1361,7 +1361,7 @@ export const advertisingController = {
     try {
       const q = req.query as Record<string, string>;
       if (!q['marketplace_id']) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
-      const data = await advertisingService.getNewCampaignTargetingList(req.user!.id, { marketplace_id: q['marketplace_id'], ad_type: q['ad_type'], asins: q['asins'] });
+      const data = await advertisingService.getNewCampaignTargetingList(req.user!.id, { marketplace_id: q['marketplace_id'], ad_type: q['ad_type'], asins: q['asins'], tactic: q['tactic'] });
       res.status(200).json({ success: true, message: 'Data Found.', ...data, pagination: { totalCount: data.records.length, page: 1, page_size: data.records.length, page_count: 1 } });
     } catch (err) {
       res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });

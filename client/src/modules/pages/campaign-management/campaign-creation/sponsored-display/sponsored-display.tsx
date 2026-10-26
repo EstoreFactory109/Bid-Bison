@@ -10,6 +10,7 @@ import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
 import { withPicks } from "../with-picks";
+import { Segmented } from "antd";
 import TargetingPicker from "../targeting-picker";
 
 const SponsoredDisplay = (props) => {
@@ -114,8 +115,8 @@ const SponsoredDisplay = (props) => {
           ...all_data,
           campaign_ad_type: "SPONSORED_DISPLAY",
           targeting_type: "MANUAL",
-          // Contextual targeting (products and categories), the only kind this page offers.
-          tactic: "T00020",
+          // T00020 = contextual (products, categories), T00030 = audiences; chosen in step 5.
+          tactic: (all_data as any)?.tactic === "T00030" ? "T00030" : "T00020",
           budget: Number(all_data?.daily_budget),
         },
         // The products and targets picked in steps 4 and 5 go with the ad group; they used
@@ -185,8 +186,26 @@ const SponsoredDisplay = (props) => {
                 />
               )}
               {selectedStep === "step5" && (
+                <div className="d-flex align-items-center gap-3 mb-4">
+                  <span className="fw-bold fs-6">Who should see the ads?</span>
+                  <Segmented
+                    value={(all_data as any)?.tactic === "T00030" ? "T00030" : "T00020"}
+                    onChange={(v) => {
+                      // The two kinds are separate campaigns on Amazon, so picks do not carry over.
+                      set_all_data({ ...all_data, tactic: v } as any);
+                      set_selected_targeting_list([]);
+                    }}
+                    options={[
+                      { value: "T00020", label: "Shoppers on related product pages" },
+                      { value: "T00030", label: "Audiences (viewed, bought, interests)" },
+                    ]}
+                  />
+                </div>
+              )}
+              {selectedStep === "step5" && (
                 <TargetingPicker
                   marketplaceId={selected_marketplace}
+                  tactic={(all_data as any)?.tactic === "T00030" ? "T00030" : "T00020"}
                   adType="SD"
                   asins={(selected_product_list ?? []).map((p: any) => p?.asin1).filter(Boolean)}
                   selected={selected_targeting_list}

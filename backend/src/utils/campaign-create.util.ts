@@ -103,6 +103,41 @@ export function sdDefaultBid(s: SdStrategy, agBid: unknown, costPerClick: unknow
   return 1;
 }
 
+/**
+ * Audience targets for an SD audience campaign (T00030), in Amazon's clause grammar
+ * (sponsored-display spec, /sd/targets): remarketing to people who viewed or bought,
+ * people who viewed a recommended category, and Amazon's own audiences. Pure, for the tests.
+ */
+export function sdAudienceItems(recs: {
+  categories?: Array<{ category?: number | string; name?: string }>;
+  audiences?: Array<{ category?: string; audiences?: Array<{ audience?: string; name?: string }> }>;
+}): Array<Record<string, unknown>> {
+  const look = (n: number) => ({ type: 'lookback', value: String(n) });
+  const remarketing = [
+    ['views-exact-30', 'Viewed your advertised products', 'Shoppers who looked at your products in the last 30 days', 'views', [{ type: 'exactProduct' }, look(30)]],
+    ['views-exact-90', 'Viewed your advertised products (90 days)', 'Same, over the last 90 days: a bigger, cooler audience', 'views', [{ type: 'exactProduct' }, look(90)]],
+    ['views-similar-30', 'Viewed products like yours', 'Shoppers who looked at similar products in the last 30 days', 'views', [{ type: 'similarProduct' }, look(30)]],
+    ['purchases-exact-365', 'Bought your advertised products', 'Past buyers of your products in the last year, for repeat sales', 'purchases', [{ type: 'exactProduct' }, look(365)]],
+    ['purchases-related-180', 'Bought related products', 'Shoppers who bought related products in the last 180 days', 'purchases', [{ type: 'relatedProduct' }, look(180)]],
+  ] as const;
+  return [
+    ...remarketing.map(([id, name, desc, kind, value]) => ({
+      id, item_name: name, description: desc, kind: 'remarketing', expression_type: kind, expression_value: id,
+      expression: [{ type: kind, value }],
+    })),
+    ...(recs.categories ?? []).filter((c) => c.category).slice(0, 20).map((c) => ({
+      id: `views-cat-${c.category}`, item_name: `Viewed ${c.name ?? c.category}`, description: 'Shoppers who looked at this category in the last 30 days',
+      kind: 'audience_category', expression_type: 'views', expression_value: String(c.category),
+      expression: [{ type: 'views', value: [{ type: 'asinCategorySameAs', value: String(c.category) }, look(30)] }],
+    })),
+    ...(recs.audiences ?? []).flatMap((g) => (g.audiences ?? []).filter((a) => a.audience).map((a) => ({
+      id: `aud-${a.audience}`, item_name: String(a.name ?? a.audience).replace(/^(LS|IM|Life) - /, ''), description: `Amazon audience (${g.category ?? 'other'})`,
+      kind: 'audience', expression_type: 'audience', expression_value: String(a.audience),
+      expression: [{ type: 'audience', value: [{ type: 'audienceSameAs', value: String(a.audience) }] }],
+    }))).slice(0, 60),
+  ];
+}
+
 /** One SD product ad. Sellers advertise by SKU, vendors by ASIN. */
 export function toSdProductAd(campaignId: string, adGroupId: string, p: { sku?: unknown; asin?: unknown }): Record<string, unknown> | null {
   const sku = String(p.sku ?? '').trim();
@@ -116,17 +151,20 @@ export function toSdProductAd(campaignId: string, adGroupId: string, p: { sku?: 
  * chosen, the ad group gets "similar products" (Amazon's contextual default), so the campaign
  * can serve at all.
  */
-export function toSdTargets(adGroupId: string, picked: Array<{ expression_type?: unknown; expression_value?: unknown; bid?: unknown }>): Array<Record<string, unknown>> {
+export function toSdTargets(adGroupId: string, picked: Array<{ expression_type?: unknown; expression_value?: unknown; expression?: unknown; bid?: unknown }>): Array<Record<string, unknown>> {
   const out = picked
-    .filter((t) => t.expression_type && (t.expression_value || toSdTargetType(String(t.expression_type)) === 'similarProduct'))
+    // An audience clause (views / purchases / audience) arrives as a whole `expression`.
+    .filter((t) => Array.isArray(t.expression) || (t.expression_type && (t.expression_value || toSdTargetType(String(t.expression_type)) === 'similarProduct')))
     .map((t) => {
-      const type = toSdTargetType(String(t.expression_type));
+      const type = toSdTargetType(String(t.expression_type ?? ''));
       const bid = Number(t.bid);
       return {
         adGroupId: Number(adGroupId),
         state: 'enabled',
         expressionType: 'manual',
-        expression: [type === 'similarProduct' ? { type } : { type, value: String(t.expression_value) }],
+        expression: Array.isArray(t.expression)
+          ? t.expression
+          : [type === 'similarProduct' ? { type } : { type, value: String(t.expression_value) }],
         ...(Number.isFinite(bid) && bid >= 0.02 ? { bid } : {}),
       };
     });

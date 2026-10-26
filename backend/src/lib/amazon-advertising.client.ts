@@ -1625,7 +1625,10 @@ export class AmazonAdvertisingClient {
   async getSdTargetRecommendations(asins: string[], tactic: 'T00020' | 'T00030' = 'T00020'): Promise<unknown> {
     const ct = 'application/vnd.sdtargetingrecommendations.v3.4+json';
     return this.post<unknown>('/sd/targets/recommendations', {
-      tactic, products: asins.slice(0, 50).map((asin) => ({ asin })), typeFilter: ['PRODUCT', 'CATEGORY'],
+      tactic, products: asins.slice(0, 50).map((asin) => ({ asin })),
+      // Audience campaigns (T00030) get Amazon's audiences; asking them for PRODUCT as well
+      // is refused outright ("Invalid request body", verified live).
+      typeFilter: tactic === 'T00030' ? ['CATEGORY', 'AUDIENCE'] : ['PRODUCT', 'CATEGORY'],
     }, ct);
   }
 

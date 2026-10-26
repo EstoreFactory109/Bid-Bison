@@ -5,7 +5,7 @@ import { targetingReportRepository } from '../repositories/targeting-report.repo
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
-  sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
+  sdAudienceItems, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
 } from '../utils/campaign-create.util.js';
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -4299,7 +4299,7 @@ export const advertisingService = {
    * (categories and similar products), headed by the "similar products" dynamic segment. TV:
    * the content genres (the only TV targets Amazon accepts), a fixed list, no API call.
    */
-  async getNewCampaignTargetingList(userId: string, q: { marketplace_id: string; ad_type?: string; asins?: string | string[] }) {
+  async getNewCampaignTargetingList(userId: string, q: { marketplace_id: string; ad_type?: string; asins?: string | string[]; tactic?: string }) {
     const adType = String(q.ad_type ?? '').toUpperCase();
     if (adType === 'TV' || adType === 'ST' || adType === 'SPONSORED_TV') return { records: STV_GENRES.map((g) => ({ ...g })) };
     const asins = (Array.isArray(q.asins) ? q.asins : String(q.asins ?? '').split(','))
@@ -4308,16 +4308,19 @@ export const advertisingService = {
       id: 'similarProduct', item_name: 'Similar to the advertised products',
       description: "Amazon's dynamic segment: products like the ones you advertise.", expression_type: 'similarProduct', expression_value: 'similarProduct', kind: 'segment',
     };
-    if (!asins.length) return { records: [similar] };
+    const tactic = String(q.tactic ?? '').toUpperCase() === 'T00030' ? 'T00030' : 'T00020';
+    if (!asins.length) return { records: tactic === 'T00030' ? [...sdAudienceItems({}), similar] : [similar] };
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, q.marketplace_id);
-    const raw = await client.getSdTargetRecommendations(asins).catch((e: Error) => {
+    const raw = await client.getSdTargetRecommendations(asins, tactic).catch((e: Error) => {
       logger.warn(`[getNewCampaignTargetingList] SD recommendations failed: ${e.message}`);
       return null;
-    }) as { recommendations?: { products?: Array<{ asin?: string; rank?: number }>; categories?: Array<{ category?: number; name?: string; path?: string[]; rank?: number }> } } | null;
+    }) as { recommendations?: { products?: Array<{ asin?: string; rank?: number }>; categories?: Array<{ category?: number; name?: string; path?: string[]; rank?: number }>; audiences?: Array<{ category?: string; audiences?: Array<{ audience?: string; name?: string }> }> } } | null;
     const recs = raw?.recommendations ?? {};
     return {
       records: [
+        // Audience campaigns lead with the audiences; they can also take contextual targets.
+        ...(tactic === 'T00030' ? sdAudienceItems(recs) : []),
         similar,
         ...(recs.categories ?? []).filter((c) => c.category).map((c) => ({
           id: `cat-${c.category}`, item_name: c.name ?? String(c.category), description: (c.path ?? []).join(' > '),

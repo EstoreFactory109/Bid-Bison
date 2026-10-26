@@ -9,10 +9,15 @@ export interface TargetItem {
   description?: string;
   expression_type: string;
   expression_value: string;
-  kind?: "segment" | "category" | "product" | "genre";
+  kind?: "segment" | "category" | "product" | "genre" | "remarketing" | "audience_category" | "audience";
+  /** Audience clauses (views / purchases / audience) come as Amazon's whole expression. */
+  expression?: unknown[];
 }
 
 const SECTIONS: Record<string, string> = {
+  remarketing: "Shoppers who viewed or bought",
+  audience_category: "Shoppers interested in a category",
+  audience: "Amazon audiences",
   segment: "Dynamic segment",
   category: "Recommended categories",
   product: "Recommended products",
@@ -25,9 +30,11 @@ const SECTIONS: Record<string, string> = {
  * TV: the content genres, the only targets Amazon accepts for Sponsored TV.
  * The picks go to the backend with the ad group (see with-picks.ts).
  */
-export default function TargetingPicker({ marketplaceId, adType, asins, selected, setSelected }: {
+export default function TargetingPicker({ marketplaceId, adType, asins, selected, setSelected, tactic = "T00020" }: {
   marketplaceId: string;
   adType: "SD" | "TV";
+  /** SD only: T00020 contextual (products, categories) or T00030 audiences. */
+  tactic?: "T00020" | "T00030";
   asins: string[];
   selected: TargetItem[];
   setSelected: (items: TargetItem[]) => void;
@@ -42,14 +49,14 @@ export default function TargetingPicker({ marketplaceId, adType, asins, selected
     if (!marketplaceId) return;
     let cancelled = false;
     setLoading(true);
-    const q = new URLSearchParams({ marketplace_id: marketplaceId, ad_type: adType, asins: asinKey });
+    const q = new URLSearchParams({ marketplace_id: marketplaceId, ad_type: adType, asins: asinKey, tactic });
     httpClient.get<any>(`advertising/new-campaign-creation/targeting-list?${q.toString()}`, {}, true).then((res) => {
       if (cancelled) return;
       setItems(res.status ? ((res as any).data?.records ?? []) : []);
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [marketplaceId, adType, asinKey]);
+  }, [marketplaceId, adType, asinKey, tactic]);
 
   const picked = useMemo(() => new Set(selected.map((s) => s.id)), [selected]);
   const add = (list: TargetItem[]) => setSelected([...selected, ...list.filter((i) => !picked.has(i.id))]);

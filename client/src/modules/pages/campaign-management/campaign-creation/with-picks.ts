@@ -18,6 +18,7 @@ export function withPicks(
     .map((t) => ({
       expression_type: t?.expression_type ?? t?.type ?? "",
       expression_value: t?.expression_value ?? t?.value ?? t?.category_id ?? "",
+      ...(Array.isArray(t?.expression) ? { expression: t.expression } : {}),
       ...(t?.bid != null ? { bid: Number(t.bid) } : {}),
     }))
     .filter((t) => t.expression_type && t.expression_value);

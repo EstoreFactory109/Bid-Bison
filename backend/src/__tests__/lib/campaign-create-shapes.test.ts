@@ -104,3 +104,20 @@ describe('campaign updates per ad type', () => {
     expect(puts[1]).toEqual({ path: '/st/campaigns', body: { campaigns: [{ campaignId: '2', state: 'PAUSED' }] }, ct: 'application/vnd.stCampaign.v1+json' });
   });
 });
+
+describe('SD audience targets (T00030)', () => {
+  it('builds Amazon clause grammar for remarketing, category and Amazon audiences', async () => {
+    const { sdAudienceItems, toSdTargets } = await import('../../utils/campaign-create.util.js');
+    const items = sdAudienceItems({
+      categories: [{ category: 15735581, name: 'Full Exterior Covers' }],
+      audiences: [{ category: 'Lifestyle', audiences: [{ audience: '425043177702158897', name: 'LS - SUV owners' }] }],
+    });
+    const byId = new Map(items.map((i) => [String(i['id']), i]));
+    expect(byId.get('views-exact-30')!['expression']).toEqual([{ type: 'views', value: [{ type: 'exactProduct' }, { type: 'lookback', value: '30' }] }]);
+    expect(byId.get('views-cat-15735581')!['expression']).toEqual([{ type: 'views', value: [{ type: 'asinCategorySameAs', value: '15735581' }, { type: 'lookback', value: '30' }] }]);
+    expect(byId.get('aud-425043177702158897')).toMatchObject({ item_name: 'SUV owners', expression: [{ type: 'audience', value: [{ type: 'audienceSameAs', value: '425043177702158897' }] }] });
+    // The whole expression goes to Amazon as is.
+    const t = toSdTargets('9', [byId.get('purchases-exact-365') as never]);
+    expect(t).toEqual([{ adGroupId: 9, state: 'enabled', expressionType: 'manual', expression: [{ type: 'purchases', value: [{ type: 'exactProduct' }, { type: 'lookback', value: '365' }] }] }]);
+  });
+});
