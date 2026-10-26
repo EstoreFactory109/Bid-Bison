@@ -402,6 +402,16 @@ export const BMATE_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    kind: 'read', name: 'ai_results',
+    description: 'What the AI has done and achieved on this account: its 48-hour checks (how many, the last one, the next), bid decisions, verdicts on earlier changes (worked / no real change / worse, and the success rate once there are enough), wasted spend stopped, keywords found and their sales, and before/after performance. Every number is a count from real checks.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'strategy_results',
+    description: 'Results of one AI strategy (id from list_automations): its campaigns over the last 30 days vs the 30 before, equal windows before and after it was applied, what it changed (bids raised/lowered, budgets, pauses, keywords added, terms blocked) and its products.',
+    parameters: { type: 'object', properties: { strategy_id: { type: 'integer' } }, required: ['strategy_id'], additionalProperties: false },
+  },
+  {
     kind: 'read', name: 'autopilot_status',
     description: 'Autopilot on this marketplace: whether it is available, its status sentence (running, waiting for data, needs approval, paused, off), its settings (mode, target ACoS, bid limits, monthly budget, products, keyword harvesting and blocking, day-parting), this month\'s results and what it achieved, and its latest plans.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -1246,6 +1256,41 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       data_through: latest instanceof Date ? ymd(latest) : latest ? String(latest).slice(0, 10) : null,
       note: 'From the orders report, refreshed daily: statuses can lag Seller Central by up to a day. Buyer details are not shown.',
       orders,
+    };
+  },
+
+  async ai_results(ctx) {
+    const { aiActivityService } = await import('./ai-activity.service.js');
+    const [summary, scoreboard, checks] = await Promise.all([
+      aiActivityService.summary(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      aiActivityService.scoreboard(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      aiActivityService.checks(ctx.dbName, ctx.marketplaceId, 3).catch(() => []),
+    ]);
+    if (!summary?.total_checks) return { has_results: false, note: 'The AI has not run a check on this marketplace yet, so there are no results to report.' };
+    return {
+      has_results: true,
+      strategies_on: summary.active_strategies, checks_done: summary.total_checks, running_now: summary.running,
+      next_check_at: summary.next_check_at, last_checks: checks,
+      verdicts: scoreboard?.success ?? summary.outcomes,
+      success_rate_note: scoreboard?.success?.rate == null ? `Not enough verdicts yet for a success rate (needs ${scoreboard?.success?.min_needed ?? 5}).` : undefined,
+      wasted_spend_stopped: scoreboard?.saved, keywords_found: scoreboard?.found, bid_decisions: scoreboard?.decisions,
+      before_after: scoreboard?.performance ?? null,
+      caveat: 'Before/after numbers also move for reasons other than the AI (season, prices, stock); say so when quoting them.',
+    };
+  },
+
+  async strategy_results(ctx, a) {
+    const id = Number(a['strategy_id']);
+    const { master } = await advertisingRepository.getMasterRuleById(ctx.dbName, id);
+    const m = master as Record<string, unknown> | null;
+    if (!m || String(m['marketplace_id']) !== ctx.marketplaceId) return { found: false, note: 'No AI strategy with that id here. Use list_automations.' };
+    const r = await rulePresetService.getInsights(ctx.userId, id).catch((e: Error) => ({ error: e.message }));
+    if ('error' in r) return { found: false, note: r.error };
+    return {
+      found: true, strategy: noEmDash(String(m['name'] ?? id)), campaigns: r.campaigns, target_acos: r.target_acos, data_through: r.data_through,
+      last_30_vs_prev_30: r.kpis, before_vs_after_applied: r.compare,
+      changes: { ...r.changes, recent: r.changes.recent.slice(0, 5) },
+      products: { total: r.products.total, asins: r.products.items.slice(0, 10).map((p) => p.asin) },
     };
   },
 

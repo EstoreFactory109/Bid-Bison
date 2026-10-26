@@ -610,3 +610,12 @@ describe('buildSummary (empty chat)', () => {
     expect(s.suggestions).toContain('Set up Autopilot for this account');
   });
 });
+
+describe('results questions', () => {
+  it('are on topic and have tools', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    expect(obviouslyOnTopic('What has the AI achieved?')).toBe(true);
+    expect(toolKind('ai_results')).toBe('read');
+    expect(toolKind('strategy_results')).toBe('read');
+  });
+});

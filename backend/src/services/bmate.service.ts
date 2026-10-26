@@ -205,6 +205,7 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away: the tool result says done_automatically. Then say plainly it is done and can be undone from History. Bigger, new or permanent changes wait for Confirm. Never present a done change as waiting, or the other way round.',
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
     '- Any period works: pass start_date and end_date (YYYY-MM-DD) for exact ranges like a calendar month, or days for the last N days. If a result has data_note or data_available_from, say that data starts then; never call missing data "no sales".',
+    '- What the AI has done and achieved (checks, verdicts, wasted spend stopped, keywords found): ai_results. How one AI strategy is doing: strategy_results with its id from list_automations. Quote only the numbers they return, and say that other things also move ACoS.',
     '- Keywords and targets of Sponsored Brands and Display: list_keywords with ad_type SB or SD (search terms exist for SP and SB only). Total store sales and TACoS: sales_summary. Stock and days left: list_stock. Alerts: list_alerts. A downloadable Excel file: export_report.',
     '- Name time periods exactly as the tools give them (this month, the last 30 days, last month with its dates). Never call a rolling 30-day window a calendar month.',
     '',
@@ -299,7 +300,7 @@ const TOPIC_CHECK_PROMPT = [
 export function obviouslyOnTopic(text: string): boolean {
   // Writing or general requests still go through the check, whatever words they mention.
   if (/\b(write|code|html|css|javascript|python|script|poem|essay|story|joke|translate|recipe)\b/i.test(text)) return false;
-  return /\b(campaigns?|ad ?groups?|keywords?|targets?|targeting|bids?|budgets?|placements?|portfolios?|search terms?|negatives?|asins?|skus?|products?|acos|roas|tacos|sales|orders?|spend|clicks|impressions|stock|inventory|alerts?|reports?|excel|download|export|strateg(y|ies)|autopilot|rules?|day-?parting|undo|history|account|store|marketplace|sponsored|amazon|bid bison|cards?|confirm|publish|proposal|proposed|pending|waiting|rename)\b/i.test(text);
+  return /\b(campaigns?|ad ?groups?|keywords?|targets?|targeting|bids?|budgets?|placements?|portfolios?|search terms?|negatives?|asins?|skus?|products?|acos|roas|tacos|sales|orders?|spend|clicks|impressions|stock|inventory|alerts?|reports?|excel|download|export|strateg(y|ies)|autopilot|rules?|day-?parting|undo|history|account|store|marketplace|sponsored|amazon|bid bison|cards?|confirm|publish|proposal|proposed|pending|waiting|rename|ai|results?|performance)\b/i.test(text);
 }
 
 /**
