@@ -1,5 +1,5 @@
 import { Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip } from "antd";
-import { ArrowUpOutlined, CheckOutlined, PushpinFilled, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined, ArrowUpOutlined, CheckOutlined, PushpinFilled, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
@@ -25,7 +25,11 @@ import { DisplayNotification } from "../../../config";
  */
 
 interface Market { marketplace_id: string; name: string | null; currency: string }
-interface Msg { id: number; role: "user" | "assistant"; content: string; created_at: number }
+interface Msg {
+  id: number; role: "user" | "assistant"; content: string; created_at: number;
+  /** The app pages that show the details behind this answer. */
+  links?: Array<{ path: string; label: string }>;
+}
 interface Action {
   id: number; tool: string; summary: string; status: string; result: unknown; created_at: number;
   /** Only on a question: its clickable options. */
@@ -453,6 +457,17 @@ function BMateChat() {
                           {t.msg!.role === "user" ? <><UserOutlined /> You</> : <><RobotOutlined /> B Mate</>}
                         </div>
                         <RichText text={t.msg!.content} />
+                        {t.msg!.role === "assistant" && !!t.msg!.links?.length && (
+                          <div className="d-flex flex-wrap gap-2 mt-3">
+                            {t.msg!.links.map((l) => (
+                              <Link key={l.path} to={l.path}>
+                                <Button size="small" type="primary" ghost icon={<ArrowRightOutlined />} iconPosition="end">
+                                  See the details on the {l.label} page
+                                </Button>
+                              </Link>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ) : (

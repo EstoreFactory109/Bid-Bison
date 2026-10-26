@@ -689,3 +689,25 @@ describe('toolStep (live progress)', () => {
     expect(toolStep('pick_products')).toBe('Preparing a question');
   });
 });
+
+describe('pageLinks (details buttons)', () => {
+  it('links the answer to the pages of the lookups made for it, at most two, once per question', async () => {
+    const { pageLinks } = await import('../../services/bmate.service.js');
+    const tc = (...names: string[]) => JSON.stringify(names.map((name) => ({ id: name, name, arguments: '{}' })));
+    const links = pageLinks([
+      { id: 1, role: 'user', content: 'how are campaigns and keywords?' },
+      { id: 2, role: 'assistant', content: null, tool_calls: tc('list_campaigns', 'list_keywords', 'sales_summary') },
+      { id: 3, role: 'assistant', content: 'Here is the answer.' },
+      { id: 4, role: 'assistant', content: 'Confirmed by the admin and applied: ...' },
+      { id: 5, role: 'user', content: 'hi' },
+      { id: 6, role: 'assistant', content: 'Hello!' },
+      { id: 7, role: 'user', content: 'show history' },
+      { id: 8, role: 'assistant', content: null, tool_calls: tc('recent_changes') },
+      { id: 9, role: 'assistant', content: 'The last changes were...' },
+    ]);
+    expect(links.get(3)).toEqual([{ path: '/campaign', label: 'Campaigns' }, { path: '/keyword-report', label: 'Keyword report' }]);
+    expect(links.has(4)).toBe(false);
+    expect(links.has(6)).toBe(false);
+    expect(links.get(9)).toEqual([{ path: '/history', label: 'History' }]);
+  });
+});
