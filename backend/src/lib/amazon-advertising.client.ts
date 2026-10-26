@@ -1680,6 +1680,23 @@ export class AmazonAdvertisingClient {
     return this.normalizeCreateResponse(raw, 'creatives', creatives.length);
   }
 
+  /**
+   * Archive campaigns of one ad type (verified live, Oct 2026). Archiving cannot be undone.
+   *   SP: POST /sp/campaigns/delete (a v3 update refuses state ARCHIVED)
+   *   SB: POST /sb/v4/campaigns/delete
+   *   SD: PUT /sd/campaigns with state 'archived'
+   * Sponsored TV has no archive or delete through the API ("not supported on the DSP path").
+   */
+  async archiveCampaigns(adType: 'SP' | 'SB' | 'SD', ids: string[]): Promise<AdApiUpdateResponse[]> {
+    if (!ids.length) return [];
+    if (adType === 'SD') return this.bulkUpdateSDCampaigns(ids.map((id) => ({ campaignId: id, state: 'ARCHIVED' })));
+    const [path, ct] = adType === 'SB'
+      ? ['/sb/v4/campaigns/delete', AmazonAdvertisingClient.SB_CAMPAIGN_V4]
+      : ['/sp/campaigns/delete', 'application/vnd.spCampaign.v3+json'];
+    const raw = await this.post<unknown>(path, { campaignIdFilter: { include: ids.map(String) } }, ct);
+    return this.normalizeCreateResponse(raw, 'campaigns', ids.length);
+  }
+
   /** Sponsored TV targeting clauses (categories, content genres). */
   async createSTTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
     if (!targets.length) return [];

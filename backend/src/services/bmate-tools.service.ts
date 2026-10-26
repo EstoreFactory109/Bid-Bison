@@ -14,6 +14,7 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { advertisingService } from './advertising.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
@@ -301,6 +302,15 @@ export const BMATE_TOOLS: ToolDef[] = [
         reason: { type: 'string' },
       },
       required: ['campaign_id'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'archive_campaigns',
+    description: 'Propose ARCHIVING campaigns (up to 20): they stop for good and cannot be turned on again; Amazon keeps them for reports. Only when the admin asks to archive or remove campaigns; to stop one for now, use change_campaign with PAUSED. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: { campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 } },
+      required: ['campaign_ids'], additionalProperties: false,
     },
   },
   {
@@ -1593,6 +1603,47 @@ export const bmateWriteTools: Record<string, {
     },
   },
 
+  archive_campaigns: {
+    async prepare(ctx, a) {
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const items: Array<{ campaign_id: string; ad_type: string; name: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        const ad = shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? 'SPONSORED_PRODUCTS'));
+        const name = noEmDash(String(m['campaign_name'] ?? id)) ?? id;
+        if (String(m['state'] ?? '').toUpperCase() === 'ARCHIVED') throw new ToolRefused(`"${name}" is already archived.`);
+        if (ad === 'TV') throw new ToolRefused(`"${name}" is a Sponsored TV campaign. Amazon does not allow archiving those through the API; pause it, or archive it in the Amazon Ads console.`);
+        items.push({ campaign_id: id, ad_type: ad, name });
+      }
+      return {
+        summary: `ARCHIVE ${items.length} campaign(s). This cannot be undone: they stop for good and cannot be turned on again.\n${items.map((x) => `- "${x.name}" (${x.ad_type})`).join('\n')}`,
+        args: { items },
+      };
+    },
+    async execute(ctx, a) {
+      const items = (a['items'] as Array<{ campaign_id: string; ad_type: 'SP' | 'SB' | 'SD'; name: string }>) ?? [];
+      const client = new AmazonAdvertisingClient(ctx.dbName, ctx.marketplaceId);
+      const done: string[] = [];
+      const failed: string[] = [];
+      for (const type of ['SP', 'SB', 'SD'] as const) {
+        const group = items.filter((x) => x.ad_type === type);
+        if (!group.length) continue;
+        const res = await client.archiveCampaigns(type, group.map((x) => x.campaign_id)).catch((e: Error) => group.map(() => ({ code: 'ERROR', details: e.message })));
+        group.forEach((x, i) => (res[i]?.code === 'SUCCESS' ? done : failed).push(x.campaign_id));
+      }
+      const pool = getTenantPool(ctx.dbName);
+      for (const id of done) {
+        await pool.query('UPDATE all_campaign_list SET state = ? WHERE campaign_id = ? AND marketplace_id = ?', ['ARCHIVED', id, ctx.marketplaceId]).catch(() => undefined);
+      }
+      const { changeEventService } = await import('./change-event.service.js');
+      changeEventService.recordInBackground(ctx.dbName, items.filter((x) => done.includes(x.campaign_id)).map((x) => ({
+        marketplace_id: ctx.marketplaceId, ad_type: x.ad_type, entity_type: 'campaign' as const, entity_id: x.campaign_id,
+        entity_label: x.name, campaign_id: x.campaign_id, campaign_name: x.name, field: 'state' as const, new_value: 'ARCHIVED', source: 'you' as const,
+      })));
+      return { affected_count: done.length, failed_count: failed.length, actions: [...done.map(() => ({ status: 'applied' })), ...failed.map(() => ({ status: 'failed', error: 'Amazon did not archive it' }))] };
+    },
+  },
+
   change_placement: {
     async prepare(ctx, a) {
       const meta = await campaignMeta(ctx, String(a['campaign_id'] ?? ''));
@@ -2244,6 +2295,12 @@ export function portfolioOutcome(raw: unknown): { actions: Array<{ status: strin
   };
   if (!ok && !errs.length) return { actions: [{ status: 'success', error: null }] };
   return { actions: [...new Array(ok).fill({ status: 'success', error: null }), ...errs.map((e) => ({ status: 'failed', error: msg(e) }))] };
+}
+
+/** SP / SB / SD / TV from the stored ad type. Pure, for the tests. */
+export function shortAdType(t: string): 'SP' | 'SB' | 'SD' | 'TV' {
+  const u = t.toUpperCase();
+  return u.includes('BRAND') ? 'SB' : u.includes('DISPLAY') ? 'SD' : u.includes('TV') || u.includes('TELEVISION') ? 'TV' : 'SP';
 }
 
 async function campaignMeta(ctx: ToolContext, cid: string): Promise<RowDataPacket> {

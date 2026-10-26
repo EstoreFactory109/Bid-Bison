@@ -619,3 +619,29 @@ describe('results questions', () => {
     expect(toolKind('strategy_results')).toBe('read');
   });
 });
+
+describe('archive_campaigns', () => {
+  it('maps stored ad types, and the client archives each type on its own route', async () => {
+    const { shortAdType } = await import('../../services/bmate-tools.service.js');
+    expect(['SPONSORED_PRODUCTS', 'SPONSORED_BRANDS', 'SPONSORED_DISPLAY', 'SPONSORED_TV'].map(shortAdType)).toEqual(['SP', 'SB', 'SD', 'TV']);
+    const { AmazonAdvertisingClient } = await import('../../lib/amazon-advertising.client.js');
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER', 'p1');
+    const calls: Array<[string, string, unknown]> = [];
+    (client as any).post = vi.fn(async (path: string, body: unknown) => { calls.push(['post', path, body]); return { campaigns: { success: [{ index: 0, campaignId: '1' }], error: [] } }; });
+    (client as any).put = vi.fn(async (path: string, body: unknown) => { calls.push(['put', path, body]); return [{ code: 'SUCCESS', campaignId: 2 }]; });
+    await client.archiveCampaigns('SP', ['1']);
+    await client.archiveCampaigns('SB', ['1']);
+    await client.archiveCampaigns('SD', ['2']);
+    expect(calls).toEqual([
+      ['post', '/sp/campaigns/delete', { campaignIdFilter: { include: ['1'] } }],
+      ['post', '/sb/v4/campaigns/delete', { campaignIdFilter: { include: ['1'] } }],
+      ['put', '/sd/campaigns', [{ campaignId: 2, state: 'archived' }]],
+    ]);
+  });
+
+  it('is a change tool that always waits for Confirm', () => {
+    const def = BMATE_TOOLS.find((t) => t.name === 'archive_campaigns')!;
+    expect(def.kind).toBe('write');
+    expect(def.description).toMatch(/cannot be turned on again/);
+  });
+});
