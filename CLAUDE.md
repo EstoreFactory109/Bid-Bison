@@ -596,6 +596,13 @@ Migration path, in both the trialing and paused states:
 
 **SP campaign bidding (v3):** `AmazonAdvertisingClient.toV3Campaign` sends `dynamicBidding { strategy, placementBidding }` (v3 has no `bidding`; the old v2 shape was silently ignored), merged with the live values by `mergeDynamicBidding` because v3's placement list replaces the old one. `getCampaignBidding` reads via `POST /sp/campaigns/list` (the v2 GET returns 404). `portfolio_id` on `updateCampaign` now reaches Amazon.
 
+**Campaign creation per ad type** (`advertisingService.createCampaign`, shapes in `utils/campaign-create.util.ts`, checked against Amazon's OpenAPI specs and probed live with invalid payloads):
+- SP: v3 throughout. Product/category targets go to v3 `/sp/targets` (`createSpTargetingClauses`, UPPER_SNAKE types via `toSpTargetType`); the old `/v2/sp/targets` answers 404. Campaign dates are YYYY-MM-DD (`toV3Date`).
+- SD: `/sd/campaigns|adGroups|productAds|targets`, plain arrays, lower-case state, YYYYMMDD dates, `tactic` (T00020 contextual from the page) and `costType` (REACH = vcpm, else cpc), ad group `bidOptimization`. Products by SKU. No target chosen = `similarProduct`. SD has no keywords.
+- Sponsored TV: `/st/*` with `vnd.st*.v1` media types (`/tv/*` is not an Ads API route). Budget in `budgetSettings`, costType CPM, targets are categories/genres only. Ads need a video, which the app cannot upload: the result carries a `notes` line saying to add it in the Amazon console.
+- Keywords, targets, negatives and SD product ads created with a campaign are each recorded as an audit event (`countEvent`), so a refusal shows in the result instead of only in the log. The SD/TV wizards send their picked products/targets with the ad group (`client/.../campaign-creation/with-picks.ts`).
+- The SD/TV targeting list endpoint (`new-campaign-creation/targeting-list`) is still a stub that returns nothing.
+
 **Marketplace cap enforcement:** `subscriptionService.assertCanConnectMarketplace()` runs in `user-setting.service.ts` before inserting a *new* Advertising-API credential; over-cap connections get `403 MARKETPLACE_LIMIT_REACHED`. Reconnecting an already-counted marketplace is never blocked. `GET /subscription/capabilities` returns `limits.max_marketplaces` + `usage.marketplaces_used`.
 
 **Access gating.** Two independent guards, both in the `dataGuard` chain (`app.ts`):

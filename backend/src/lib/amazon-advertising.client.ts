@@ -1,4 +1,5 @@
 import https from 'node:https';
+import { toSpTargetType } from '../utils/campaign-create.util.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -936,12 +937,17 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
-  async createTVCampaign(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/tv/campaigns', [payload]);
+  /**
+   * Sponsored TV campaign. The old `/tv/campaigns` is not an Ads API route (403 SigV4
+   * fallthrough); the API is `/st/*` with vnd.st*.v1 media types. The response is the v3
+   * shape `{ campaigns: { success: [{ campaignId, index }], error } }`.
+   */
+  async createTVCampaign(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/st/campaigns', { campaigns: [payload] }, 'application/vnd.stCampaign.v1+json');
   }
 
-  async createTVAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.post<AdApiUpdateResponse[]>('/tv/adGroups', [payload]);
+  async createTVAdGroup(payload: Record<string, unknown>): Promise<unknown> {
+    return this.post<unknown>('/st/adGroups', { adGroups: [payload] }, 'application/vnd.stAdGroup.v1+json');
   }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
@@ -1540,28 +1546,67 @@ export class AmazonAdvertisingClient {
 
   // ── Product / category targeting ────────────────────────────────────────────
 
+  /**
+   * SP manual product targets (ASIN, brand, expanded ASIN...). SP v3: POST /sp/targets with a
+   * `targetingClauses` body and UPPER_SNAKE types. The v2 route this used to call answers
+   * 404 Method Not Found, so every product target from campaign creation and the targeting
+   * page was silently lost. Results are index-aligned to `targets`.
+   */
   async createProductTargets(targets: ProductTargetItem[]): Promise<AdApiUpdateResponse[]> {
-    const body = targets.map(t => ({
-      campaignId: t.campaign_id,
-      adGroupId:  t.ad_group_id,
-      state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? this.defaultBid,
-      expression: [{ type: t.expression_type, value: t.value }],
-      expressionType: 'MANUAL',
-    }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+    return this.createSpTargetingClauses(targets.map(t => ({
+      campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, state: t.state, bid: t.bid,
+      type: toSpTargetType(t.expression_type), value: t.value,
+    })));
   }
 
+  /** SP category targets (ASIN_CATEGORY_SAME_AS), on the same v3 route. */
   async createCategoryTargets(targets: CategoryTargetItem[]): Promise<AdApiUpdateResponse[]> {
-    const body = targets.map(t => ({
-      campaignId: t.campaign_id,
-      adGroupId:  t.ad_group_id,
-      state:      t.state ?? 'ENABLED',
-      bid:        t.bid ?? this.defaultBid,
-      expression: [{ type: 'asinCategorySameAs', value: t.category_id }],
-      expressionType: 'MANUAL',
-    }));
-    return this.post<AdApiUpdateResponse[]>('/v2/sp/targets', body);
+    return this.createSpTargetingClauses(targets.map(t => ({
+      campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, state: t.state, bid: t.bid,
+      type: 'ASIN_CATEGORY_SAME_AS', value: t.category_id,
+    })));
+  }
+
+  private async createSpTargetingClauses(items: Array<{ campaign_id: string; ad_group_id: string; state?: string; bid?: number; type: string; value: string }>): Promise<AdApiUpdateResponse[]> {
+    if (!items.length) return [];
+    return this.runChunkedUpdate(items, t => String(t.value), async (batch) => {
+      const targetingClauses = batch.map(t => ({
+        campaignId:     String(t.campaign_id),
+        adGroupId:      String(t.ad_group_id),
+        expression:     [{ type: t.type, value: String(t.value).trim() }],
+        expressionType: 'MANUAL',
+        state:          String(t.state ?? 'ENABLED').toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ENABLED',
+        bid:            t.bid ?? this.defaultBid,
+      }));
+      const raw = await this.post<unknown>('/sp/targets', { targetingClauses }, SP_TARGETING_CLAUSE_V3);
+      return this.normalizeCreateResponse(raw, 'targetingClauses', batch.length);
+    });
+  }
+
+  // ── Sponsored Display product ads and targets (their own /sd routes) ─────────
+
+  /** SD product ads, 100 per call. Body is a plain array; the response is a plain array. */
+  async createSDProductAds(ads: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < ads.length; i += BULK_UPDATE_CHUNK) {
+      out.push(...await this.post<AdApiUpdateResponse[]>('/sd/productAds', ads.slice(i, i + BULK_UPDATE_CHUNK)));
+    }
+    return out;
+  }
+
+  async createSDTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    const out: AdApiUpdateResponse[] = [];
+    for (let i = 0; i < targets.length; i += BULK_UPDATE_CHUNK) {
+      out.push(...await this.post<AdApiUpdateResponse[]>('/sd/targets', targets.slice(i, i + BULK_UPDATE_CHUNK)));
+    }
+    return out;
+  }
+
+  /** Sponsored TV targeting clauses (categories, content genres). */
+  async createSTTargets(targets: Array<Record<string, unknown>>): Promise<AdApiUpdateResponse[]> {
+    if (!targets.length) return [];
+    const raw = await this.post<unknown>('/st/targets', { targetingClauses: targets }, 'application/vnd.stTargetingClause.v1+json');
+    return this.normalizeCreateResponse(raw, 'targetingClauses', targets.length);
   }
 
   /**

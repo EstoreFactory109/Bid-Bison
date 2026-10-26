@@ -12,6 +12,7 @@ import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
+import { withPicks } from "../with-picks";
 
 const SponsoredTV = (props) => {
   const { setMode, selected_marketplace } = props;
@@ -114,7 +115,9 @@ const SponsoredTV = (props) => {
           targeting_type: "MANUAL",
           budget: Number(all_data?.daily_budget),
         },
-        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+        // The targets picked in the targeting step go with the ad group (they used to stay on
+        // the page). Sponsored TV ads need a video, added in the Amazon Ads console.
+        ad_groups_data: withPicks(all_data?.ad_group, all_data?.name, selected_product_list, selected_targeting_list),
       },
       true
     );

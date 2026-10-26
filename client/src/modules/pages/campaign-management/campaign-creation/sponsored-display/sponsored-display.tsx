@@ -10,6 +10,7 @@ import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification, ConvertParams } from "../../../../../config";
 
 import dayjs from "dayjs";
+import { withPicks } from "../with-picks";
 
 const SponsoredDisplay = (props) => {
   const { setMode, selected_marketplace } = props;
@@ -128,9 +129,13 @@ const SponsoredDisplay = (props) => {
           ...all_data,
           campaign_ad_type: "SPONSORED_DISPLAY",
           targeting_type: "MANUAL",
+          // Contextual targeting (products and categories), the only kind this page offers.
+          tactic: "T00020",
           budget: Number(all_data?.daily_budget),
         },
-        ad_groups_data: all_data?.ad_group?.length > 0 ? all_data?.ad_group : [],
+        // The products and targets picked in steps 4 and 5 go with the ad group; they used
+        // to stay on the page, so the campaign was created with nothing to advertise.
+        ad_groups_data: withPicks(all_data?.ad_group, all_data?.name, selected_product_list, selected_targeting_list),
       },
       true
     );
