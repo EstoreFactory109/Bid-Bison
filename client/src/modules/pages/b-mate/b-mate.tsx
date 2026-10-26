@@ -29,7 +29,7 @@ interface Msg { id: number; role: "user" | "assistant"; content: string; created
 interface Action {
   id: number; tool: string; summary: string; status: string; result: unknown; created_at: number;
   /** Only on a question: its clickable options. */
-  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean } | null;
+  args?: { options?: Array<{ label: string; description: string | null }>; multi_select?: boolean; source?: "catalog" | "advertised" } | null;
 }
 interface Conv { id: number; title: string | null; marketplace_id: string; updated_at: number }
 /** How the chat is using the model, for the line under the chat box. */
@@ -556,8 +556,10 @@ function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Actio
 }
 
 /**
- * B Mate asking which products: the same searchable list with pictures as the Autopilot page.
- * The answer goes back as a chat message ("All products" or "Products: <ASINs>").
+ * B Mate asking which products, as a searchable list with pictures. For a new campaign it is
+ * every product in the store (the manual campaign page's list); for Autopilot, the products
+ * already in ads (the Autopilot page's list). The answer goes back as a chat message
+ * ("All products" or "Products: <ASINs>").
  */
 function ProductPickCard({ action, marketId, active, onAnswer }: { action: Action; marketId: string; active: boolean; onAnswer: (answer: string) => void }) {
   const [products, setProducts] = useState<PickerProduct[]>([]);
@@ -570,14 +572,22 @@ function ProductPickCard({ action, marketId, active, onAnswer }: { action: Actio
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    httpClient.get<any>(`rule-management/get-advertised-asins?marketplace_id=${marketId}`, {}, true).then((res) => {
+    const catalog = action.args?.source !== "advertised";
+    const url = catalog
+      ? `report/product-list?no_pagination=1&marketplace_id=${marketId}`
+      : `rule-management/get-advertised-asins?marketplace_id=${marketId}`;
+    httpClient.get<any>(url, {}, true).then((res) => {
       if (cancelled) return;
-      const raw = (res as any).data?.data;
-      setProducts(res.status ? (Array.isArray(raw) ? raw : raw?.data || raw?.records || []) : []);
+      const body = (res as any).data;
+      const raw = catalog ? body?.records : body?.data;
+      const rows: any[] = res.status ? (Array.isArray(raw) ? raw : raw?.data || raw?.records || []) : [];
+      setProducts(catalog
+        ? rows.map((r) => ({ asin: r?.asin1 ?? r?.asin, sku: r?.seller_sku ?? null, title: r?.item_name ?? null, image: r?.image_url ?? null }))
+        : rows);
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, marketId]);
+  }, [open, marketId, action.args?.source]);
 
   return (
     <div className="d-flex mb-4">

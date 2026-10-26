@@ -168,10 +168,13 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'ask', name: 'pick_products',
-    description: 'Ask the admin to pick products from the account\'s advertised products, shown as a searchable list with pictures (like the Autopilot page). Use it whenever the admin must choose products, e.g. which products Autopilot looks after. Their answer comes back as "All products" or "Products: <ASINs>". After calling this, stop and wait.',
+    description: 'Ask the admin to pick products, shown as a searchable list of EVERY product with pictures, title, ASIN and SKU. Use it whenever the admin must choose products: for a new campaign (source catalog: every product in the store, like the manual campaign page) or for Autopilot (source advertised). Never list products as ask_admin options. Their answer comes back as "All products" or "Products: <ASINs>". After calling this, stop and wait.',
     parameters: {
       type: 'object',
-      properties: { question: { type: 'string', description: 'Short and clear, ending with a question mark.' } },
+      properties: {
+        question: { type: 'string', description: 'Short and clear, ending with a question mark.' },
+        source: { type: 'string', enum: ['catalog', 'advertised'], description: 'catalog = every product in the store (new campaigns); advertised = products already in ads (Autopilot). Default catalog.' },
+      },
       required: ['question'], additionalProperties: false,
     },
   },
