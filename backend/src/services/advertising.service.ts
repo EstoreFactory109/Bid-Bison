@@ -3124,7 +3124,26 @@ export const advertisingService = {
         // An ASIN-shaped term ("b0…", from the Keyword Harvesting page) is a product, not a
         // keyword: it becomes a manual product target (ASIN_SAME_AS) in the chosen ad group.
         // Results are put back in the request's order so every per-item check below lines up.
-        const results = await createKeywordsOrAsinTargets(client, body.keywords);
+        // Sponsored Brands keywords have their own Amazon resource (/sb/keywords); sending
+        // them to the SP create was refused. Split by the campaign's ad type, results back in
+        // the request's order.
+        // Any failure here falls back to the old behaviour (everything as SP).
+        const adTypes = new Map((await Promise.resolve()
+          .then(() => advertisingRepository.getCampaignAdTypes(dbName, body.keywords.map((k) => String(k.campaign_id))))
+          .catch(() => [] as Array<{ campaign_id: string; ad_type: string }>))
+          .map((r) => [String(r.campaign_id), String(r.ad_type ?? '')]));
+        const isSbKw = (k: { campaign_id: unknown }) => /BRAND/i.test(adTypes.get(String(k.campaign_id)) ?? '');
+        const sbIdx = body.keywords.map((k, i) => (isSbKw(k) ? i : -1)).filter((i) => i >= 0);
+        const otherIdx = body.keywords.map((k, i) => (isSbKw(k) ? -1 : i)).filter((i) => i >= 0);
+        const results: Array<AdApiUpdateResponse | undefined> = new Array(body.keywords.length);
+        if (otherIdx.length) {
+          const r = await createKeywordsOrAsinTargets(client, otherIdx.map((i) => body.keywords[i]!));
+          otherIdx.forEach((i, j) => { results[i] = r[j]; });
+        }
+        if (sbIdx.length) {
+          const r = await client.createSBKeywords(sbIdx.map((i) => body.keywords[i]!));
+          sbIdx.forEach((i, j) => { results[i] = r[j]; });
+        }
         for (let i = 0; i < body.keywords.length; i++) {
           const event = createAuditEvent(
             'keyword',
@@ -3161,7 +3180,7 @@ export const advertisingService = {
           const c = results[i]?.code;
           return !c || String(c).toUpperCase() === 'SUCCESS';
         });
-        await advertisingRepository.logHarvestedKeywords(dbName, dedupeAsinLogRows(accepted.map(k => {
+        await Promise.resolve().then(() => advertisingRepository.logHarvestedKeywords(dbName, dedupeAsinLogRows(accepted.map(k => {
           const asin = asinFromSearchTerm(k.keyword_text);
           return {
             marketplace_id: body.marketplace_id,
@@ -3169,7 +3188,10 @@ export const advertisingService = {
             keyword_text: asin ?? k.keyword_text,
             match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'EXACT'), bid: k.bid,
           };
-        })));
+        })))).catch((e: Error) => {
+          // The keywords already exist on Amazon; a failed log line must not report them failed.
+          logger.warn(`[createKeywords] harvest log not written: ${e.message}`);
+        });
       } catch (err) {
         for (const kw of body.keywords) {
           const event = createAuditEvent('keyword', kw.keyword_text, 'CREATE', null, kw as unknown as Record<string, unknown>, mode);

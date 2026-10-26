@@ -32,6 +32,7 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
     createSDAdGroup = fake('createSDAdGroup');
     createTVAdGroup = fake('createTVAdGroup');
     createKeywords = fake('createKeywords');
+    createSBKeywords = fake('createSBKeywords');
     createNegativeKeywords = fake('createNegativeKeywords');
     createProductAds = fake('createProductAds');
     createProductTargets = fake('createProductTargets');
@@ -60,6 +61,7 @@ vi.mock('../../repositories/advertising.repository.js', () => ({
     upsertCampaignLocal: vi.fn(async () => undefined),
     upsertSbCampaignsLocal: vi.fn(async () => undefined),
     upsertKeywordLocal: vi.fn(async () => undefined),
+    getCampaignAdTypes: vi.fn(async (_db: string, ids: string[]) => ids.map((id) => ({ campaign_id: id, ad_type: id.startsWith('sb') ? 'SPONSORED_BRANDS' : 'SPONSORED_PRODUCTS' }))),
   },
 }));
 
@@ -236,5 +238,22 @@ describe('targeting lists', () => {
     expect(p.records[0]).toMatchObject({ asin: 'B0C63YCMSF', recommendedAsin: 'B0C63YCMSF', product_name: 'Top converting targets', suggested_bid: 0.5 });
     const c = await advertisingService.getCategoryTargetingSuggestions('1', { marketplace_id: 'ATVPDKIKX0DER', asins: ['B0BB181SN1'] });
     expect(c).toEqual([{ category_id: '15735581', category_name: 'Full Exterior Covers', path: '/Automotive', suggested_bid: 0.5 }]);
+  });
+});
+
+describe('adding keywords to existing campaigns', () => {
+  it('sends Sponsored Brands keywords to the SB route, the rest to SP, results in order', async () => {
+    respond['createKeywords'] = (a) => (a as unknown[]).map(() => ({ code: 'SUCCESS', keywordId: 'sp' }));
+    respond['createSBKeywords'] = (a) => (a as unknown[]).map(() => ({ code: 'SUCCESS', keywordId: 'sb' }));
+    const out = await advertisingService.createKeywords('1', {
+      marketplace_id: 'ATVPDKIKX0DER',
+      keywords: [
+        { campaign_id: 'sp-1', ad_group_id: 'g1', keyword_text: 'blue shoes', match_type: 'EXACT', bid: 0.5 },
+        { campaign_id: 'sb-1', ad_group_id: 'g2', keyword_text: 'red shoes', match_type: 'PHRASE', bid: 0.6 },
+      ],
+    } as never) as unknown as { actions: Array<{ status: string }> };
+    expect((of('createKeywords')[0] as Array<{ keyword_text: string }>).map((k) => k.keyword_text)).toEqual(['blue shoes']);
+    expect((of('createSBKeywords')[0] as Array<{ keyword_text: string }>).map((k) => k.keyword_text)).toEqual(['red shoes']);
+    expect(out.actions.map((a) => a.status)).toEqual(['applied', 'applied']);
   });
 });

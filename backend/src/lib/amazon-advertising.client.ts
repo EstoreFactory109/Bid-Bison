@@ -904,9 +904,12 @@ export class AmazonAdvertisingClient {
         campaignId:  String(k.campaign_id),
         adGroupId:   String(k.ad_group_id),
         keywordText: k.keyword_text,
-        matchType:   k.match_type,
+        // /sb/keywords takes lower-case match types ("EXACT" was refused: "Keyword was
+        // specified without a valid match type", verified live).
+        // No `state`: the create refuses it ("The noted field is not allowed"); new SB
+        // keywords start enabled.
+        matchType:   String(k.match_type ?? 'exact').toLowerCase(),
         bid:         k.bid ?? this.defaultBid,
-        state:       k.state ?? 'ENABLED',
       }));
       return this.normalizeUpdateResponse(
         await this.post('/sb/keywords', body, 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT));
