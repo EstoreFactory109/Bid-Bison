@@ -17,7 +17,6 @@ const SponsoredDisplay = (props) => {
   const [selectedStep, setSelectedStep] = useState("step1");
   const [product_list, set_product_list] = useState([]);
   const [selected_product_list, set_selected_product_list] = useState([]);
-  const [targeting_list, set_targeting_list] = useState([]);
   const [selected_targeting_list, set_selected_targeting_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
 
@@ -64,7 +63,6 @@ const SponsoredDisplay = (props) => {
 
   useEffect(() => {
     GetProductList(all_filters);
-    GetTargetingList(all_filters);
   }, []);
 
   const GetProductList = async (filters) => {
@@ -82,19 +80,6 @@ const SponsoredDisplay = (props) => {
     }
   };
 
-  const GetTargetingList = async (filters) => {
-    const response = await MakeApiCall(
-      `advertising/new-campaign-creation/targeting-list${ConvertParams({ ...filters, marketplace_id: selected_marketplace })}`,
-      "get",
-      null,
-      true
-    );
-    if (response?.status) {
-      set_targeting_list((response?.data as any)?.records ?? []);
-    } else {
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
 
   const updateOptimizationStrategy = (key, value) => {
     const common_data = {
