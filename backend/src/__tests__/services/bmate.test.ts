@@ -645,3 +645,27 @@ describe('archive_campaigns', () => {
     expect(def.description).toMatch(/cannot be turned on again/);
   });
 });
+
+describe('daypartingPlan', () => {
+  it('turns days, an hour window and a percent into the page grid', async () => {
+    const { daypartingPlan } = await import('../../services/bmate-tools.service.js');
+    const p = daypartingPlan({ days: ['fri', 'mon'], from_hour: 18, to_hour: 22, change_percent: 30 });
+    expect(p.grid).toHaveLength(168);
+    const at = (d: string, h: string) => p.grid.find((g) => g.day_name === d && g.time_value === h)!.cell_value;
+    expect(at('monday', '18:00')).toBe(1.3);
+    expect(at('monday', '21:00')).toBe(1.3);
+    expect(at('monday', '22:00')).toBe(1);
+    expect(at('tuesday', '19:00')).toBe(1);
+    expect(at('friday', '20:00')).toBe(1.3);
+    expect(p.dayLabel).toBe('Mon, Fri');
+    expect(p.hourLabel).toBe('18:00 to 21:59');
+  });
+
+  it('refuses a backwards window, no change, or a change out of range', async () => {
+    const { daypartingPlan } = await import('../../services/bmate-tools.service.js');
+    expect(() => daypartingPlan({ from_hour: 22, to_hour: 18, change_percent: 20 })).toThrow(/window/);
+    expect(() => daypartingPlan({ from_hour: 1, to_hour: 5, change_percent: 0 })).toThrow(/how much/);
+    expect(() => daypartingPlan({ from_hour: 1, to_hour: 5, change_percent: -95 })).toThrow(/-90%/);
+    expect(daypartingPlan({ from_hour: 0, to_hour: 24, change_percent: -50 }).dayLabel).toBe('every day');
+  });
+});

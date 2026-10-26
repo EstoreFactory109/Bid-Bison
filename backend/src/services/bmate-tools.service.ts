@@ -305,6 +305,22 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'write', name: 'create_dayparting_schedule',
+    description: 'Propose a NEW day-parting schedule: raise or lower Sponsored Products bids by a percent on chosen days and hours (marketplace local time), every other hour unchanged. It is created switched OFF; switch_automation turns it on. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+        days: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }, description: 'Default every day.' },
+        from_hour: { type: 'integer', minimum: 0, maximum: 23, description: 'First hour changed, 0-23.' },
+        to_hour: { type: 'integer', minimum: 1, maximum: 24, description: 'Hour it stops (exclusive), 1-24. 18 to 22 means 18:00 to 21:59.' },
+        change_percent: { type: 'number', description: 'Bid change in those hours, e.g. 30 for +30%, -50 for -50%. Between -90 and +200.' },
+      },
+      required: ['name', 'campaign_ids', 'from_hour', 'to_hour', 'change_percent'], additionalProperties: false,
+    },
+  },
+  {
     kind: 'write', name: 'archive_campaigns',
     description: 'Propose ARCHIVING campaigns (up to 20): they stop for good and cannot be turned on again; Amazon keeps them for reports. Only when the admin asks to archive or remove campaigns; to stop one for now, use change_campaign with PAUSED. Creates a confirmation card.',
     parameters: {
@@ -1603,6 +1619,40 @@ export const bmateWriteTools: Record<string, {
     },
   },
 
+  create_dayparting_schedule: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['name'] ?? '').trim().slice(0, 100)) ?? '';
+      if (!name) throw new ToolRefused('Give the schedule a name.');
+      const plan = daypartingPlan(a);
+      const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
+      const campaigns: Array<{ campaign_id: string; campaign_name: string }> = [];
+      for (const id of ids) {
+        const m = await campaignMeta(ctx, id);
+        const cname = String(m['campaign_name'] ?? id);
+        if (shortAdType(String(m['ad_type'] ?? m['campaign_type'] ?? '')) !== 'SP') {
+          throw new ToolRefused(`"${noEmDash(cname)}" is not a Sponsored Products campaign. Day-parting changes Sponsored Products keyword bids only.`);
+        }
+        campaigns.push({ campaign_id: id, campaign_name: cname });
+      }
+      return {
+        summary: `Create day-parting schedule "${name}" (starts switched OFF):\n`
+          + `- Bids ${plan.percent > 0 ? '+' : ''}${plan.percent}% on ${plan.dayLabel}, ${plan.hourLabel} (marketplace time); other hours unchanged\n`
+          + `- ${campaigns.length} campaign(s): ${campaigns.slice(0, 5).map((c) => `"${noEmDash(c.campaign_name)}"`).join(', ')}${campaigns.length > 5 ? ', ...' : ''}`,
+        args: {
+          profile_name: name, campaign_type: 'SPONSORED_PRODUCTS', marketplace_id: ctx.marketplaceId,
+          campaign_list: campaigns.map((c) => ({ ...c, campaign_type: 'SPONSORED_PRODUCTS', marketplace_id: ctx.marketplaceId, ad_group: [], keyword_type: [], keyword: [] })),
+          dayparting_configuration: plan.grid,
+          days_data: Object.fromEntries(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => [d, 1])),
+          timing_data: Object.fromEntries(HOUR_LABELS.map((h) => [h, 1])),
+        },
+      };
+    },
+    async execute(ctx, a) {
+      const r = await advertisingService.createDayparting(ctx.userId, { ...a, marketplace_id: ctx.marketplaceId });
+      return { message: `Schedule created (id ${r.id}), switched off. Switch it on when ready.`, id: r.id };
+    },
+  },
+
   archive_campaigns: {
     async prepare(ctx, a) {
       const ids = [...new Set(((a['campaign_ids'] as unknown[]) ?? []).map(String))];
@@ -2295,6 +2345,38 @@ export function portfolioOutcome(raw: unknown): { actions: Array<{ status: strin
   };
   if (!ok && !errs.length) return { actions: [{ status: 'success', error: null }] };
   return { actions: [...new Array(ok).fill({ status: 'success', error: null }), ...errs.map((e) => ({ status: 'failed', error: msg(e) }))] };
+}
+
+/** The hour labels the day-parting page keys its grid by. */
+const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => (h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`));
+const DAY_NAMES: Record<string, string> = { mon: 'monday', tue: 'tuesday', wed: 'wednesday', thu: 'thursday', fri: 'friday', sat: 'saturday', sun: 'sunday' };
+
+/**
+ * A day-parting grid in the page's shape (7 days x 24 hours, `cell_value` = bid multiplier,
+ * 1 = unchanged) from plain words: days, an hour window and a percent. Pure, for the tests.
+ */
+export function daypartingPlan(a: Record<string, unknown>): {
+  grid: Array<{ day_name: string; time_value: string; cell_value: number }>; percent: number; dayLabel: string; hourLabel: string;
+} {
+  const from = Math.floor(Number(a['from_hour']));
+  const to = Math.floor(Number(a['to_hour']));
+  const percent = Math.round(Number(a['change_percent']) * 10) / 10;
+  if (!(from >= 0 && from <= 23 && to >= 1 && to <= 24 && to > from)) throw new ToolRefused('The hours must be a window like 18 to 22 (from 0 to 23, to 1 to 24, to after from).');
+  if (!Number.isFinite(percent) || percent === 0) throw new ToolRefused('Say how much to change bids in those hours, e.g. +30 or -50 percent.');
+  if (percent < -90 || percent > 200) throw new ToolRefused('Keep the change between -90% and +200%.');
+  const picked = Array.isArray(a['days']) && (a['days'] as unknown[]).length
+    ? [...new Set((a['days'] as unknown[]).map((d) => String(d).slice(0, 3).toLowerCase()).filter((d) => DAY_NAMES[d]))]
+    : Object.keys(DAY_NAMES);
+  if (!picked.length) throw new ToolRefused('Pick at least one day.');
+  const mult = Math.round((1 + percent / 100) * 100) / 100;
+  const grid = Object.entries(DAY_NAMES).flatMap(([key, day]) => Array.from({ length: 24 }, (_, h) => ({
+    day_name: day, time_value: `${String(h).padStart(2, '0')}:00`,
+    cell_value: picked.includes(key) && h >= from && h < to ? mult : 1,
+  })));
+  const order = Object.keys(DAY_NAMES);
+  const dayLabel = picked.length === 7 ? 'every day'
+    : picked.sort((x, y) => order.indexOf(x) - order.indexOf(y)).map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
+  return { grid, percent, dayLabel, hourLabel: `${String(from).padStart(2, '0')}:00 to ${String(to - 1).padStart(2, '0')}:59` };
 }
 
 /** SP / SB / SD / TV from the stored ad type. Pure, for the tests. */
