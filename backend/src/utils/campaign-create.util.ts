@@ -172,18 +172,14 @@ export function toStAdGroup(i: { campaignId: string; name: string; state?: unkno
 }
 
 /**
- * ST targets: retail categories (ASIN_CATEGORY_SIMILAR_TO) and content genres
- * (CONTENT_CATEGORY_SIMILAR_TO). ST has no product (ASIN) targeting; those are left out.
+ * ST targets: content genres (CONTENT_CATEGORY_SIMILAR_TO, e.g. "amzn1.iab-content.483").
+ * The spec also lists ASIN_CATEGORY_SIMILAR_TO, but Amazon answers "The input expression type
+ * ASIN_CATEGORY_SIMILAR_TO is not currently supported" (probed live, Oct 2026), and ST has no
+ * product targeting, so anything else is left out rather than sent to fail.
  */
 export function toStTargets(adGroupId: string, picked: Array<{ expression_type?: unknown; expression_value?: unknown }>): Array<Record<string, unknown>> {
   return picked
     .map((t) => ({ type: String(t.expression_type ?? '').toUpperCase(), value: String(t.expression_value ?? '').trim() }))
-    .filter((t) => t.value)
-    .map((t) => ({
-      type: t.type === 'CONTENT_CATEGORY_SIMILAR_TO' || t.value.startsWith('amzn1.iab-content.') ? 'CONTENT_CATEGORY_SIMILAR_TO'
-        : /CATEGORY/.test(t.type) ? 'ASIN_CATEGORY_SIMILAR_TO' : null,
-      value: t.value,
-    }))
-    .filter((t): t is { type: string; value: string } => t.type !== null)
-    .map((expr) => ({ adGroupId: String(adGroupId), state: 'ENABLED', expression: [expr] }));
+    .filter((t) => t.value && (t.type === 'CONTENT_CATEGORY_SIMILAR_TO' || t.value.startsWith('amzn1.iab-content.')))
+    .map((t) => ({ adGroupId: String(adGroupId), state: 'ENABLED', expression: [{ type: 'CONTENT_CATEGORY_SIMILAR_TO', value: t.value }] }));
 }

@@ -237,10 +237,28 @@ function countEvent(
   const ev = createAuditEvent(entity, id, action, null, { count: total, created, failed: total - created }, mode);
   if (created < total) {
     ev.status = created === 0 ? 'failed' : 'applied';
-    ev.error = `${total - created} of ${total} not added: ${String(firstFailure?.details ?? firstFailure?.code ?? 'Amazon refused them')}`;
+    ev.error = `${total - created} of ${total} not added: ${firstFailure ? amazonReason(firstFailure) : 'Amazon refused them'}`;
     logger.warn(`[createCampaign] ${entity} ${action}: ${ev.error}`);
   }
   return ev;
+}
+
+/**
+ * Amazon's reason for refusing one item, wherever this API put it: SP/SB v3 `details` or
+ * nested `errors[].errorValue.<kind>.message`, SD v2 `description`, plain `message`. A bare
+ * code ("INVALID_ARGUMENT", "Unknown error") said a field was wrong without saying which.
+ */
+export function amazonReason(item: unknown): string {
+  const e = (item ?? {}) as Record<string, any>;
+  const nested = Array.isArray(e['errors']) ? e['errors'][0] : null;
+  const fromNested = nested
+    ? (nested.message ?? Object.values((nested.errorValue ?? {}) as Record<string, any>).map((v) => v?.message).find(Boolean))
+    : null;
+  let details: unknown = e['description'] ?? e['message'] ?? fromNested;
+  if (!details && typeof e['details'] === 'string') {
+    try { details = amazonReason(JSON.parse(e['details'])); } catch { details = e['details']; }
+  }
+  return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
 }
 
 function toSbDate(value: string): string {
@@ -2034,11 +2052,11 @@ export const advertisingService = {
     if (!isDryRun) {
       try {
         let rawResult: unknown;
-        if (adType === 'SPONSORED_BRANDS') {
+        if (isSb) {
           rawResult = await client.createSBCampaign(campPayload);
-        } else if (adType === 'SPONSORED_DISPLAY') {
+        } else if (isSd) {
           rawResult = await client.createSDCampaign(campPayload);
-        } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+        } else if (isTv) {
           rawResult = await client.createTVCampaign(campPayload);
         } else {
           rawResult = await client.createCampaign(campPayload);
@@ -2051,7 +2069,7 @@ export const advertisingService = {
           ?? (Array.isArray(rawResult) ? (rawResult as Record<string, unknown>[]) : []);
         const errorList = (v3obj?.['error'] as Record<string, unknown>[] | undefined) ?? [];
         if (errorList.length && !successList.length) {
-          const details = String(errorList[0]?.['details'] ?? errorList[0]?.['message'] ?? 'Unknown error');
+          const details = amazonReason(errorList[0]);
           throw new Error(`Amazon rejected campaign: ${details}`);
         }
         const first = successList[0] ?? {};
@@ -2061,7 +2079,7 @@ export const advertisingService = {
         // the generic "no campaignId" message, which hides why Amazon refused.
         const firstCode = String(first['code'] ?? 'SUCCESS');
         if (firstCode !== 'SUCCESS' && !first['campaignId']) {
-          throw new Error(`Amazon rejected campaign: ${String(first['details'] ?? firstCode)}`);
+          throw new Error(`Amazon rejected campaign: ${amazonReason(first)}`);
         }
         campaignId = first['campaignId'] as string | undefined;
         if (!campaignId) throw new Error('Amazon did not return a campaignId, campaign may be missing required fields');
@@ -2137,11 +2155,11 @@ export const advertisingService = {
         let adGroupId: string | undefined;
         try {
           let agRaw: unknown;
-          if (adType === 'SPONSORED_BRANDS') {
+          if (isSb) {
             agRaw = await client.createSBAdGroup(agPayload);
-          } else if (adType === 'SPONSORED_DISPLAY') {
+          } else if (isSd) {
             agRaw = await client.createSDAdGroup(agPayload);
-          } else if (adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION') {
+          } else if (isTv) {
             agRaw = await client.createTVAdGroup(agPayload);
           } else {
             agRaw = await client.createSPAdGroup(agPayload);
@@ -2150,12 +2168,14 @@ export const advertisingService = {
           const agR = agRaw as Record<string, unknown>;
           const agSuccess = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['success'] as Record<string, unknown>[] | undefined)
             ?? (Array.isArray(agRaw) ? (agRaw as Record<string, unknown>[]) : []);
+          const agErrors = ((agR['adGroups'] as Record<string, unknown> | undefined)?.['error'] as Record<string, unknown>[] | undefined) ?? [];
+          if (!agSuccess.length && agErrors.length) throw new Error(`Amazon rejected ad group: ${amazonReason(agErrors[0])}`);
           const agFirst = agSuccess[0] ?? {};
           // Same as the campaign create above: SB v4 returns a normalized array whose
           // rejection carries the reason in `details`, not in a separate error list.
           const agCode = String(agFirst['code'] ?? 'SUCCESS');
           if (agCode !== 'SUCCESS' && !agFirst['adGroupId']) {
-            throw new Error(`Amazon rejected ad group: ${String(agFirst['details'] ?? agCode)}`);
+            throw new Error(`Amazon rejected ad group: ${amazonReason(agFirst)}`);
           }
           adGroupId = agFirst['adGroupId'] as string | undefined;
           if (!adGroupId) throw new Error('Amazon did not return an adGroupId, ad group may be missing required fields');
@@ -2283,7 +2303,9 @@ export const advertisingService = {
             if (!((ag['product_targeting'] as unknown[])?.length)) notes.push('No targets were chosen, so the ad group targets "similar products" (Amazon\'s contextual default).');
           }
           if (isTv) {
-            const stTargets = toStTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? []);
+            const picked = (ag['product_targeting'] as Array<Record<string, unknown>>) ?? [];
+            const stTargets = toStTargets(adGroupId, picked);
+            if (picked.length > stTargets.length) notes.push('Sponsored TV targets content genres only; product and category targets were left out.');
             if (stTargets.length) {
               const res = await client.createSTTargets(stTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
               history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', stTargets.length,
@@ -2415,7 +2437,7 @@ export const advertisingService = {
     }
 
     const summary = formatMutationSummary(finalizeMutationHistory(history));
-    return (notes.length ? { ...summary, notes: [...new Set(notes)] } : summary) as unknown as MutationResult;
+    return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 
   // ── Sponsored Brands creative ──────────────────────────────────────────────

@@ -98,7 +98,10 @@ describe('Sponsored TV create', () => {
     const out = await advertisingService.createCampaign('1', {
       marketplace_id: 'ATVPDKIKX0DER',
       campaign_data: { campaign_ad_type: 'SPONSORED_TV', name: 'TV test', state: 'PAUSED', daily_budget: 50 },
-      ad_groups_data: [{ name: 'AG', default_bid: 12, product_targeting: [{ expression_type: 'ASIN_CATEGORY_SAME_AS', expression_value: '2617941011' }] }],
+      ad_groups_data: [{ name: 'AG', default_bid: 12, product_targeting: [
+        { expression_type: 'CONTENT_CATEGORY_SIMILAR_TO', expression_value: 'amzn1.iab-content.483' },
+        { expression_type: 'ASIN_CATEGORY_SAME_AS', expression_value: '2617941011' },
+      ] }],
     } as never) as unknown as Record<string, unknown>;
 
     expect(of('createTVCampaign')[0]).toEqual({
@@ -106,8 +109,10 @@ describe('Sponsored TV create', () => {
       budgetSettings: { budget: { budgetValue: { amount: 50, budgetCurrencyCode: 'USD' }, recurrenceType: 'DAILY' } },
     });
     expect(of('createTVAdGroup')[0]).toEqual({ campaignId: 'st1', name: 'AG', state: 'ENABLED', defaultBid: { bid: 12 } });
-    expect(of('createSTTargets')[0]).toEqual([{ adGroupId: 'sg1', state: 'ENABLED', expression: [{ type: 'ASIN_CATEGORY_SIMILAR_TO', value: '2617941011' }] }]);
+    // Amazon refuses category targets for TV ("not currently supported"): genres only.
+    expect(of('createSTTargets')[0]).toEqual([{ adGroupId: 'sg1', state: 'ENABLED', expression: [{ type: 'CONTENT_CATEGORY_SIMILAR_TO', value: 'amzn1.iab-content.483' }] }]);
     expect(String(out['notes'])).toMatch(/need a video/);
+    expect(String(out['notes'])).toMatch(/content genres only/);
   });
 });
 
