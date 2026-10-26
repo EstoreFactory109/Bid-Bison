@@ -3383,7 +3383,12 @@ export const advertisingService = {
         if (spTargets.length)
           keep(await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
         if (sbKeywords.length)
-          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+          // Amazon refuses an SB keyword bid without its ad group ("Keyword was specified
+          // without an ad group id"), so it comes from the request or the synced keyword.
+          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
+            keywordId: u.keyword_id, bid: u.bid,
+            adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
+          }))));
         if (sdTargets.length)
           keep(await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
 

@@ -1334,8 +1334,6 @@ export const bmateWriteTools: Record<string, {
         const m = meta.get(String(u.keyword_id));
         if (!m) throw new ToolRefused(`Keyword ${u.keyword_id} was not found in this account. Use list_keywords to get real ids.`);
         const ctype = String(m['campaign_type'] ?? 'SPONSORED_PRODUCTS').toUpperCase();
-        // The app's SB bid path does not send the ad group Amazon requires, so it would fail.
-        if (ctype.includes('BRAND')) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" is a Sponsored Brands keyword. B Mate cannot change Sponsored Brands bids yet.`);
         // Sponsored Display bid changes have not been checked live: always ask first.
         if (ctype.includes('DISPLAY')) small = false;
         const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
@@ -1343,7 +1341,8 @@ export const bmateWriteTools: Record<string, {
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
         if (old != null && r2(old) === bid) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" already bids ${money(ctx, bid)}. Nothing would change; pick a different amount.`);
         if (old != null && bid > old * 5 && bid - old > 1) throw new ToolRefused(`${money(ctx, bid)} is more than 5 times the current ${money(ctx, old)} bid for "${labelOf(m, u.keyword_id)}". Ask the admin to confirm such a big jump in chat first, then use a smaller step.`);
-        clean.push({ keyword_id: String(u.keyword_id), bid, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
+        // Sponsored Brands needs the ad group with the bid (verified live).
+        clean.push({ keyword_id: String(u.keyword_id), bid, ...(ctype.includes('BRAND') && m['ad_group_id'] ? { ad_group_id: String(m['ad_group_id']) } : {}), campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         if (!smallMove(old, bid)) small = false;
         const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
         lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
