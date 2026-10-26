@@ -44,6 +44,14 @@ export const bmateController = {
     } catch (err) { fail(res, err, 'conversation'); }
   },
 
+  async deleteConversation(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.deleteConversation(Number(req.params['id']), accountId(req));
+      logger.info(`bmate: conversation ${data.id} deleted by admin ${adminId(req)} (${data.cancelled} open card(s) cancelled)`);
+      res.json({ success: true, message: 'Chat deleted.', data });
+    } catch (err) { fail(res, err, 'deleteConversation'); }
+  },
+
   async chat(req: Request, res: Response): Promise<void> {
     try {
       const b = req.body ?? {};

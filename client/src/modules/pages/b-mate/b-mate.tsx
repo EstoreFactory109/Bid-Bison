@@ -1,5 +1,5 @@
-import { Button, Checkbox, Empty, Input, Select, Tag, Tooltip } from "antd";
-import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip } from "antd";
+import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
@@ -7,6 +7,7 @@ import { API_BASE_URL } from "../../../core/api/endpointConfig";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import { isAdminSession } from "../../../core/auth/adminSession";
 import BetaBadge from "../../../component/beta-badge";
+import ProductMultiSelect, { type PickerProduct } from "../../../component/product-multi-select";
 import { DisplayNotification } from "../../../config";
 
 /**
@@ -261,6 +262,26 @@ function BMateChat() {
 
   const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); };
 
+  // Removed from the list for everyone; the turns stay on the server for audit, and a change
+  // still waiting in the chat is cancelled.
+  const deleteChat = (c: Conv) => {
+    Modal.confirm({
+      title: "Delete this chat?",
+      content: `"${c.title || "Chat"}" will be removed from the list. Any change still waiting in it is cancelled.`,
+      okText: "Delete",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const res = await httpClient.delete<any>(`bmate/conversations/${c.id}`, true);
+        if (!res.status) {
+          DisplayNotification("error", "B Mate", (res as any)?.message || "The chat could not be deleted.");
+          return;
+        }
+        setConvs((prev) => prev.filter((x) => x.id !== c.id));
+        if (c.id === convId) newChat();
+      },
+    });
+  };
+
   return (
     <div ref={root} className="container-fluid" style={{ height, minHeight: 420, overflowX: "hidden" }}>
       <div className="d-flex gap-4 h-100">
@@ -283,11 +304,29 @@ function BMateChat() {
                     key={c.id}
                     role="button"
                     onClick={() => void openConversation(c.id)}
-                    className={`rounded px-3 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
+                    className={`d-flex align-items-start rounded ps-3 pe-1 py-2 mb-1 fs-7 ${c.id === convId ? "bg-light-primary text-primary" : "bg-hover-light"}`}
                     style={{ cursor: "pointer" }}
                   >
-                    <div className="text-truncate">{c.title || "Chat"}</div>
-                    <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                    <div className="flex-grow-1" style={{ minWidth: 0 }}>
+                      <div className="text-truncate">{c.title || "Chat"}</div>
+                      <div className="text-muted fs-8">{new Date(c.updated_at * 1000).toLocaleString()}</div>
+                    </div>
+                    <Dropdown
+                      trigger={["click"]}
+                      placement="bottomRight"
+                      menu={{
+                        items: [{ key: "delete", danger: true, icon: <DeleteOutlined />, label: "Delete" }],
+                        onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); if (key === "delete") deleteChat(c); },
+                      }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        aria-label="Chat options"
+                        icon={<MoreOutlined />}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </Dropdown>
                   </div>
                 )) : <div className="text-muted fs-8">None yet.</div>}
               </div>
@@ -334,6 +373,14 @@ function BMateChat() {
                         <RichText text={t.msg!.content} />
                       </div>
                     </div>
+                  ) : t.action!.tool === "pick_products" ? (
+                    <ProductPickCard
+                      key={t.key}
+                      action={t.action!}
+                      marketId={marketId}
+                      active={t.action!.status === "question" && !sending}
+                      onAnswer={(answer) => void send(answer)}
+                    />
                   ) : t.action!.tool === "ask_admin" ? (
                     <QuestionCard
                       key={t.key}
@@ -503,6 +550,63 @@ function ActionCard({ action: a, marketId, deciding, onDecide }: { action: Actio
             <Button icon={<CloseOutlined />} disabled={deciding} onClick={() => onDecide(false)}>Cancel</Button>
           </div>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * B Mate asking which products: the same searchable list with pictures as the Autopilot page.
+ * The answer goes back as a chat message ("All products" or "Products: <ASINs>").
+ */
+function ProductPickCard({ action, marketId, active, onAnswer }: { action: Action; marketId: string; active: boolean; onAnswer: (answer: string) => void }) {
+  const [products, setProducts] = useState<PickerProduct[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const answered = (action.result as { answer?: string } | null)?.answer ?? null;
+  const open = action.status === "question";
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoading(true);
+    httpClient.get<any>(`rule-management/get-advertised-asins?marketplace_id=${marketId}`, {}, true).then((res) => {
+      if (cancelled) return;
+      const raw = (res as any).data?.data;
+      setProducts(res.status ? (Array.isArray(raw) ? raw : raw?.data || raw?.records || []) : []);
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [open, marketId]);
+
+  return (
+    <div className="d-flex mb-4">
+      <div className="border border-primary rounded px-4 py-3 bg-light-primary" style={{ width: 640, maxWidth: "85%", minWidth: 0, overflowWrap: "anywhere" }}>
+        <div className="fw-bold fs-6 mb-3"><QuestionCircleOutlined className="me-2 text-primary" />{action.summary.replace(/[\u2014\u2013]/g, "-")}</div>
+        {open ? (
+          <>
+            <ProductMultiSelect
+              products={products}
+              value={picked}
+              onChange={setPicked}
+              loading={loading}
+              size="middle"
+              emptyText="No product found. Type or paste an ASIN to add it."
+            />
+            <div className="d-flex gap-2 mt-3">
+              <Button type="primary" disabled={!active || !picked.length} onClick={() => onAnswer(`Products: ${picked.join(", ")}`)}>
+                Use {picked.length || ""} product{picked.length === 1 ? "" : "s"}
+              </Button>
+              <Button disabled={!active} onClick={() => onAnswer("All products")}>All products</Button>
+            </div>
+            <div className="text-muted fs-8 mt-2">Or type your own answer below.</div>
+          </>
+        ) : (
+          <div className="fs-7">
+            <Tag color={action.status === "cancelled" ? "default" : "green"} bordered={false} className="m-0">{action.status === "cancelled" ? "Cancelled" : "Answered"}</Tag>
+            {answered && <span className="ms-2">{answered}</span>}
+          </div>
+        )}
       </div>
     </div>
   );

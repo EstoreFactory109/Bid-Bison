@@ -17,7 +17,7 @@ describe('B Mate tools', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const t of BMATE_TOOLS) {
       if (t.kind === 'read') expect(typeof bmateReadTools[t.name]).toBe('function');
-      else if (t.kind === 'ask') expect(t.name).toBe('ask_admin');
+      else if (t.kind === 'ask') expect(['ask_admin', 'pick_products']).toContain(t.name);
       else {
         expect(typeof bmateWriteTools[t.name]?.prepare).toBe('function');
         expect(typeof bmateWriteTools[t.name]?.execute).toBe('function');
@@ -303,7 +303,7 @@ describe('using less AI', () => {
   it('sends the change tools only when a change may follow', async () => {
     const { wantsChange } = await import('../../services/bmate.service.js');
     for (const q of ['How is this month going?', 'Which keywords waste money?', 'Show the stock', 'Are there any alerts?']) expect(wantsChange(q), q).toBe(false);
-    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign']) expect(wantsChange(q), q).toBe(true);
+    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign', 'Throw away the Autopilot plan', 'Set up Autopilot']) expect(wantsChange(q), q).toBe(true);
   });
 
   it('drops empty fields from tool results', async () => {
@@ -423,5 +423,112 @@ describe('old refusals do not repeat', () => {
     ];
     const out = withoutRefusals(rows);
     expect(out.map((r) => r.role)).toEqual(['user']);
+  });
+});
+
+describe('Autopilot in B Mate', () => {
+  const m = { minBid: 0.02, symbol: '$' };
+  const base = {
+    marketplace_id: 'ATVPDKIKX0DER', mode: 'suggest', target_acos: 30, break_even_acos: null, bid_floor: 0.2, bid_ceiling: 2,
+    aggressiveness: 'balanced', max_actions_per_run: 50, max_bid_change_pct: 30, excluded_campaigns: [],
+    harvesting_enabled: true, negation_enabled: true, harvest_min_clicks: null, harvest_max_acos_multiple: null,
+    negation_min_clicks_no_sale: null, negation_match_type: null, dayparting_enabled: false, dayparting_min_mult: 0.6,
+    dayparting_max_mult: 1.4, dayparting_last_planned_at: null, last_planned_at: null, paused_at: null, paused_reason: null,
+    included_asins: [], monthly_budget_cap: null,
+  } as never;
+
+  it('sets Autopilot up from off, needs a target ACoS, and lets the AI pick bid limits', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(() => autopilotSettingsChange(null, { mode: 'suggest' }, m)).toThrow(/target ACoS/);
+    const c = autopilotSettingsChange(null, { mode: 'suggest', target_acos: 25, all_products: true, monthly_budget_cap: 3000 }, m);
+    expect(c.input).toEqual({ mode: 'suggest', target_acos: 25, included_asins: [], monthly_budget_cap: 3000 });
+    expect(c.lines.join('\n')).toMatch(/Switch Autopilot ON, mode "Ask me first"/);
+    expect(c.lines.join('\n')).toMatch(/set by the AI/);
+    expect(c.lines.join('\n')).not.toMatch(/[—–]/);
+  });
+
+  it('passes only what changes, and refuses a request that changes nothing', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    const c = autopilotSettingsChange(base, { target_acos: 30, monthly_budget_cap: 0, dayparting_enabled: true }, m);
+    expect(c.input).toEqual({ monthly_budget_cap: null, dayparting_enabled: true });
+    expect(() => autopilotSettingsChange(base, { target_acos: 30, harvesting_enabled: true }, m)).toThrow(/Nothing would change/);
+  });
+
+  it('checks bid limits and ASINs before a card is made', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(() => autopilotSettingsChange(base, { bid_floor: 0.01 }, m)).toThrow(/at least \$0.02/);
+    expect(() => autopilotSettingsChange(base, { bid_ceiling: 0.1 }, m)).toThrow(/above the bid floor/);
+    expect(() => autopilotSettingsChange(base, { included_asins: ['nope'] }, m)).toThrow(/ASINs/);
+    expect(autopilotSettingsChange(base, { included_asins: ['b0c1234567', 'B0C1234567'] }, m).input.included_asins).toEqual(['B0C1234567']);
+    expect(() => autopilotSettingsChange(base, { target_acos: 0 }, m)).toThrow(/percentage/);
+  });
+
+  it('switching off needs no target ACoS', async () => {
+    const { autopilotSettingsChange } = await import('../../services/bmate-tools.service.js');
+    expect(autopilotSettingsChange({ ...(base as object), target_acos: null } as never, { mode: 'off' }, m).input).toEqual({ mode: 'off' });
+  });
+
+  it('only discards or approves a plan waiting for approval, and only stops an applied one', async () => {
+    const { planActionRefusal } = await import('../../services/bmate-tools.service.js');
+    expect(planActionRefusal('discard_plan', 'staged')).toBeNull();
+    expect(planActionRefusal('discard_plan', 'applied')).toMatch(/not waiting/);
+    expect(planActionRefusal('approve_plan', 'discarded')).toMatch(/not waiting/);
+    expect(planActionRefusal('revert_plan', 'applied')).toBeNull();
+    expect(planActionRefusal('revert_plan', 'staged')).toMatch(/only an applied plan/);
+  });
+
+  it('shows a plan with campaign names, strategy names and what was left out', async () => {
+    const { planView } = await import('../../services/bmate-tools.service.js');
+    const v = planView({
+      id: 12, marketplace_id: 'ATVPDKIKX0DER', status: 'staged', source: 'ai', trigger: 'manual', snapshot: null, raw_plan: null,
+      validated_plan: JSON.stringify({ summary: 'Scale the winners', assignments: [{ campaignId: '111', presetKey: 'no-such-preset', reason: 'Low ACoS', confidence: 'high' }], harvesting: null, negation: null, notes: [] }),
+      rejections: JSON.stringify([{ code: 'CAMPAIGN_EXCLUDED', campaignId: '222', detail: 'Excluded by the seller' }, { code: 'VALUE_CLAMPED', detail: 'x' }]),
+      applied_master_ids: [], superseded_master_ids: [], model: null, input_tokens: null, output_tokens: null, error: null,
+      created_at: 1, staged_at: 1, applied_at: null,
+    }, new Map([['111', 'Brand Exact'], ['222', 'Auto Broad']]));
+    expect(v['waiting_for_approval']).toBe(true);
+    expect(v['campaigns']).toEqual([{ campaign_id: '111', campaign: 'Brand Exact', strategy: 'no-such-preset', why: 'Low ACoS', confidence: 'high' }]);
+    expect(v['left_out']).toEqual([{ campaign: 'Auto Broad', why: 'Excluded by the seller' }]);
+  });
+
+  it('describes the plan actions so the admin knows what is not undone', async () => {
+    const def = BMATE_TOOLS.find((t) => t.name === 'autopilot')!;
+    expect(JSON.stringify(def.parameters)).toMatch(/generate_plan.*discard_plan.*revert_plan/);
+    expect(toolKind('autopilot_settings')).toBe('write');
+    expect(toolKind('autopilot_status')).toBe('read');
+    expect(toolKind('pick_products')).toBe('ask');
+  });
+});
+
+describe('deleting a chat', () => {
+  it('hides the chat and cancels its waiting cards, for the account that owns it only', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: null }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }])
+      .mockResolvedValueOnce([{ affectedRows: 2 }]);
+    expect(await bmateService.deleteConversation(7, 192)).toEqual({ id: 7, cancelled: 2 });
+    expect(String(q.mock.calls[1]![0])).toMatch(/SET deleted_at = \?/);
+    expect(String(q.mock.calls[2]![0])).toMatch(/status = 'cancelled'.*status IN \('pending', 'question'\)/s);
+
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 593, deleted_at: null }]]);
+    await expect(bmateService.deleteConversation(7, 192)).rejects.toThrow(/not found/);
+
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: 123 }]]);
+    await expect(bmateService.getConversation(7, 192)).rejects.toThrow(/not found/);
+  });
+
+  it('still lists chats before the schema sync adds deleted_at', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockRejectedValueOnce(Object.assign(new Error('Unknown column'), { code: 'ER_BAD_FIELD_ERROR' }))
+      .mockResolvedValueOnce([[{ id: 1 }]]);
+    expect(await bmateService.listConversations(192)).toEqual([{ id: 1 }]);
   });
 });

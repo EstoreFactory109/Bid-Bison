@@ -17,10 +17,12 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { advertisingService } from './advertising.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
-import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
+import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { changeUndoService } from './change-undo.service.js';
-import { autopilotService, flattenBuckets } from './autopilot.service.js';
+import { autopilotService, flattenBuckets, normalizeAsins } from './autopilot.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 import { listPresetsForClient, getPresetByKey } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
@@ -162,6 +164,15 @@ export const BMATE_TOOLS: ToolDef[] = [
         multi_select: { type: 'boolean', description: 'True when the admin may pick more than one.' },
       },
       required: ['question', 'options'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'ask', name: 'pick_products',
+    description: 'Ask the admin to pick products from the account\'s advertised products, shown as a searchable list with pictures (like the Autopilot page). Use it whenever the admin must choose products, e.g. which products Autopilot looks after. Their answer comes back as "All products" or "Products: <ASINs>". After calling this, stop and wait.',
+    parameters: {
+      type: 'object',
+      properties: { question: { type: 'string', description: 'Short and clear, ending with a question mark.' } },
+      required: ['question'], additionalProperties: false,
     },
   },
   {
@@ -388,6 +399,16 @@ export const BMATE_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    kind: 'read', name: 'autopilot_status',
+    description: 'Autopilot on this marketplace: whether it is available, its status sentence (running, waiting for data, needs approval, paused, off), its settings (mode, target ACoS, bid limits, monthly budget, products, keyword harvesting and blocking, day-parting), this month\'s results and what it achieved, and its latest plans.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'autopilot_plan',
+    description: 'One Autopilot plan in detail: which AI strategy it picks for each campaign and why, keyword harvesting and blocking, and what it left out. Without plan_id: the plan waiting for approval, otherwise the newest.',
+    parameters: { type: 'object', properties: { plan_id: { type: 'integer' } }, additionalProperties: false },
+  },
+  {
     kind: 'read', name: 'sales_summary',
     description: 'Total store sales (all orders, not only ads), ad sales, ad spend, ACoS and TACoS (ad spend / total sales) for any period.',
     parameters: { type: 'object', properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam }, additionalProperties: false },
@@ -604,11 +625,32 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'autopilot',
-    description: 'Propose pausing or resuming Autopilot, or approving its plan waiting for approval (plan id from list_automations). Creates a confirmation card.',
+    description: 'Propose an Autopilot action: pause, resume, make a new plan now (generate_plan), approve a plan waiting for approval (approve_plan), throw away a plan waiting for approval (discard_plan), or stop an applied plan (revert_plan). plan_id from autopilot_status. Creates a confirmation card (pause runs straight away).',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['pause', 'resume', 'approve_plan'] }, plan_id: { type: 'integer' } },
+      properties: { action: { type: 'string', enum: ['pause', 'resume', 'generate_plan', 'approve_plan', 'discard_plan', 'revert_plan'] }, plan_id: { type: 'integer' } },
       required: ['action'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'autopilot_settings',
+    description: 'Propose setting up Autopilot (switching it on) or changing its settings. Pass only what changes. mode: suggest = "Ask me first" (plans wait for approval), auto = "Do it for me", off = switch it off. Bid floor and ceiling left out are set by the AI. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['off', 'suggest', 'auto'] },
+        target_acos: { type: 'number', description: 'Percent, e.g. 30.' },
+        break_even_acos: { type: 'number', description: 'Percent.' },
+        bid_floor: { type: 'number' },
+        bid_ceiling: { type: 'number' },
+        monthly_budget_cap: { type: 'number', description: 'Most ad spend per calendar month. 0 removes the cap.' },
+        all_products: { type: 'boolean', description: 'True: Autopilot looks after every product.' },
+        included_asins: { type: 'array', items: { type: 'string' }, maxItems: 500, description: 'Only these products (ASINs).' },
+        harvesting_enabled: { type: 'boolean', description: 'Add search terms that sell as new keywords.' },
+        negation_enabled: { type: 'boolean', description: 'Block search terms that spend with no sale.' },
+        dayparting_enabled: { type: 'boolean', description: 'Raise and lower bids by hour of the day.' },
+      },
+      additionalProperties: false,
     },
   },
   {
@@ -1204,6 +1246,40 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     };
   },
 
+  async autopilot_status(ctx) {
+    const [enabled, settings, status, kpis, outcomes, plans] = await Promise.all([
+      appSettingsRepository.getAutopilotEnabled().catch(() => false),
+      autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.status(ctx.userId, ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.kpis(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotInsightsService.outcomes(ctx.dbName, ctx.marketplaceId).catch(() => null),
+      autopilotService.listPlans(ctx.userId, { marketplace_id: ctx.marketplaceId }, 5, 0).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+    ]);
+    return {
+      available: enabled,
+      status: status ? { state: status.state, title: noEmDash(status.title), detail: status.detail ? noEmDash(status.detail) : null, plan_id: status.plan_id } : null,
+      settings: settings ? autopilotSettingsView(settings) : { mode: 'off', mode_label: AUTOPILOT_MODE_LABEL.off },
+      this_month: kpis, results: outcomes,
+      latest_plans: ((plans as { rows: Array<Record<string, unknown>> }).rows ?? []).map((p) => ({
+        plan_id: Number(p['id']), status: p['status'], summary: p['summary'] ? noEmDash(String(p['summary'])) : null,
+        campaigns: p['assignment_count'] ?? null, created_at: p['created_at'] ?? null,
+      })),
+    };
+  },
+
+  async autopilot_plan(ctx, a) {
+    let plan = a['plan_id'] != null ? await autopilotRepository.getPlanById(ctx.dbName, Number(a['plan_id'])) : null;
+    if (a['plan_id'] == null) {
+      const { rows } = await autopilotService.listPlans(ctx.userId, { marketplace_id: ctx.marketplaceId }, 10, 0);
+      const pick = rows.find((p) => p.status === 'staged') ?? rows[0];
+      plan = pick ? await autopilotRepository.getPlanById(ctx.dbName, pick.id) : null;
+    }
+    if (!plan || plan.marketplace_id !== ctx.marketplaceId) return { found: false, note: 'No Autopilot plan on this marketplace yet.' };
+    const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => []);
+    const names = new Map(meta.map((m) => [String(m['campaign_id']), String(m['campaign_name'] ?? '')]));
+    return planView(plan, names);
+  },
+
   async list_strategy_presets() {
     return {
       presets: listPresetsForClient().map((p) => ({
@@ -1747,7 +1823,7 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
   autopilot: {
     async prepare(ctx, a) {
       const s = await autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null);
-      if (!s || s.mode === 'off') throw new ToolRefused('Autopilot is not set up on this marketplace. It is set up on the Autopilot page.');
+      if (!s || s.mode === 'off') throw new ToolRefused('Autopilot is off on this marketplace. Set it up first (autopilot_settings).');
       const action = String(a['action']);
       if (action === 'pause') {
         if (s.paused_at != null) throw new ToolRefused('Autopilot is already paused.');
@@ -1757,15 +1833,62 @@ Affects ${Object.keys(camps).length} campaign(s): ${Object.values(camps).slice(0
         if (s.paused_at == null) throw new ToolRefused('Autopilot is not paused.');
         return { summary: 'Resume Autopilot', args: { action } };
       }
+      if (action === 'generate_plan') {
+        if (s.paused_at != null) throw new ToolRefused('Autopilot is paused. Resume it first.');
+        if (!(await appSettingsRepository.getAutopilotEnabled().catch(() => false))) throw new ToolRefused('Autopilot is not available on this platform yet.');
+        return {
+          summary: s.mode === 'auto'
+            ? 'Make a new Autopilot plan now. Autopilot is on "Do it for me", so the plan is applied straight away'
+            : 'Make a new Autopilot plan now. It waits for approval; nothing changes on Amazon until it is approved',
+          args: { action },
+        };
+      }
       const planId = Number(a['plan_id']);
-      const plan = await autopilotRepository.getPlanById(ctx.dbName, planId);
-      if (!plan || plan.marketplace_id !== ctx.marketplaceId) throw new ToolRefused('That plan was not found. Use list_automations.');
-      return { summary: `Approve and apply Autopilot plan #${planId}`, args: { action, plan_id: planId } };
+      const plan = Number.isFinite(planId) ? await autopilotRepository.getPlanById(ctx.dbName, planId) : null;
+      if (!plan || plan.marketplace_id !== ctx.marketplaceId) throw new ToolRefused('That plan was not found. Use autopilot_status.');
+      const refusal = planActionRefusal(action, plan.status);
+      if (refusal) throw new ToolRefused(refusal);
+      const n = plan.applied_master_ids.length;
+      if (action === 'approve_plan') return { summary: `Approve and apply Autopilot plan #${planId}`, args: { action, plan_id: planId } };
+      if (action === 'discard_plan') return { summary: `Throw away Autopilot plan #${planId} (it was never applied; nothing changes on Amazon)`, args: { action, plan_id: planId } };
+      return {
+        summary: `Stop Autopilot plan #${planId}: its ${n} strateg${n === 1 ? 'y switches' : 'ies switch'} off and the strategies it replaced switch back on. Bids already sent to Amazon stay as they are`,
+        args: { action, plan_id: planId },
+      };
     },
     async execute(ctx, a) {
-      if (a['action'] === 'pause') return autopilotService.pause(ctx.userId, ctx.marketplaceId, 'Paused by a Bid Bison admin');
-      if (a['action'] === 'resume') { await autopilotService.resume(ctx.userId, ctx.marketplaceId); return { message: 'Autopilot resumed.' }; }
+      const action = a['action'];
+      if (action === 'pause') return autopilotService.pause(ctx.userId, ctx.marketplaceId, 'Paused by a Bid Bison admin');
+      if (action === 'resume') { await autopilotService.resume(ctx.userId, ctx.marketplaceId); return { message: 'Autopilot resumed.' }; }
+      if (action === 'generate_plan') {
+        const r = await autopilotService.generatePlan(ctx.userId, ctx.dbName, ctx.marketplaceId, 'manual');
+        return { message: `Plan #${r.planId} made, status ${r.status}.`, plan_id: r.planId, status: r.status };
+      }
+      // Checked again here: the plan may have moved on since the card was made.
+      const plan = await autopilotRepository.getPlanById(ctx.dbName, Number(a['plan_id']));
+      const refusal = plan ? planActionRefusal(String(action), plan.status) : 'That plan was not found.';
+      if (refusal) throw new ToolRefused(refusal);
+      if (action === 'discard_plan') { await autopilotService.discardPlan(ctx.userId, Number(a['plan_id'])); return { message: `Plan #${a['plan_id']} thrown away.` }; }
+      if (action === 'revert_plan') {
+        const r = await autopilotService.revertPlan(ctx.userId, Number(a['plan_id']));
+        return { message: `Plan #${a['plan_id']} stopped: ${r.deactivated} switched off, ${r.restored} switched back on. Bids already sent to Amazon are unchanged.` };
+      }
       return autopilotService.activatePlan(ctx.userId, Number(a['plan_id']), ctx.dbName);
+    },
+  },
+
+  autopilot_settings: {
+    async prepare(ctx, a) {
+      const existing = await autopilotRepository.getSettings(ctx.dbName, ctx.marketplaceId).catch(() => null);
+      const change = autopilotSettingsChange(existing, a, { minBid: getBidLimits(ctx.marketplaceId).minBid, symbol: currencySymbolFor(ctx.marketplaceId) });
+      if (change.mode !== 'off' && !(await appSettingsRepository.getAutopilotEnabled().catch(() => false))) {
+        throw new ToolRefused('Autopilot is not available on this platform yet, so it cannot be switched on.');
+      }
+      return { summary: change.lines.join('\n'), args: change.input };
+    },
+    async execute(ctx, a) {
+      const saved = await autopilotService.saveSettings(ctx.userId, ctx.marketplaceId, a as Partial<AutopilotSettings>);
+      return { message: `Autopilot settings saved. Mode: ${AUTOPILOT_MODE_LABEL[saved.mode]}.`, settings: autopilotSettingsView(saved) };
     },
   },
 
@@ -2122,3 +2245,138 @@ export function outcomeLine(result: unknown): { ok: boolean; text: string } {
   return { ok: true, text: `Done. ${done} change(s) applied on Amazon.` };
 }
 
+
+// ─── Autopilot ───────────────────────────────────────────────────────────────
+
+/** The same labels the Autopilot page uses. */
+export const AUTOPILOT_MODE_LABEL: Record<AutopilotSettings['mode'], string> = { off: 'Off', suggest: 'Ask me first', auto: 'Do it for me' };
+
+/** The settings a seller would recognise, for the model. Pure, for the tests. */
+export function autopilotSettingsView(s: AutopilotSettings): Record<string, unknown> {
+  return {
+    mode: s.mode, mode_label: AUTOPILOT_MODE_LABEL[s.mode], paused: s.paused_at != null,
+    target_acos: s.target_acos, break_even_acos: s.break_even_acos, bid_floor: s.bid_floor, bid_ceiling: s.bid_ceiling,
+    monthly_budget_cap: s.monthly_budget_cap,
+    products: s.included_asins.length ? s.included_asins : 'all products',
+    harvesting_enabled: s.harvesting_enabled, negation_enabled: s.negation_enabled, dayparting_enabled: s.dayparting_enabled,
+  };
+}
+
+/**
+ * Why an action may not run on a plan in this state, or null. The service does not check:
+ * discarding an APPLIED plan would delete strategies that are running. Pure, for the tests.
+ */
+export function planActionRefusal(action: string, status: string): string | null {
+  if (action === 'approve_plan' || action === 'discard_plan') {
+    return status === 'staged' ? null : `That plan is ${status}, not waiting for approval.`;
+  }
+  if (action === 'revert_plan') return status === 'applied' ? null : `That plan is ${status}; only an applied plan can be stopped.`;
+  return null;
+}
+
+/**
+ * Checks an autopilot_settings request against the current settings and turns it into the
+ * saveSettings input plus one card line per change. Pure, for the tests.
+ */
+export function autopilotSettingsChange(
+  existing: AutopilotSettings | null,
+  a: Record<string, unknown>,
+  m: { minBid: number | null; symbol: string },
+): { input: Partial<AutopilotSettings>; lines: string[]; mode: AutopilotSettings['mode'] } {
+  const input: Partial<AutopilotSettings> = {};
+  const lines: string[] = [];
+  const cur = existing?.mode ?? 'off';
+  const money = (n: number): string => `${m.symbol}${n.toFixed(2)}`;
+  const num = (k: string): number | undefined => {
+    if (a[k] == null) return undefined;
+    const n = Number(a[k]);
+    if (!Number.isFinite(n)) throw new ToolRefused(`${k.replace(/_/g, ' ')} must be a number.`);
+    return n;
+  };
+
+  const mode = a['mode'] != null ? String(a['mode']) as AutopilotSettings['mode'] : cur;
+  if (!['off', 'suggest', 'auto'].includes(mode)) throw new ToolRefused('Mode must be off, suggest ("Ask me first") or auto ("Do it for me").');
+  if (mode !== cur) {
+    input.mode = mode;
+    lines.push(cur === 'off'
+      ? `Switch Autopilot ON, mode "${AUTOPILOT_MODE_LABEL[mode]}"${mode === 'auto' ? ' (it changes bids on Amazon by itself)' : ' (plans wait for approval)'}`
+      : mode === 'off'
+        ? 'Switch Autopilot OFF (its strategies and schedules stop)'
+        : `Mode: "${AUTOPILOT_MODE_LABEL[cur]}" to "${AUTOPILOT_MODE_LABEL[mode]}"`);
+  }
+
+  const target = num('target_acos');
+  if (target !== undefined) {
+    if (!(target > 0 && target <= 1000)) throw new ToolRefused('Target ACoS is a percentage above 0, e.g. 30 for 30%.');
+    if (target !== existing?.target_acos) { input.target_acos = target; lines.push(`Target ACoS: ${existing?.target_acos ?? 'not set'}${existing?.target_acos != null ? '%' : ''} to ${target}%`); }
+  }
+  if (mode !== 'off' && (input.target_acos ?? existing?.target_acos) == null) {
+    throw new ToolRefused('Autopilot needs a target ACoS before it can run. Ask the admin for one.');
+  }
+  const be = num('break_even_acos');
+  if (be !== undefined) {
+    if (!(be > 0)) throw new ToolRefused('Break-even ACoS must be a percentage above 0.');
+    input.break_even_acos = be; lines.push(`Break-even ACoS: ${be}%`);
+  }
+
+  const floor = num('bid_floor');
+  const ceiling = num('bid_ceiling');
+  if (floor !== undefined && !(floor > 0)) throw new ToolRefused('Bid floor must be above 0.');
+  if (floor !== undefined && m.minBid != null && floor < m.minBid) throw new ToolRefused(`Bid floor must be at least ${money(m.minBid)} on this marketplace.`);
+  if (ceiling !== undefined && !(ceiling > 0)) throw new ToolRefused('Bid ceiling must be above 0.');
+  const f = floor ?? existing?.bid_floor ?? null;
+  const c = ceiling ?? existing?.bid_ceiling ?? null;
+  if (f != null && c != null && (floor !== undefined || ceiling !== undefined) && c <= f) throw new ToolRefused('Bid ceiling must be above the bid floor.');
+  if (floor !== undefined) { input.bid_floor = floor; lines.push(`Lowest bid: ${money(floor)}`); }
+  if (ceiling !== undefined) { input.bid_ceiling = ceiling; lines.push(`Highest bid: ${money(ceiling)}`); }
+  if (mode !== 'off' && cur === 'off' && f == null && c == null) lines.push('Bid limits: set by the AI (marketplace minimum to 3x the average cost per click)');
+
+  const cap = num('monthly_budget_cap');
+  if (cap !== undefined) {
+    if (cap < 0) throw new ToolRefused('The monthly budget cannot be negative.');
+    input.monthly_budget_cap = cap === 0 ? null : cap;
+    lines.push(cap === 0 ? 'Remove the monthly budget cap' : `Monthly budget cap: ${money(cap)}`);
+  }
+
+  if (a['all_products'] === true) {
+    input.included_asins = [];
+    lines.push('Products: all products');
+  } else if (Array.isArray(a['included_asins'])) {
+    const asins = normalizeAsins(a['included_asins']);
+    if (!asins.length) throw new ToolRefused('Those do not look like ASINs (10 letters and numbers, like B0C1234567).');
+    input.included_asins = asins;
+    lines.push(`Products: ${asins.length} chosen (${asins.slice(0, 5).join(', ')}${asins.length > 5 ? ', ...' : ''})`);
+  }
+
+  for (const [k, label] of [['harvesting_enabled', 'Add search terms that sell as keywords'], ['negation_enabled', 'Block search terms that spend with no sale'], ['dayparting_enabled', 'Change bids by hour of the day']] as const) {
+    if (typeof a[k] === 'boolean' && a[k] !== existing?.[k]) { input[k] = a[k] as boolean; lines.push(`${label}: ${a[k] ? 'on' : 'off'}`); }
+  }
+
+  if (!lines.length) throw new ToolRefused('Nothing would change: Autopilot already has these settings.');
+  return { input, lines: [`Autopilot settings:`, ...lines.map((l) => `- ${l}`)], mode };
+}
+
+/** A plan as the admin would read it: each campaign's strategy and why. Pure, for the tests. */
+export function planView(plan: AutopilotPlanRow, names: Map<string, string>): Record<string, unknown> {
+  const parse = <T>(raw: string | null): T | null => { try { return raw ? JSON.parse(raw) as T : null; } catch { return null; } };
+  const p = parse<{ summary?: string; assignments?: Array<{ campaignId: string; presetKey: string; reason?: string; confidence?: string }>; harvesting?: Record<string, unknown>; negation?: Record<string, unknown>; notes?: string[] }>(plan.validated_plan);
+  const rejections = parse<Array<{ code: string; campaignId?: string; detail: string }>>(plan.rejections) ?? [];
+  const assignments = p?.assignments ?? [];
+  return {
+    found: true, plan_id: plan.id, status: plan.status,
+    waiting_for_approval: plan.status === 'staged',
+    summary: p?.summary ? noEmDash(p.summary) : null,
+    created_at: plan.created_at, applied_at: plan.applied_at,
+    campaigns: assignments.slice(0, 25).map((x) => ({
+      campaign_id: x.campaignId, campaign: names.get(String(x.campaignId)) ?? x.campaignId,
+      strategy: noEmDash(getPresetByKey(x.presetKey)?.name ?? x.presetKey), why: x.reason ? noEmDash(x.reason) : null, confidence: x.confidence ?? null,
+    })),
+    campaign_count: assignments.length,
+    harvesting: p?.harvesting ?? null, negation: p?.negation ?? null,
+    notes: (p?.notes ?? []).map((n) => noEmDash(String(n))).slice(0, 10),
+    left_out: rejections.filter((r) => r.code !== 'VALUE_CLAMPED').slice(0, 10).map((r) => ({
+      campaign: r.campaignId ? names.get(String(r.campaignId)) ?? r.campaignId : null, why: noEmDash(r.detail),
+    })),
+    error: plan.error,
+  };
+}
