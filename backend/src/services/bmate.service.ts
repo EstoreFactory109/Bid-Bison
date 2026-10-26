@@ -20,6 +20,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { noEmDash } from '../utils/plain-text.util.js';
 import { logger } from '../utils/logger.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
 import {
   BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
 } from './bmate-tools.service.js';
@@ -51,6 +52,61 @@ export function takeBackHint(tool: string, args: Record<string, unknown>): strin
   return 'Undo it on the History page.';
 }
 
+/** True for a question asking the admin to choose products. Pure, for the tests. */
+export function asksForProducts(question: string): boolean {
+  return /\b(which|what|choose|pick|select)\b[^?]*\bproducts?\b/i.test(question) && !/\b(budget|bid|keywords?|targeting|match type)\b/i.test(question);
+}
+
+/**
+ * True when the admin's recent messages name the campaign a change tool targets (by name or
+ * id), so the change is meant for that existing campaign and not a waiting proposal.
+ */
+async function namesExistingCampaign(ctx: ToolContext, args: Record<string, unknown>, adminText: string): Promise<boolean> {
+  const id = String(args['campaign_id'] ?? '').trim();
+  if (!id) return false;
+  if (adminText.includes(id)) return true;
+  const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => []);
+  const name = String(meta.find((m) => String(m['campaign_id']) === id)?.['campaign_name'] ?? '').trim().toLowerCase();
+  return mentionsCampaign(adminText, name);
+}
+
+/** True when the text mentions this campaign name (whole, case-insensitive). Pure, for the tests. */
+export function mentionsCampaign(text: string, campaignName: string): boolean {
+  const n = campaignName.trim().toLowerCase();
+  return n.length >= 3 && text.toLowerCase().includes(n);
+}
+
+/** True when the admin asks where a card is, or to see / publish it. Pure, for the tests. */
+export function asksWhereCard(text: string): boolean {
+  return /\b(where|show|see|find|give|send|can'?t|cannot|missing)\b[^.?!]*\bcards?\b|\bcards?\b[^.?!]*\b(where|missing|again|not (showing|there|visible))\b|^\s*(publish|launch|create) it\b/i.test(text);
+}
+
+/** Points to the waiting cards. Pure, for the tests. */
+export function whereCardReply(summaries: string[]): string {
+  const lines = summaries.map((s) => `- ${(s.split('\n').find((l) => l.trim()) ?? s).trim()}`);
+  return [
+    summaries.length === 1 ? 'The card is waiting at the top of this chat, under "Waiting for you":' : `${summaries.length} cards are waiting at the top of this chat, under "Waiting for you":`,
+    ...lines,
+    'Press Confirm there to do it (that publishes it on Amazon), or Cancel. Click its text to jump to the full card.',
+  ].join('\n');
+}
+
+/** Proposals where a newer one from a later message replaces the older one still waiting. */
+const REPLACEABLE_TOOLS = new Set(['create_sp_campaign', 'autopilot_settings']);
+
+/**
+ * True when the admin's latest product choice was "all products". Newest message first; a
+ * later "Products: ..." pick (the product picker's answer) wins over an earlier "all".
+ * Pure, for the tests.
+ */
+export function wantsAllProducts(newestFirst: string[]): boolean {
+  for (const m of newestFirst) {
+    if (/^\s*products:/i.test(m)) return false;
+    if (/\ball (of )?(my |the |our |these |those )?(\d+ )?products\b/i.test(m)) return true;
+  }
+  return false;
+}
+
 /** A request the admin is told "no" to, with a reason meant for them. */
 export class BmateRefused extends Error {}
 
@@ -79,6 +135,9 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
     '- At most 3 change cards per reply. For more, ask the admin which to do first.',
     '- After proposing a change card, never ask "do you want to confirm?": the card has its own Confirm and Cancel buttons. Just point to it in one line.',
+    '- Cards live only in this chat: in the conversation and pinned at the top of the chat under "Waiting for you". Never send the admin to the dashboard, the Campaigns page or anywhere else to find a card. "Publish" or "create it" means press Confirm on the card. If no card is waiting, propose it again.',
+    '- To change a detail of a card that is still waiting (its name, budget, bid, products, keywords), propose the SAME tool again with the change: the new card replaces the old one. Never apply that change to an existing campaign. Change an existing campaign only when the admin names it.',
+    '- If a confirmed change failed with an Amazon error, say what Amazon said in plain words. Only propose it again when something was changed to fix it.',
     '- To put a preset on campaigns use apply_ai_strategy. Use change_ai_strategy ONLY when the admin names an existing strategy to change; it changes every campaign of that strategy.',
     '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away: the tool result says done_automatically. Then say plainly it is done and can be undone from History. Bigger, new or permanent changes wait for Confirm. Never present a done change as waiting, or the other way round.',
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
@@ -89,6 +148,7 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     'How to ask (always the ask_admin tool, one question at a time, options built from real numbers in this account, each option with a short description):',
     '- Keyword bids: first which keywords (e.g. "Spending with no sales: 12 keywords, £84", "Best sellers under target ACoS", "One campaign"), then how much (e.g. "Lower 20%", "Lower 10%", "Raise 10%", "Raise 20%"), then propose the card.',
     '- Campaign budget or on/off: which campaign (the top spenders or the ones running out of budget, with spend and ACoS), then the amount (e.g. "+20% to £X", "+50% to £Y", "Double to £Z").',
+    '- There is NO 50-product limit anywhere. A campaign takes up to 1,000 products (Amazon\'s limit per ad group); never mention any other limit. If the admin says a proposed card is wrong (for example it has fewer products than they asked for), propose a corrected card straight away: it replaces the old one.',
     '- New campaign: for "all products" set all_products (the tool adds every active product, up to Amazon\'s 1,000 per ad group). If the card says products are already advertised elsewhere, mention it in one line. "All products" means ONE campaign holding all of them (unless the admin asks for one per product). Never make up the budget or bid: ask, offering amounts near the account\'s usual ones. Ask one at a time: which products (ALWAYS pick_products with source catalog, so the admin sees every product with its picture and can search; "All products" means all_products, "Products: ..." means those asins), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, offer keywords from search terms that already sold.',
     '- Autopilot: read autopilot_status first. To SET IT UP (it is off): ask one at a time, (1) which products with pick_products (source advertised), (2) the target ACoS (options: the account\'s 30-day ACoS marked current, and two targets near it), (3) "Ask me first" (plans wait for approval, recommended to start) or "Do it for me", (4) a monthly budget cap (two amounts near this month\'s ad spend, plus "No cap"); then one autopilot_settings card. Leave bid floor and ceiling out unless the admin gives them (the AI sets them). To CHANGE settings, pass only what changes. A plan waiting for approval: show it with autopilot_plan (campaigns, strategy, why) and offer approve_plan or discard_plan. If autopilot_status says it is not available, say so and do not propose changes.',
     '- AI strategy change: which strategy (this account\'s strategies), then ALWAYS which preset to switch to (call list_strategy_presets; options of the same ad type other than the current one, plus "Keep it, change only the target ACoS"), then target ACoS (the strategy\'s current one, marked current, and two alternatives).',
@@ -176,7 +236,7 @@ const TOPIC_CHECK_PROMPT = [
 export function obviouslyOnTopic(text: string): boolean {
   // Writing or general requests still go through the check, whatever words they mention.
   if (/\b(write|code|html|css|javascript|python|script|poem|essay|story|joke|translate|recipe)\b/i.test(text)) return false;
-  return /\b(campaigns?|ad ?groups?|keywords?|targets?|targeting|bids?|budgets?|placements?|portfolios?|search terms?|negatives?|asins?|skus?|products?|acos|roas|tacos|sales|orders?|spend|clicks|impressions|stock|inventory|alerts?|reports?|excel|download|export|strateg(y|ies)|autopilot|rules?|day-?parting|undo|history|account|store|marketplace|sponsored|amazon|bid bison)\b/i.test(text);
+  return /\b(campaigns?|ad ?groups?|keywords?|targets?|targeting|bids?|budgets?|placements?|portfolios?|search terms?|negatives?|asins?|skus?|products?|acos|roas|tacos|sales|orders?|spend|clicks|impressions|stock|inventory|alerts?|reports?|excel|download|export|strateg(y|ies)|autopilot|rules?|day-?parting|undo|history|account|store|marketplace|sponsored|amazon|bid bison|cards?|confirm|publish|proposal|proposed|pending|waiting|rename)\b/i.test(text);
 }
 
 /**
@@ -598,6 +658,14 @@ export const bmateService = {
     const [pendingRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, tool, summary FROM bmate_actions WHERE conversation_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 5`, [cid],
     );
+    const pendingCreate = (pendingRows as RowDataPacket[]).some((r) => r['tool'] === 'create_sp_campaign');
+    // "Where is the card?" while one is waiting: answered here. The model re-asked for the
+    // products and started over instead of pointing at the card.
+    if ((pendingRows as RowDataPacket[]).length && asksWhereCard(text)) {
+      await addMessage(cid, { role: 'assistant', content: whereCardReply((pendingRows as RowDataPacket[]).map((r) => String(r['summary'] ?? ''))) });
+      await recordTurn(userMessageId, usage);
+      return { conversation_id: cid };
+    }
     const pending = (pendingRows as RowDataPacket[]).map((r) => `- card #${r['id']} (${r['tool']}), waiting for Confirm: ${String(r['summary']).replace(/\n/g, ' / ').slice(0, 600)}`);
     const sys = bmateSystemPrompt({
       sellerName,
@@ -640,6 +708,9 @@ export const bmateService = {
     // "All products" means one campaign with all of them, unless the admin asked for one each.
     const recentAdmin = [text, ...firstHistory.filter((m) => m['role'] === 'user').slice(-5).map((m) => String(m['content'] ?? ''))].join(' ');
     const campaignPerProduct = /\b(each|separate|separately|per product|one (campaign )?(per|for each)|individual)\b/i.test(recentAdmin);
+    // The admin said "all products": the model used to pass the 20 ASINs it had looked up.
+    const allProducts = !campaignPerProduct && wantsAllProducts([text, ...firstHistory.filter((m) => m['role'] === 'user').slice(-5).reverse().map((m) => String(m['content'] ?? ''))]);
+    const turnStartSec = nowSec();
     /** The change tool refused earlier in this reply, if any. */
     let refusedWrite: string | null = null;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
@@ -727,7 +798,10 @@ export const bmateService = {
             // The card has its own Confirm / Cancel buttons. A question with a "Confirm" option
             // would only send the word as a chat message and run nothing.
             result = { refused: 'Do not ask the admin to confirm: the change card already has Confirm and Cancel buttons. End with one short line pointing to the card.' };
-          } else if (kind === 'ask' && call.name === 'pick_products') {
+          } else if (kind === 'ask' && (call.name === 'pick_products' || asksForProducts(String(args['question'] ?? '')))) {
+            // A "which products?" question always gets the full product picker, never 3 buttons.
+            const source = call.name === 'pick_products' ? args['source'] : /autopilot/i.test(String(args['question'] ?? '')) ? 'advertised' : 'catalog';
+            args['source'] = source;
             const question = noEmDash(String(args['question'] ?? 'Which products?').trim().slice(0, 300)) || 'Which products?';
             const [res] = await pool.query<ResultSetHeader>(
               `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at)
@@ -753,11 +827,18 @@ export const bmateService = {
             // unrelated strategy).
             result = { refused: `Your ${refusedWrite} was refused. Do not try a different kind of change instead: explain the reason to the admin in plain words and ask what they want (ask_admin).` };
           } else if (call.name === 'create_sp_campaign' && campaignsProposed >= 1 && !campaignPerProduct) {
-            result = { refused: 'Put all the chosen products into ONE campaign (the asins list takes up to 50) instead of one campaign per product. Only make separate campaigns when the admin asks for one per product.' };
+            result = { refused: 'Put all the chosen products into ONE campaign (up to 1,000 products, or all_products for every product) instead of one campaign per product. Only make separate campaigns when the admin asks for one per product.' };
+          } else if ((call.name === 'change_campaign_settings' || call.name === 'change_campaign') && pendingCreate
+            && !(await namesExistingCampaign(ctx, args, recentAdmin))) {
+            // In testing, "change the name, it'll be X" right after a campaign proposal renamed
+            // a live campaign instead of the proposed one.
+            result = { refused: 'A new campaign proposal is waiting and the admin did not name an existing campaign. They mean the proposal: call create_sp_campaign again with the change (it replaces the old card). Only change an existing campaign when the admin names it.' };
           } else if (kind === 'write' && cards >= MAX_CARDS_PER_REPLY) {
             result = { refused: `At most ${MAX_CARDS_PER_REPLY} change cards per reply. Stop and ask the admin which of the rest to do next.` };
           } else if (kind === 'write') {
-            const prepared = await bmateWriteTools[call.name]!.prepare(ctx, args);
+            const prepared = await bmateWriteTools[call.name]!.prepare(ctx, call.name === 'create_sp_campaign' && allProducts && args['all_products'] !== true
+              ? { ...args, all_products: true, asins: [] }
+              : args);
             cards++;
             if (call.name === 'create_sp_campaign') campaignsProposed++;
             const auto = prepared.auto === true && autoSmallChanges();
@@ -767,6 +848,15 @@ export const bmateService = {
               [cid, adminId, input.user_id, input.marketplace_id, call.name, JSON.stringify(prepared.args), prepared.summary,
                 auto ? 'running' : 'pending', nowSec(), auto ? nowSec() : null],
             );
+            if (!auto && REPLACEABLE_TOOLS.has(call.name)) {
+              // A corrected proposal replaces the one from an earlier message, so only one can
+              // be confirmed (otherwise both campaigns could be created).
+              await pool.query(
+                `UPDATE bmate_actions SET status = 'cancelled', result = ?, decided_at = ?
+                  WHERE conversation_id = ? AND tool = ? AND status = 'pending' AND id < ? AND created_at < ?`,
+                [JSON.stringify({ reason: 'replaced by a newer proposal' }), nowSec(), cid, call.name, res.insertId, turnStartSec],
+              );
+            }
             if (auto) {
               // Small and easy to take back: done now, no Confirm.
               const out = await runAction(res.insertId, call.name, prepared.args, input.user_id, input.marketplace_id, true);

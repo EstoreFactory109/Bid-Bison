@@ -340,6 +340,15 @@ export function mergeDynamicBidding(
   };
 }
 
+/**
+ * SP v3 campaign dates are YYYY-MM-DD. The create path's fallback (and v2-era callers) send
+ * YYYYMMDD, which v3 rejects with INVALID_ARGUMENT on startDate. Pure, for the tests.
+ */
+export function toV3Date(value: unknown): unknown {
+  const v = typeof value === 'string' ? value.trim() : value;
+  return typeof v === 'string' && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : v;
+}
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -745,13 +754,13 @@ export class AmazonAdvertisingClient {
       name:          payload['name'],
       state:         payload['state'],
       targetingType: payload['targetingType'],
-      startDate:     payload['startDate'],
+      startDate:     toV3Date(payload['startDate']),
       budget: {
         budgetType: payload['budgetType'] ?? 'DAILY',
         budget:     payload['budget'],
       },
     };
-    if (payload['endDate'])    v3['endDate']    = payload['endDate'];
+    if (payload['endDate'])    v3['endDate']    = toV3Date(payload['endDate']);
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
     if (payload['bidding'])    v3['bidding']    = payload['bidding'];
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');

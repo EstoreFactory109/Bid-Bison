@@ -1,5 +1,5 @@
 import { Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip } from "antd";
-import { ArrowUpOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { ArrowUpOutlined, CheckOutlined, PushpinFilled, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
@@ -347,6 +347,12 @@ function BMateChat() {
           </div>
 
           <div className="card-body d-flex flex-column pt-0" style={{ minHeight: 0 }}>
+            <PinnedBar
+              actions={actions}
+              deciding={deciding}
+              busy={sending}
+              onDecide={(a, approve) => void decide(a, approve)}
+            />
             <div className="flex-grow-1 pe-2" style={{ minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
               <div style={{ maxWidth: 1100, margin: "0 auto" }}>
                 {!marketId ? (
@@ -373,7 +379,9 @@ function BMateChat() {
                         <RichText text={t.msg!.content} />
                       </div>
                     </div>
-                  ) : t.action!.tool === "pick_products" ? (
+                  ) : (
+                    <div key={t.key} id={`bmate-action-${t.action!.id}`}>
+                  {t.action!.tool === "pick_products" ? (
                     <ProductPickCard
                       key={t.key}
                       action={t.action!}
@@ -397,6 +405,8 @@ function BMateChat() {
                       deciding={deciding === t.action!.id}
                       onDecide={(approve) => void decide(t.action!, approve)}
                     />
+                  )}
+                    </div>
                   ))
                 )}
                 {sending && <ThinkingIndicator />}
@@ -509,6 +519,62 @@ function UsageLine({ usage }: { usage: Usage | null }) {
           </span>
         </Tooltip>
       ) : <span className="ms-auto">Shift+Enter for a new line</span>}
+    </div>
+  );
+}
+
+/** First line of a card's summary, for the pinned bar. */
+const firstLine = (t: string): string => (t.split("\n").find((l) => l.trim()) ?? t).replace(/[\u2014\u2013]/g, "-");
+
+const jumpTo = (id: number) => document.getElementById(`bmate-action-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+
+/**
+ * Everything still waiting for the admin, pinned above the chat like a pinned chat message:
+ * changes with Confirm / Cancel right there, and an open question with a link to it. Clicking
+ * the text jumps to the full card. Hidden when nothing is waiting.
+ */
+function PinnedBar({ actions, deciding, busy, onDecide }: {
+  actions: Action[]; deciding: number | null; busy: boolean; onDecide: (a: Action, approve: boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const waiting = actions.filter((a) => a.status === "pending" || a.status === "question");
+  if (!waiting.length) return null;
+  const shown = expanded ? waiting : waiting.slice(-1);
+  return (
+    <div className="border border-warning rounded bg-light-warning px-3 py-2 mb-3 flex-shrink-0" style={{ maxWidth: 1100, width: "100%", margin: "0 auto" }}>
+      <div className="d-flex align-items-center gap-2 fs-8 fw-semibold text-gray-700 mb-1">
+        <PushpinFilled className="text-warning" />
+        {waiting.length === 1 ? "Waiting for you" : `${waiting.length} waiting for you`}
+        {waiting.length > 1 && (
+          <Button type="link" size="small" className="ms-auto p-0 fs-8" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? "Show less" : "Show all"}
+          </Button>
+        )}
+      </div>
+      <div style={{ maxHeight: expanded ? 220 : undefined, overflowY: expanded ? "auto" : undefined }}>
+        {shown.map((a) => (
+          <div key={a.id} className="d-flex align-items-center gap-2 py-1" style={{ minWidth: 0 }}>
+            <span
+              role="button"
+              className="flex-grow-1 text-truncate fs-7 text-gray-900"
+              style={{ cursor: "pointer", minWidth: 0 }}
+              title="Show the full card"
+              onClick={() => jumpTo(a.id)}
+            >
+              {a.status === "question" ? <QuestionCircleOutlined className="me-1 text-primary" /> : null}
+              {firstLine(a.summary)}
+            </span>
+            {a.status === "pending" ? (
+              <>
+                <Button size="small" type="primary" icon={<CheckOutlined />} loading={deciding === a.id} disabled={busy} onClick={() => onDecide(a, true)}>Confirm</Button>
+                <Button size="small" icon={<CloseOutlined />} disabled={deciding === a.id || busy} onClick={() => onDecide(a, false)}>Cancel</Button>
+              </>
+            ) : (
+              <Button size="small" onClick={() => jumpTo(a.id)}>Answer</Button>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

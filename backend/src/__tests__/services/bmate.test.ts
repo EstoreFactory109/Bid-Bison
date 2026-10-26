@@ -532,3 +532,52 @@ describe('deleting a chat', () => {
     expect(await bmateService.listConversations(192)).toEqual([{ id: 1 }]);
   });
 });
+
+describe('wantsAllProducts', () => {
+  it('reads the latest product choice: "all products" unless a later pick named products', async () => {
+    const { wantsAllProducts } = await import('../../services/bmate.service.js');
+    expect(wantsAllProducts(['all keywords please', 'all products,', 'Manual'])).toBe(true);
+    expect(wantsAllProducts(['but i said to add all products, there are 263 products'])).toBe(true);
+    expect(wantsAllProducts(['Products: B0C1234567', 'all products'])).toBe(false);
+    expect(wantsAllProducts(['create a campaign for my best seller'])).toBe(false);
+  });
+});
+
+describe('asksForProducts', () => {
+  it('sends "which products?" questions to the product picker, not other questions', async () => {
+    const { asksForProducts } = await import('../../services/bmate.service.js');
+    expect(asksForProducts('Which products do you want to include in the campaign?')).toBe(true);
+    expect(asksForProducts('Which product would you like to create a manual campaign for?')).toBe(true);
+    expect(asksForProducts('What should be the daily budget for the new campaign?')).toBe(false);
+    expect(asksForProducts('Which keywords should target these products?')).toBe(false);
+  });
+});
+
+describe('mentionsCampaign', () => {
+  it('only treats a change as aimed at an existing campaign when the admin named it', async () => {
+    const { mentionsCampaign } = await import('../../services/bmate.service.js');
+    expect(mentionsCampaign("change the name, it'll be b-mate-campaign-test001", 'sp-manual-auto-tactik-top-tj-bulktierbid')).toBe(false);
+    expect(mentionsCampaign('rename SP-Manual-Auto-TACTIK-Top-TJ-BulkTierBid to test', 'SP-Manual-Auto-TACTIK-Top-TJ-BulkTierBid')).toBe(true);
+    expect(mentionsCampaign('rename it', '')).toBe(false);
+  });
+
+  it('treats questions about cards and publishing as on topic', async () => {
+    const { obviouslyOnTopic } = await import('../../services/bmate.service.js');
+    expect(obviouslyOnTopic("where is the card, can't show the card, give me again, and publish it")).toBe(true);
+  });
+});
+
+describe('asksWhereCard', () => {
+  it('spots "where is the card" and "publish it", and points to the pinned cards', async () => {
+    const { asksWhereCard, whereCardReply } = await import('../../services/bmate.service.js');
+    expect(asksWhereCard("where is the card, can't show the card, give me again, and publish it")).toBe(true);
+    expect(asksWhereCard('i want to publish the campaign so give me the card where i need to accept')).toBe(true);
+    expect(asksWhereCard('publish it')).toBe(true);
+    expect(asksWhereCard('how are sales this month?')).toBe(false);
+    const r = whereCardReply(['Create Sponsored Products campaign "x"\nDaily budget $10.00']);
+    expect(r).toMatch(/Waiting for you/);
+    expect(r).toMatch(/- Create Sponsored Products campaign "x"/);
+    expect(r).not.toMatch(/Daily budget/);
+    expect(r).not.toMatch(/[\u2014\u2013]/);
+  });
+});
