@@ -32,6 +32,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
 import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { describeForTool } from './bmate-describe.js';
+import { sdAudienceItems } from '../utils/campaign-create.util.js';
 
 export interface ToolContext {
   userId: string;
@@ -302,6 +303,22 @@ export const BMATE_TOOLS: ToolDef[] = [
         reason: { type: 'string' },
       },
       required: ['campaign_id'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'create_sd_campaign',
+    description: 'Propose a new Sponsored Display campaign for chosen products (ASINs, max 100). goal: page_visits (cost per click, default), conversions (cost per click) or reach (cost per 1,000 viewable impressions). who: related_pages (shown on similar product pages, default) or past_shoppers (shoppers who viewed your products in the last 30 days or bought them in the last year). daily_budget and default_bid must be what the admin chose; the bid must be under half the budget. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        campaign_name: { type: 'string' },
+        asins: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 },
+        daily_budget: { type: 'number' },
+        default_bid: { type: 'number' },
+        goal: { type: 'string', enum: ['page_visits', 'conversions', 'reach'] },
+        who: { type: 'string', enum: ['related_pages', 'past_shoppers'] },
+      },
+      required: ['campaign_name', 'asins', 'daily_budget', 'default_bid'], additionalProperties: false,
     },
   },
   {
@@ -1543,17 +1560,7 @@ export const bmateWriteTools: Record<string, {
         .filter((k) => String(k.text ?? '').trim());
       if (targeting === 'MANUAL' && !keywords.length) throw new ToolRefused('A manual campaign needs keywords. Ask the admin which keywords to target, or make it AUTO.');
       // SP product ads need the seller's SKU; find it from the account's own reports.
-      const pool = getTenantPool(ctx.dbName);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT UPPER(asin) AS asin, MAX(sku) AS sku FROM (
-           SELECT advertised_asin AS asin, advertised_sku AS sku FROM sp_advertised_product_report WHERE marketplace_id = ? AND advertised_asin IN (${marks(asins.length)})
-           UNION ALL SELECT asin1, seller_sku FROM product_report_data WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)})
-         ) x WHERE sku IS NOT NULL AND sku <> '' GROUP BY UPPER(asin)`,
-        [ctx.marketplaceId, ...asins, ctx.marketplaceId, ...asins],
-      );
-      const skuOf = new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), String(r['sku'])]));
-      const missing = asins.filter((x) => !skuOf.has(x));
-      if (missing.length) throw new ToolRefused(`No SKU found in this account for ${missing.join(', ')}. Use list_products to pick products this seller sells.`);
+      const skuOf = await skusFor(ctx, asins);
       const negs = ((a['negative_keywords'] as string[]) ?? []).map((t) => String(t).trim()).filter(Boolean);
       const summary = [
         `Create Sponsored Products campaign "${name}" (${targeting === 'AUTO' ? 'automatic' : 'manual'} targeting)`,
@@ -1645,6 +1652,50 @@ export const bmateWriteTools: Record<string, {
     },
     async execute(ctx, a) {
       return advertisingService.updateCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
+    },
+  },
+
+  create_sd_campaign: {
+    async prepare(ctx, a) {
+      const name = noEmDash(String(a['campaign_name'] ?? '').trim().slice(0, 128)) ?? '';
+      if (!name) throw new ToolRefused('The campaign needs a name.');
+      const budget = r2(Number(a['daily_budget']));
+      const bid = r2(Number(a['default_bid']));
+      const check = sdCampaignCheck(budget, bid);
+      if (check) throw new ToolRefused(check);
+      const norm = await accountNorms(ctx);
+      const tooHigh = checkAgainstNorms(budget, bid, norm);
+      if (tooHigh) throw new ToolRefused(`${tooHigh} Ask the admin (ask_admin) with amounts near the usual ones.`);
+      const asins = [...new Set(((a['asins'] as unknown[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))].slice(0, 100);
+      if (!asins.length) throw new ToolRefused('Say which products to advertise.');
+      const skuOf = await skusFor(ctx, asins);
+      const goal = a['goal'] === 'reach' ? 'REACH' : a['goal'] === 'conversions' ? 'CONVERSIONS' : 'PAGE_VISITS';
+      const past = a['who'] === 'past_shoppers';
+      const targets = past
+        ? sdAudienceItems({}).filter((t) => t['id'] === 'views-exact-30' || t['id'] === 'purchases-exact-365')
+        : [];
+      return {
+        summary: [
+          `Create Sponsored Display campaign "${name}"`,
+          `Daily budget ${money(ctx, budget)}, bid ${money(ctx, bid)} ${goal === 'REACH' ? 'per 1,000 viewable impressions' : 'per click'}, goal: ${goal === 'REACH' ? 'reach' : goal === 'CONVERSIONS' ? 'conversions' : 'page visits'}`,
+          past ? 'Shown to shoppers who viewed these products (last 30 days) or bought them (last year)' : 'Shown on product pages similar to these products',
+          `Products (${asins.length}): ${asins.slice(0, 8).join(', ')}${asins.length > 8 ? ', ...' : ''}`,
+        ].join('\n'),
+        args: {
+          campaign_data: {
+            campaign_ad_type: 'SPONSORED_DISPLAY', name, daily_budget: budget, state: 'ENABLED',
+            optimization_strategy: goal, cost_per_click: bid, tactic: past ? 'T00030' : 'T00020',
+          },
+          ad_groups_data: [{
+            name: `${name} - Ad Group`, state: 'ENABLED', default_bid: bid,
+            product_ads: asins.map((x) => ({ asin: x, sku: skuOf.get(x) })),
+            product_targeting: targets.map((t) => ({ expression_type: t['expression_type'], expression_value: t['expression_value'], expression: t['expression'] })),
+          }],
+        },
+      };
+    },
+    async execute(ctx, a) {
+      return advertisingService.createCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
     },
   },
 
@@ -2466,6 +2517,14 @@ export function bidRuleForm(a: Record<string, unknown>, c: { minBid: number; nam
   };
 }
 
+/** Amazon's SD rules for a new campaign's money (verified live). Null when fine. Pure, for the tests. */
+export function sdCampaignCheck(budget: number, bid: number): string | null {
+  if (!(budget >= 1)) return 'A Sponsored Display daily budget must be at least 1.';
+  if (!(bid >= 0.02)) return 'The bid must be at least 0.02.';
+  if (bid >= budget / 2) return `Amazon needs the bid under half the daily budget: with a budget of ${budget}, keep the bid under ${(budget / 2).toFixed(2)}.`;
+  return null;
+}
+
 /** The hour labels the day-parting page keys its grid by. */
 const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => (h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`));
 const DAY_NAMES: Record<string, string> = { mon: 'monday', tue: 'tuesday', wed: 'wednesday', thu: 'thursday', fri: 'friday', sat: 'saturday', sun: 'sunday' };
@@ -2502,6 +2561,21 @@ export function daypartingPlan(a: Record<string, unknown>): {
 export function shortAdType(t: string): 'SP' | 'SB' | 'SD' | 'TV' {
   const u = t.toUpperCase();
   return u.includes('BRAND') ? 'SB' : u.includes('DISPLAY') ? 'SD' : u.includes('TV') || u.includes('TELEVISION') ? 'TV' : 'SP';
+}
+
+/** Each ASIN's seller SKU from the account's own reports; refuses ASINs this seller has no SKU for. */
+async function skusFor(ctx: ToolContext, asins: string[]): Promise<Map<string, string>> {
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT UPPER(asin) AS asin, MAX(sku) AS sku FROM (
+       SELECT advertised_asin AS asin, advertised_sku AS sku FROM sp_advertised_product_report WHERE marketplace_id = ? AND advertised_asin IN (${marks(asins.length)})
+       UNION ALL SELECT asin1, seller_sku FROM product_report_data WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)})
+     ) x WHERE sku IS NOT NULL AND sku <> '' GROUP BY UPPER(asin)`,
+    [ctx.marketplaceId, ...asins, ctx.marketplaceId, ...asins],
+  );
+  const skuOf = new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), String(r['sku'])]));
+  const missing = asins.filter((x) => !skuOf.has(x));
+  if (missing.length) throw new ToolRefused(`No SKU found in this account for ${missing.join(', ')}. Use list_products to pick products this seller sells.`);
+  return skuOf;
 }
 
 async function campaignMeta(ctx: ToolContext, cid: string): Promise<RowDataPacket> {

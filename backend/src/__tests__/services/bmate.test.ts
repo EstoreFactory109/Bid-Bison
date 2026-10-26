@@ -669,3 +669,13 @@ describe('daypartingPlan', () => {
     expect(daypartingPlan({ from_hour: 0, to_hour: 24, change_percent: -50 }).dayLabel).toBe('every day');
   });
 });
+
+describe('create_sd_campaign checks', () => {
+  it('keeps the bid under half the budget, as Amazon requires', async () => {
+    const { sdCampaignCheck } = await import('../../services/bmate-tools.service.js');
+    expect(sdCampaignCheck(5, 1)).toBeNull();
+    expect(sdCampaignCheck(1, 1)).toMatch(/under half/);
+    expect(sdCampaignCheck(0.5, 0.1)).toMatch(/at least 1/);
+    expect(toolKind('create_sd_campaign')).toBe('write');
+  });
+});
