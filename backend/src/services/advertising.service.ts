@@ -705,7 +705,7 @@ function matchTypeLabel(v: unknown): string {
 function campaignChanges(
   marketplaceId: string,
   campaignId: string,
-  sent: { state?: string; budget?: number },
+  sent: { state?: string; budget?: number; name?: string },
   before: { name: string | null; ad_type: string | null; state: string | null; budget: number | null } | undefined,
 ): ChangeEventInput[] {
   const common = {
@@ -721,6 +721,11 @@ function campaignChanges(
   const out: ChangeEventInput[] = [];
   if (sent.state !== undefined) out.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: sent.state });
   if (sent.budget !== undefined) out.push({ ...common, field: 'budget', old_value: before?.budget ?? null, new_value: sent.budget });
+  // A rename is recorded too, so it shows in History and can be undone (it used to leave no
+  // trace: one wrong rename could not be found or taken back).
+  if (sent.name !== undefined && sent.name !== '' && sent.name !== before?.name) {
+    out.push({ ...common, field: 'name', old_value: before?.name ?? null, new_value: sent.name });
+  }
   return out;
 }
 
@@ -2688,8 +2693,15 @@ export const advertisingService = {
           event.status = 'applied';
           event.new_value = { ...payload, api_result: result };
           changeEventService.recordInBackground(dbName, campaignChanges(
-            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget }, before,
+            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before,
           ));
+          if (body.campaign_name) {
+            // The list shows the new name straight away instead of after the nightly sync.
+            await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query(
+              'UPDATE all_campaign_list SET campaign_name = ? WHERE campaign_id = ? AND marketplace_id = ?',
+              [body.campaign_name, body.campaign_id, body.marketplace_id],
+            ).catch(() => undefined);
+          }
           // Write confirmed state change to DB
           if (body.state) {
             try {

@@ -17,7 +17,7 @@ export type ChangeAdType = 'SP' | 'SB' | 'SD';
 export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
   | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
-export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy';
+export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name';
 export type ChangeSource = 'you' | 'rule' | 'autopilot' | 'stock_guard' | 'harvest' | 'dayparting' | 'old_record';
 
 export interface ChangeEventInput {

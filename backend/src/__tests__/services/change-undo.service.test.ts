@@ -188,3 +188,15 @@ describe('no em dashes in what a seller reads', () => {
     expect(plainNames(row({ entity_label: 'shoes — red' })).entity_label).toBe('shoes — red');
   });
 });
+
+describe('campaign renames', () => {
+  const renamed = row({ entity_type: 'campaign', entity_id: 'c-1', entity_label: 'New name', field: 'name', old_value: 'Old name', new_value: 'New name' });
+
+  it('can be undone like a budget or on/off change', () => {
+    expect(cantUndoReason(renamed, 10)).toBeNull();
+  });
+
+  it('says the old name is back', () => {
+    expect(doneMessage(renamed, '$')).toBe('Done! It is called "Old name" again.');
+  });
+});

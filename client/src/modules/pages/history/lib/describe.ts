@@ -185,6 +185,14 @@ export function describe(i: HistoryItem, currency: string): Described {
     return { ...base, kind: "removed", title: `${capital(thing)} was removed`, fromTo: null };
   }
 
+  if (i.field === "name") {
+    return {
+      ...base, kind: "other",
+      title: `Campaign renamed from ${q(i.old_value)} to ${q(i.new_value)}`,
+      fromTo: null,
+    };
+  }
+
   if (i.field === "strategy") {
     return {
       ...base, kind: "schedule",
@@ -211,6 +219,7 @@ export function undoQuestion(i: HistoryItem, currency: string): { question: stri
   }
   if (i.field === "bid") return { question: `Put the bid back to ${money(i.old_value, currency)}?`, warning: null };
   if (i.field === "budget") return { question: `Put the daily budget back to ${money(i.old_value, currency)}?`, warning: null };
+  if (i.field === "name") return { question: `Rename it back to ${q(i.old_value)}?`, warning: null };
   if (i.field === "state") {
     return String(i.old_value).toUpperCase() === "PAUSED"
       ? { question: `Pause ${thingName(i)} again?`, warning: null }
