@@ -29,6 +29,8 @@ import { validateSettings } from '../utils/autopilot-guard.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { STOCK_RULE_NAME, STOCK_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { summarizeStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import { USER_TYPE } from '../constants/user-types.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
@@ -247,6 +249,11 @@ async function createStockRule(
   );
   const found = (existing as RowDataPacket[])[0];
   if (found) return Number(found['id']);
+  // Nor beside a rule the seller made on the Stock Rules page for every product: both would
+  // pause the same ads (That Mouse had two identical stock rules, both on).
+  const sameScope = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch(() => []))
+    .find((r) => summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
+  if (sameScope) return sameScope.id;
 
   const ts = nowSec();
   const [master] = await pool.query<ResultSetHeader>(
@@ -271,9 +278,9 @@ async function createStockRule(
     `INSERT INTO rule_management
        (master_rule_id, rule_name, rule_type, bid_change_type, campaign_list,
         asin_included, criteria, negative_criteria, filtered_by, time_periods,
-        created_at, updated_at)
-     VALUES (?, ?, 'products', 'paused', '{}', '[]', ?, ?, '[]', '[]', ?, ?)`,
-    [masterId, STOCK_RULE_NAME, JSON.stringify(criteria), JSON.stringify(negative), ts, ts],
+        rule_status, marketplace_id, created_at, updated_at)
+     VALUES (?, ?, 'products', 'paused', '{}', '[]', ?, ?, '[]', '[]', 'ACTIVE', ?, ?, ?)`,
+    [masterId, STOCK_RULE_NAME, JSON.stringify(criteria), JSON.stringify(negative), marketplaceId, ts, ts],
   );
 
   return masterId;

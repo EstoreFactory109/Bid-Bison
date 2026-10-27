@@ -10,6 +10,7 @@ import {
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { capBid } from '../utils/max-bid.util.js';
+import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
@@ -264,6 +265,27 @@ export function amazonReason(item: unknown): string {
     try { details = amazonReason(JSON.parse(e['details'])); } catch { details = e['details']; }
   }
   return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
+}
+
+/** A request refused because it conflicts with existing data (HTTP 409). */
+export class RuleConflictError extends Error {}
+
+/**
+ * Refuses a second stock rule that watches exactly the same products as an existing one:
+ * both would pause (and resume) the same ads, so they act twice. That Mouse had two identical
+ * stock rules, both on. A rule with different products, or narrower ones, is allowed.
+ */
+async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRuleInput>, selfId: number | null): Promise<void> {
+  if (body.rule_type !== 'inventory' || !body.marketplace_id || !body.sub_rules?.length) return;
+  const scope = summarizeStockRule(body.sub_rules as unknown as Record<string, unknown>[]).scope;
+  const existing = await advertisingRepository.listStockRulesWithSubs(dbName, body.marketplace_id).catch(() => []);
+  const clash = existing.find((r) => r.id !== selfId && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === scope);
+  if (clash) {
+    throw new RuleConflictError(
+      `The stock rule "${clash.name}" already watches the same products${clash.rule_status === 'ACTIVE' ? '' : ' (it is off)'}. ` +
+      'Two rules on the same products pause them twice, so edit that rule instead.',
+    );
+  }
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
@@ -1623,6 +1645,25 @@ export const advertisingService = {
       schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
     }));
 
+    // Stock rules: each row carries its levels as the guard reads them and the other rules
+    // that watch the same products, so the list never shows a level the engine cannot use
+    // and two rules pausing the same products twice are visible.
+    if (q.rule_type === 'inventory' && q.marketplace_id) {
+      const all = await advertisingRepository.listStockRulesWithSubs(dbName, q.marketplace_id).catch(() => []);
+      const summaries = all.map((r) => ({ id: r.id, name: r.name, rule_status: r.rule_status, ...summarizeStockRule(r.subs as Record<string, unknown>[]) }));
+      const same = sameScopeRules(summaries);
+      const byId = new Map(summaries.map((s) => [s.id, s]));
+      for (const row of parsed as Record<string, unknown>[]) {
+        const s = byId.get(Number(row['id']));
+        if (!s) continue;
+        row['stock'] = {
+          pause_below_days: s.pause_below_days,
+          resume_at_days: s.resume_at_days,
+          same_products_as: (same.get(s.id) ?? []).map((o) => ({ id: o.id, name: o.name, rule_status: o.rule_status })),
+        };
+      }
+    }
+
     return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
   },
 
@@ -1645,6 +1686,7 @@ export const advertisingService = {
   async createRule(userId: string, body: MasterRuleInput) {
     const { dbName } = await requireDb(userId);
     assertAdTypeSupported(body);
+    await assertNoSameScopeStockRule(dbName, body, null);
     const masterId = await advertisingRepository.createMasterRule(dbName, {
       name:                  body.name,
       description:           buildRuleDescription(body),
@@ -1676,6 +1718,11 @@ export const advertisingService = {
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     assertAdTypeSupported(body);
+    await assertNoSameScopeStockRule(dbName, {
+      ...body,
+      rule_type: body.rule_type ?? (master as Record<string, unknown>)['rule_type'] as MasterRuleInput['rule_type'],
+      marketplace_id: body.marketplace_id ?? String((master as Record<string, unknown>)['marketplace_id'] ?? ''),
+    }, ruleId);
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, {
       name:               body.name,

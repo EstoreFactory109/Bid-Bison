@@ -362,9 +362,9 @@ async function upsertHarvestRule(
       `INSERT INTO rule_management
          (master_rule_id, rule_name, rule_type, campaign_list, criteria, negative_criteria,
           move_to_negative_targeting_ids, move_to_negative_targeting_type,
-          filtered_by, time_periods, created_at, updated_at)
-       VALUES (?, ?, 'search_term', ?, ?, ?, ?, ?, '[]', '[]', ?, ?)`,
-      [masterId, HARVEST_RULE_NAME, ...subValues.slice(0, 5), ts, ts],
+          filtered_by, time_periods, rule_status, marketplace_id, created_at, updated_at)
+       VALUES (?, ?, 'search_term', ?, ?, ?, ?, ?, '[]', '[]', 'ACTIVE', ?, ?, ?)`,
+      [masterId, HARVEST_RULE_NAME, ...subValues.slice(0, 5), marketplaceId, ts, ts],
     );
   }
 

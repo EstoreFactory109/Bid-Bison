@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { advertisingService } from '../services/advertising.service.js';
+import { advertisingService, RuleConflictError } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
 import { describeError } from '../utils/error-cause.util.js';
 import { escapeCsvField } from '../utils/export.util.js';
@@ -372,7 +372,7 @@ export const advertisingController = {
       logger.error(`createRule: failed for user ${req.user!.id}`, {
         name: b?.name, rule_type: b?.rule_type, marketplace_id: b?.marketplace_id, error: msg,
       });
-      res.status(500).json({ success: false, message: msg });
+      res.status(err instanceof RuleConflictError ? 409 : 500).json({ success: false, message: msg });
     }
   },
 
@@ -386,7 +386,7 @@ export const advertisingController = {
       res.status(200).json({ success: true, message: 'Rule updated successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      const status = msg.includes('not found') ? 404 : 500;
+      const status = err instanceof RuleConflictError ? 409 : msg.includes('not found') ? 404 : 500;
       logger.error(`updateRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }

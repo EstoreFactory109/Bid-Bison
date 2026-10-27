@@ -771,6 +771,8 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       }
     }
 
+    // A NULL status counts as active: Autopilot's rule was written with raw SQL that left the
+    // sub-rule's status empty, so this sweep skipped it (the master's status is the switch).
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria, negative_criteria,
               campaign_list, filtered_by,
@@ -779,7 +781,7 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
               exclude_campaigns
        FROM rule_management
        WHERE master_rule_id = ? AND rule_type = 'search_term'
-         AND deleted_at IS NULL AND rule_status = 'ACTIVE'`,
+         AND deleted_at IS NULL AND (rule_status = 'ACTIVE' OR rule_status IS NULL)`,
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
 

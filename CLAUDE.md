@@ -767,6 +767,12 @@ Tenant table `account_max_bids` (one row per marketplace and SP/SB/SD; `max_bid`
 - **vCPM is never capped:** SB/SD campaigns whose report `cost_type` is vcpm (last 90 days), and SD Reach campaigns being created. TV is not covered.
 - **Bids already above it:** listed on the page; with `lower_existing` they are lowered on save and after every daily bid sync (`maxBidService.enforceAfterSync`, History source `max_bid`, skipped while the subscription is paused).
 
+### 4.7a-5 Stock Rules list and duplicates
+
+- `GET rule-management/get-rules?rule_type=inventory` gives each row `stock: { pause_below_days, resume_at_days, same_products_as }`, read exactly as the inventory guard reads it (`utils/stock-rule.util.ts`). The list shows "Not set" (the rule pauses nothing) instead of "-", and the edit form no longer prefills its default 14 for a level it cannot read.
+- A stock rule on exactly the same products as another (same campaigns and ASINs, or both "all products") is refused on create and save (`assertNoSameScopeStockRule`, 409), flagged in the list, and Autopilot's stock rule is not created beside a seller's all-products rule.
+- Sub-rules with a NULL `rule_status` count as active in the rule-evaluation and harvesting sweeps: Autopilot's stock and harvesting rules were inserted without one and were skipped by the scheduled runs. New inserts set it.
+
 ### 4.7b History page (every change, one undo per change)
 
 `/history` (seller route + top-level sidebar item) lists every change to the seller's ads, newest first, with an Undo per row.

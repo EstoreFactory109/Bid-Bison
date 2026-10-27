@@ -2839,7 +2839,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // The scheduled sweep still only runs ACTIVE sub-rules (unchanged).
     const subWhere = data.masterRuleId
       ? 'master_rule_id = ? AND deleted_at IS NULL'
-      : 'master_rule_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"';
+      // NULL counts as active: the master's status is the switch, and the stock and harvesting
+      // rules Autopilot wrote with raw SQL left the sub-rule's status empty, so the scheduled
+      // sweep silently skipped them.
+      : 'master_rule_id = ? AND deleted_at IS NULL AND (rule_status = "ACTIVE" OR rule_status IS NULL)';
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria, negative_criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,

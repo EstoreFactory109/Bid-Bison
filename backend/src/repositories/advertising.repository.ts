@@ -1721,6 +1721,31 @@ export const advertisingRepository = {
     return result.insertId;
   },
 
+  /**
+   * Every live stock rule of a marketplace with its sub-rules, for the Stock Rules list
+   * (levels as the guard reads them) and the same-products check.
+   */
+  async listStockRulesWithSubs(dbName: string, marketplaceId: string): Promise<Array<{
+    id: number; name: string; rule_status: string; subs: RowDataPacket[];
+  }>> {
+    const pool = getTenantPool(dbName);
+    const [masters] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, rule_status FROM master_rule_data
+        WHERE rule_type = 'inventory' AND marketplace_id = ? AND deleted_at IS NULL`,
+      [marketplaceId],
+    );
+    if (!masters.length) return [];
+    const [subs] = await pool.query<RowDataPacket[]>(
+      `SELECT master_rule_id, rule_type, criteria, negative_criteria, campaign_list, asin_included, filtered_by
+         FROM rule_management WHERE master_rule_id IN (?) AND deleted_at IS NULL ORDER BY id ASC`,
+      [masters.map((m) => m['id'])],
+    );
+    return masters.map((m) => ({
+      id: Number(m['id']), name: String(m['name'] ?? ''), rule_status: String(m['rule_status'] ?? ''),
+      subs: subs.filter((s) => Number(s['master_rule_id']) === Number(m['id'])),
+    }));
+  },
+
   async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(`DELETE FROM rule_management WHERE master_rule_id = ?`, [masterId]);

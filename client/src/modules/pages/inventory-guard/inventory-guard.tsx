@@ -222,6 +222,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
           <div className="text-muted fs-8">
             {row?.rule_mode === "manual" ? "Manual, runs on demand" : "Checked daily"}
           </div>
+          {/* Another rule on exactly the same products: both pause (and resume) the same ads. */}
+          {row?.stock?.same_products_as?.length > 0 && (
+            <Tooltip title={`Two rules on the same products pause them twice. Turn one off or delete it. Same products as: ${row.stock.same_products_as.map((o: any) => `"${o.name}"${o.rule_status === "ACTIVE" ? "" : " (off)"}`).join(", ")}`}>
+              <Tag color="orange" bordered={false} className="mt-1">Same products as another rule</Tag>
+            </Tooltip>
+          )}
           {/* On but manual looks like it is watching stock and is not: it only runs on Run. */}
           {row?.rule_mode === "manual" && row?.rule_status === "ACTIVE" && (
             <Tooltip title={'This rule is on, but it never runs by itself. Edit it and turn on "Checked daily" so it watches your stock every day.'}>
@@ -235,15 +241,22 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
       title: "Pause below",
       width: 120,
       render: (row: any) => {
-        const d = daysFrom(subOf(row)?.criteria);
-        return d ? <Tag color="volcano" bordered={false}>{d} days</Tag> : "-";
+        // The level as the stock guard reads it (from the list itself); the per-rule detail
+        // is only a fallback for an older server.
+        const d = row?.stock ? (row.stock.pause_below_days ?? "") : daysFrom(subOf(row)?.criteria);
+        if (d !== "") return <Tag color="volcano" bordered={false}>{d} days</Tag>;
+        return (
+          <Tooltip title="This rule has no pause level Bid Bison can read, so it never pauses anything. Edit it and save a level.">
+            <Tag color="red" bordered={false}>Not set</Tag>
+          </Tooltip>
+        );
       },
     },
     {
       title: "Re-enable at",
       width: 130,
       render: (row: any) => {
-        const d = daysFrom(subOf(row)?.negative_criteria);
+        const d = row?.stock ? (row.stock.resume_at_days ?? "") : daysFrom(subOf(row)?.negative_criteria);
         return d ? (
           <Tag color="green" bordered={false}>{d} days</Tag>
         ) : (
