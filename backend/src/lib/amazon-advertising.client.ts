@@ -2349,6 +2349,37 @@ export class AmazonAdvertisingClient {
    * `states` is passed as a stateFilter AND re-checked by the caller, so a filter
    * Amazon ignores cannot quietly widen what gets paused.
    */
+  /**
+   * Every SP product ad of the profile in the given states (POST /sp/productAds/list with a
+   * stateFilter, paged by nextToken). For "products with stock and no campaign".
+   */
+  async listAllSpProductAds(states: string[] = ['ENABLED']): Promise<ProductAdRow[]> {
+    const out: ProductAdRow[] = [];
+    const seen = new Set<string>();
+    let nextToken: string | undefined;
+    for (let page = 0; page < 200; page++) {
+      const resp = await this.post<{ nextToken?: string; productAds?: Array<Record<string, unknown>> }>(
+        '/sp/productAds/list',
+        { maxResults: 500, stateFilter: { include: states }, ...(nextToken ? { nextToken } : {}) },
+        'application/vnd.spProductAd.v3+json',
+      );
+      for (const ad of resp.productAds ?? []) {
+        const adId = String(ad['adId'] ?? '').trim();
+        if (!adId || seen.has(adId)) continue;
+        seen.add(adId);
+        const asin = String(ad['asin'] ?? '').trim().toUpperCase();
+        const sku = String(ad['sku'] ?? '').trim();
+        out.push({
+          adId, campaignId: String(ad['campaignId'] ?? ''), adGroupId: String(ad['adGroupId'] ?? ''),
+          state: String(ad['state'] ?? '').toUpperCase(), ...(asin && { asin }), ...(sku && { sku }),
+        });
+      }
+      nextToken = resp.nextToken || undefined;
+      if (!nextToken) break;
+    }
+    return out;
+  }
+
   async listSpProductAds(opts: { adIds: string[]; states?: string[] }): Promise<ProductAdRow[]> {
     const adIds = [...new Set(opts.adIds.map(id => String(id ?? '').trim()).filter(Boolean))];
     if (!adIds.length) return [];

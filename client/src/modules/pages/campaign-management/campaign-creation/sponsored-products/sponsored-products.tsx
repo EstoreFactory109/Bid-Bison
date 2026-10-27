@@ -104,6 +104,34 @@ const SponsoredProducts = (props) => {
     GetPortfolioList();
   }, [contextValue?.data?.selected_sub_user]);
 
+  // ?asins=... (from the "products with no campaign" popup): those products start out picked,
+  // through the same lookup the Enter List box uses. Read once, then dropped from the URL.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const asins = (params.get("asins") || "").split(",").map((a) => a.trim()).filter(Boolean);
+    if (!asins.length || !selected_marketplace) return;
+    params.delete("asins");
+    params.delete("create");
+    const rest = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+    (async () => {
+      const response = await MakeApiCall(
+        `advertising/check-product-by-asin`,
+        `POST`,
+        { marketplace_id: selected_marketplace, product_asins: [], asins },
+        true
+      );
+      if (!response?.status) return;
+      const found = ((response?.data as any)?.product_list || []).map((d) => ({ ...d, state: "ENABLED" }));
+      if (found.length) {
+        set_selected_product_list((prev) => {
+          const have = new Set((prev || []).map((s) => s?.asin1));
+          return [...(prev || []), ...found.filter((d) => !have.has(d?.asin1))];
+        });
+      }
+    })();
+  }, [selected_marketplace]);
+
   const GetProductList = async (filters) => {
     const response = await MakeApiCall(
       `report/product-list${ConvertParams(filters)}`,

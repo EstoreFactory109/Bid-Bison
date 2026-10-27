@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { unadvertisedProductsService } from '../services/unadvertised-products.service.js';
 import { advertisingService, RuleConflictError } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
 import { describeError } from '../utils/error-cause.util.js';
@@ -350,6 +351,19 @@ export const advertisingController = {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/unadvertised-products?marketplace_id= — products with stock and no running campaign.
+  async getUnadvertisedProducts(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await unadvertisedProductsService.list(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'OK', data });
+    } catch (err) {
+      logger.warn(`getUnadvertisedProducts failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(200).json({ success: true, message: 'OK', data: { count: 0, products: [] } });
     }
   },
 

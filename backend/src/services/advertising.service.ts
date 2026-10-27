@@ -14,6 +14,7 @@ import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js'
 import { stockDataWarning } from '../repositories/inventory.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
+import { unadvertisedProductsService } from './unadvertised-products.service.js';
 import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -2602,6 +2603,8 @@ export const advertisingService = {
     }
 
     const summary = formatMutationSummary(finalizeMutationHistory(history));
+    // A new campaign: the "products with no campaign" popup must not keep naming its products.
+    if (campaignId && !isDryRun) unadvertisedProductsService.forget(dbName, marketplaceId);
     return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 

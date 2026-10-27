@@ -257,6 +257,19 @@ function BMateChat() {
     })();
   }, []);
 
+  // ?prompt=... (the "products with no campaign" popup): sent once, as a new chat, as soon as
+  // the account's marketplace is known. B Mate then builds the campaign card as usual.
+  const promptSent = useRef(false);
+  useEffect(() => {
+    if (!marketId || promptSent.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const prompt = (params.get("prompt") || "").trim();
+    if (!prompt) return;
+    promptSent.current = true;
+    window.history.replaceState(null, "", window.location.pathname);
+    void send(prompt);
+  }, [marketId]);
+
   // The account at a glance for an empty chat, from the app's own numbers (no AI call).
   useEffect(() => {
     if (!marketId) return;
