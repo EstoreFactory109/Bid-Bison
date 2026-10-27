@@ -46,6 +46,8 @@ import { QUEUE_NAMES }                     from '../lib/queue.js';
 import { normalizeSchedule, getCurrentMultiplier, applyScheduleBidLimits } from '../utils/dayparting.util.js';
 import { TIMEZONE_BY_MARKETPLACE }         from '../utils/marketplace.data.js';
 import { getBidLimits }                    from '../utils/bid-limits.util.js';
+import { capBid }                          from '../utils/max-bid.util.js';
+import { maxBidResolver }                  from '../repositories/max-bid.repository.js';
 import { currencySymbolFor }               from '../utils/marketplace.data.js';
 import { logger }                          from '../utils/logger.js';
 import { dataFetchGate }                   from '../services/data-fetch-gate.service.js';
@@ -306,6 +308,7 @@ async function applyTargetBids(
   bidCeiling: number | null = null,
   remarkNote = '',
   bidFloor: number | null = null,
+  accountMaxBid: number | null = null,
 ): Promise<{ changed: number; skipped: number }> {
   // Day-parting multiplies live bids every hour, so it is the single biggest writer of
   // bids in the product. Rounding in the wrong precision here would misstate more bids
@@ -333,11 +336,16 @@ async function applyTargetBids(
     // Autopilot schedules also carry the floor: cuts stop there. See applyScheduleBidLimits.
     const limited = applyScheduleBidLimits(targetBid, originalBid, bidFloor, bidCeiling);
     targetBid = limited.bid;
-    const capNote = limited.limitedBy === 'ceiling'
+    // The seller's max bid for Sponsored Products (account_max_bids) wins over every boost,
+    // and over a restore to an original bid that was above it.
+    const heldAtMax = capBid(targetBid, accountMaxBid, decimals);
+    const maxNote = heldAtMax !== targetBid ? ` (held at your max bid ${cur}${heldAtMax.toFixed(decimals)})` : '';
+    targetBid = heldAtMax;
+    const capNote = maxNote || (limited.limitedBy === 'ceiling'
       ? ` (capped at bid ceiling ${cur}${targetBid.toFixed(decimals)})`
       : limited.limitedBy === 'floor'
         ? ` (held at bid floor ${cur}${targetBid.toFixed(decimals)})`
-        : '';
+        : '');
 
     // Already where it should be. Still record the baseline on first touch so the next cycle
     // has something to multiply, otherwise a keyword whose window multiplier happens to leave
@@ -534,6 +542,7 @@ async function processSchedule(
     dp['bid_ceiling'] != null ? Number(dp['bid_ceiling']) : null,
     remarkNote,
     dp['bid_floor'] != null ? Number(dp['bid_floor']) : null,
+    (await maxBidResolver(data.dbName, data.marketplaceId))('SP'),
   );
 }
 

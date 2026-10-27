@@ -15,7 +15,9 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
-import { roundBidForMarketplace } from '../utils/bid-limits.util.js';
+import { getBidLimits, roundBidForMarketplace } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 
@@ -143,10 +145,12 @@ async function restoreMarketplace(dbName: string, marketplaceId: string): Promis
 
   // One keyword can have several orphans (re-saved more than once). The OLDEST row carries the
   // true pre-day-parting bid; later ones may have captured an already-multiplied value.
+  // Never back above the seller's max bid (account_max_bids).
+  const maxSp = (await maxBidResolver(dbName, marketplaceId))('SP');
   const restoreTo = new Map<string, { orphan: RowDataPacket; bid: number }>();
   for (const o of [...adjusted].sort((a, b) => Number(a['id']) - Number(b['id']))) {
     const kw = String(o['keyword_id']);
-    if (!restoreTo.has(kw)) restoreTo.set(kw, { orphan: o, bid: roundBidForMarketplace(Number(o['original_bid']), marketplaceId) });
+    if (!restoreTo.has(kw)) restoreTo.set(kw, { orphan: o, bid: capBid(roundBidForMarketplace(Number(o['original_bid']), marketplaceId), maxSp, getBidLimits(marketplaceId).decimals) });
   }
 
   const updates = [...restoreTo.entries()].map(([keywordId, v]) => ({ keywordId, bid: v.bid }));

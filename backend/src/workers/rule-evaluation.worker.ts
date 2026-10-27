@@ -33,6 +33,8 @@ import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -616,6 +618,9 @@ async function executeBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -719,14 +724,14 @@ async function executeBidRule(
     // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
     // ZERO, which is worse than the bug it replaces. The two go together or neither works.
     const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
-    const newBid     = computeNewBid(currentBid, {
+    const newBid     = capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals);
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
@@ -2210,6 +2215,9 @@ async function executeSbBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -2324,14 +2332,14 @@ async function executeSbBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const newBid     = computeNewBid(currentBid, {
+    const newBid     = capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals);
 
     if (newBid === currentBid) continue;
 
@@ -2392,6 +2400,9 @@ async function executeSdBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -2507,14 +2518,14 @@ async function executeSdBidRule(
 
     matched++;
     const baseBid = Math.max(currentBid, bidFloor);
-    const newBid  = computeNewBid(baseBid, {
+    const newBid  = capBid(computeNewBid(baseBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SD', campaignId), bidDecimals);
 
     if (newBid === baseBid) continue;
 

@@ -16,6 +16,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { advertisingService } from './advertising.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
@@ -1444,6 +1445,7 @@ export const bmateWriteTools: Record<string, {
     async prepare(ctx, a) {
       const ups = (a['updates'] as Array<{ keyword_id: string; new_bid?: number; change_percent?: number }>) ?? [];
       const meta = await targetMeta(ctx, ups.map((u) => String(u.keyword_id)));
+      const maxOf = await maxBidResolver(ctx.dbName, ctx.marketplaceId);
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
       let small = ups.length <= AUTO_MAX_ITEMS;
@@ -1456,6 +1458,10 @@ export const bmateWriteTools: Record<string, {
         const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
         const bid = targetBid(old, u, labelOf(m, u.keyword_id));
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
+        // The account's max bid (account_max_bids): the app would send the max instead, so the
+        // card must not promise more.
+        const max = maxOf(ctype, m['campaign_id'] == null ? null : String(m['campaign_id']));
+        if (max != null && bid > max + 1e-9) throw new ToolRefused(`${money(ctx, bid)} is above this account's max bid of ${money(ctx, max)} for "${labelOf(m, u.keyword_id)}". Offer ${money(ctx, max)} or less; the max is set on the Keyword Report page.`);
         if (old != null && r2(old) === bid) throw new ToolRefused(`"${labelOf(m, u.keyword_id)}" already bids ${money(ctx, bid)}. Nothing would change; pick a different amount.`);
         if (old != null && bid > old * 5 && bid - old > 1) throw new ToolRefused(`${money(ctx, bid)} is more than 5 times the current ${money(ctx, old)} bid for "${labelOf(m, u.keyword_id)}". Ask the admin to confirm such a big jump in chat first, then use a smaller step.`);
         // Sponsored Brands needs the ad group with the bid (verified live).

@@ -32,6 +32,7 @@ import AttributionToggle from "../../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
+import MaxBidBar from "../../../../component/max-bid/max-bid-bar";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
@@ -331,6 +332,10 @@ const Keyword = () => {
       // Some rows were refused by Amazon: the message says how many and why.
       refreshList();
       DisplayNotification("warning", "Not everything was updated", response?.message);
+    } else if (response?.status && Number((response?.data as any)?.data?.capped_count ?? 0) > 0) {
+      // Above the account's max bid: Amazon got the max instead.
+      refreshList();
+      DisplayNotification("info", "Held at your max bid", response?.message);
     } else if (response?.status) {
       refreshList();
       DisplayNotification(
@@ -1390,6 +1395,7 @@ const Keyword = () => {
                 </div>
               </div>
               {/*end::Header*/}
+              <MaxBidBar marketplaceId={selected_marketplace} onChanged={refreshList} />
               <div className="separator separator-dashed my-2"></div>
               {/*begin::Body*/}
               <div className="card-body py-2">

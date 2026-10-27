@@ -5,10 +5,12 @@ import { targetingReportRepository } from '../repositories/targeting-report.repo
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
-  sdAudienceItems, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
+  sdAudienceItems, sdCostType, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
 } from '../utils/campaign-create.util.js';
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -76,7 +78,7 @@ import type {
   ExecutionMode,
   SbAdRecord, SbCreativeInput, SbCreativeQuery, UpdateSbCreativeRequest,
 } from '../types/advertising.types.js';
-import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput } from './change-event.service.js';
+import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput, type ChangeSource } from './change-event.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -2015,6 +2017,11 @@ export const advertisingService = {
     const isSd         = adType === 'SPONSORED_DISPLAY' || adType === 'SD';
     const isTv         = adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION' || adType === 'ST';
     const sdStrat      = sdStrategy(cd['optimization_strategy']);
+    // The seller's max bid for SD (account_max_bids), for CPC only: Reach bids are vCPM.
+    // SP and SB bids are held by the Ads client itself (capBidsForAmazon).
+    const sdMax        = isSd && sdCostType(sdStrat) === 'cpc'
+      ? (await maxBidResolver(dbName, marketplaceId))('SD')
+      : null;
     // Things the seller should know that are not failures (e.g. a TV campaign still needs its
     // video in the Amazon console). Returned with the result.
     const notes: string[] = [];
@@ -2183,7 +2190,7 @@ export const advertisingService = {
       for (const ag of adGroupsData) {
         const agName0 = String(ag['name'] ?? 'Ad Group 1');
         const agPayload: Record<string, unknown> = isSd
-          ? toSdAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: sdDefaultBid(sdStrat, ag['default_bid'], cd['cost_per_click']), strategy: sdStrat })
+          ? toSdAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: capBid(sdDefaultBid(sdStrat, ag['default_bid'], cd['cost_per_click']), sdMax), strategy: sdStrat })
           : isTv
             ? toStAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: Number(ag['default_bid']) || undefined })
             : {
@@ -2340,7 +2347,8 @@ export const advertisingService = {
           // (see the note on bulkUpdateSbTargetBids). Skipping with a warning beats issuing
           // a call that is guaranteed to fail.
           if (isSd) {
-            const sdTargets = toSdTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? []);
+            const sdTargets = toSdTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? [])
+              .map((t) => (t['bid'] != null ? { ...t, bid: capBid(Number(t['bid']), sdMax) } : t));
             const res = await client.createSDTargets(sdTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
             history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', sdTargets.length,
               res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
@@ -3377,11 +3385,12 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest): Promise<MutationResult> {
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
     const history = initMutationHistory(userId, body.marketplace_id, mode);
+    const cappedIds = new Set<string>();
 
     for (const u of body.updates) {
       const v = validateBidUpdate(u.keyword_id, u.bid);
@@ -3395,6 +3404,18 @@ export const advertisingService = {
         const before = await changeEventRepository.targets(dbName, body.marketplace_id, body.updates.map(u => u.keyword_id)).catch(() => new Map());
         const accepted = new Set<string>();
         const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
+
+        // The seller's max bid (account_max_bids). Held here as well as in the Ads client so
+        // History and the page show the bid that was actually sent.
+        const maxOf = await maxBidResolver(dbName, body.marketplace_id);
+        const bidDecimals = getBidLimits(body.marketplace_id).decimals;
+        body = { ...body, updates: body.updates.map(u => {
+          const b = before.get(String(u.keyword_id));
+          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id), bidDecimals);
+          if (held === Number(u.bid)) return u;
+          cappedIds.add(String(u.keyword_id));
+          return { ...u, bid: held };
+        }) };
 
         const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
         const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
@@ -3459,7 +3480,7 @@ export const advertisingService = {
               entity_label: b?.label ?? null, match_type: b?.match_type ?? null,
               campaign_id: b?.campaign_id ?? null, campaign_name: b?.campaign_name ?? null,
               ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
-              field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: 'you',
+              field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: opts.source ?? 'you',
             };
           }));
 
@@ -3493,7 +3514,7 @@ export const advertisingService = {
       }
     }
 
-    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+    return { ...formatMutationSummary(finalizeMutationHistory(history)), capped_count: cappedIds.size } as unknown as MutationResult;
   },
 
   async updateKeywordStates(userId: string, body: KeywordStateUpdateRequest): Promise<MutationResult> {

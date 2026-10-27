@@ -34,15 +34,18 @@ import type {
  * why. It used to be a plain 200 "processed", which pages showed as "Updated Successfully".
  */
 function sendMutationOutcome(res: Response, data: unknown, what: string, okMessage: string): void {
-  const d = (data ?? {}) as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
+  const d = (data ?? {}) as { affected_count?: number; failed_count?: number; capped_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
   const failed = Number(d.failed_count ?? 0);
   const done = Number(d.affected_count ?? 0);
+  const capped = Number(d.capped_count ?? 0);
   const reason = d.actions?.find((a) => a.status === 'failed')?.error ?? null;
   if (failed && !done) {
     res.status(422).json({ success: false, message: `Amazon did not accept the ${what} change${reason ? `: ${reason}` : '.'}`, data });
     return;
   }
-  res.status(200).json({ success: true, message: failed ? `${done} updated, ${failed} not updated${reason ? `: ${reason}` : '.'}` : okMessage, data });
+  // A bid above the seller's max bid is sent AT the max (account_max_bids); say so.
+  const cappedNote = capped ? ` ${capped === 1 ? 'The bid was' : `${capped} bids were`} set to your max bid instead.` : '';
+  res.status(200).json({ success: true, message: (failed ? `${done} updated, ${failed} not updated${reason ? `: ${reason}` : '.'}` : okMessage) + cappedNote, data });
 }
 
 export const advertisingController = {

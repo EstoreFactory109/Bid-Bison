@@ -4,6 +4,8 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger } from '../utils/logger.js';
+import { capBidsForAmazon } from '../repositories/max-bid.repository.js';
+import type { MaxBidAdType } from '../utils/max-bid.util.js';
 import type {
   AdCredential,
   CampaignUpdatePayload,
@@ -393,6 +395,32 @@ export class AmazonAdvertisingClient {
    * all. It used to be a hardcoded 0.02 — a US cent, sent as the bid for a new keyword on
    * every marketplace including the ones where a cent is not a unit of the currency.
    */
+  /**
+   * The seller's max bid (account_max_bids), applied to every bid this client sends. Copies
+   * are returned; a missing bid becomes the default bid first, so that is held too.
+   */
+  private capBids<T extends { bid?: number }>(
+    adType: MaxBidAdType, items: T[],
+    idOf?: (item: T) => string | null | undefined,
+    campaignOf?: (item: T) => string | null | undefined,
+  ): Promise<T[]> {
+    return capBidsForAmazon(this.dbName, this.marketplaceId, adType, items, {
+      bidOf: (i) => i.bid ?? this.defaultBid,
+      withBid: (i, bid) => ({ ...i, bid }),
+      idOf, campaignOf,
+    });
+  }
+
+  /** Same, for an ad group's `defaultBid` (a payload in Amazon's own shape). */
+  private async capDefaultBid(adType: MaxBidAdType, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (payload['defaultBid'] == null) return payload;
+    const [out] = await capBidsForAmazon(this.dbName, this.marketplaceId, adType, [payload], {
+      bidOf: (p) => Number(p['defaultBid']),
+      withBid: (p, bid) => ({ ...p, defaultBid: bid }),
+    });
+    return out;
+  }
+
   private get defaultBid(): number {
     return getBidLimits(this.marketplaceId).minBid ?? 0.02;
   }
@@ -781,12 +809,14 @@ export class AmazonAdvertisingClient {
     return this.updateCampaign({ campaignId, state: 'ENABLED' });
   }
 
-  async updateKeywordBid(payload: KeywordBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+  async updateKeywordBid(input: KeywordBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    const [payload] = await this.capBids('SP', [input]);
     const raw = await this.put('/sp/keywords', { keywords: [{ keywordId: payload.keywordId, bid: payload.bid }] }, 'application/vnd.spKeyword.v3+json');
     return this.normalizeUpdateResponse(raw);
   }
 
-  async updateTargetBid(payload: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+  async updateTargetBid(input: TargetBidUpdatePayload): Promise<AdApiUpdateResponse[]> {
+    const [payload] = await this.capBids('SP', [input]);
     // SP targets use the targetingClauses body + spTargetingClause.v3 media type
     // (plain spTarget.v3 → 415; body key `targets` → 400).
     const raw = await this.put('/sp/targets', { targetingClauses: [{ targetId: payload.targetId, bid: payload.bid }] }, 'application/vnd.spTargetingClause.v3+json');
@@ -934,8 +964,9 @@ export class AmazonAdvertisingClient {
    * same PAIRED media type as the SB keyword bid update above (plain application/json in,
    * sbkeywordresponse.v3 Accept out) — the one combination verified to work on /sb/keywords.
    */
-  async createSBKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
-    if (!keywords.length) return [];
+  async createSBKeywords(input: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!input.length) return [];
+    const keywords = await this.capBids('SB', input, undefined, (k) => String(k.campaign_id));
     return this.runChunkedUpdate(keywords, k => String(k.keyword_text), async (batch) => {
       const body = batch.map(k => ({
         campaignId:  String(k.campaign_id),
@@ -1007,11 +1038,11 @@ export class AmazonAdvertisingClient {
   }
 
   async createSPAdGroup(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/sp/adGroups', { adGroups: [payload] }, 'application/vnd.spadgroup.v3+json');
+    return this.post<unknown>('/sp/adGroups', { adGroups: [await this.capDefaultBid('SP', payload)] }, 'application/vnd.spadgroup.v3+json');
   }
 
   async updateAdGroup(payload: Record<string, unknown>): Promise<AdApiUpdateResponse[]> {
-    return this.put<AdApiUpdateResponse[]>('/v2/sp/adGroups', [payload]);
+    return this.put<AdApiUpdateResponse[]>('/v2/sp/adGroups', [await this.capDefaultBid('SP', payload)]);
   }
 
   // ── Keyword mutation ────────────────────────────────────────────────────────
@@ -1084,7 +1115,8 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
-  async createKeywords(keywords: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+  async createKeywords(input: CreateKeywordItem[]): Promise<AdApiUpdateResponse[]> {
+    const keywords = await this.capBids('SP', input);
     // SP v3 — replaces deprecated POST /v2/sp/keywords (now 404 "Method Not Found")
     const body = keywords.map(k => ({
       campaignId:  String(k.campaign_id),
@@ -1463,7 +1495,8 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
-  async bulkUpdateKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+  async bulkUpdateKeywordBids(input: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.capBids('SP', input);
     return this.runChunkedUpdate(updates, u => String(u.keywordId), async (batch) => {
       const keywords = batch.map(u => ({ keywordId: u.keywordId, bid: u.bid }));
       const raw = await this.put('/sp/keywords', { keywords }, 'application/vnd.spKeyword.v3+json');
@@ -1482,7 +1515,8 @@ export class AmazonAdvertisingClient {
   // SP targets (incl. auto-targeting clauses: substitutes/complements/loose-match) use the
   // targetingClauses body + spTargetingClause.v3 media type. Verified live: plain spTarget.v3
   // → 415, body key `targets` → 400, `targetingClauses` + spTargetingClause.v3 → 207/success.
-  async bulkUpdateSpTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+  async bulkUpdateSpTargetBids(input: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.capBids('SP', input);
     return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => {
       const targetingClauses = batch.map(u => ({ targetId: u.targetId, bid: u.bid }));
       const raw = await this.put('/sp/targets', { targetingClauses }, 'application/vnd.spTargetingClause.v3+json');
@@ -1564,7 +1598,8 @@ export class AmazonAdvertisingClient {
     VIDEO:              '/sb/v4/ads/video',
     BRAND_VIDEO:        '/sb/v4/ads/brandVideo',
   };
-  async bulkUpdateSbKeywordBids(updates: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+  async bulkUpdateSbKeywordBids(input: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.capBids('SB', input, (u) => String(u.keywordId));
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
       // SB requires adGroupId on each keyword ("Keyword was specified without an ad group id").
       async (batch) => this.normalizeUpdateResponse(await this.put(
@@ -1591,7 +1626,8 @@ export class AmazonAdvertisingClient {
    * Accept `vnd.sbtargetresponse.v3` (406 every time), so SB target bids never changed.
    * Results are index-aligned to `updates`.
    */
-  async bulkUpdateSbTargetBids(updates: Array<TargetBidUpdatePayload & { adGroupId?: string; campaignId?: string }>): Promise<AdApiUpdateResponse[]> {
+  async bulkUpdateSbTargetBids(input: Array<TargetBidUpdatePayload & { adGroupId?: string; campaignId?: string }>): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.capBids('SB', input, (u) => String(u.targetId), (u) => u.campaignId);
     return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => normalizeSbTargetUpdate(
       await this.put('/sb/targets', { targets: batch.map((u) => sbTargetBody(u, { bid: u.bid })) }, 'application/json', SB_TARGET_UPDATE_ACCEPT),
       batch.map((u) => String(u.targetId)),
@@ -1625,7 +1661,8 @@ export class AmazonAdvertisingClient {
   }
 
   // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────
-  async bulkUpdateSdTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+  async bulkUpdateSdTargetBids(input: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.capBids('SD', input, (u) => String(u.targetId));
     return this.runChunkedUpdate(updates, u => String(u.targetId),
       async (batch) => this.normalizeUpdateResponse(await this.put('/v2/sd/targets', batch)));
   }
@@ -1658,8 +1695,9 @@ export class AmazonAdvertisingClient {
     })));
   }
 
-  private async createSpTargetingClauses(items: Array<{ campaign_id: string; ad_group_id: string; state?: string; bid?: number; type: string; value: string }>): Promise<AdApiUpdateResponse[]> {
-    if (!items.length) return [];
+  private async createSpTargetingClauses(input: Array<{ campaign_id: string; ad_group_id: string; state?: string; bid?: number; type: string; value: string }>): Promise<AdApiUpdateResponse[]> {
+    if (!input.length) return [];
+    const items = await this.capBids('SP', input);
     return this.runChunkedUpdate(items, t => String(t.value), async (batch) => {
       const targetingClauses = batch.map(t => ({
         campaignId:     String(t.campaign_id),
@@ -1786,8 +1824,9 @@ export class AmazonAdvertisingClient {
    * updates). Chunked at BULK_UPDATE_CHUNK with per-batch error isolation, and each batch's
    * results are index-aligned to the request, so the returned array lines up with `items`.
    */
-  async createSpAsinTargets(items: SpAsinTargetItem[]): Promise<AdApiUpdateResponse[]> {
-    if (!items.length) return [];
+  async createSpAsinTargets(input: SpAsinTargetItem[]): Promise<AdApiUpdateResponse[]> {
+    if (!input.length) return [];
+    const items = await this.capBids('SP', input);
     return this.runChunkedUpdate(items, t => String(t.asin), async (batch) => {
       const targetingClauses = batch.map(t => ({
         campaignId:     String(t.campaign_id),

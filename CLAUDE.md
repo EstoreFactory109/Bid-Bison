@@ -750,6 +750,13 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
   - Records a `change_events` row (`entity_type`/`field` = `strategy`).
 - **History link:** "See every change it made" opens `/history?rule=<id>`, which sends `rule_id` to `GET /history`.
 
+### 4.7a-4 Account max bid (hard cap per ad type)
+
+Tenant table `account_max_bids` (one row per marketplace and SP/SB/SD; `max_bid` NULL = no limit; `lower_existing`). Set on the Keyword Report (`component/max-bid/max-bid-bar.tsx`: current maxes, warning list of bids above them, "Lower to the max"). API: `GET|PUT /max-bids`, `POST /max-bids/lower` (`max-bid.service.ts`).
+- **Every bid sent is held at or under it.** Last line: `capBidsForAmazon` (`repositories/max-bid.repository.ts`) inside every Ads client bid method (SP/SB keyword and target bid updates, SD target bids, keyword and target creates, SP ad group default bid). Fails open on a lookup error. Paths that record what they send cap first with `maxBidResolver` + `capBid` so History matches: manual/bulk edits (`updateKeywordBids` returns `capped_count`, the message says the max was used), the three rule-engine bid executors (AI strategies and Autopilot run through them), day-parting and its restore, keyword harvesting, SD campaign creation (CPC only). Undo refuses to put a bid back above the max. B Mate refuses a bid above it.
+- **vCPM is never capped:** SB/SD campaigns whose report `cost_type` is vcpm (last 90 days), and SD Reach campaigns being created. TV is not covered.
+- **Bids already above it:** listed on the page; with `lower_existing` they are lowered on save and after every daily bid sync (`maxBidService.enforceAfterSync`, History source `max_bid`, skipped while the subscription is paused).
+
 ### 4.7b History page (every change, one undo per change)
 
 `/history` (seller route + top-level sidebar item) lists every change to the seller's ads, newest first, with an Undo per row.

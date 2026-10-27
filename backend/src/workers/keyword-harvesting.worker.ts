@@ -38,6 +38,8 @@ import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.clie
 import { QUEUE_NAMES }                      from '../lib/queue.js';
 import { evaluateRule }                     from '../utils/rule-engine.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                           from '../utils/logger.js';
 import { dataFetchGate }                    from '../services/data-fetch-gate.service.js';
@@ -310,6 +312,7 @@ export async function executeHarvestRule(
   // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const maxSp        = (await maxBidResolver(data.dbName, data.marketplaceId))('SP');
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = coerceCriteria(sub['criteria']);
   const negCriteria  = coerceCriteria(sub['negative_criteria']);
@@ -456,7 +459,8 @@ export async function executeHarvestRule(
       // to 2 decimals produces a quantity that currency does not have.
       const factor       = 10 ** bidDecimals;
       const suggestedBid = Math.max(Number(st['cpc'] ?? bidFloor), bidFloor);
-      const bid          = Math.max(Math.round(suggestedBid * factor) / factor, bidFloor);
+      // Never above the seller's max bid for Sponsored Products (account_max_bids).
+      const bid          = capBid(Math.max(Math.round(suggestedBid * factor) / factor, bidFloor), maxSp, bidDecimals);
 
       if (asinFromAuto) {
         skippedAutoAsins++;

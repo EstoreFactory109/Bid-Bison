@@ -34,6 +34,7 @@ import { amsBudgetUsage } from '../migration/user_migrations/ams/ams_budget_usag
 import { automationBaseline } from '../migration/user_migrations/automation_baseline.js';
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
+import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
 import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
@@ -820,6 +821,7 @@ export const autopilotSchemaBackfillService = {
       // The History page's own table (every change, kept forever). Rides here for the same
       // reason as the pair above.
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
+      await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
@@ -905,6 +907,20 @@ export const aiCheckSchemaService = {
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'aiCheckSchema');
+    }
+  },
+};
+
+/** Creates `account_max_bids` on one tenant; called lazily by max-bid.repository. */
+export const maxBidSchemaService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'maxBidSchema');
     }
   },
 };

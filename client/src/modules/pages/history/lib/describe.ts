@@ -137,6 +137,7 @@ export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_o
     harvest: i.source_name ? `keyword finder "${i.source_name}"` : "keyword finder",
     stock_guard: "stock saver",
     dayparting: "time schedule",
+    max_bid: "your max bid",
   };
   const detail = what[i.source] ?? "";
   return { who: detail ? `Bid Bison (${detail})` : "Bid Bison", byYou: false };

@@ -9,6 +9,7 @@ import { keywordEntityRepository } from '../repositories/keyword-entity.reposito
 import { productTargetEntityRepository } from '../repositories/product-target-entity.repository.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
+import { maxBidService } from '../services/max-bid.service.js';
 
 interface BidSyncJobData {
   userId: string;
@@ -174,6 +175,10 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, sdAsKeywords, marketplaceId, 'sd_targeting_report');
     logger.info(`bid-sync: SD updated ${updated} rows userId=${userId}`);
   }
+
+  // The live bids are fresh now, including ones changed in the Amazon console: hold them at
+  // the seller's max bid when they asked for that (account_max_bids.lower_existing).
+  await maxBidService.enforceAfterSync(userId, dbName, marketplaceId);
 }
 
 let lastError = '';
