@@ -957,10 +957,12 @@ const Keyword = () => {
                             label: "Sponsored Product",
                             value: "SPONSORED_PRODUCTS",
                           },
-                          // {
-                          //   label: "Sponsored Display",
-                          //   value: "SPONSORED_DISPLAY",
-                          // },
+                          // SD targets are in this report (stored as SPONSORED_DISPLAY), so they
+                          // can be filtered on their own, e.g. to check an SD max bid.
+                          {
+                            label: "Sponsored Display",
+                            value: "SPONSORED_DISPLAY",
+                          },
                           {
                             label: "Sponsored Brand",
                             value: "SPONSORED_BRANDS",
