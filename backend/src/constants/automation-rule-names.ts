@@ -22,6 +22,13 @@
  * KEEP IN SYNC with the client, which matches the same suffix to badge a row.
  */
 
+/**
+ * In a search-term rule's `move_to_negative_targeting_ids`: block a wasteful term in the
+ * campaign where it wasted the money, not in every listed campaign. Autopilot uses it: a term
+ * that never sells in one campaign may sell in another. KEEP IN SYNC with the Rule Book form.
+ */
+export const NEGATE_IN_SOURCE_CAMPAIGN = '__source__';
+
 /** Appended to every rule this product writes on the seller's behalf. */
 export const AI_RULE_SUFFIX = '(by Bid Bison AI)';
 

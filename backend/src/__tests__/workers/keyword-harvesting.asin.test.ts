@@ -277,3 +277,43 @@ describe('executeHarvestRule, negated ASIN terms become negative product targets
     expect(createSpNegativeAsinTargets).toHaveBeenCalledOnce();
   });
 });
+
+describe('executeHarvestRule, a block-only rule (Autopilot with harvesting switched off)', () => {
+  const blockOnly = () => subRule({
+    criteria: JSON.stringify([]),
+    negative_criteria: JSON.stringify([{ attribute: 'sales', operator: '==', value: '0' }]),
+    move_to_negative_targeting_ids: JSON.stringify(['neg-c']),
+    move_to_negative_targeting_type: JSON.stringify(['NEGATIVE_EXACT']),
+  });
+
+  it('blocks wasteful terms and harvests nothing (empty criteria must not pass every term)', async () => {
+    const { pool } = makePool({
+      searchTerms: [term('cheap junk', { orders: 0, sales: 0, acos: 0, roas: 0 }), term('good seller')],
+      negAdGroups: ['nag1'],
+    });
+    await executeHarvestRule(pool, job(), 1, blockOnly(), '2026-09-01', '2026-09-30');
+    expect(createKeywords).not.toHaveBeenCalled();
+    expect(createNegativeKeywords.mock.calls[0]![0]).toEqual([
+      { campaign_id: 'neg-c', keyword_text: 'cheap junk', match_type: 'NEGATIVE_EXACT' },
+    ]);
+  });
+});
+
+describe('executeHarvestRule, blocking in the campaign where the term wasted money (Autopilot)', () => {
+  const sourceMode = () => subRule({
+    campaign_list: JSON.stringify({ c1: 'Camp 1', c2: 'Camp 2' }),
+    criteria: JSON.stringify([]),
+    negative_criteria: JSON.stringify([{ attribute: 'sales', operator: '==', value: '0' }]),
+    move_to_negative_targeting_ids: JSON.stringify(['__source__']),
+    move_to_negative_targeting_type: JSON.stringify(['NEGATIVE_EXACT']),
+  });
+  const wasted = (s: string, campaign_id: string) => term(s, { campaign_id, orders: 0, sales: 0, acos: 0, roas: 0 });
+
+  it('negates each term only in its own campaign', async () => {
+    const { pool } = makePool({ searchTerms: [wasted('cheap junk', 'c2')] });
+    await executeHarvestRule(pool, job(), 1, sourceMode(), '2026-09-01', '2026-09-30');
+    expect(createNegativeKeywords.mock.calls[0]![0]).toEqual([
+      { campaign_id: 'c2', keyword_text: 'cheap junk', match_type: 'NEGATIVE_EXACT' },
+    ]);
+  });
+});

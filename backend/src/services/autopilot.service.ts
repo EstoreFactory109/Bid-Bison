@@ -19,7 +19,7 @@
 
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
+import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -285,9 +285,9 @@ async function upsertHarvestRule(
     negMatch: string;
   },
 ): Promise<number | null> {
-  // No harvest criteria means the worker would return immediately. Writing the rule anyway
-  // would put a row in the seller's list that can never do anything.
-  if (!cfg.criteria.length) return null;
+  // Nothing to harvest and nothing to block: writing the rule would put a row in the
+  // seller's list that can never do anything. Blocking alone is a valid rule.
+  if (!cfg.criteria.length && !cfg.negativeCriteria.length) return null;
 
   const pool = getTenantPool(dbName);
   const ts = nowSec();
@@ -1167,8 +1167,13 @@ export const autopilotService = {
     plan: AutopilotPlan,
     activate: boolean,
   ): Promise<number | null> {
-    const harvestOn = settings.harvesting_enabled && (plan.harvesting?.enabled ?? false);
-    const negateOn  = settings.negation_enabled  && (plan.negation?.enabled  ?? false);
+    // The SELLER's switches decide (Autopilot setup, "Keywords" step; both on by default).
+    // They used to be ANDed with the model's `enabled`, which the prompt told it to leave off
+    // and the rule-based fallback always sets false: That Mouse ran Autopilot for 10+ days
+    // with both switches on and not one term was harvested or blocked, while the page said it
+    // would. The plan still picks the campaigns and the thresholds.
+    const harvestOn = settings.harvesting_enabled;
+    const negateOn  = settings.negation_enabled;
     if (!harvestOn && !negateOn) return null;
 
     // The campaigns to harvest FROM. The plan names them when the model picked a subset;
@@ -1205,7 +1210,9 @@ export const autopilotService = {
     ] : [];
 
     // The worker needs BOTH a negative criteria and target campaigns before it will negate.
-    const negTargets = negativeCriteria.length ? Object.keys(campaignList) : [];
+    // Each term is blocked in the campaign where it wasted the money, not in every managed
+    // campaign: a term that never sells in one may sell in another.
+    const negTargets = negativeCriteria.length ? [NEGATE_IN_SOURCE_CAMPAIGN] : [];
 
     return upsertHarvestRule(dbName, marketplaceId, {
       activate,

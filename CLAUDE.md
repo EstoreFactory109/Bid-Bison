@@ -333,6 +333,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `OPENAI_MODEL` | Override OpenAI model (default `gpt-4o-mini`) |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
 | `AUTOPILOT_BUDGET_PACER_LIVE` | `true` lets the monthly budget pacer change budgets/pause campaigns on Amazon. Unset = practice mode (computes and logs only) |
+| `AUTOPILOT_HARVEST_LIVE` | `false` puts Autopilot's own harvesting/blocking rule back into dry run. Unset = live (the seller's Rule Book search-term rules stay dry run on the schedule either way) |
 | `AMS_ENABLED` | `true` turns on Amazon Marketing Stream (subscriptions + SQS poller). Off by default |
 | `AMS_ALLOWED_USER_IDS` | Comma-separated pilot allowlist for AMS; unset = everyone (same semantics as `AUTOPILOT_ALLOWED_USER_IDS`) |
 | `AMS_AWS_ACCESS_KEY_ID/SECRET_ACCESS_KEY` | IAM user that may receive/delete on the AMS SQS queues. Unset → AWS SDK default chain |
@@ -737,6 +738,7 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
 - **Other read endpoints:**
   - `GET /autopilot/kpis`: this month, plus the last 30 days against the 30 before.
   - `GET /autopilot/outcomes`: wasted spend stopped (the 30-day spend of blocked terms), keywords found and their sales since, bid moves, and the before/after comparison.
+- **Keyword harvesting and blocking:** the seller's `harvesting_enabled` / `negation_enabled` switches decide (the plan's `enabled` is advice; the plan picks campaigns and thresholds). `syncHarvestingRule` writes one `search_term` rule ("Keyword harvesting (by Bid Bison AI)"), block-only when harvesting is off. Wasteful terms are blocked in the campaign where they wasted money (`NEGATE_IN_SOURCE_CAMPAIGN`, also offered in the Rule Book form), never over a keyword the seller has there. The scheduled harvest sweep is dry run for Rule Book rules, but Autopilot's rule runs live while Autopilot is on and not paused (`AUTOPILOT_HARVEST_LIVE`).
 - **Product scope:** `buildSnapshot` keeps only the campaigns advertising an included ASIN (`autopilotRepository.campaignsAdvertising`).
 - **Monthly budget cap:** `services/budget-pacer.service.ts`. It is a daily `budget-pace` job on the autopilot queue at 08:xx UTC (`budgetPacerCronPattern`), and covers only the campaigns Autopilot manages.
   - Allowed per day = (cap − month-to-date spend − 5%) ÷ days left. The money is split across campaigns weighted by 30-day spend × relative ROAS (`splitBudget`).

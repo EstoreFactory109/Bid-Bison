@@ -816,10 +816,21 @@ describe('keyword harvesting, the rule that makes it actually happen', () => {
     expect(sql).toEqual([]);
   });
 
-  it('writes nothing when the plan itself turned harvesting off', async () => {
+  it("the seller's switches decide, not the plan's enabled (That Mouse: switches on, nothing harvested)", async () => {
     const off = plan({ harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
                        negation:   { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' } });
-    expect(await autopilotService.syncHarvestingRule(DB, MKT, settings(), off as never, false)).toBeNull();
+    expect(await autopilotService.syncHarvestingRule(DB, MKT, settings(), off as never, false)).toBe(4242);
+    const written = params.flat().map(String).join(' ');
+    expect(written).toContain('"attribute":"orders","operator":">=","value":1');
+    expect(written).toContain('"attribute":"orders","operator":"==","value":0');
+  });
+
+  it('writes a block-only rule when harvesting is off but negation is on', async () => {
+    const id = await autopilotService.syncHarvestingRule(DB, MKT, settings({ harvesting_enabled: false }), plan() as never, false);
+    expect(id).toBe(4242);
+    const written = params.flat().map(String);
+    expect(written).toContain('[]');
+    expect(written.join(' ')).toContain('"operator":"==","value":0');
   });
 
   it('creates a search_term master, staged INACTIVE so suggest mode stays inert', async () => {
