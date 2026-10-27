@@ -337,6 +337,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `AMS_ALLOWED_USER_IDS` | Comma-separated pilot allowlist for AMS; unset = everyone (same semantics as `AUTOPILOT_ALLOWED_USER_IDS`) |
 | `AMS_AWS_ACCESS_KEY_ID/SECRET_ACCESS_KEY` | IAM user that may receive/delete on the AMS SQS queues. Unset → AWS SDK default chain |
 | `AMS_DESTINATIONS` | JSON `{ na\|eu\|fe: { "sp-traffic"\|"sp-conversion"\|"budget-usage": { queueUrl, queueArn } } }` |
+| `SP_APP_ROLES` | Comma-separated SP-API roles our developer app has been granted (e.g. `Brand Analytics`). Decides whether a seller whose report is refused is asked to reconnect (role granted) or told it is on our side (`utils/sp-report-access.util.ts`) |
 | `NODE_ENV` | `production` enables strict mode |
 | `LOG_LEVEL` | Logger level (default `info`) |
 
@@ -708,6 +709,12 @@ The digest lists, in two sections, every signup from the last `OPS_DIGEST_LOOKBA
 3. `ts_pipeline reportRequester` polls pending events, calls Amazon to create report request, saves `report_id`
 4. `ts_pipeline reportDownloader` polls IN_PROGRESS events, downloads completed reports, saves parsed data to tenant DB tables
 5. Data is now available for rule evaluation, dashboard, and analytics
+
+**SP-API throttling and refused reports (`ts_pipeline`):**
+- `utils/spRateLimiter.ts` paces createReport / getReport / getReportDocument per seller at Amazon's published limits (Reports API 2021-06-30: 0.0167/s burst 15 for create and document, 2/s for getReport; Sales and Traffic also 3 per 5 minutes) and backs off after a 429 (1 min doubling, jitter, cap 15 min). A throttle is not a failure: the event stays PENDING (keeping its `report_id` in the downloader), spends no retry, and Amazon's 429s are counted in `event_details.throttled` (`deferThrottledEvent`), up to `MAX_THROTTLE_DEFERRALS`. Before this, getReportDocument's 1-per-minute quota failed several finished orders reports every morning.
+- A 401/403 on a report type (Sales and Traffic needs the **Brand Analytics** role) is remembered on the tenant `user_credentials.report_access_denied` (JSON per report type, `utils/spReportAccess.ts`), its events fail with a `[SP_ACCESS_DENIED]` note, and Amazon is asked again at most every 23h or right after the seller reconnects (new token). Cleared by the pipeline when Amazon accepts it.
+- The seller is told by `component/reconnect-prompt/report-access-notice.tsx` (from `GET /onboarding/status` `reportAccess`): "on our side" until `SP_APP_ROLES` lists the role, then "reconnect once". Granting the role is a manual step in Solution Provider Portal, and every seller must re-authorize SP-API after it.
+- The stock guard's daily units (`loadDailyUnitsByAsin`) use the orders report for every ASIN when Sales and Traffic is more than `SALES_TRAFFIC_STALE_DAYS` (4) behind, so a refused report never reads as zero sales.
 
 ### 4.7a Amazon Marketing Stream & day-parting autopilot
 

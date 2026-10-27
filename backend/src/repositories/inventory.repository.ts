@@ -189,6 +189,16 @@ export async function loadStockByAsin(
  * past the end of the data, and an ASIN key that does not match — are
  * indistinguishable from the outside.
  */
+/** Sales & traffic this many days behind the window's end is treated as no longer arriving. */
+export const SALES_TRAFFIC_STALE_DAYS = 4;
+
+function shiftYmd(ymd: string, days: number): string {
+  const d = new Date(`${String(ymd).slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return ymd;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export async function loadDailyUnitsByAsin(
   pool: Pool,
   marketplaceId: string,
@@ -220,7 +230,17 @@ export async function loadDailyUnitsByAsin(
     else dates.set(date, sum ? seen + units : Math.max(seen, units));
   };
 
-  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+  // How current the sales & traffic table is. When it has stopped arriving (Amazon refusing
+  // the report, e.g. the Brand Analytics role missing, 403 every day) its last weeks would
+  // read as zero sales and overstate days of stock, so every ASIN uses the orders report.
+  const [freshRows] = await pool.query<RowDataPacket[]>(
+    `SELECT MAX(date) AS latest FROM fba_sales_and_traffic_report WHERE marketplace_id = ?`,
+    [marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const latestDate = ymdOf((freshRows as RowDataPacket[])[0]?.['latest']) ?? null;
+  const salesTrafficStale = latestDate != null && latestDate < shiftYmd(end, -SALES_TRAFFIC_STALE_DAYS);
+
+  for (const batch of salesTrafficStale ? [] : chunked(asins, ASIN_QUERY_CHUNK)) {
     const holes = batch.map(() => '?').join(',');
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT child_asin, parent_asin,
@@ -306,14 +326,8 @@ export async function loadDailyUnitsByAsin(
     if (orders?.size) { matchedByOrders++; take(asin, orders, 'orders report'); }
   }
 
-  // How current the table is, independent of the window — this is what tells a
-  // lagging report pipeline from an ASIN key that simply does not match.
-  const [freshRows] = await pool.query<RowDataPacket[]>(
-    `SELECT MAX(date) AS latest FROM fba_sales_and_traffic_report WHERE marketplace_id = ?`,
-    [marketplaceId],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  const latestDate = ymdOf((freshRows as RowDataPacket[])[0]?.['latest']) ?? null;
-
+  // `latestDate` (read above) is how current the table is, independent of the window: this
+  // is what tells a lagging report pipeline from an ASIN key that simply does not match.
   const [orderFresh] = await pool.query<RowDataPacket[]>(
     `SELECT MAX(purchase_date_n) AS latest FROM order_report_data WHERE marketplace_id = ?`,
     [marketplaceId],

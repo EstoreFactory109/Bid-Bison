@@ -4,7 +4,8 @@ import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, resetStuckEvents,
   getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData,
-  bumpRetryKeepPending, failPendingReportType,
+  bumpRetryKeepPending, failPendingReportType, deferThrottledEvent,
+  getSpReportAccess, saveSpReportAccess,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
@@ -14,6 +15,11 @@ import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails, SpCredentials } from
 import { logger } from '../utils/logger';
 import { sleep, withWorkers } from '../utils/retry';
 import { extractDuplicateReportId, spReportForbiddenMessage } from '../utils/amazonErrors';
+import { isRateLimited, SpRateLimitedError, MAX_THROTTLE_DEFERRALS } from '../utils/spRateLimiter';
+import {
+  ReportAccessMap, parseAccessMap, serializeAccessMap, tokenFingerprint,
+  shouldAskAmazon, recordDenial, clearDenial, accessDeniedNote,
+} from '../utils/spReportAccess';
 
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
@@ -42,6 +48,27 @@ async function processUserRequester(
       logger.warn('Reset stuck events', { userId, action: 'watchdog', count: reset });
     }
 
+    // user_credentials.report_access_denied per SP credential, read once per run.
+    // null = the column is not on this tenant yet (backend not booted since it
+    // was added): carry on exactly as before, just without remembering.
+    const accessCache = new Map<number, ReportAccessMap | null>();
+    const loadAccess = async (credentialId: number): Promise<ReportAccessMap | null> => {
+      if (!accessCache.has(credentialId)) {
+        const raw = await getSpReportAccess(conn!, credentialId).catch((err) => {
+          logger.warn('Could not read report_access_denied', { userId, credentialId, error: String(err) });
+          return undefined;
+        });
+        accessCache.set(credentialId, raw === undefined ? null : parseAccessMap(raw));
+      }
+      return accessCache.get(credentialId) ?? null;
+    };
+    const storeAccess = async (credentialId: number, map: ReportAccessMap): Promise<void> => {
+      accessCache.set(credentialId, map);
+      await saveSpReportAccess(conn!, credentialId, serializeAccessMap(map)).catch((err) => {
+        logger.warn('Could not save report_access_denied', { userId, credentialId, error: String(err) });
+      });
+    };
+
     // Collect all PENDING events with no report_id (status=0) across both event types
     const eventTypes = [SP_REPORT, ADVERTISING_REPORT];
     let totalRequested = 0;
@@ -63,6 +90,9 @@ async function processUserRequester(
       // SP report types Amazon refused (401/403) this cycle, as event_name|marketplace.
       // Their siblings are failed in one UPDATE, but are still in `events` below.
       const refusedSpReports = new Set<string>();
+      // SP report types whose OWN request limit is spent this cycle (e.g. Sales
+      // and Traffic: 3 per 5 minutes). Other report types can still go.
+      const throttledSpReportTypes = new Set<string>();
 
       let events: Awaited<ReturnType<typeof getPhase1Events>>;
       if (eventType === ADVERTISING_REPORT) {
@@ -77,6 +107,7 @@ async function processUserRequester(
         const profileKey = event.profile_id ? String(event.profile_id) : '';
         if (profileKey && throttledProfiles.has(profileKey)) continue;
         if (refusedSpReports.has(`${event.event_name}|${event.marketplace_id}`)) continue;
+        if (eventType === SP_REPORT && throttledSpReportTypes.has((event.event_name ?? '').toUpperCase())) continue;
 
         let details: ParsedEventDetails;
         try { details = JSON.parse(event.event_details || '{}'); }
@@ -100,17 +131,47 @@ async function processUserRequester(
               continue;
             }
 
+            // A report type Amazon already refused for THIS connection is not
+            // re-sent until its recheck time, or until the seller reconnects
+            // (new refresh token). Its events fail with the same marker, so the
+            // refusal stays visible every day without costing a request.
+            const reportType = details.report_name.toUpperCase();
+            const tokenFp    = tokenFingerprint(creds.refresh_token);
+            const access     = await loadAccess(creds.id);
+            const denied     = access?.[reportType];
+            const nowSec     = Math.floor(Date.now() / 1000);
+            if (denied && !shouldAskAmazon(denied, tokenFp, nowSec)) {
+              refusedSpReports.add(`${event.event_name}|${event.marketplace_id}`);
+              const note = accessDeniedNote(spReportForbiddenMessage(reportType, denied.status), denied.amazon, true);
+              const failed = await failPendingReportType(conn, SP_REPORT, event.event_name, event.marketplace_id, note)
+                .catch(async () => { await setEventFailed(conn!, event.id, note); return 1; });
+              logger.info('SP report type refused earlier with this connection, not re-sent', {
+                userId, eventId: event.id, reportType, marketplaceId: event.marketplace_id,
+                eventsFailed: failed, deniedSince: denied.first_denied_at, nextCheckAt: denied.next_check_at,
+              });
+              continue;
+            }
+
             const reportId = await createSpReport(
               creds,
               event.marketplace_id,
-              details.report_name.toUpperCase(),
+              reportType,
               details.data_start_time,
               details.data_end_time,
             );
 
             details.report_id = reportId;
+            delete details.throttled;
             await saveReportId(conn, event.id, details);
             totalRequested++;
+
+            // Amazon accepts it now (role granted and seller re-authorized).
+            if (denied && access) {
+              await storeAccess(creds.id, clearDenial(access, reportType));
+              logger.info('SP report type accepted again, cleared report_access_denied', {
+                userId, eventId: event.id, reportType, marketplaceId: event.marketplace_id,
+              });
+            }
 
             logger.info('SP report requested', {
               userId, eventId: event.id, action: 'sp_request',
@@ -163,8 +224,9 @@ async function processUserRequester(
             });
           }
 
-          // SP API: 0.0222 req/sec sustained → min 2s between requests to avoid quota
-          // ADV API: more generous, 500ms is fine — but using 2s for all to be safe
+          // SP API: the real pacing is the per-seller createReport bucket in
+          // utils/spRateLimiter (0.0167 req/s, burst 15); this gap only spreads
+          // the burst out. ADV API: more generous, 500ms is fine.
           await sleep(eventType === SP_REPORT ? 2000 : 500);
 
         } catch (err) {
@@ -172,10 +234,10 @@ async function processUserRequester(
           const status = (err as { response?: { status?: number } })?.response?.status;
           const body   = (err as { response?: { data?: unknown } })?.response?.data;
 
-          // 429 — rate limit exhausted. SP-API's quota is per seller, so stop SP for
-          // this cycle. Ads quotas are per profile: stop only the throttled profile.
-          if (status === 429) {
-            if (eventType === ADVERTISING_REPORT && profileKey) {
+          // 429 — rate limit exhausted. Ads quotas are per profile: stop only the
+          // throttled profile.
+          if (eventType === ADVERTISING_REPORT && status === 429) {
+            if (profileKey) {
               throttledProfiles.add(profileKey);
               logger.warn('Rate limit hit — skipping this profile for the rest of this cycle', {
                 userId, eventId: event.id, eventType, profileId: profileKey,
@@ -186,6 +248,42 @@ async function processUserRequester(
               userId, eventId: event.id, eventType,
             });
             break;
+          }
+
+          // SP-API throttle: Amazon's 429, or our own limiter holding the call
+          // back (utils/spRateLimiter; nothing was sent). Not a failure: the
+          // event stays PENDING with retry_count untouched. SP-API quotas are per
+          // seller, so this seller's remaining SP events wait for a later tick,
+          // unless only this report type's own limit is spent. Only Amazon's
+          // 429s are counted on the event; past MAX_THROTTLE_DEFERRALS of them it
+          // falls through to the bounded transient handling below, so nothing is
+          // deferred forever.
+          if (eventType === SP_REPORT && isRateLimited(err)) {
+            const rl         = err instanceof SpRateLimitedError ? err : null;
+            const fromAmazon = rl ? rl.fromAmazon : true;
+            const throttled  = (Number(details.throttled) || 0) + (fromAmazon ? 1 : 0);
+            if (throttled <= MAX_THROTTLE_DEFERRALS) {
+              if (fromAmazon) {
+                details.throttled = throttled;
+                await deferThrottledEvent(conn, event.id, details,
+                  `throttled by Amazon (429) ${throttled}x, waiting for quota`);
+              }
+              const logMeta = {
+                userId, eventId: event.id, eventType, reportType: details.report_name,
+                fromAmazon, retryInMs: rl?.retryInMs, throttled,
+              };
+              if (rl?.scope === 'reportType') {
+                throttledSpReportTypes.add((event.event_name ?? '').toUpperCase());
+                logger.info('SP report type at its own request limit, the rest of it waits for a later cycle', logMeta);
+                continue;
+              }
+              if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP requests wait for a later cycle', logMeta);
+              else logger.info('SP-API quota spent, this seller\'s SP requests wait for a later cycle', logMeta);
+              break;
+            }
+            logger.warn('SP-API throttled past the deferral cap, handling as a transient failure', {
+              userId, eventId: event.id, throttled,
+            });
           }
 
           // 425 — Amazon Ads v3 says an identical report (same configuration and
@@ -221,7 +319,11 @@ async function processUserRequester(
           // spReportForbiddenMessage). Every sibling event of the same report and
           // marketplace would get the same answer, so fail them together with an
           // actionable note instead of one by one.
-          if (eventType === SP_REPORT && (status === 401 || status === 403)) {
+          //
+          // A 401 from the LWA token endpoint (invalid_client) is NOT this: it is
+          // the connection itself, and is handled as permanent below.
+          const fromLwa = String((err as { config?: { url?: string } })?.config?.url ?? '').includes('/auth/o2/token');
+          if (eventType === SP_REPORT && (status === 401 || status === 403) && !fromLwa) {
             refusedSpReports.add(`${event.event_name}|${event.marketplace_id}`);
             // Drop the cached LWA token so the next attempt (tomorrow's re-seed)
             // cannot be refused over a stale token rather than the role.
@@ -229,7 +331,19 @@ async function processUserRequester(
             const reportType = (details.report_name ?? event.event_name ?? '').toUpperCase();
             const advice  = spReportForbiddenMessage(reportType, status);
             const amazon  = JSON.stringify(body ?? msg).substring(0, 300);
-            const note    = `${advice} | Amazon: ${amazon}`;
+            const note    = accessDeniedNote(advice, amazon, false);
+            // Remember the refusal on the credential: the backend reads it to tell
+            // the seller, and the requester stops re-sending until the recheck
+            // time or a reconnect (see utils/spReportAccess.ts).
+            if (spCreds) {
+              const access = await loadAccess(spCreds.id);
+              if (access) {
+                await storeAccess(spCreds.id, recordDenial(access, reportType, {
+                  status, tokenFp: tokenFingerprint(spCreds.refresh_token),
+                  nowSec: Math.floor(Date.now() / 1000), amazon,
+                }));
+              }
+            }
             const failed  = await failPendingReportType(conn, SP_REPORT, event.event_name, event.marketplace_id, note)
               .catch(async () => { await setEventFailed(conn!, event.id, note); return 1; });
             logger.error('SP-API refused report type — failing its pending events', {

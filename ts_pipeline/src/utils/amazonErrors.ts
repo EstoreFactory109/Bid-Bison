@@ -66,7 +66,7 @@ export function spReportForbiddenMessage(reportType: string, status: number | un
 
   return (
     `SP-API refused ${rt || 'the report'} (${code}): the developer app lacks the role this report ` +
-    `needs, or the seller authorized before the role was added — reconnect SP-API in Settings. ` +
+    `needs, or the seller authorized before the role was added: reconnect SP-API in Settings. ` +
     `If EVERY SP-API report fails this way, check the seller authorized the right region ` +
     `(NA/EU/FE) for this marketplace.`
   );

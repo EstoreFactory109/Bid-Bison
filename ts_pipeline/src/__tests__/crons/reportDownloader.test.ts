@@ -1,0 +1,104 @@
+/**
+ * Wiring tests for the downloader's SP-API throttle handling
+ * (crons/reportDownloader.ts). Before, ANY error in the download handler marked
+ * the event FAILED, so a getReportDocument 429 (quota 1/min, burst 15) lost a
+ * finished report for the day. A throttle must put the event back to PENDING
+ * with its report_id, spend no retry, and stop this seller's SP downloads for
+ * the tick.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EventRow, SpCredentials } from '../../types';
+
+vi.mock('../../db/masterDb', () => ({ getMasterPool: vi.fn() }));
+vi.mock('../../db/userDb', () => ({ connectUserDb: vi.fn() }));
+vi.mock('../../db/queries', () => ({
+  getUsersWithPendingReports: vi.fn(), getPhase2Events: vi.fn(), getDistinctPendingProfiles: vi.fn(),
+  setEventInProgress: vi.fn(), setEventDone: vi.fn(), setEventFailed: vi.fn(), setEventPending: vi.fn(),
+  setEventNoData: vi.fn(), updateMasterPendingReports: vi.fn(), getPendingCount: vi.fn(),
+  deferThrottledEvent: vi.fn(), getSpCredentials: vi.fn(), getAdvCredentials: vi.fn(), logError: vi.fn(),
+}));
+vi.mock('../../api/spApi', () => ({ getSpReportStatus: vi.fn(), downloadSpReport: vi.fn() }));
+vi.mock('../../api/advApi', () => ({ getAdvReportStatus: vi.fn(), downloadAdvReport: vi.fn() }));
+vi.mock('../../savers/advSaver', () => ({ saveAdvData: vi.fn() }));
+vi.mock('../../savers/spApiSaver', () => ({ saveSpApiReport: vi.fn(), syncProductImagesAfterReport: vi.fn() }));
+vi.mock('../../utils/retry', async (orig) => ({
+  ...(await orig<typeof import('../../utils/retry')>()),
+  sleep: vi.fn(async () => {}),
+}));
+
+import * as q from '../../db/queries';
+import * as sp from '../../api/spApi';
+import { connectUserDb } from '../../db/userDb';
+import { getMasterPool } from '../../db/masterDb';
+import { runReportDownloader } from '../../crons/reportDownloader';
+import { SpRateLimitedError } from '../../utils/spRateLimiter';
+import { SP_REPORT } from '../../types';
+
+const m = <T extends (...a: never[]) => unknown>(f: T) => f as unknown as ReturnType<typeof vi.fn>;
+
+const CREDS: SpCredentials = {
+  id: 7, refresh_token: 'Atzr|A', client_id: 'cid', client_secret: 's',
+  access_key: 'k', secret_key: 's', role_arn: '',
+};
+
+function event(id: number): EventRow {
+  return {
+    id, event_date: new Date('2026-10-20'), event_name: 'get_flat_file_all_orders_data_by_order_date_general',
+    event_type: SP_REPORT,
+    event_details: JSON.stringify({ report_name: 'get_flat_file_all_orders_data_by_order_date_general', report_id: `rep${id}` }),
+    retry_count: 0, marketplace: 'UK', marketplace_id: 'A1F83G8C2ARO7P', profile_id: null, status: 1,
+  };
+}
+
+function setup(events: EventRow[]) {
+  m(getMasterPool).mockReturnValue({});
+  m(connectUserDb).mockResolvedValue({ end: vi.fn().mockResolvedValue(undefined) });
+  m(q.getUsersWithPendingReports).mockResolvedValue([{ id: 192, db_name: 'esf_db_test', pending_reports: 1 }]);
+  m(q.getDistinctPendingProfiles).mockResolvedValue([]);
+  m(q.getPhase2Events).mockImplementation(async (_c: unknown, type: string) => (type === SP_REPORT ? events : []));
+  m(q.getSpCredentials).mockResolvedValue(CREDS);
+  m(q.getPendingCount).mockResolvedValue(0);
+  for (const f of [q.setEventInProgress, q.setEventFailed, q.setEventPending, q.deferThrottledEvent,
+    q.updateMasterPendingReports, q.logError]) m(f).mockResolvedValue(undefined);
+  m(sp.getSpReportStatus).mockResolvedValue({ processingStatus: 'DONE', reportDocumentId: 'doc' });
+}
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('downloader: a throttle is not a failure', () => {
+  it('Amazon 429 on getReportDocument: deferred with report_id kept, no FAILED, next events untouched', async () => {
+    setup([event(1), event(2)]);
+    m(sp.downloadSpReport).mockRejectedValue(new SpRateLimitedError('getReportDocument', 'seller', 60_000, true));
+
+    await runReportDownloader();
+
+    expect(q.deferThrottledEvent).toHaveBeenCalledTimes(1);
+    const [, id, details] = m(q.deferThrottledEvent).mock.calls[0]!;
+    expect(id).toBe(1);
+    expect(details).toMatchObject({ report_id: 'rep1', throttled: 1 });
+    expect(q.setEventFailed).not.toHaveBeenCalled();
+    expect(q.logError).not.toHaveBeenCalled();
+    expect(q.setEventInProgress).toHaveBeenCalledTimes(1); // event 2 never picked up this tick
+  });
+
+  it('our own limiter: the event just goes back to PENDING', async () => {
+    setup([event(1)]);
+    m(sp.downloadSpReport).mockRejectedValue(new SpRateLimitedError('getReportDocument', 'seller', 40_000, false));
+
+    await runReportDownloader();
+
+    expect(q.setEventPending).toHaveBeenCalledWith(expect.anything(), 1);
+    expect(q.deferThrottledEvent).not.toHaveBeenCalled();
+    expect(q.setEventFailed).not.toHaveBeenCalled();
+  });
+
+  it('other errors still fail the event as before', async () => {
+    setup([event(1)]);
+    m(sp.downloadSpReport).mockRejectedValue(new Error('boom'));
+
+    await runReportDownloader();
+
+    expect(q.setEventFailed).toHaveBeenCalledTimes(1);
+  });
+});

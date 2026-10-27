@@ -6,6 +6,12 @@ import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
 import { getLwaToken } from './lwaAuth';
 import { SpCredentials } from '../types';
 import { logger } from '../utils/logger';
+import { sleep } from '../utils/retry';
+import {
+  spRateLimiter, sellerRateKey, SpOperation, SpRateLimitedError,
+  SP_USAGE_PLANS, SP_REPORT_TYPE_LIMITS, SP_RATE_MAX_WAIT_MS,
+  headerOf, parseRetryAfterMs, parseRateLimitHeader,
+} from '../utils/spRateLimiter';
 
 const gunzip = promisify(zlib.gunzip);
 
@@ -95,13 +101,107 @@ async function getAwsCredentials(creds: SpCredentials, awsRegion: string): Promi
 
 // ─── Signed SP API request ───────────────────────────────────────────────────
 
+/**
+ * Which usage plan a call spends. `reportType` adds that report type's own
+ * request limit (createReport only). Calls without one (Catalog) are not paced.
+ */
+interface SpRateScope { op: SpOperation; reportType?: string }
+
+/**
+ * Take a token for `scope` from the seller's buckets, sleeping up to
+ * SP_RATE_MAX_WAIT_MS for it. Throws SpRateLimitedError (nothing sent) when the
+ * next token is further away than that: the caller defers to its next tick
+ * instead of pinning a worker for a minute per report.
+ */
+async function acquireSpToken(sellerKey: string, scope: SpRateScope): Promise<void> {
+  const typePlan = scope.reportType ? SP_REPORT_TYPE_LIMITS[scope.reportType.toUpperCase()] : undefined;
+  const typeKey  = typePlan ? `${sellerKey}|${scope.op}|${scope.reportType!.toUpperCase()}` : '';
+  const opKey    = `${sellerKey}|${scope.op}`;
+  const opPlan   = SP_USAGE_PLANS[scope.op];
+
+  let typeWait = 0;
+  if (typePlan) {
+    const r = spRateLimiter.reserve(typeKey, typePlan, SP_RATE_MAX_WAIT_MS);
+    if (!r.ok) throw new SpRateLimitedError(scope.op, 'reportType', r.retryInMs, false);
+    typeWait = r.waitMs;
+  }
+  const r = spRateLimiter.reserve(opKey, opPlan, SP_RATE_MAX_WAIT_MS);
+  if (!r.ok) {
+    if (typePlan) spRateLimiter.refund(typeKey, typePlan);
+    throw new SpRateLimitedError(scope.op, 'seller', r.retryInMs, false);
+  }
+  const wait = Math.max(typeWait, r.waitMs);
+  if (wait > 0) await sleep(wait);
+}
+
+/** How many times one call may be sent when Amazon's 429 hold is short. */
+const SP_RATE_MAX_ATTEMPTS = Math.max(1, Number(process.env.SP_RATE_MAX_ATTEMPTS ?? 2) || 1);
+
 async function spRequest<T>(
   method: 'GET' | 'POST',
   path: string,
   marketplaceId: string,
   creds: SpCredentials,
   body?: object,
+  rateScope?: SpRateScope,
 ): Promise<T> {
+  if (!rateScope) return spRequestOnce<T>(method, path, marketplaceId, creds, body);
+
+  const sellerKey = sellerRateKey(creds);
+  const opKey     = `${sellerKey}|${rateScope.op}`;
+  const opPlan    = SP_USAGE_PLANS[rateScope.op];
+
+  for (let attempt = 1; ; attempt++) {
+    await acquireSpToken(sellerKey, rateScope);
+    try {
+      const { data, headers } = await spRequestOnce<T>(method, path, marketplaceId, creds, body, true);
+      spRateLimiter.onSuccess(opKey, opPlan, parseRateLimitHeader(headerOf(headers, 'x-amzn-RateLimit-Limit')));
+      return data;
+    } catch (err) {
+      const resp = (err as { response?: { status?: number; data?: unknown; headers?: Record<string, unknown> } })?.response;
+      if (resp?.status !== 429) throw err;
+
+      const holdMs = spRateLimiter.penalize(
+        opKey, opPlan, parseRetryAfterMs(headerOf(resp.headers, 'retry-after'), Date.now()),
+      );
+      logger.warn('SP-API throttled (429), holding this seller back', {
+        action: 'sp_throttled', operation: rateScope.op, reportType: rateScope.reportType,
+        credentialId: creds.id, marketplaceId, holdMs, attempt,
+      });
+      // A short hold (getReport refills at 2/s) is worth waiting out once more;
+      // a long one (createReport/getReportDocument refill at 1/min) is the next
+      // tick's job — the bucket now holds every later call back without
+      // sending it.
+      if (attempt >= SP_RATE_MAX_ATTEMPTS || holdMs > SP_RATE_MAX_WAIT_MS) {
+        throw new SpRateLimitedError(rateScope.op, 'seller', holdMs, true, resp);
+      }
+    }
+  }
+}
+
+async function spRequestOnce<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  marketplaceId: string,
+  creds: SpCredentials,
+  body?: object,
+): Promise<T>;
+async function spRequestOnce<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  marketplaceId: string,
+  creds: SpCredentials,
+  body: object | undefined,
+  withHeaders: true,
+): Promise<{ data: T; headers: unknown }>;
+async function spRequestOnce<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  marketplaceId: string,
+  creds: SpCredentials,
+  body?: object,
+  withHeaders = false,
+): Promise<T | { data: T; headers: unknown }> {
   let regionInfo = MARKETPLACE_REGION[marketplaceId];
   if (!regionInfo) {
     logger.warn('SP-API: marketplace has no region mapping — defaulting to NA (expect 403 if the seller is EU/FE)', {
@@ -144,7 +244,7 @@ async function spRequest<T>(
     timeout: 30000,
   });
 
-  return response.data as T;
+  return withHeaders ? { data: response.data as T, headers: response.headers } : response.data as T;
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -185,25 +285,18 @@ export async function createSpReport(
     body.reportOptions = { dateGranularity: 'DAY', asinGranularity: 'SKU' };
   }
 
-  try {
-    const resp = await spRequest<CreateReportResponse>(
-      'POST',
-      '/reports/2021-06-30/reports',
-      marketplaceId,
-      creds,
-      body,
-    );
-    return resp.reportId;
-  } catch (err: unknown) {
-    const status = (err as { response?: { status?: number } })?.response?.status;
-    if (status === 429) {
-      // Quota exceeded — throw immediately, scheduler will retry next cycle (30s later)
-      // Do NOT block here with retries — would freeze the whole cycle for 3+ minutes
-      logger.warn('SP API QuotaExceeded — leaving PENDING for next cycle');
-      throw err;
-    }
-    throw err;
-  }
+  // Paced by the seller's createReport bucket (and the report type's own limit).
+  // Throttling surfaces as SpRateLimitedError, which the requester defers to a
+  // later tick without counting it as a failure.
+  const resp = await spRequest<CreateReportResponse>(
+    'POST',
+    '/reports/2021-06-30/reports',
+    marketplaceId,
+    creds,
+    body,
+    { op: 'createReport', reportType },
+  );
+  return resp.reportId;
 }
 
 export async function getSpReportStatus(
@@ -216,6 +309,8 @@ export async function getSpReportStatus(
     `/reports/2021-06-30/reports/${encodeURIComponent(reportId)}`,
     marketplaceId,
     creds,
+    undefined,
+    { op: 'getReport' },
   );
 }
 
@@ -229,6 +324,8 @@ export async function downloadSpReport(
     `/reports/2021-06-30/documents/${encodeURIComponent(reportDocumentId)}`,
     marketplaceId,
     creds,
+    undefined,
+    { op: 'getReportDocument' },
   );
 
   const resp = await axios.get<Buffer>(doc.url, { responseType: 'arraybuffer', timeout: 120000 });
