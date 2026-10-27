@@ -263,11 +263,11 @@ const ProductTargetSearchterm = () => {
     GetProductSearchTerm(apiObj);
   };
 
-  const UpdateKeyword = async (body) => {
+  const UpdateKeyword = async (body, url = "advertising/keyword-targeting/update-bid") => {
     message.destroy();
     message.loading("Loading", 0);
     const response = await MakeApiCall(
-      "advertising/keyword-targeting/update-bid",
+      url,
       "put",
       body,
       true,
@@ -399,20 +399,22 @@ const ProductTargetSearchterm = () => {
                   <button
                     className="btn btn-primary btn-sm mt-4"
                     onClick={() => {
+                      // The state route and row shape the keyword report uses (the old
+                      // { sp_keyword_id, keyword_state } body went to the bid route and was refused).
                       const data = {
                         marketplace_id: selected_marketplace,
-                        campaign_type: record?.campaign_type,
-                        [record?.campaign_type === "SPONSORED_PRODUCTS"
-                          ? "sp_keyword_id"
-                          : record?.campaign_type === "SPONSORED_BRANDS"
-                          ? "sb_keyword_id"
-                          : "keyword_id"]: record?.keyword_id,
-                        keyword_state: keywordStatus,
-                        // keyword_bid: budgetAmount,
+                        updates: [
+                          {
+                            keyword_id: record?.keyword_id,
+                            state: keywordStatus,
+                            campaign_type: record?.campaign_type,
+                            targeting_type: record?.targeting_type,
+                          },
+                        ],
                       };
                       message.destroy();
                       message.loading("Loading...", 0);
-                      UpdateKeyword(data);
+                      UpdateKeyword(data, "advertising/keyword-targeting/update-state");
                     }}
                     disabled={!keywordStatus}
                   >

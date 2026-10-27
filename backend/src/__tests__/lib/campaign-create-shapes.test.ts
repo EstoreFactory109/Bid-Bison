@@ -121,3 +121,18 @@ describe('SD audience targets (T00030)', () => {
     expect(t).toEqual([{ adGroupId: 9, state: 'enabled', expressionType: 'manual', expression: [{ type: 'purchases', value: [{ type: 'exactProduct' }, { type: 'lookback', value: '365' }] }] }]);
   });
 });
+
+describe('bulk campaign edits: portfolio and end date', () => {
+  it('SP v3 sends portfolioId null to take a campaign out of its portfolio, and the end date', async () => {
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER', 'p1');
+    const puts: any[] = [];
+    (client as any).put = vi.fn(async (_p: string, body: any) => { puts.push(body); return { campaigns: { success: [], error: [] } }; });
+    await client.bulkUpdateSPCampaigns([{ campaignId: '1', portfolioId: null }, { campaignId: '2', portfolioId: '77', endDate: '2026-12-31' }]);
+    expect(puts[0].campaigns).toEqual([{ campaignId: '1', portfolioId: null }, { campaignId: '2', portfolioId: '77', endDate: '2026-12-31' }]);
+  });
+
+  it('SD sends portfolioId null the same way', async () => {
+    const { toSdCampaignUpdate } = await import('../../utils/campaign-create.util.js');
+    expect(toSdCampaignUpdate({ campaignId: '5', portfolioId: null })).toEqual({ campaignId: 5, portfolioId: null });
+  });
+});

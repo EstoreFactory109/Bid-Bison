@@ -602,7 +602,8 @@ export interface CampaignUpdatePayload {
   state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
   budget?: { budgetType: string; budget: number };
   endDate?: string;
-  portfolioId?: string;
+  /** null removes the campaign from its portfolio (SP v3 and SD allow null). */
+  portfolioId?: string | null;
   bidding?: { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> };
 }
 
@@ -962,6 +963,12 @@ export interface BulkCampaignUpdateItem {
   campaign_id: string;
   state?: 'ENABLED' | 'PAUSED' | 'ARCHIVED';
   budget?: number;
+  /** DAILY (default) or LIFETIME. */
+  budget_type?: string;
+  /** YYYY-MM-DD. */
+  end_date?: string;
+  /** Move into this portfolio; null removes the campaign from its portfolio. */
+  portfolio_id?: string | null;
   bid_strategy?: string;
 }
 

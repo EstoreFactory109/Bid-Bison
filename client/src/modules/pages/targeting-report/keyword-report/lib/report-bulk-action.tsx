@@ -28,24 +28,59 @@ export default function (props) {
   const [selectedStatus, setSelectedStatus] = useState("PAUSED");
   const [keywordBid, setKeywordBid] = useState("");
 
-  console.log(selectedKeyword, "-------selectedKeyword");
-  const UpdateCampaignStatusAction = async (data) => {
-    const response = await MakeApiCall(
-      `advertising/update-bulk-campaign`,
-      `put`,
-      data,
-      true
-    );
-    if (response?.status) {
+  // Same routes and row shape as the pencil edit on one row (it sent keyword ids to the
+  // campaign bulk route, which answered "marketplace_id and campaigns[] are required").
+  // 100 rows per request, like Amazon's own batches.
+  const UpdateKeywordsAction = async (kind: "bid" | "status") => {
+    const rows = (selectedKeyword ?? []).filter((k: any) => k?.keyword_id);
+    if (!rows.length) {
+      DisplayNotification("error", "Error", "Select at least one keyword.");
+      return;
+    }
+    const bid = Number(keywordBid);
+    if (kind === "bid" && !(bid > 0)) {
+      DisplayNotification("error", "Error", "Enter a bid greater than 0.");
+      return;
+    }
+    setSending(true);
+    let applied = 0;
+    let failed = 0;
+    let firstError = "";
+    for (let i = 0; i < rows.length; i += 100) {
+      const updates = rows.slice(i, i + 100).map((k: any) => ({
+        keyword_id: k.keyword_id,
+        campaign_type: k.campaign_type,
+        targeting_type: k.targeting_type,
+        ...(k.ad_group_id ? { ad_group_id: k.ad_group_id } : {}),
+        ...(kind === "bid" ? { bid } : { state: selectedStatus }),
+      }));
+      const response: any = await MakeApiCall(
+        kind === "bid" ? "advertising/keyword-targeting/update-bid" : "advertising/keyword-targeting/update-state",
+        "put",
+        { marketplace_id: selected_marketplace, updates },
+        true
+      );
+      const result = response?.data?.data;
+      if (!response?.status) {
+        failed += updates.length;
+        firstError = firstError || response?.message || "Amazon did not accept the change.";
+        continue;
+      }
+      applied += Number(result?.affected_count ?? updates.length);
+      failed += Number(result?.failed_count ?? 0);
+      const err = (result?.actions ?? []).find((a: any) => a?.status === "failed")?.error;
+      if (err && !firstError) firstError = err;
+    }
+    setSending(false);
+    if (applied) {
       setLoading(true);
-      setTimeout(() => {
-        setSending(false);
-        onSuccess();
-        DisplayNotification("success", "Success", response?.message);
-      }, [5000]);
+      onSuccess();
+    }
+    if (failed) {
+      DisplayNotification(applied ? "warning" : "error", applied ? "Partly updated" : "Error",
+        `${applied} updated, ${failed} not updated${firstError ? `: ${firstError}` : "."}`);
     } else {
-      setSending(false);
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("success", "Success", `${applied} keyword${applied === 1 ? "" : "s"} updated on Amazon.`);
     }
   };
 
@@ -115,26 +150,7 @@ export default function (props) {
           class="btn btn-primary fs-7"
           disabled={sending}
           onClick={() => {
-            const spList = selectedKeyword?.filter(
-              (keyword) => keyword?.campaign_type === "SPONSORED_PRODUCTS"
-            );
-            const sbList = selectedKeyword?.filter(
-              (keyword) => keyword?.campaign_type === "SPONSORED_BRANDS"
-            );
-            const data = {
-              marketplace_id: selected_marketplace,
-              sp_keyword_id: spList?.map((d) => d?.keyword_id)?.join(", "),
-              sb_keyword_id: sbList?.map((d) => d?.keyword_id)?.join(", "),
-            };
-            if (operationType === "status") {
-              data.keyword_state = selectedStatus;
-            }
-            if (operationType === "bid") {
-              data.keyword_bid = keywordBid;
-            }
-            setSending(true);
-            console.log(data, "-----data");
-            UpdateCampaignStatusAction(data);
+            void UpdateKeywordsAction(operationType === "bid" ? "bid" : "status");
           }}
         >
           Update

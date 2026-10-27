@@ -2182,6 +2182,7 @@ const CampaignList = (props) => {
           operationType={bulkOperationType}
           selectedCampaign={selectedCampaign}
           portfolioList={portfolioList}
+          selected_marketplace={selected_marketplace}
           setLoading={setLoading}
           onHide={() => {
             setIsOpenBulkOperationModal(false);

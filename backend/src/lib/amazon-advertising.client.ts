@@ -685,6 +685,8 @@ export class AmazonAdvertisingClient {
     if (p.budget)      v3['budget']      = p.budget;
     if (p.endDate)     v3['endDate']     = p.endDate;
     if (p.portfolioId) v3['portfolioId'] = p.portfolioId;
+    // null takes the campaign out of its portfolio (the v3 field is nullable).
+    if (p.portfolioId === null) v3['portfolioId'] = null;
     if (p.bidding && (p.bidding.strategy || p.bidding.adjustments?.length)) {
       // Always from the live values, and no fallback: guessing them could wipe a boost.
       v3['dynamicBidding'] = mergeDynamicBidding(await this.getCampaignBidding(p.campaignId), p.bidding);
@@ -702,6 +704,7 @@ export class AmazonAdvertisingClient {
       if (p.state)            v4.state   = p.state;
       if ((p as any).name)    v4.name    = (p as any).name;
       if (p.budget)           v4.budget  = p.budget;
+      if (p.portfolioId !== undefined) v4.portfolioId = p.portfolioId;
       return v4;
     });
     const raw = await this.put('/sb/v4/campaigns', { campaigns }, 'application/vnd.sbcampaignresource.v4+json');

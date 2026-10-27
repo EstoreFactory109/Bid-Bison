@@ -226,7 +226,7 @@ export function toStTargets(adGroupId: string, picked: Array<{ expression_type?:
 
 interface CampaignUpdateIn {
   campaignId: string; name?: string; state?: string; budget?: { budgetType: string; budget: number };
-  endDate?: string; portfolioId?: string;
+  endDate?: string; portfolioId?: string | null;
 }
 
 /** An app-side campaign update in the SD shape (PUT /sd/campaigns). ARCHIVED stays possible. */
@@ -239,6 +239,8 @@ export function toSdCampaignUpdate(p: CampaignUpdateIn): Record<string, unknown>
     ...(p.budget ? { budget: Number(p.budget.budget) } : {}),
     ...(end ? { endDate: end } : {}),
     ...(p.portfolioId && Number(p.portfolioId) ? { portfolioId: Number(p.portfolioId) } : {}),
+    // null takes the campaign out of its portfolio (the SD field is nullable).
+    ...(p.portfolioId === null ? { portfolioId: null } : {}),
   };
 }
 

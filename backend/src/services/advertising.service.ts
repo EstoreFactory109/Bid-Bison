@@ -2739,10 +2739,12 @@ export const advertisingService = {
     );
     if (!validation.valid) throw new Error(validation.errors.join('; '));
 
-    const payloads = body.campaigns.map(c => ({
+    const payloads: CampaignUpdatePayload[] = body.campaigns.map(c => ({
       campaignId: c.campaign_id,
       ...(c.state  !== undefined && { state: c.state }),
-      ...(c.budget !== undefined && { budget: { budgetType: 'DAILY', budget: c.budget } }),
+      ...(c.budget !== undefined && { budget: { budgetType: c.budget_type ?? 'DAILY', budget: c.budget } }),
+      ...(c.end_date !== undefined && c.end_date !== null && c.end_date !== '' && { endDate: c.end_date }),
+      ...(c.portfolio_id !== undefined && { portfolioId: c.portfolio_id === '' ? null : c.portfolio_id }),
     }));
 
     if (!isDryRun) {
