@@ -11,6 +11,8 @@ import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js';
+import { stockDataWarning } from '../repositories/inventory.repository.js';
+import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
@@ -1661,6 +1663,7 @@ export const advertisingService = {
       const summaries = all.map((r) => ({ id: r.id, name: r.name, rule_status: r.rule_status, ...summarizeStockRule(r.subs as Record<string, unknown>[]) }));
       const same = sameScopeRules(summaries);
       const byId = new Map(summaries.map((s) => [s.id, s]));
+      const dataWarning = await stockDataWarning(getTenantPoolFor(dbName), q.marketplace_id).catch(() => null);
       for (const row of parsed as Record<string, unknown>[]) {
         const s = byId.get(Number(row['id']));
         if (!s) continue;
@@ -1668,6 +1671,7 @@ export const advertisingService = {
           pause_below_days: s.pause_below_days,
           resume_at_days: s.resume_at_days,
           same_products_as: (same.get(s.id) ?? []).map((o) => ({ id: o.id, name: o.name, rule_status: o.rule_status })),
+          data_warning: dataWarning,
         };
       }
     }

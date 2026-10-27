@@ -1,4 +1,4 @@
-import { Modal as AntModal, Popconfirm, Select, Switch, Table, Tag, Tooltip, message } from "antd";
+import { Alert, Modal as AntModal, Popconfirm, Select, Switch, Table, Tag, Tooltip, message } from "antd";
 import dayjs from "dayjs";
 import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -437,6 +437,16 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
 
           <AutomationNote target="stock" what="stock rules" className="mb-5" />
 
+          {/* The rule's inputs have stopped arriving: it may not pause in time. */}
+          {rules.find((r: any) => r?.stock?.data_warning)?.stock?.data_warning && (
+            <Alert
+              className="mb-4"
+              type="warning"
+              showIcon
+              message={rules.find((r: any) => r?.stock?.data_warning)?.stock?.data_warning}
+              description="Each rule's log has a run summary with what it checked, what it paused and which products it could not judge."
+            />
+          )}
           <Table
             columns={columns}
             dataSource={rules}

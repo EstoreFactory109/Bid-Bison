@@ -37,6 +37,11 @@ export const PAUSE_STREAK_DAYS = 2;
 
 /** Fewest usable sales days needed before a days-of-cover figure is trusted. */
 export const DEFAULT_MIN_VALID_DAYS = 3;
+/**
+ * At or under this many days of cover the guard pauses on the first day below the level,
+ * without waiting for the second: the product would run out before the confirmation.
+ */
+export const URGENT_COVER_DAYS = 3;
 
 /** Units ordered on one day for one ASIN. */
 export interface DailyUnitsRow {
@@ -310,6 +315,7 @@ export function decideGuardAction(
   prev: GuardStateSnapshot,
   signals: { pauseMatched: boolean; resumeMatched: boolean },
   streakDays: number = PAUSE_STREAK_DAYS,
+  daysRemaining: number | null = null,
 ): GuardDecision {
   const needed = Math.max(1, Math.floor(streakDays));
   const seen = Math.max(0, Math.floor(prev.consecutiveBelowDays ?? 0));
@@ -342,6 +348,12 @@ export function decideGuardAction(
   }
 
   const streak = seen + 1;
+  if (daysRemaining !== null && Number.isFinite(daysRemaining) && daysRemaining <= URGENT_COVER_DAYS && streak < needed) {
+    return {
+      action: 'pause', consecutiveBelowDays: streak,
+      reason: `only ${daysRemaining} days of cover left, too little to wait for a second day below the level, pausing the ads`,
+    };
+  }
   if (streak >= needed) {
     return { action: 'pause', consecutiveBelowDays: streak, reason: `matched the stock condition for ${streak} consecutive days, pausing the ads` };
   }
@@ -352,3 +364,74 @@ export function decideGuardAction(
     reason: `matched the stock condition, day ${streak} of ${needed}, pause pending`,
   };
 }
+
+/**
+ * The days a product's sales rate is averaged over, with explicit zeros for covered days it
+ * sold nothing on. Pure, for the tests.
+ *
+ * A day counts only when the product's own source (sales & traffic, or the orders report)
+ * holds rows for it at all: a day the report failed or has not arrived is a gap, not zero
+ * sales. And a product launched inside the window counts from its first day. Counting gaps
+ * and pre-launch days as zero spread a fast seller's sales thin (That Mouse: products with 1
+ * to 13 units and up to 37 orders a week were never paused).
+ */
+export function demandSample(i: {
+  own: Array<{ date: string; units: number }>;
+  ownSource: string | undefined;
+  salesTrafficDates: Set<string>;
+  orderDates: Set<string>;
+  start: string;
+  end: string;
+  launched: string | null;
+}): { dailyUnits: Array<{ date: string; units: number }>; salesSource: string | undefined } {
+  const ownByDate = new Map(i.own.map((r) => [r.date, r.units]));
+  const sourceDates = i.ownSource
+    ? (i.ownSource.startsWith('sales & traffic') ? i.salesTrafficDates : i.orderDates)
+    : (i.orderDates.size ? i.orderDates : i.salesTrafficDates);
+  const covered = [...sourceDates].filter((d) => d >= i.start && d <= i.end && (!i.launched || d >= i.launched));
+  const days = [...new Set([...covered, ...ownByDate.keys()])].sort();
+  return {
+    dailyUnits: days.map((date) => ({ date, units: ownByDate.get(date) ?? 0 })),
+    salesSource: i.ownSource ?? (covered.length ? 'orders report' : undefined),
+  };
+}
+
+/** A stock figure older than this many days is called out in the stock rule's run summary. */
+export const STOCK_STALE_DAYS = 2;
+/** A sales report this many days behind the window's end is called out as not arriving. */
+const SALES_STALE_DAYS = 3;
+
+/** The stock rule's one-line run summary. Pure, for the tests. */
+export function guardRunSummary(c: { checked: number; paused: number; resumed: number; pending: number; skipped: number }): string {
+  const parts = [`${c.paused} paused`, `${c.resumed} re-enabled`];
+  if (c.pending) parts.push(`${c.pending} below the level (paused if still below tomorrow)`);
+  if (c.skipped) parts.push(`${c.skipped} could not be judged`);
+  return `Checked ${c.checked} product${c.checked === 1 ? '' : 's'}: ${parts.join(', ')}`;
+}
+
+/** Which data the run stood on and what it could not judge, in words. Pure, for the tests. */
+export function guardDataNotes(i: {
+  today: string; windowEnd: string;
+  salesTrafficLatest: string | null; ordersLatest: string | null;
+  staleStock: number;
+  skipped: Array<{ asin: string; reason: string }>;
+}): string {
+  const behind = (d: string | null) => (d ? Math.round((Date.parse(`${i.windowEnd}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000) : null);
+  const notes: string[] = [];
+  const st = behind(i.salesTrafficLatest);
+  const or = behind(i.ordersLatest);
+  if (st === null) notes.push('Sales & Traffic report: no data');
+  else if (st > SALES_STALE_DAYS) notes.push(`Sales & Traffic report stops at ${i.salesTrafficLatest} (not arriving), the orders report is used instead`);
+  if (or === null) notes.push('Orders report: no data');
+  else if (or > SALES_STALE_DAYS) notes.push(`Orders report stops at ${i.ordersLatest} (not arriving)`);
+  if ((st === null || st > SALES_STALE_DAYS) && (or === null || or > SALES_STALE_DAYS)) {
+    notes.push('Sales data is out of date, so days of cover may be too high');
+  }
+  if (i.staleStock) notes.push(`${i.staleStock} product${i.staleStock === 1 ? '' : 's'} with a stock figure more than ${STOCK_STALE_DAYS} days old`);
+  if (i.skipped.length) {
+    const shown = i.skipped.slice(0, 25).map(s => `${s.asin}: ${s.reason}`);
+    notes.push(`Not judged: ${shown.join('; ')}${i.skipped.length > 25 ? `; and ${i.skipped.length - 25} more` : ''}`);
+  }
+  return notes.length ? notes.join('. ') : 'All data current';
+}
+

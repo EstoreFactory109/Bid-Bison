@@ -28,7 +28,8 @@ function ymdOf(v: unknown): string | undefined {
 }
 
 /** A stock figure and where it came from, or why there isn't one. */
-export type StockReading = { qty: number; source: string };
+/** `asOf`: the inventory snapshot's day (YYYY-MM-DD) when known, so an old figure can be flagged. */
+export type StockReading = { qty: number; source: string; asOf?: string | null };
 
 /**
  * Current fulfillable units per ASIN, and which report said so.
@@ -66,7 +67,8 @@ export async function loadStockByAsin(
 
     // 1. The FBA inventory report — the authoritative source, where 0 means 0.
     const [fbaRows] = await pool.query<RowDataPacket[]>(
-      `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock
+      `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
+              MIN(LEFT(i.snapshot_date, 10)) AS as_of
        FROM fba_fulfilled_inventory i
        JOIN (
          SELECT sku, MAX(id) AS max_id
@@ -85,7 +87,7 @@ export async function loadStockByAsin(
     for (const r of fbaRows as RowDataPacket[]) {
       const asin = String(r['asin'] ?? '').toUpperCase();
       if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report' });
+      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null });
     }
 
     // 2. Whatever is left: the listings table, one row per SKU, with the channel
@@ -208,6 +210,12 @@ export async function loadDailyUnitsByAsin(
 ): Promise<{
   units: Map<string, DailyUnitsRow[]>;
   sources: Map<string, string>;
+  /**
+   * The days in the window each source actually holds rows for (any product). A day missing
+   * here is a gap (a report that failed or has not arrived), not a day with no sales: it must
+   * not be counted as zero, or demand is understated and nothing is ever paused.
+   */
+  coveredDates: { salesTraffic: Set<string>; orders: Set<string> };
   diagnostics: {
     rowsInWindow: number; latestDate: string | null;
     matchedByChild: number; matchedByParent: number; matchedByOrders: number;
@@ -334,9 +342,24 @@ export async function loadDailyUnitsByAsin(
   ).catch(() => [[] as RowDataPacket[], null]);
   const ordersLatestDate = ymdOf((orderFresh as RowDataPacket[])[0]?.['latest']) ?? null;
 
+  const coveredDates = { salesTraffic: new Set<string>(), orders: new Set<string>() };
+  const [stDays] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT DATE_FORMAT(date, '%Y-%m-%d') AS d FROM fba_sales_and_traffic_report
+      WHERE marketplace_id = ? AND date BETWEEN ? AND ?`,
+    [marketplaceId, start, end],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  for (const r of stDays as RowDataPacket[]) if (r['d']) coveredDates.salesTraffic.add(String(r['d']));
+  const [orderDays] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT DATE_FORMAT(purchase_date_n, '%Y-%m-%d') AS d FROM order_report_data
+      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?`,
+    [marketplaceId, start, end],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  for (const r of orderDays as RowDataPacket[]) if (r['d']) coveredDates.orders.add(String(r['d']));
+
   return {
     units,
     sources,
+    coveredDates,
     diagnostics: { rowsInWindow, latestDate, matchedByChild, matchedByParent, matchedByOrders, ordersLatestDate },
   };
 }
@@ -389,3 +412,67 @@ export async function loadOutOfStockDates(
 
   return out;
 }
+
+/**
+ * The first day each product shows up at all since `since` (an ad, an order or a sales &
+ * traffic row). A product launched inside the sales window has no demand before that day;
+ * counting those days as zero sales spread a week of sales over two weeks and halved its rate.
+ */
+export async function loadFirstSeenDates(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+  since: string,
+): Promise<Map<string, string>> {
+  const first = new Map<string, string>();
+  const keep = (asin: unknown, d: unknown) => {
+    const a = String(asin ?? '').trim().toUpperCase();
+    const day = ymdOf(d);
+    if (!a || !day) return;
+    const cur = first.get(a);
+    if (!cur || day < cur) first.set(a, day);
+  };
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const holes = batch.map(() => '?').join(',');
+    const queries: Array<[string, unknown[]]> = [
+      [`SELECT advertised_asin AS a, MIN(report_date) AS d FROM sp_advertised_product_report
+         WHERE marketplace_id = ? AND report_date >= ? AND advertised_asin IN (${holes}) GROUP BY advertised_asin`, [marketplaceId, since, ...batch]],
+      [`SELECT asin AS a, MIN(purchase_date_n) AS d FROM order_report_data
+         WHERE marketplace_id = ? AND purchase_date_n >= ? AND asin IN (${holes}) GROUP BY asin`, [marketplaceId, since, ...batch]],
+      [`SELECT child_asin AS a, MIN(date) AS d FROM fba_sales_and_traffic_report
+         WHERE marketplace_id = ? AND date >= ? AND child_asin IN (${holes}) GROUP BY child_asin`, [marketplaceId, since, ...batch]],
+    ];
+    for (const [sql, params] of queries) {
+      const [rows] = await pool.query<RowDataPacket[]>(sql, params).catch(() => [[] as RowDataPacket[], null]);
+      for (const r of rows as RowDataPacket[]) keep(r['a'], r['d']);
+    }
+  }
+  return first;
+}
+
+/**
+ * The stock rule's inputs, how current they are: one sentence when the sales or stock data
+ * has stopped arriving, else null. For the Stock Rules list, which said nothing while the
+ * rule worked from week-old reports.
+ */
+export async function stockDataWarning(pool: Pool, marketplaceId: string, today = new Date().toISOString().slice(0, 10)): Promise<string | null> {
+  const one = async (sql: string): Promise<string | null> => {
+    const [rows] = await pool.query<RowDataPacket[]>(sql, [marketplaceId]).catch(() => [[] as RowDataPacket[], null]);
+    return ymdOf((rows as RowDataPacket[])[0]?.['d']) ?? null;
+  };
+  const [st, orders, stock] = await Promise.all([
+    one(`SELECT MAX(date) AS d FROM fba_sales_and_traffic_report WHERE marketplace_id = ?`),
+    one(`SELECT MAX(purchase_date_n) AS d FROM order_report_data WHERE marketplace_id = ?`),
+    one(`SELECT MAX(LEFT(snapshot_date, 10)) AS d FROM fba_fulfilled_inventory WHERE marketplace_id = ?`),
+  ]);
+  const age = (d: string | null) => (d ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000) : null);
+  const salesAge = Math.min(...[age(st), age(orders)].filter((a): a is number => a !== null), Infinity);
+  const stockAge = age(stock);
+  const parts: string[] = [];
+  if (!Number.isFinite(salesAge)) parts.push('no sales data has arrived from Amazon');
+  else if (salesAge > 4) parts.push(`the newest sales data is ${salesAge} days old`);
+  if (stockAge === null) parts.push('no FBA stock report has arrived');
+  else if (stockAge > 3) parts.push(`the newest FBA stock figures are ${stockAge} days old`);
+  return parts.length ? `Stock rules may act late: ${parts.join(' and ')}.` : null;
+}
+
