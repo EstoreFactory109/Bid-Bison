@@ -225,6 +225,35 @@ export const salesSnapshotService = {
     return { updated, failed };
   },
 
+  /**
+   * Fills the Manage Users Autopilot flag for every account from its autopilot_settings, in
+   * one pass. Run at every boot: the flag is otherwise only written when a seller changes
+   * Autopilot or by the 6-hour sweep, so after the column first shipped every account that
+   * had Autopilot on long before (That Mouse) showed nothing. One small query per tenant.
+   */
+  async syncAutopilotFlags(): Promise<{ on: number; checked: number }> {
+    const tenants = await userManagementRepository.findForSalesSnapshot();
+    const now = Math.floor(Date.now() / 1000);
+    let on = 0;
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < tenants.length) {
+        const t = tenants[next++]!;
+        try {
+          const status = autopilotAdminStatus(await autopilotRepository.listSettings(t.db_name));
+          await userManagementRepository.setAutopilotStatus(t.id, status, now);
+          if (status === 'auto' || status === 'suggest') on += 1;
+        } catch (err) {
+          logger.debug(`autopilot-flags: skipped userId=${t.id} - ${(err as Error).message}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tenants.length) }, worker));
+    await invalidateAdminUsersList();
+    logger.info(`autopilot-flags: ${on} of ${tenants.length} accounts have Autopilot on`);
+    return { on, checked: tenants.length };
+  },
+
   /** True once any account has a snapshot — used to decide whether to sweep at boot. */
   async hasAnySnapshot(): Promise<boolean> {
     return userManagementRepository.hasAnySalesSnapshot();
