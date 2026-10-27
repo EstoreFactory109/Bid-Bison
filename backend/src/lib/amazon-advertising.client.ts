@@ -345,6 +345,37 @@ export function mergeDynamicBidding(
  * SP v3 campaign dates are YYYY-MM-DD. The create path's fallback (and v2-era callers) send
  * YYYYMMDD, which v3 rejects with INVALID_ARGUMENT on startDate. Pure, for the tests.
  */
+const SB_TARGET_UPDATE_ACCEPT = 'application/vnd.updatetargetsresponse.v3+json';
+
+/** One SB target in the PUT /sb/targets body (numeric ids, as the spec types them). */
+function sbTargetBody(u: { targetId: string | number; adGroupId?: string; campaignId?: string }, change: Record<string, unknown>): Record<string, unknown> {
+  return {
+    targetId: Number(u.targetId),
+    ...(u.adGroupId ? { adGroupId: Number(u.adGroupId) } : {}),
+    ...(u.campaignId ? { campaignId: Number(u.campaignId) } : {}),
+    ...change,
+  };
+}
+
+/**
+ * The SB target update answer, `{ updateTargetSuccessResults, updateTargetErrorResults }`
+ * keyed by `targetRequestIndex`, as one entry per request in order. Pure, for the tests.
+ */
+export function normalizeSbTargetUpdate(raw: unknown, ids: string[]): AdApiUpdateResponse[] {
+  const r = (raw ?? {}) as { updateTargetSuccessResults?: Array<Record<string, unknown>>; updateTargetErrorResults?: Array<Record<string, unknown>> };
+  const out: AdApiUpdateResponse[] = ids.map((id) => ({ code: 'UNKNOWN_RESPONSE', targetId: id, details: 'Amazon did not confirm this change.' } as AdApiUpdateResponse));
+  for (const s of r.updateTargetSuccessResults ?? []) {
+    const i = Number(s['targetRequestIndex']);
+    if (i >= 0 && i < ids.length) out[i] = { code: 'SUCCESS', targetId: String(s['targetId'] ?? ids[i]) } as AdApiUpdateResponse;
+  }
+  for (const e of r.updateTargetErrorResults ?? []) {
+    const i = Number(e['targetRequestIndex']);
+    const why = String(e['details'] ?? e['message'] ?? e['code'] ?? 'Amazon refused it');
+    if (i >= 0 && i < ids.length) out[i] = { code: String(e['code'] ?? 'ERROR'), targetId: ids[i], details: why } as AdApiUpdateResponse;
+  }
+  return out;
+}
+
 export function toV3Date(value: unknown): unknown {
   const v = typeof value === 'string' ? value.trim() : value;
   return typeof v === 'string' && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : v;
@@ -642,7 +673,10 @@ export class AmazonAdvertisingClient {
         const nested = Array.isArray(e.errors) ? e.errors[0] : null;
         out.push({
           code: e.code || nested?.errorType || 'ERROR',
-          details: e.details ?? nested?.message,
+          // SP v3 puts the words under errorValue.<kind>.message; without it the page only
+          // showed the bare code ("entityNotFoundError").
+          details: e.details ?? nested?.message
+            ?? Object.values((nested?.errorValue ?? {}) as Record<string, any>).map((v) => v?.message).find(Boolean),
           campaignId: e.adId ?? e.campaignId ?? e.keywordId ?? e.targetId,
           ...(e.adId && { adId: e.adId }),
         });
@@ -1550,9 +1584,44 @@ export class AmazonAdvertisingClient {
   // Content-Type tried. DO NOT rely on this without confirming the endpoint against current
   // Amazon docs first; it will fail (406) as written. Left in place (unused) rather than shipped
   // as a wrong guess.
-  async bulkUpdateSbTargetBids(updates: TargetBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    return this.runChunkedUpdate(updates, u => String(u.targetId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/targets', batch, 'application/json', 'application/vnd.sbtargetresponse.v3+json')));
+  /**
+   * SB product/category target bids. Per the sponsored-brands 3.0 spec: PUT /sb/targets with
+   * `{ targets: [{ targetId, adGroupId, campaignId, bid }] }` and Accept
+   * `application/vnd.updatetargetsresponse.v3+json`. This used to send a bare array with the
+   * Accept `vnd.sbtargetresponse.v3` (406 every time), so SB target bids never changed.
+   * Results are index-aligned to `updates`.
+   */
+  async bulkUpdateSbTargetBids(updates: Array<TargetBidUpdatePayload & { adGroupId?: string; campaignId?: string }>): Promise<AdApiUpdateResponse[]> {
+    return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => normalizeSbTargetUpdate(
+      await this.put('/sb/targets', { targets: batch.map((u) => sbTargetBody(u, { bid: u.bid })) }, 'application/json', SB_TARGET_UPDATE_ACCEPT),
+      batch.map((u) => String(u.targetId)),
+    ));
+  }
+
+  /** SB target on/off, same route and shape as the bid update (state is lower case). */
+  async bulkUpdateSbTargetStates(updates: Array<{ targetId: string; state: string; adGroupId?: string; campaignId?: string }>): Promise<AdApiUpdateResponse[]> {
+    return this.runChunkedUpdate(updates, u => String(u.targetId), async (batch) => normalizeSbTargetUpdate(
+      await this.put('/sb/targets', { targets: batch.map((u) => sbTargetBody(u, { state: String(u.state).toLowerCase() })) }, 'application/json', SB_TARGET_UPDATE_ACCEPT),
+      batch.map((u) => String(u.targetId)),
+    ));
+  }
+
+  /** Every SB target with its live bid (POST /sb/targets/list, paged by nextToken). */
+  async listAllSbTargets(): Promise<Array<{ targetId: string; bid: number | null; state: string | null }>> {
+    const out: Array<{ targetId: string; bid: number | null; state: string | null }> = [];
+    let nextToken: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const raw = await this.post<{ targets?: Array<{ targetId?: number | string; bid?: number | null; state?: string }>; nextToken?: string }>(
+        '/sb/targets/list', { maxResults: 1000, ...(nextToken ? { nextToken } : {}) }, 'application/json', 'application/vnd.sblisttargetsresponse.v3+json',
+      );
+      for (const t of raw?.targets ?? []) {
+        if (t?.targetId == null) continue;
+        out.push({ targetId: String(t.targetId), bid: typeof t.bid === 'number' ? t.bid : null, state: t.state ? String(t.state).toUpperCase() : null });
+      }
+      nextToken = raw?.nextToken || undefined;
+      if (!nextToken) break;
+    }
+    return out;
   }
 
   // ── Sponsored Display target bid updates (AI Strategies — SD Lanes A/B) ──────

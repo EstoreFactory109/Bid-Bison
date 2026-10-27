@@ -278,7 +278,11 @@ const PlacementReport = () => {
       };
       setLoading(true);
       GetPlacementReportList(apiObj);
-      DisplayNotification("success", "Success", response?.message);
+      if (Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
+        DisplayNotification("warning", "Not everything was updated", response?.message);
+      } else {
+        DisplayNotification("success", "Success", response?.message);
+      }
     } else {
       message.destroy();
       DisplayNotification("error", "Error", response?.message);

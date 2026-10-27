@@ -3398,23 +3398,53 @@ export const advertisingService = {
 
         const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
         const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
-        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        // SB product/category targets live under the same campaign type as SB keywords but
+        // are a different Amazon resource (/sb/targets); sending them to /sb/keywords was
+        // refused for every one, while the page still said "Updated Successfully".
+        const isSbTarget = (u: { keyword_id: string; targeting_type?: string }) =>
+          u.targeting_type === 'TARGETING_EXPRESSION' || before.get(String(u.keyword_id))?.is_target === true;
+        const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sbTargets  = sbAll.filter(isSbTarget);
+        const sbKeywords = sbAll.filter(u => !isSbTarget(u));
         const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
         const untyped    = body.updates.filter(u => !u.campaign_type);
+        const why = new Map<string, string>();
+        // Amazon's reason per refused id. v3 answers list successes before errors and an
+        // error may carry no id, so an unmatched refusal's reason goes to the group's
+        // unaccepted ids rather than being matched by position.
+        const track = (ids: string[], resp: unknown): void => {
+          keep(resp);
+          let fallback: string | null = null;
+          for (const r of (Array.isArray(resp) ? resp : []) as Array<Record<string, unknown>>) {
+            if (String(r?.['code'] ?? '').toUpperCase() === 'SUCCESS') continue;
+            const id = r['keywordId'] ?? r['targetId'] ?? r['campaignId'];
+            if (id != null && id !== '') why.set(String(id), amazonReason(r));
+            else fallback ??= amazonReason(r);
+          }
+          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) why.set(id, fallback);
+        };
 
-        if (spKeywords.length || untyped.length)
-          keep(await client.bulkUpdateKeywordBids([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+        if (spKeywords.length || untyped.length) {
+          const g = [...spKeywords, ...untyped];
+          track(g.map(u => String(u.keyword_id)), await client.bulkUpdateKeywordBids(g.map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+        }
         if (spTargets.length)
-          keep(await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+          track(spTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+        if (sbTargets.length)
+          track(sbTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSbTargetBids(sbTargets.map(u => ({
+            targetId: u.keyword_id, bid: u.bid,
+            adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
+            campaignId: before.get(String(u.keyword_id))?.campaign_id ?? undefined,
+          }))));
         if (sbKeywords.length)
           // Amazon refuses an SB keyword bid without its ad group ("Keyword was specified
           // without an ad group id"), so it comes from the request or the synced keyword.
-          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
+          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
             keywordId: u.keyword_id, bid: u.bid,
             adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
           }))));
         if (sdTargets.length)
-          keep(await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+          track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
 
         changeEventService.recordInBackground(dbName, body.updates
           .filter(u => accepted.has(String(u.keyword_id)))
@@ -3433,13 +3463,21 @@ export const advertisingService = {
             };
           }));
 
+        // Only what Amazon accepted is written locally and reported as done; a refusal is
+        // reported with Amazon's reason (it used to be written and shown as applied anyway).
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
-          await tenantPool.query(
-            `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
-            [u.bid, u.keyword_id, body.marketplace_id],
-          ).catch(() => null);
-          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode);
+          if (accepted.has(String(u.keyword_id))) {
+            await tenantPool.query(
+              `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+              [u.bid, u.keyword_id, body.marketplace_id],
+            ).catch(() => null);
+          } else {
+            event.status = 'failed';
+            event.error = why.get(String(u.keyword_id)) ?? 'Amazon did not confirm this change.';
+          }
+          history.actions.push(event);
         }
       } catch (err) {
         for (const u of body.updates) {
@@ -3474,18 +3512,45 @@ export const advertisingService = {
 
         const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
         const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
-        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const isSbTarget = (u: { keyword_id: string; targeting_type?: string }) =>
+          u.targeting_type === 'TARGETING_EXPRESSION' || before.get(String(u.keyword_id))?.is_target === true;
+        const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sbTargets  = sbAll.filter(isSbTarget);
+        const sbKeywords = sbAll.filter(u => !isSbTarget(u));
         const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
         const untyped    = body.updates.filter(u => !u.campaign_type);
+        const why = new Map<string, string>();
+        // Amazon's reason per refused id. v3 answers list successes before errors and an
+        // error may carry no id, so an unmatched refusal's reason goes to the group's
+        // unaccepted ids rather than being matched by position.
+        const track = (ids: string[], resp: unknown): void => {
+          keep(resp);
+          let fallback: string | null = null;
+          for (const r of (Array.isArray(resp) ? resp : []) as Array<Record<string, unknown>>) {
+            if (String(r?.['code'] ?? '').toUpperCase() === 'SUCCESS') continue;
+            const id = r['keywordId'] ?? r['targetId'] ?? r['campaignId'];
+            if (id != null && id !== '') why.set(String(id), amazonReason(r));
+            else fallback ??= amazonReason(r);
+          }
+          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) why.set(id, fallback);
+        };
 
-        if (spKeywords.length || untyped.length)
-          keep(await client.bulkUpdateKeywordStates([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+        if (spKeywords.length || untyped.length) {
+          const g = [...spKeywords, ...untyped];
+          track(g.map(u => String(u.keyword_id)), await client.bulkUpdateKeywordStates(g.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+        }
         if (spTargets.length)
-          keep(await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+          track(spTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+        if (sbTargets.length)
+          track(sbTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSbTargetStates(sbTargets.map(u => ({
+            targetId: u.keyword_id, state: u.state,
+            adGroupId: before.get(String(u.keyword_id))?.ad_group_id ?? undefined,
+            campaignId: before.get(String(u.keyword_id))?.campaign_id ?? undefined,
+          }))));
         if (sbKeywords.length)
-          keep(await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
         if (sdTargets.length)
-          keep(await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+          track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
 
         changeEventService.recordInBackground(dbName, body.updates
           .filter(u => accepted.has(String(u.keyword_id)))
@@ -3506,11 +3571,17 @@ export const advertisingService = {
 
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
-          await tenantPool.query(
-            `UPDATE all_targeting_list SET ad_keyword_status = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
-            [u.state, u.keyword_id, body.marketplace_id],
-          ).catch(() => null);
-          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode));
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode);
+          if (accepted.has(String(u.keyword_id))) {
+            await tenantPool.query(
+              `UPDATE all_targeting_list SET ad_keyword_status = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+              [u.state, u.keyword_id, body.marketplace_id],
+            ).catch(() => null);
+          } else {
+            event.status = 'failed';
+            event.error = why.get(String(u.keyword_id)) ?? 'Amazon did not confirm this change.';
+          }
+          history.actions.push(event);
         }
       } catch (err) {
         for (const u of body.updates) {

@@ -295,12 +295,15 @@ const KeywordSearchTermsReport = () => {
       false
     );
     message.destroy();
-    if (response?.status) {
+    if (response?.status && Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
+      refreshList();
+      DisplayNotification("warning", "Not everything was updated", response?.message);
+    } else if (response?.status) {
       refreshList();
       DisplayNotification(
         "success",
         "Updated Successfully",
-        "Status updated. Changes will reflect on Amazon shortly, please check tomorrow for confirmation."
+        "Amazon accepted the new status."
       );
     } else {
       DisplayNotification("error", "Error", response?.message);

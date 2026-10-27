@@ -28,6 +28,23 @@ import type {
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 
+/**
+ * A per-row mutation's answer, honest about Amazon's refusals: nothing accepted -> 422 with
+ * Amazon's reason (the page shows it as an error); some refused -> 200 saying how many and
+ * why. It used to be a plain 200 "processed", which pages showed as "Updated Successfully".
+ */
+function sendMutationOutcome(res: Response, data: unknown, what: string, okMessage: string): void {
+  const d = (data ?? {}) as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
+  const failed = Number(d.failed_count ?? 0);
+  const done = Number(d.affected_count ?? 0);
+  const reason = d.actions?.find((a) => a.status === 'failed')?.error ?? null;
+  if (failed && !done) {
+    res.status(422).json({ success: false, message: `Amazon did not accept the ${what} change${reason ? `: ${reason}` : '.'}`, data });
+    return;
+  }
+  res.status(200).json({ success: true, message: failed ? `${done} updated, ${failed} not updated${reason ? `: ${reason}` : '.'}` : okMessage, data });
+}
+
 export const advertisingController = {
 
   // GET /api/v1/advertising/get-campaigns
@@ -982,7 +999,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateKeywordBids(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Keyword bids processed.', data });
+      sendMutationOutcome(res, data, 'bid', 'Keyword bids processed.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -998,7 +1015,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateKeywordStates(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Keyword states processed.', data });
+      sendMutationOutcome(res, data, 'status', 'Keyword states processed.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

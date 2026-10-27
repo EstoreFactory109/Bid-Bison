@@ -144,6 +144,20 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   // replaces the stored copy.
   await mirrorSpTargets(client, dbName, marketplaceId, userId);
 
+  // ── SB targets ───────────────────────────────────────────────────────────────
+  // SB product/category targets were never synced, so their bid showed 0 on the Keyword
+  // Report while they cost money per click. Their ids live in keyword_id (targeting-sync
+  // takes them from sb_targeting_report). A target Amazon lists without a bid keeps no bid.
+  const sbTargets = await client.listAllSbTargets().catch((err: Error) => {
+    logger.warn(`bid-sync: SB target fetch failed userId=${userId}: ${err.message}`);
+    return [] as Array<{ targetId: string; bid: number | null }>;
+  });
+  const sbWithBid = sbTargets.filter((t) => t.bid != null).map((t) => ({ keywordId: t.targetId, bid: Number(t.bid) }));
+  if (sbWithBid.length) {
+    const updated = await applyBidUpdates(pool, sbWithBid, marketplaceId, 'sb_targeting_report');
+    logger.info(`bid-sync: SB targets updated ${updated} rows userId=${userId}`);
+  }
+
   // ── SD targets ───────────────────────────────────────────────────────────────
   // The SD report carries no bid, so the SD rule engine's current bid comes from
   // all_targeting_list — populated here. SD target ids live in the keyword_id column
