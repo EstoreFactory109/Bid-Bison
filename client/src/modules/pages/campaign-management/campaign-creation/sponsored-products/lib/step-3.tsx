@@ -404,12 +404,22 @@ const SPStep3 = (props) => {
                                   <tr>
                                     <td>
                                       <div className="form-check form-switch form-check-custom form-check-solid">
-                                        {/* <input
+                                        {/* On/off per targeting group (e.g. switch off loose match and complements). */}
+                                        <input
                                           className="form-check-input h-20px w-30px"
                                           type="checkbox"
-                                          defaultValue
-                                          id="flexSwitchDefault"
-                                        /> */}
+                                          checked={d?.state !== "PAUSED"}
+                                          onChange={(e) => {
+                                            const on = e.target.checked;
+                                            set_ad_group_product_targeting((prev) =>
+                                              prev?.map((a) =>
+                                                a?.targeting_expression_type === d?.targeting_expression_type
+                                                  ? { ...a, state: on ? "ENABLED" : "PAUSED" }
+                                                  : a
+                                              )
+                                            );
+                                          }}
+                                        />
                                         <label
                                           className="form-check-label text-gray-800 fs-6 fw-bold"
                                           style={{

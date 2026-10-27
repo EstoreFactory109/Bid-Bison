@@ -1,4 +1,5 @@
 import { LoadingOutlined } from "@ant-design/icons";
+import { splitKeywordList } from "../../../../../../utils/keyword-list";
 import { Checkbox, Input, Select, Skeleton, Upload } from "antd";
 import React from "react";
 import NoData from "../../../../../../component/no-data";
@@ -562,7 +563,7 @@ const Setp5ManualKeywordTargeting = (props) => {
                       className="fs-7"
                       cols={30}
                       rows={10}
-                      placeholder="Enter Keywords seprated by comma"
+                      placeholder="Enter keywords, one per line or separated by commas"
                       value={enterlist_keyword}
                       onChange={(e) => {
                         set_enterlist_keyword(e.target.value);
@@ -572,114 +573,33 @@ const Setp5ManualKeywordTargeting = (props) => {
                       <button
                         className="btn btn-dark fs-7"
                         onClick={() => {
-                          const isAdd = selected_keyword_list?.filter(
-                            (f) => f.keyword_name === enterlist_keyword
-                          );
-                          if (
-                            !isAdd?.[0]?.broad?.name &&
-                            selected_keyword_filterby?.includes("BROAD")
-                          ) {
-                            const newObj = {
-                              keyword_name: enterlist_keyword,
-                              broad: {
-                                keyword_name: enterlist_keyword,
-                                name: "BROAD",
-                                old_sugg_bid: common_default_bid,
-                                sugg_bid: common_default_bid,
-                                state: "ENABLED",
-                              },
-                            };
-
-                            set_selected_keyword_list((prev) => {
-                              const existingKeyword = prev?.find(
-                                (sk) => sk?.keyword_name === enterlist_keyword
-                              );
-                              if (existingKeyword) {
-                                // Update existing keyword
-                                return prev.map((sk) =>
-                                  sk?.keyword_name === enterlist_keyword
-                                    ? {
-                                        ...sk,
-                                        ...newObj,
-                                      }
-                                    : sk
-                                );
-                              } else {
-                                // Add new keyword
-                                return [...prev, newObj];
+                          // Every keyword in the box (one per line or comma separated), each
+                          // in every chosen match type it does not already have.
+                          const words = splitKeywordList(enterlist_keyword);
+                          const types = [
+                            ["BROAD", "broad"],
+                            ["PHRASE", "phrase"],
+                            ["EXACT", "exact"],
+                          ].filter(([t]) => selected_keyword_filterby?.includes(t));
+                          set_selected_keyword_list((prev) => {
+                            const next = [...(prev || [])];
+                            for (const word of words) {
+                              const idx = next.findIndex((sk) => sk?.keyword_name === word);
+                              const row = idx >= 0 ? { ...next[idx] } : { keyword_name: word };
+                              for (const [name, key] of types) {
+                                if (row?.[key]?.name) continue;
+                                row[key] = {
+                                  keyword_name: word,
+                                  name,
+                                  old_sugg_bid: common_default_bid,
+                                  sugg_bid: common_default_bid,
+                                  state: "ENABLED",
+                                };
                               }
-                            });
-                          }
-                          if (
-                            !isAdd?.[0]?.phrase?.name &&
-                            selected_keyword_filterby?.includes("PHRASE")
-                          ) {
-                            const newObj = {
-                              keyword_name: enterlist_keyword,
-                              phrase: {
-                                keyword_name: enterlist_keyword,
-                                name: "PHRASE",
-                                old_sugg_bid: common_default_bid,
-                                sugg_bid: common_default_bid,
-                                state: "ENABLED",
-                              },
-                            };
-
-                            set_selected_keyword_list((prev) => {
-                              const existingKeyword = prev?.find(
-                                (sk) => sk?.keyword_name === enterlist_keyword
-                              );
-                              if (existingKeyword) {
-                                // Update existing keyword
-                                return prev.map((sk) =>
-                                  sk?.keyword_name === enterlist_keyword
-                                    ? {
-                                        ...sk,
-                                        ...newObj,
-                                      }
-                                    : sk
-                                );
-                              } else {
-                                // Add new keyword
-                                return [...prev, newObj];
-                              }
-                            });
-                          }
-                          if (
-                            !isAdd?.[0]?.exact?.name &&
-                            selected_keyword_filterby?.includes("EXACT")
-                          ) {
-                            const newObj = {
-                              keyword_name: enterlist_keyword,
-                              exact: {
-                                keyword_name: enterlist_keyword,
-                                name: "EXACT",
-                                old_sugg_bid: common_default_bid,
-                                sugg_bid: common_default_bid,
-                                state: "ENABLED",
-                              },
-                            };
-
-                            set_selected_keyword_list((prev) => {
-                              const existingKeyword = prev?.find(
-                                (sk) => sk?.keyword_name === enterlist_keyword
-                              );
-                              if (existingKeyword) {
-                                // Update existing keyword
-                                return prev.map((sk) =>
-                                  sk?.keyword_name === enterlist_keyword
-                                    ? {
-                                        ...sk,
-                                        ...newObj,
-                                      }
-                                    : sk
-                                );
-                              } else {
-                                // Add new keyword
-                                return [...prev, newObj];
-                              }
-                            });
-                          }
+                              if (idx >= 0) next[idx] = row; else next.push(row);
+                            }
+                            return next;
+                          });
                           set_enterlist_keyword("");
                         }}
                       >

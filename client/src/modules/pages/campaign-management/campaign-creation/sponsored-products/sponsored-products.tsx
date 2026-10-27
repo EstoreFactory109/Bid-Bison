@@ -204,10 +204,13 @@ const SponsoredProducts = (props) => {
           default_bid: ad_group_default_bid,
           state: "ENABLED",
           product_ads: productList,
+          // One row per automatic targeting group: its bid and whether it is on. The server
+          // applies them to the four groups Amazon creates with the ad group.
           product_targeting: ad_group_product_targeting?.map((d) => {
             return {
               match_type: d?.targeting_expression_type,
               bid: d?.suggested_bid,
+              state: d?.state === "PAUSED" ? "PAUSED" : "ENABLED",
             };
           }),
           keyword_targeting: [],

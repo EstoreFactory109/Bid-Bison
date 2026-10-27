@@ -256,3 +256,109 @@ export function toStCampaignUpdate(p: CampaignUpdateIn, liveStartDate?: string):
     ...(end && liveStartDate ? { startDate: liveStartDate, endDate: `${end}T23:59:59Z` } : {}),
   };
 }
+
+/** The wizard's auto targeting group names, as Amazon's expression types (SP v3 spec). */
+export const SP_AUTO_GROUP_EXPRESSION: Record<string, string> = {
+  CLOSE_MATCH: 'QUERY_HIGH_REL_MATCHES',
+  LOOSE_MATCH: 'QUERY_BROAD_REL_MATCHES',
+  SUBSTITUTES: 'ASIN_SUBSTITUTE_RELATED',
+  COMPLEMENTS: 'ASIN_ACCESSORY_RELATED',
+};
+
+export interface AutoGroupChoice { group: string; bid: number | null; state: 'ENABLED' | 'PAUSED' }
+
+/** The wizard's "set bids by targeting group" rows, cleaned. Pure, for the tests. */
+export function autoGroupChoices(productTargeting: unknown): AutoGroupChoice[] {
+  const rows = Array.isArray(productTargeting) ? productTargeting as Array<Record<string, unknown>> : [];
+  return rows
+    .map((r) => {
+      const group = String(r['match_type'] ?? r['targeting_expression_type'] ?? '').toUpperCase().replace(/\s+/g, '_');
+      const bid = Number(r['bid']);
+      return {
+        group,
+        bid: Number.isFinite(bid) && bid > 0 ? bid : null,
+        state: String(r['state'] ?? 'ENABLED').toUpperCase() === 'PAUSED' ? 'PAUSED' as const : 'ENABLED' as const,
+      };
+    })
+    .filter((g) => SP_AUTO_GROUP_EXPRESSION[g.group]);
+}
+
+/**
+ * An auto ad group's default bid. The wizard sent 0 when bids were set per group, which the
+ * create turned into 0.02: every group Amazon had not been told about bid 2p. With group bids,
+ * the default is the highest switched-on group bid. Pure, for the tests.
+ */
+export function autoDefaultBid(defaultBid: unknown, groups: AutoGroupChoice[], fallback = 0.02): number {
+  const own = Number(defaultBid);
+  if (Number.isFinite(own) && own > 0) return own;
+  const bids = groups.filter((g) => g.state === 'ENABLED' && g.bid).map((g) => g.bid as number);
+  return bids.length ? Math.max(...bids) : fallback;
+}
+
+/** The bid and on/off updates that apply the wizard's choices to Amazon's auto clauses. */
+export function autoGroupUpdates(
+  groups: AutoGroupChoice[],
+  listed: Array<{ targetId: string; type: string; bid: number | null; state: string }>,
+): { bids: Array<{ targetId: string; bid: number }>; states: Array<{ targetId: string; state: string }>; missing: string[] } {
+  const bids: Array<{ targetId: string; bid: number }> = [];
+  const states: Array<{ targetId: string; state: string }> = [];
+  const missing: string[] = [];
+  for (const g of groups) {
+    const clause = listed.find((t) => t.type === SP_AUTO_GROUP_EXPRESSION[g.group]);
+    if (!clause) { missing.push(g.group); continue; }
+    if (g.bid != null && g.bid !== clause.bid) bids.push({ targetId: clause.targetId, bid: g.bid });
+    if (g.state !== clause.state) states.push({ targetId: clause.targetId, state: g.state });
+  }
+  return { bids, states, missing };
+}
+
+/**
+ * ASINs from a typed or pasted list: split on commas, spaces and new lines, upper-cased, de-duplicated.
+ * An ASIN is 10 letters and digits. Pure, for the tests.
+ */
+export function parseAsinList(input: unknown): { valid: string[]; invalid: string[] } {
+  const parts = (Array.isArray(input) ? input : [input])
+    .flatMap((v) => String(v ?? '').split(/[\s,;]+/))
+    .map((v) => v.trim().toUpperCase())
+    .filter(Boolean);
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const p of [...new Set(parts)]) (/^[A-Z0-9]{10}$/.test(p) ? valid : invalid).push(p);
+  return { valid, invalid };
+}
+
+/**
+ * Amazon's keyword recommendations (SP v3: a list, or `{ keywordTargetList }` in later
+ * versions) as one row per keyword, with each match type's suggested bid under
+ * `bid_info.BROAD | PHRASE | EXACT`, ranked as Amazon ranked them. Pure, for the tests.
+ */
+export function groupKeywordRecommendations(raw: unknown, fallbackBid: number | null, minorPerMajor = 1): Array<Record<string, unknown>> {
+  // v4 states bids in MINOR units (94 = 0.94 in a currency with cents); minorPerMajor = 10^decimals.
+  const major = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round((n / minorPerMajor) * 100) / 100 : null;
+  };
+  const r = raw as Record<string, unknown> | unknown[] | null;
+  const list = (Array.isArray(r) ? r : (r?.['keywordTargetList'] ?? r?.['recommendations'] ?? [])) as Array<Record<string, unknown>>;
+  const rows = new Map<string, { keyword: string; rank: number; bid_info: Record<string, Record<string, number | null>> }>();
+  for (const k of Array.isArray(list) ? list : []) {
+    const keyword = String(k['keyword'] ?? '').trim();
+    if (!keyword) continue;
+    const key = keyword.toLowerCase();
+    const row = rows.get(key) ?? { keyword, rank: Number(k['rank'] ?? Number.MAX_SAFE_INTEGER), bid_info: {} };
+    const bidInfos = Array.isArray(k['bidInfo']) ? k['bidInfo'] as Array<Record<string, unknown>> : [k];
+    for (const b of bidInfos) {
+      const match = String(b['matchType'] ?? k['matchType'] ?? 'BROAD').toUpperCase();
+      const sb = (b['suggestedBid'] ?? {}) as Record<string, unknown>;
+      row.bid_info[match] = {
+        suggested_bid: major(sb['suggested'] ?? sb['rangeMedian'] ?? b['bid']) ?? fallbackBid,
+        range_start: major(sb['rangeStart']),
+        range_end: major(sb['rangeEnd']),
+      };
+    }
+    row.rank = Math.min(row.rank, Number(k['rank'] ?? row.rank));
+    rows.set(key, row);
+  }
+  return [...rows.values()].sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...rest }) => rest);
+}
+

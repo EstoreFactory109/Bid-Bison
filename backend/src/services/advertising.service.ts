@@ -5,7 +5,7 @@ import { targetingReportRepository } from '../repositories/targeting-report.repo
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
-  sdAudienceItems, sdCostType, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
+  autoDefaultBid, autoGroupChoices, autoGroupUpdates, groupKeywordRecommendations, parseAsinList, sdAudienceItems, sdCostType, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
 } from '../utils/campaign-create.util.js';
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -2258,7 +2258,11 @@ export const advertisingService = {
               state: String(ag['state'] ?? 'ENABLED'),
               // SB ad groups have no default bid — SB bids live on the keywords — and the v4
               // ad-group resource rejects the unknown property, so it is SP only.
-              ...(isSb ? {} : { defaultBid: Number(ag['default_bid']) || 0.02 }),
+              // An auto ad group with bids set per targeting group sends default_bid 0; it
+              // used to become 0.02 (see autoDefaultBid).
+              ...(isSb ? {} : { defaultBid: targetingType.toUpperCase() === 'AUTO'
+                ? autoDefaultBid(ag['default_bid'], autoGroupChoices(ag['product_targeting']))
+                : Number(ag['default_bid']) || 0.02 }),
             };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
@@ -2457,6 +2461,34 @@ export const advertisingService = {
               const res = await client.createProductTargets(asinTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
               history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', asinTargets.length,
                 res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
+            }
+          }
+
+          // SP AUTO: the four targeting groups (close / loose match, substitutes, complements)
+          // are created by Amazon with the ad group and cannot be created by us (SP v3 spec), so
+          // the wizard's per-group bids and on/off are applied to them here. They used to be
+          // dropped: every group bid the 2p default (Sleep Mate).
+          const autoGroups = !isSb && !isSd && !isTv && targetingType.toUpperCase() === 'AUTO'
+            ? autoGroupChoices(ag['product_targeting']) : [];
+          if (autoGroups.length) {
+            try {
+              let listed = await client.listSpTargetsInAdGroup(adGroupId);
+              if (!listed.length) { await new Promise((r) => setTimeout(r, 2000)); listed = await client.listSpTargetsInAdGroup(adGroupId); }
+              const { bids, states, missing } = autoGroupUpdates(autoGroups, listed);
+              const res = [
+                ...(bids.length ? await client.bulkUpdateSpTargetBids(bids) : []),
+                ...(states.length ? await client.bulkUpdateSpTargetStates(states) : []),
+              ];
+              const total = bids.length + states.length;
+              if (total) {
+                history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'UPDATE', total,
+                  res.filter((r) => String(r?.code ?? '').toUpperCase() === 'SUCCESS').length, res.find((r) => String(r?.code ?? '').toUpperCase() !== 'SUCCESS'), mode));
+              }
+              if (missing.length) notes.push(`Amazon had not created these automatic targeting groups yet, so their bids were not set: ${missing.join(', ').toLowerCase().replace(/_/g, ' ')}. Set them on the ad group page.`);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.warn(`[createCampaign] auto targeting group bids failed ad group ${adGroupId}: ${msg}`);
+              history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'UPDATE', autoGroups.length, 0, { details: msg }, mode));
             }
           }
 
@@ -4388,11 +4420,17 @@ export const advertisingService = {
   async getKeywordTargetingSuggestions(userId: string, body: KeywordTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getKeywordTargetingSuggestions({
-      adGroupId: body.ad_group_id,
-      asins: body.asins,
-      recommendationType: body.recommendation_type,
-    });
+    const [raw, avgCpc] = await Promise.all([
+      client.getKeywordTargetingSuggestions({
+        asins: body.asins,
+        adGroupId: body.ad_group_id,
+        campaignId: (body as unknown as Record<string, string | undefined>)['campaign_id'],
+      }),
+      accountAvgCpc(dbName, body.marketplace_id),
+    ]);
+    // One row per keyword with a bid per match type, the shape the wizard's table reads.
+    // A match type Amazon gave no bid for falls back to the account's 30-day CPC, not a flat 0.75.
+    return groupKeywordRecommendations(raw, avgCpc || null, 10 ** getBidLimits(body.marketplace_id).decimals);
   },
 
   async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
@@ -4610,11 +4648,31 @@ export const advertisingService = {
     return client.getNegativeTargetingBrandSearch(params);
   },
 
+  /**
+   * ASINs typed or pasted into the campaign wizard (product targets, negative products), as
+   * rows the wizard can add. Every well-formed ASIN is returned, ours or not: product targeting
+   * mostly targets OTHER sellers' products, and this used to return only catalogue matches, in
+   * a bare array the wizard did not read, so "Add" did nothing at all (Sleep Mate).
+   */
   async checkProductTargetingByAsin(userId: string, body: ProductTargetingByAsinRequest) {
     const { dbName } = await requireDb(userId);
-    const asins = body.asins ?? [];
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+    const { valid, invalid } = parseAsinList(body.asins ?? []);
+    if (!valid.length) return { records: [], invalid };
+    const known = await advertisingRepository.findProductsByAsins(dbName, valid);
+    const byAsin = new Map((known as Record<string, unknown>[]).map((r) => [String(r['asin1'] ?? '').toUpperCase(), r]));
+    const records = valid.map((asin) => {
+      const r = byAsin.get(asin);
+      return {
+        id: r?.['id'] ?? asin,
+        asin,
+        product_name: r?.['item_name'] ?? null,
+        image_url: r?.['image_url'] ?? null,
+        item_price: r?.['price'] ?? null,
+        sku: r?.['seller_sku'] ?? null,
+        in_catalog: !!r,
+      };
+    });
+    return { records, invalid };
   },
 
   async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {

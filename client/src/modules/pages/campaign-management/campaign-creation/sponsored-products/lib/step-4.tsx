@@ -1,4 +1,5 @@
 import { LoadingOutlined } from "@ant-design/icons";
+import { splitKeywordList } from "../../../../../../utils/keyword-list";
 import { Input, message, Popover, Radio, Skeleton, Switch, Upload } from "antd";
 import React, { useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../../../apis/make-api-call";
@@ -79,7 +80,7 @@ const SPStep4 = (props) => {
     );
     if (response?.status) {
       set_product_loading(false);
-      set_product_list(response?.data?.records);
+      set_product_list(((response?.data as any)?.data ?? response?.data)?.records);
     } else {
       set_product_loading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -95,7 +96,7 @@ const SPStep4 = (props) => {
     );
     if (response?.status) {
       set_auto_product_loading(false);
-      set_auto_product_list(response?.data?.records);
+      set_auto_product_list(((response?.data as any)?.data ?? response?.data)?.records);
     } else {
       set_auto_product_loading(false);
       DisplayNotification("error", "Error", response?.message);
@@ -111,7 +112,7 @@ const SPStep4 = (props) => {
     if (response?.status) {
       setLoading(false);
 
-      const data = response?.data?.records?.map((d) => {
+      const data = ((response?.data as any)?.data ?? response?.data)?.records?.map((d) => {
         const newObj = {
           id: d?.id,
           expression_type: "ASIN_SAME_AS",
@@ -267,7 +268,7 @@ const SPStep4 = (props) => {
                     <Input.TextArea
                       cols={30}
                       rows={5}
-                      placeholder="Enter keywords "
+                      placeholder="Enter keywords, one per line"
                       value={keyword}
                       onChange={(e) => {
                         setKeyword(e.target.value);
@@ -282,31 +283,26 @@ const SPStep4 = (props) => {
                       disabled={!keyword}
                       className="btn btn-primary fs-7"
                       onClick={() => {
-                        if (keyword) {
-                          const check_keyword =
-                            selected_negative_keyword?.filter(
-                              (item) =>
-                                item?.keyword === keyword?.trim() &&
-                                item?.match_type ===
-                                  all_common_hide_show?.negative_targeting
-                            );
-                          if (check_keyword?.length > 0) {
-                            message.destroy();
-                            message.info("Keyword Exists");
-                            setKeyword("");
-                            return false;
-                          }
-                          set_selected_negative_keyword([
-                            ...selected_negative_keyword,
-                            {
-                              match_type:
-                                all_common_hide_show?.negative_targeting,
-                              state: "ENABLED",
-                              keyword: keyword,
-                            },
-                          ]);
+                        // One negative keyword per line (or comma); the whole box used to
+                        // become a single keyword.
+                        const matchType = all_common_hide_show?.negative_targeting;
+                        const words = splitKeywordList(keyword).filter(
+                          (w) =>
+                            !selected_negative_keyword?.some(
+                              (item) => item?.keyword === w && item?.match_type === matchType
+                            )
+                        );
+                        if (!words.length) {
+                          message.destroy();
+                          message.info("Keyword Exists");
                           setKeyword("");
+                          return false;
                         }
+                        set_selected_negative_keyword([
+                          ...selected_negative_keyword,
+                          ...words.map((w) => ({ match_type: matchType, state: "ENABLED", keyword: w })),
+                        ]);
+                        setKeyword("");
                       }}
                     >
                       Add Keyword

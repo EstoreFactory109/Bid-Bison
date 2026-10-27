@@ -1874,6 +1874,27 @@ export class AmazonAdvertisingClient {
    * THROWS when the page cap is hit with a nextToken still pending: callers replace their
    * stored copy with this list, and a truncated one would delete targets that still exist.
    */
+  /**
+   * The targeting clauses of one SP ad group (POST /sp/targets/list, adGroupIdFilter). For an
+   * AUTO ad group these are the four groups Amazon creates by itself (close match, loose match,
+   * substitutes, complements), which cannot be created, only updated.
+   */
+  async listSpTargetsInAdGroup(adGroupId: string): Promise<Array<{ targetId: string; type: string; bid: number | null; state: string }>> {
+    const resp = await this.post<Record<string, unknown>>('/sp/targets/list',
+      { adGroupIdFilter: { include: [String(adGroupId)] }, maxResults: 100 }, SP_TARGETING_CLAUSE_V3);
+    return (pickArray(resp, 'targetingClauses') as Record<string, unknown>[])
+      .filter((t) => t && t['targetId'] != null)
+      .map((t) => {
+        const expr = Array.isArray(t['expression']) ? (t['expression'] as Record<string, unknown>[])[0] : undefined;
+        return {
+          targetId: String(t['targetId']),
+          type: String(expr?.['type'] ?? '').toUpperCase(),
+          bid: t['bid'] != null ? Number(t['bid']) : null,
+          state: String(t['state'] ?? '').toUpperCase(),
+        };
+      });
+  }
+
   async listAllSpTargets(): Promise<ProductTargetEntity[]> {
     const all: ProductTargetEntity[] = [];
     let nextToken: string | undefined;
@@ -1961,8 +1982,21 @@ export class AmazonAdvertisingClient {
 
   // ── Wave 9: Campaign Creation Helpers ────────────────────────────────────────
 
-  async getKeywordTargetingSuggestions(payload: Record<string, unknown>): Promise<unknown> {
-    return this.post<unknown>('/v2/sp/targets/keywords/recommendations', payload);
+  /**
+   * SP keyword suggestions, v4 (the v2 route answers 404 "Could not find resource"; v3 gives a bid for BROAD only, v4 one per match type). For the
+   * advertised ASINs (KEYWORDS_FOR_ASINS) or an existing ad group (KEYWORDS_FOR_ADGROUP, which
+   * needs its campaign too). Returns keyword targets with matchType, rank and suggestedBid.
+   */
+  async getKeywordTargetingSuggestions(payload: { asins?: string[]; adGroupId?: string; campaignId?: string; maxResults?: number }): Promise<unknown> {
+    const media = 'application/vnd.spkeywordsrecommendation.v4+json';
+    const byAdGroup = !!(payload.adGroupId && payload.campaignId);
+    return this.post<unknown>('/sp/targets/keywords/recommendations', {
+      ...(byAdGroup
+        ? { recommendationType: 'KEYWORDS_FOR_ADGROUP', adGroupId: String(payload.adGroupId), campaignId: String(payload.campaignId) }
+        : { recommendationType: 'KEYWORDS_FOR_ASINS', asins: (payload.asins ?? []).slice(0, 50) }),
+      maxRecommendations: Math.min(Math.max(Number(payload.maxResults) || 100, 1), 200),
+      sortDimension: 'CLICKS',
+    }, media, media);
   }
 
   /**
