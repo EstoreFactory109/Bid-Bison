@@ -35,6 +35,16 @@ import type {
   AdType,
 } from '../types/autopilot.types.js';
 
+/**
+ * Spend circuit breaker (strategy planner and day-parting autopilot). Campaigns younger than
+ * this are left out of its two weeks: a launch is planned growth with a high ACoS by nature.
+ * 29 new auto campaigns on That Mouse read as "spend +79.6%, ACoS 16.4% -> 24.5%" and paused
+ * all optimisation, twice, right after a resume.
+ */
+export const BREAKER_MIN_CAMPAIGN_AGE_DAYS = 14;
+/** After the seller resumes Autopilot, the breaker still checks but does not pause, this long. */
+export const BREAKER_GRACE_AFTER_RESUME_DAYS = 7;
+
 export { REJECTION_CODES } from '../types/autopilot.types.js';
 
 /** Derived from the catalog on purpose — see the header. */

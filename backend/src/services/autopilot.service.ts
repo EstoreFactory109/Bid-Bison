@@ -34,6 +34,7 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
+import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS } from '../utils/autopilot-guard.util.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -413,6 +414,31 @@ export function guardContextFrom(
  * worsening ACoS alone is normal noise. Together they mean the last plan made things worse,
  * and a fresh plan is unlikely to fix what a stop will.
  */
+/**
+ * The breaker's two 7-day windows over ESTABLISHED campaigns only: one at least
+ * BREAKER_MIN_CAMPAIGN_AGE_DAYS old, or, when its start date is unknown, one that already
+ * spent in the earlier week. Like is compared with like, so a launch never reads as a fault.
+ * Pure, for the tests.
+ */
+export function breakerKpis(
+  recent: Map<string, { kpi: KpiSnapshot }>,
+  prior: Map<string, { kpi: KpiSnapshot }>,
+  ageDaysOf: (campaignId: string) => number | null,
+): { recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number } {
+  const r: KpiSnapshot[] = [];
+  const p: KpiSnapshot[] = [];
+  let excluded = 0;
+  for (const id of new Set([...recent.keys(), ...prior.keys()])) {
+    const age = ageDaysOf(id);
+    const priorSpend = prior.get(id)?.kpi.spend ?? 0;
+    const isNew = age != null ? age < BREAKER_MIN_CAMPAIGN_AGE_DAYS : priorSpend <= 0;
+    if (isNew) { if ((recent.get(id)?.kpi.spend ?? 0) > 0 || priorSpend > 0) excluded++; continue; }
+    if (recent.has(id)) r.push(recent.get(id)!.kpi);
+    if (prior.has(id)) p.push(prior.get(id)!.kpi);
+  }
+  return { recent7: sumKpi(r), prior7: sumKpi(p), excluded };
+}
+
 export function shouldTripCircuitBreaker(
   recent: KpiSnapshot,
   prior: KpiSnapshot,
@@ -695,6 +721,8 @@ export const autopilotService = {
     snapshot: AutopilotSnapshot;
     recent7: KpiSnapshot;
     prior7: KpiSnapshot;
+    /** Campaigns left out of recent7/prior7 for being too new (see breakerKpis). */
+    breakerExcluded: number;
     /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
     manuallyManaged: string[];
     /** Campaigns with any data at all, before the product filter. Zero = data not arrived. */
@@ -813,10 +841,12 @@ export const autopilotService = {
       campaigns,
     };
 
+    const breaker = breakerKpis(mRecent, mPrior, (id) => ageDaysFrom(metaById.get(id)?.['start_date'], now));
     return {
       snapshot,
-      recent7: sumKpi([...mRecent.values()].map((v) => v.kpi)),
-      prior7:  sumKpi([...mPrior.values()].map((v) => v.kpi)),
+      recent7: breaker.recent7,
+      prior7:  breaker.prior7,
+      breakerExcluded: breaker.excluded,
       manuallyManaged: [...manuallyManaged],
       campaignsWithData: m30.size,
     };
@@ -876,7 +906,7 @@ export const autopilotService = {
     assertRunnable(settings);
 
     const now = nowSec();
-    const { snapshot, recent7, prior7, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
 
     let source: PlanSource = 'rule_based';
     let rawContent: string | null = null;
@@ -1015,7 +1045,17 @@ export const autopilotService = {
     // mechanism would cause the outage it exists to prevent.
     if (settings.mode === 'auto') {
       const breaker = shouldTripCircuitBreaker(recent7, prior7);
-      if (breaker.trip) {
+      if (breaker.trip && breakerExcluded > 0) {
+        breaker.reason += ` (${breakerExcluded} campaign${breakerExcluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
+      }
+      // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
+      // pausing again on the same numbers the next minute only stops all optimisation.
+      const resumed = breaker.trip
+        ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
+        : null;
+      if (resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY) {
+        logger.info(`autopilot: circuit breaker would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on plan=${planId} userId=${userId} - ${breaker.reason}`);
+      } else if (breaker.trip) {
         await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
         await autopilotRepository.addEvent(dbName, {
