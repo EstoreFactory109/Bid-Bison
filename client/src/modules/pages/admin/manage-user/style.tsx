@@ -271,11 +271,11 @@ export const Wrapper = styled.div`
   }
 
   /* ─────────────────────────────────────────────────────────────────
-     Stat pill grid (Total / Paid / Trial / Expired / Cancelled / Agency)
+     Stat pill grid (Total / Paid / Trial / Expired / Cancelled / Agency / Autopilot / ESF client)
   ───────────────────────────────────────────────────────────────── */
   .stat-pill-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px;
   }
 
@@ -322,6 +322,12 @@ export const Wrapper = styled.div`
 
   .stat-pill.agency .stat-pill-value { color: #6366f1; }
   .stat-pill.agency.stat-pill-active { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25); }
+
+  .stat-pill.autopilot .stat-pill-value { color: #15803d; }
+  .stat-pill.autopilot.stat-pill-active { border-color: #16a34a; box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.25); }
+
+  .stat-pill.esf .stat-pill-value { color: #6d28d9; }
+  .stat-pill.esf.stat-pill-active { border-color: #7c3aed; box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.25); }
 
   body[data-theme="light"] & .filter-date-input {
     color-scheme: light;

@@ -213,6 +213,7 @@ export const onboardingAutomationService = {
     }
 
     await userRepository.setAutomationChoice(userId, 'auto', { version: AUTOMATION_CONSENT_VERSION });
+    void autopilotService.syncAdminFlag(userId, dbName);
 
     // The first plan. saveSettings would normally enqueue this on the off→auto transition,
     // but this path writes the settings row directly, so the trigger is fired here instead.

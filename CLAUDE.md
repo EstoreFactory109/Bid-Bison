@@ -101,6 +101,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - `data_fetch_paused_at` — set when a no-card seller's background fetching is cut off (30 days after signup); cleared, with a gap backfill, when a card-backed subscription goes live
 - `sales_30d` / `sales_30d_usd` / `sales_30d_marketplace_id` / `products_count` / `sales_snapshot_at` — the admin Manage Users "Sales (30d)" column, precomputed by the `sales-snapshot` sweep so the list never queries tenant DBs. Multi-marketplace sellers show their highest-selling marketplace (compared in USD) and that marketplace's product count. Written without touching `updated_at`
 - `managed_plan_at` — set when an admin converts a self-serve seller to the **ESF Pro plan** (paid to eStore Factory outside Stripe); see "ESF Pro plan" in 4.4
+- `autopilot_status` (`auto` / `suggest` = on, `paused`, NULL = never set up or off) / `autopilot_on_at` — the tenant's Autopilot state mirrored for Manage Users (row badge, "Autopilot" pill = `plan_status=autopilot`; "ESF client" pill = `plan_status=esf` = `managed_plan_at` set). Written by `autopilotService.syncAdminFlag` on save / pause / resume / circuit breaker / onboarding, and refreshed by the sales-snapshot sweep; status from `autopilotAdminStatus`
 - `subscription_paused_until` — Unix seconds a customer-requested pause ends (mirrors Stripe `pause_collection.resumes_at`); paused only while in the future. Unrelated to `stripe_status = 'paused'`
 
 **`emailClickEvents`** — lifecycle email CTA click audit trail:

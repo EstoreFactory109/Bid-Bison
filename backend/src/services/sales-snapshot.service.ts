@@ -1,4 +1,6 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { autopilotAdminStatus } from '../utils/autopilot-guard.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { getExchangeRates } from '../lib/exchange-rate.client.js';
 import { USD_EXCHANGE_RATES } from './agency-broadcast.service.js';
@@ -204,6 +206,11 @@ export const salesSnapshotService = {
         try {
           const snapshot = pickTopMarketplace(await readTenant(tenant.db_name), rates);
           await userManagementRepository.saveSalesSnapshot(tenant.id, snapshot, now);
+          // Same pass keeps the list's Autopilot flag right (a missed live update, or a
+          // tenant that set Autopilot up before the flag existed).
+          await userManagementRepository.setAutopilotStatus(
+            tenant.id, autopilotAdminStatus(await autopilotRepository.listSettings(tenant.db_name)), now,
+          ).catch(() => null);
           updated += 1;
         } catch (err) {
           failed += 1;

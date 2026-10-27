@@ -68,6 +68,8 @@ const listColumns = {
   products_count:              users.products_count,
   sales_snapshot_at:           users.sales_snapshot_at,
   managed_plan_at:             users.managed_plan_at,
+  autopilot_status:            users.autopilot_status,
+  autopilot_on_at:             users.autopilot_on_at,
   user_status:                 users.user_status,
   first_analysis_email_sent_at: users.first_analysis_email_sent_at,
   default_marketplace:         users.default_marketplace,
@@ -132,7 +134,13 @@ export const userManagementRepository = {
       );
     }
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      if (opts.stripeStatus === 'canceling') {
+      if (opts.stripeStatus === 'autopilot') {
+        // 'Autopilot' chip: Autopilot set up and switched on (auto or ask-first, not paused).
+        conditions.push(inArray(users.autopilot_status, ['auto', 'suggest']));
+      } else if (opts.stripeStatus === 'esf') {
+        // 'ESF client' chip: on the ESF Pro plan (paid to eStore Factory, the ★ Pro (ESF) badge).
+        conditions.push(isNotNull(users.managed_plan_at));
+      } else if (opts.stripeStatus === 'canceling') {
         // 'canceling' chip: all cancelled variants including legacy 'inactive'
         conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
       } else if (opts.stripeStatus === 'expired') {
@@ -196,7 +204,11 @@ export const userManagementRepository = {
       );
     }
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      if (opts.stripeStatus === 'canceling') {
+      if (opts.stripeStatus === 'autopilot') {
+        conditions.push(inArray(users.autopilot_status, ['auto', 'suggest']));
+      } else if (opts.stripeStatus === 'esf') {
+        conditions.push(isNotNull(users.managed_plan_at));
+      } else if (opts.stripeStatus === 'canceling') {
         conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
       } else if (opts.stripeStatus === 'expired') {
         conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
@@ -244,6 +256,19 @@ export const userManagementRepository = {
    * Stores one account's Sales (30d) / Products figures. Raw SQL on purpose: it must
    * not bump updated_at, which is the list's default sort.
    */
+  /**
+   * Mirrors one account's Autopilot state for the admin list. on_at keeps the first moment it
+   * was switched on while it stays on or paused, and clears when it is switched off.
+   */
+  async setAutopilotStatus(id: number, status: 'auto' | 'suggest' | 'paused' | null, at: number): Promise<void> {
+    const on = status === 'auto' || status === 'suggest';
+    await db.execute(sql`
+      UPDATE users
+         SET autopilot_status = ${status},
+             autopilot_on_at  = ${on ? sql`COALESCE(autopilot_on_at, ${at})` : status === 'paused' ? sql`autopilot_on_at` : sql`NULL`}
+       WHERE id = ${id}`);
+  },
+
   async saveSalesSnapshot(
     id: number,
     snap: { sales_30d: number; sales_30d_usd: number; sales_30d_marketplace_id: string; products_count: number } | null,
@@ -479,8 +504,10 @@ export const userManagementRepository = {
     canceled: number;
     expired: number;
     agencies: number;
+    autopilot: number;
+    esf: number;
   }> {
-    const [rows, agencyRows] = await Promise.all([
+    const [rows, agencyRows, extraRows] = await Promise.all([
       db.select({
           stripe_status: users.stripe_status,
           count: sql<number>`COUNT(*)`,
@@ -491,6 +518,14 @@ export const userManagementRepository = {
       db.select({ count: sql<number>`COUNT(*)` })
         .from(users)
         .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
+      // Autopilot on / ESF Pro plan. Fails soft until the boot-time schema sync adds the column.
+      db.select({
+          autopilot: sql<number>`SUM(${users.autopilot_status} IN ('auto','suggest'))`,
+          esf: sql<number>`SUM(${users.managed_plan_at} IS NOT NULL)`,
+        })
+        .from(users)
+        .where(and(isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)))
+        .catch(() => [{ autopilot: 0, esf: 0 }]),
     ]);
 
     let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0, expired = 0;
@@ -505,7 +540,9 @@ export const userManagementRepository = {
       else if (s === 'past_due' || s === 'incomplete_expired' || s === 'unpaid') expired += n;
     }
     const agencies = Number(agencyRows[0]?.count ?? 0);
-    return { total, active, trialing, canceling, canceled, expired, agencies };
+    const autopilot = Number(extraRows[0]?.autopilot ?? 0);
+    const esf = Number(extraRows[0]?.esf ?? 0);
+    return { total, active, trialing, canceling, canceled, expired, agencies, autopilot, esf };
   },
 
   async getCountryStats(): Promise<{ country_code: string; count: number }[]> {

@@ -80,6 +80,12 @@ export const users = mysqlTable('users', {
   // Stripe subscription has been cancelled, and every Stripe webhook for its customer
   // is ignored so nothing from Stripe can overwrite the plan — see grantManagedPlan.
   managed_plan_at: bigint('managed_plan_at', { mode: 'number' }),
+  // Autopilot, mirrored from the tenant's autopilot_settings for the admin Manage Users list
+  // (which never queries tenant DBs): 'auto' | 'suggest' (on) | 'paused' | NULL (never set up
+  // or switched off). autopilot_on_at = when it was switched on. Written without touching
+  // updated_at, by autopilotService.syncAdminFlag and the sales-snapshot sweep.
+  autopilot_status: varchar('autopilot_status', { length: 16 }),
+  autopilot_on_at: bigint('autopilot_on_at', { mode: 'number' }),
   // ── automation onboarding ────────────────────────────────────────────────
   //
   // Set when the seller answers the "run this yourself, or let Autopilot run it?"

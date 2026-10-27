@@ -17,6 +17,8 @@
  * engine remains the only thing that writes a bid.
  */
 
+import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { invalidateAdminUsersList } from '../utils/cache.util.js';
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
@@ -34,7 +36,7 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
-import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS } from '../utils/autopilot-guard.util.js';
+import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus } from '../utils/autopilot-guard.util.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -460,6 +462,20 @@ export function shouldTripCircuitBreaker(
 
 export const autopilotService = {
   /**
+   * Mirrors this account's Autopilot state onto users (Manage Users shows and filters by it).
+   * Best-effort: the list is a guide, and the 6-hour sales-snapshot sweep repairs it.
+   */
+  async syncAdminFlag(userId: string | number, dbName: string): Promise<void> {
+    try {
+      const status = autopilotAdminStatus(await autopilotRepository.listSettings(dbName));
+      await userManagementRepository.setAutopilotStatus(Number(userId), status, nowSec());
+      await invalidateAdminUsersList();
+    } catch (err) {
+      logger.debug(`autopilot: admin flag not synced userId=${userId}: ${(err as Error).message}`);
+    }
+  },
+
+  /**
    * Exposed so the controller can run a plan inline without duplicating the user lookup.
    * generatePlan takes dbName rather than resolving it itself because the worker already
    * has it on the job payload and re-reading the users row per tick would be wasteful.
@@ -639,6 +655,7 @@ export const autopilotService = {
     if (!saved) throw new Error('Failed to save Autopilot settings.');
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
+    void this.syncAdminFlag(userId, dbName);
     return saved;
   },
 
@@ -1058,6 +1075,7 @@ export const autopilotService = {
       } else if (breaker.trip) {
         await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
+        void this.syncAdminFlag(userId, dbName);
         await autopilotRepository.addEvent(dbName, {
           marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
           message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
@@ -1565,6 +1583,7 @@ export const autopilotService = {
   async pause(userId: string, marketplaceId: string, reason = 'Paused by user'): Promise<{ deactivated: number }> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.pauseAutopilot(dbName, marketplaceId, reason);
+    void this.syncAdminFlag(userId, dbName);
 
     const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
     await daypartingAutopilotService.removeAll(dbName, marketplaceId);
@@ -1580,6 +1599,7 @@ export const autopilotService = {
   async resume(userId: string, marketplaceId: string): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
+    void this.syncAdminFlag(userId, dbName);
     logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message: 'You resumed Autopilot.' });
     // Pausing switched its strategies off, and nothing else turns them back on. Plan now when

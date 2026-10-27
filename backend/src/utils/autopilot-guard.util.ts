@@ -555,3 +555,16 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
     rejections,
   };
 }
+
+/**
+ * One account's Autopilot state for the admin list, from its marketplaces' settings: on in
+ * any marketplace wins ('auto' over 'suggest'), else 'paused' when set up but paused, else
+ * null. Pure, for the tests.
+ */
+export function autopilotAdminStatus(settings: Array<{ mode?: string | null; paused_at?: number | null }>): 'auto' | 'suggest' | 'paused' | null {
+  const set = settings.filter((s) => s.mode === 'auto' || s.mode === 'suggest');
+  const live = set.filter((s) => s.paused_at == null);
+  if (live.some((s) => s.mode === 'auto')) return 'auto';
+  if (live.length) return 'suggest';
+  return set.length ? 'paused' : null;
+}

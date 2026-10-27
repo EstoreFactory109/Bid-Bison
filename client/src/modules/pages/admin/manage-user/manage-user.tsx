@@ -81,7 +81,9 @@ const formatContactNo = (contactNo: string | null | undefined, countryCode: stri
 
 type SortKey = "created_at" | "pending_reports" | "stripe_status" | "sales_30d";
 type SortOrder = "asc" | "desc";
-type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired";
+// "autopilot" / "esf" are not plan states: they filter by Autopilot switched on, and by the
+// ESF Pro plan (paid to eStore Factory). The server reads them from the same plan_status param.
+type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired" | "autopilot" | "esf";
 
 interface Filters {
   page: number;
@@ -183,6 +185,8 @@ const ManageUser = () => {
     canceled: 0,
     expired: 0,
     agencies: 0,
+    autopilot: 0,
+    esf: 0,
   });
   const [countryStats, setCountryStats] = useState<{ country_code: string; count: number }[]>([]);
   const [countryLoading, setCountryLoading] = useState(true);
@@ -1254,6 +1258,14 @@ const ManageUser = () => {
                       <span className="stat-pill-label">Agency</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.agencies}</span>
                     </button>
+                    <button type="button" className={`stat-pill autopilot${planStatusFilter === "autopilot" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect(planStatusFilter === "autopilot" ? "all" : "autopilot")} title="Accounts that have set up Autopilot and switched it on">
+                      <span className="stat-pill-label">Autopilot</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.autopilot ?? 0}</span>
+                    </button>
+                    <button type="button" className={`stat-pill esf${planStatusFilter === "esf" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect(planStatusFilter === "esf" ? "all" : "esf")} title="ESF clients: on the Pro plan paid to eStore Factory (★ Pro (ESF))">
+                      <span className="stat-pill-label">ESF client</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.esf ?? 0}</span>
+                    </button>
                   </div>
 
                   {/* Showing text */}
@@ -1396,7 +1408,7 @@ const ManageUser = () => {
                                         opacity: 0.75,
                                       }}
                                     >
-                                      ({PLAN_STATUS_MAP[planStatusFilter]?.label ?? planStatusFilter})
+                                      ({PLAN_STATUS_MAP[planStatusFilter]?.label ?? ({ autopilot: "Autopilot", esf: "ESF client" } as Record<string, string>)[planStatusFilter] ?? planStatusFilter})
                                     </span>
                                   )}{" "}
                                   <span className="sort-indicator">
@@ -1582,7 +1594,7 @@ const ManageUser = () => {
                                   </div>
                                 </td>
 
-                                {/* Status (plan status) */}
+                                {/* Status (plan status), plus Autopilot when the account has it switched on */}
                                 <td>
                                   {(() => {
                                     if (d?.managed_plan_at) {
@@ -1596,6 +1608,26 @@ const ManageUser = () => {
                                     if (!ps) return <span className="text-muted" style={{ fontSize: 12 }}>{d?.stripe_status || "-"}</span>;
                                     return <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span>;
                                   })()}
+                                  {(d?.autopilot_status === "auto" || d?.autopilot_status === "suggest" || d?.autopilot_status === "paused") && (
+                                    <div className="mt-1">
+                                      <Tooltip
+                                        title={
+                                          d.autopilot_status === "paused"
+                                            ? "Autopilot is set up but paused"
+                                            : `Autopilot on, ${d.autopilot_status === "auto" ? "Do it for me" : "Ask me first"}${d?.autopilot_on_at ? `, since ${moment(d.autopilot_on_at * 1000).format("MMM D, YYYY")}` : ""}`
+                                        }
+                                      >
+                                        <span
+                                          className="badge"
+                                          style={d.autopilot_status === "paused"
+                                            ? { background: "#f3f4f6", color: "#6b7280", fontWeight: 600, fontSize: 11 }
+                                            : { background: "#dcfce7", color: "#15803d", fontWeight: 600, fontSize: 11 }}
+                                        >
+                                          {d.autopilot_status === "paused" ? "Autopilot paused" : "🤖 Autopilot"}
+                                        </span>
+                                      </Tooltip>
+                                    </div>
+                                  )}
                                 </td>
 
                                 {/* SPAPI */}
