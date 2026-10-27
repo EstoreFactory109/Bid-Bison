@@ -13,7 +13,7 @@ import { dateTimeText, useAiSummary } from "./use-ai-summary";
 
 interface Item {
   at: number;
-  kind: "check" | "results" | "found" | "blocked";
+  kind: "check" | "results" | "found" | "blocked" | "failed";
   title: string;
   check_id: number | null;
 }
@@ -23,6 +23,7 @@ const LOOK: Record<Item["kind"], { icon: string; tone: string }> = {
   results: { icon: "✅", tone: "success" },
   found:   { icon: "🔍", tone: "info" },
   blocked: { icon: "🛡️", tone: "warning" },
+  failed:  { icon: "⚠️", tone: "danger" },
 };
 
 export default function AiTimeline({

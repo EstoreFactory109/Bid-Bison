@@ -9,7 +9,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
-import { MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
+import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { logger } from '../utils/logger.js';
@@ -60,6 +60,10 @@ export interface AiSummary {
   last_check: CheckSummary | null;
   /** Unix seconds of the next scheduled check; null when nothing is scheduled. */
   next_check_at: number | null;
+  /** A scheduled check is more than a day late (none finished in CHECK_EVERY_DAYS + 1 days). */
+  overdue: boolean;
+  /** The newest check that did not finish, when it is newer than the last finished one. */
+  last_failed_at: number | null;
   total_checks: number;
   /** Verdicts on earlier changes, all time. `worked` over the three is the seller's success rate. */
   outcomes: { worked: number; flat: number; worse: number };
@@ -85,7 +89,7 @@ const AUTO_SOURCES = `source IN ('rule','autopilot','harvest','stock_guard')`;
 
 export interface TimelineItem {
   at: number;
-  kind: 'check' | 'results' | 'found' | 'blocked';
+  kind: 'check' | 'results' | 'found' | 'blocked' | 'failed';
   title: string;
   check_id: number | null;
 }
@@ -141,6 +145,33 @@ function toCheck(r: RowDataPacket): CheckSummary {
 }
 
 export const aiActivityService = {
+  /**
+   * "Check now": every active AI strategy is checked right away and the result lands as a
+   * normal AI Check Report (a manual check, which does not move the 48-hour cycle). The
+   * Autopilot button used to only re-plan strategies, so the report kept its old date.
+   */
+  async checkNow(userId: string, dbName: string, marketplaceId: string): Promise<{ started: boolean; reason?: 'running' | 'none'; message: string }> {
+    await ensureAiTables(dbName);
+    const pool = getTenantPool(dbName);
+    const [[active], [running]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM master_rule_data
+          WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY' AND rule_status = 'ACTIVE' AND deleted_at IS NULL`, [marketplaceId]),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM ai_check_runs
+          WHERE marketplace_id = ? AND status = 'running' AND created_at >= UNIX_TIMESTAMP() - ?`, [marketplaceId, RUNNING_STALE_SECONDS]),
+    ]);
+    if (!(Number(active[0]?.['n']) > 0)) return { started: false, reason: 'none', message: 'No AI strategy is switched on, so there is nothing to check.' };
+    if (Number(running[0]?.['n']) > 0) return { started: false, reason: 'running', message: 'The AI is already checking your account. The report updates when it finishes.' };
+    const { ruleEvaluationQueue } = await import('../lib/queue.js');
+    // One per account per two minutes, so a double click does not run it twice.
+    const slot = Math.floor(Date.now() / 120_000);
+    await ruleEvaluationQueue.add('ai-check-now',
+      { userId, dbName, marketplaceId, mode: 'live', aiCheckNow: true },
+      { jobId: `ai-check-now:${userId}:${marketplaceId}:${slot}` });
+    return { started: true, message: 'The AI is checking your account now. The AI Check Report updates in a few minutes.' };
+  },
+
   async summary(dbName: string, marketplaceId: string): Promise<AiSummary> {
     await ensureAiTables(dbName);
     const pool = getTenantPool(dbName);
@@ -173,7 +204,16 @@ export const aiActivityService = {
     // earliest of the strategies' own due dates, so one stale strategy made the header say
     // "due now" while the Autopilot page named a day a week away.
     const anchor = await lastScheduledCheckAt(pool, marketplaceId);
-    const nextAt = nextAiCheckAt(anchor ?? null, Math.floor(Date.now() / 1000));
+    const nowS = Math.floor(Date.now() / 1000);
+    const nextAt = nextAiCheckAt(anchor ?? null, nowS);
+    // A missed or failed check must be visible, not a quiet gap (That Mouse, 26 Oct). The
+    // cycle retries by itself: an unfinished check leaves the account due on the next daily run.
+    const overdue = active > 0 && !!anchor && nowS - anchor > (CHECK_EVERY_DAYS + 1) * 86_400;
+    const [failedRows] = await pool.query<RowDataPacket[]>(
+      `SELECT MAX(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ? AND status = 'failed'`, [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const failedAt = Number(failedRows[0]?.['at']) || null;
+    const lastFailedAt = failedAt && (!lastCheck || failedAt > lastCheck.at) ? failedAt : null;
 
     const by: Record<string, number> = {};
     for (const r of outcomes[0]) by[String(r['verdict'])] = Number(r['n']) || 0;
@@ -184,6 +224,8 @@ export const aiActivityService = {
       running: (Number(running[0][0]?.['n']) || 0) > 0,
       last_check: lastCheck,
       next_check_at: active > 0 ? nextAt : null,
+      overdue,
+      last_failed_at: lastFailedAt,
       total_checks: Number(total[0][0]?.['n']) || 0,
       outcomes: { worked: by['worked'] ?? 0, flat: by['flat'] ?? 0, worse: by['worse'] ?? 0 },
     };
@@ -220,7 +262,7 @@ export const aiActivityService = {
     const lim = Math.min(Math.max(limit, 1), 100);
     const since = Math.floor(Date.now() / 1000) - 90 * DAY;
     const empty = [[] as RowDataPacket[]] as unknown as [RowDataPacket[]];
-    const [checks, total, results, found] = await Promise.all([
+    const [checks, total, results, found, failed] = await Promise.all([
       pool.query<RowDataPacket[]>(
         `SELECT * FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done' ORDER BY id DESC LIMIT ?`, [marketplaceId, lim]).catch(() => empty),
       pool.query<RowDataPacket[]>(
@@ -236,9 +278,20 @@ export const aiActivityService = {
                 SUM(field = 'created' AND entity_type LIKE 'negative%') AS blocked
            FROM change_events WHERE marketplace_id = ? AND ${AUTO_SOURCES} AND created_at >= ?
           GROUP BY DATE(FROM_UNIXTIME(created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
+      pool.query<RowDataPacket[]>(
+        `SELECT created_at, \`trigger\` FROM ai_check_runs WHERE marketplace_id = ? AND status = 'failed' AND created_at >= ?
+          ORDER BY id DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
     ]);
 
     const items: TimelineItem[] = [];
+    for (const r of failed[0]) {
+      items.push({
+        at: Number(r['created_at']), kind: 'failed', check_id: null,
+        title: r['trigger'] === 'manual'
+          ? 'The check you started did not finish. Nothing was changed; press Check now to try again.'
+          : 'The AI check did not finish. Nothing was changed; it runs again with the next daily run.',
+      });
+    }
     const n = Number(total[0][0]?.['n']) || 0;
     checks[0].forEach((r, i) => {
       const num = (k: string): number => Number(r[k]) || 0;

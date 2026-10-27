@@ -11,7 +11,7 @@ import { logger } from '../utils/logger.js';
 class BadRequest extends Error {}
 
 async function context(req: Request): Promise<{ dbName: string; marketplaceId: string }> {
-  const marketplaceId = String(req.query['marketplace_id'] ?? '');
+  const marketplaceId = String(req.query['marketplace_id'] ?? (req.body as Record<string, unknown> | undefined)?.['marketplace_id'] ?? '');
   if (!marketplaceId) throw new BadRequest('marketplace_id is required.');
   const user = await userRepository.findById(Number(req.user!.id));
   if (!user?.db_name) throw new BadRequest('No data is available for this account yet.');
@@ -29,6 +29,18 @@ function fail(res: Response, err: unknown, where: string): void {
 }
 
 export const aiActivityController = {
+  // POST /ai-activity/check-now — run the AI check on every active AI strategy now.
+  async checkNow(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      const r = await aiActivityService.checkNow(String(req.user!.id), dbName, marketplaceId);
+      if (!r.started && r.reason === 'none') throw new BadRequest(r.message);
+      res.status(r.started ? 202 : 200).json({ success: true, message: r.message, data: r });
+    } catch (err) {
+      fail(res, err, 'check-now');
+    }
+  },
+
   // GET /ai-activity/summary — the header pill and the scoreboard.
   async summary(req: Request, res: Response): Promise<void> {
     try {

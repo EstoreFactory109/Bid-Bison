@@ -35,6 +35,10 @@ export interface AiSummary {
   running: boolean;
   last_check: AiCheck | null;
   next_check_at: number | null;
+  /** A scheduled check is more than a day late. */
+  overdue?: boolean;
+  /** The newest check that did not finish, when newer than the last finished one. */
+  last_failed_at?: number | null;
   total_checks: number;
   outcomes: { worked: number; flat: number; worse: number };
 }

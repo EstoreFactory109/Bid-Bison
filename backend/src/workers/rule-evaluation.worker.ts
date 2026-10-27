@@ -2764,7 +2764,9 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
   // an explicit 'manual' is excluded.
   const masterWhere = data.masterRuleId
     ? 'marketplace_id = ? AND deleted_at IS NULL AND id = ?'
-    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND COALESCE(rule_mode, \'\') <> \'manual\'';
+    : data.aiCheckNow
+      ? 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND rule_mode = \'AI_STRATEGY\''
+      : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND COALESCE(rule_mode, \'\') <> \'manual\'';
   const masterParams = data.masterRuleId
     ? [data.marketplaceId, data.masterRuleId]
     : [data.marketplaceId];
@@ -2789,7 +2791,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
   // same run, so a check covers every managed campaign. Null when the anchor cannot be read
   // (no check tables): each strategy then keeps its own cadence, as before.
   const hasAi = masters.some((m) => String(m['rule_mode'] ?? '') === 'AI_STRATEGY');
-  const aiAnchor = hasAi && !data.masterRuleId && (await ensureAiTables(data.dbName))
+  const aiAnchor = hasAi && !data.masterRuleId && !data.aiCheckNow && (await ensureAiTables(data.dbName))
     ? await lastScheduledCheckAt(pool, data.marketplaceId)
     : undefined;
   const aiCycleDue = aiAnchor === undefined ? null : aiCheckDueToday(aiAnchor, today());
@@ -2814,7 +2816,9 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // schedule it was created with — the point is a check the seller can rely on.
     const isAiStrategy = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
     const schedCfg = isAiStrategy ? aiScheduleOf(master as Record<string, unknown>) : (master as Record<string, unknown>);
-    if (!data.masterRuleId && isAiStrategy && aiCycleDue !== null) {
+    if (data.aiCheckNow) {
+      // Asked for now: no schedule check.
+    } else if (!data.masterRuleId && isAiStrategy && aiCycleDue !== null) {
       if (!aiCycleDue) continue;
     } else if (!data.masterRuleId) {
       const verdict = isRuleDueToday(schedCfg, today());
@@ -2842,7 +2846,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       if (!holder.check && (await ensureAiTables(data.dbName))) {
         holder.check = await AiCheck.open(pool, {
           marketplaceId: data.marketplaceId,
-          trigger: data.masterRuleId ? 'manual' : 'schedule',
+          trigger: data.masterRuleId || data.aiCheckNow ? 'manual' : 'schedule',
           live: data.mode === 'live',
         });
       }
@@ -3064,7 +3068,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // Only the scheduled sweep stamps it. An on-demand "Run now" is an extra run
     // outside the schedule, and letting it move the anchor would silently push the
     // next scheduled run back by however long the seller's gap is.
-    if (!data.masterRuleId) {
+    if (!data.masterRuleId && !data.aiCheckNow) {
       const ranAt = today();
       const next = nextDueDate(schedCfg, ranAt);
       await pool.query(

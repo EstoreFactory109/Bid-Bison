@@ -492,6 +492,12 @@ export interface RuleEvaluationJobData {
   marketplaceId: string;
   masterRuleId?: number;
   mode: ExecutionMode;
+  /**
+   * "Check now" (Autopilot / AI Strategies): every ACTIVE AI strategy runs now, whatever the
+   * 48-hour cycle says, recorded as a manual check (which does not move the cycle). Other
+   * rules are not run.
+   */
+  aiCheckNow?: boolean;
 }
 
 export interface ReportSyncJobData {

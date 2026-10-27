@@ -227,14 +227,25 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   const generateNow = async () => {
     if (!selectedMarketplace) return;
     setGenerating(true);
-    const res = await httpClient.post<any>("autopilot/plans/generate", { marketplace_id: selectedMarketplace }, true);
+    // Two things: re-plan the strategies, and run the AI bid check now so a fresh AI Check
+    // Report follows (re-planning alone left the report on its old date).
+    const [res, check] = await Promise.all([
+      httpClient.post<any>("autopilot/plans/generate", { marketplace_id: selectedMarketplace }, true),
+      httpClient.post<any>("ai-activity/check-now", { marketplace_id: selectedMarketplace }, true),
+    ]);
     setGenerating(false);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message);
       return;
     }
     const data = (res.data as any)?.data ?? {};
-    DisplayNotification("success", "Done", "Autopilot checked your campaigns again.");
+    DisplayNotification(
+      check.status ? "success" : "warning",
+      "Checking now",
+      check.status
+        ? `Autopilot reviewed your strategies. ${(check as any)?.message ?? (check.data as any)?.message ?? ""}`.trim()
+        : `Autopilot reviewed your strategies, but the AI bid check could not start: ${(check as any)?.message ?? "unknown error"}`
+    );
     await refreshAll();
     if (data?.planId && data?.status === "staged") setReviewPlanId(data.planId);
   };

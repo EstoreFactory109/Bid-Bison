@@ -38,8 +38,15 @@ export default function AiPill() {
   if (!marketplaceId || !summary || !summary.active) return null;
   const c = summary.last_check;
 
+  // A check that did not finish, or one more than a day late, is said plainly: a silent
+  // missed day read as "AI active" while nothing was being changed.
+  const problem = !summary.running && (summary.last_failed_at || summary.overdue);
   const text = summary.running
     ? "AI is analysing your account…"
+    : summary.last_failed_at
+      ? `Last check did not finish${summary.next_check_at ? ` · runs again ${inText(summary.next_check_at)}` : ""}`
+    : summary.overdue && c
+      ? `Check overdue, last ${agoText(c.at)}${summary.next_check_at ? ` · next ${inText(summary.next_check_at)}` : ""}`
     : c
       ? `Checked ${agoText(c.at)}${summary.next_check_at ? ` · next ${inText(summary.next_check_at)}` : ""}`
       : summary.next_check_at ? `First check ${inText(summary.next_check_at)}` : "Watching your campaigns";
@@ -51,12 +58,12 @@ export default function AiPill() {
         <button
           type="button"
           onClick={() => c && setOpen(true)}
-          className="d-flex align-items-center gap-2 border-0 rounded-pill px-4 py-2 bg-light-success text-gray-800 fs-7 fw-semibold"
+          className={`d-flex align-items-center gap-2 border-0 rounded-pill px-4 py-2 ${problem ? "bg-light-warning" : "bg-light-success"} text-gray-800 fs-7 fw-semibold`}
           style={{ cursor: c ? "pointer" : "default", whiteSpace: "nowrap" }}
         >
           <span
             className={`rounded-circle flex-shrink-0 ${summary.running ? "ai-pill-dot--live" : ""}`}
-            style={{ width: 9, height: 9, background: "#17c653" }}
+            style={{ width: 9, height: 9, background: problem ? "#f6c000" : "#17c653" }}
           />
           <span>AI active</span>
           <span className="text-gray-600 d-none d-xl-inline">· {text}</span>
