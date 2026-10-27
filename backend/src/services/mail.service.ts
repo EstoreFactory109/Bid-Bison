@@ -104,10 +104,10 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   // Admin Email Logs: one row per user email, sent or failed.
   try {
     const info = await transporter.sendMail(base);
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true });
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
     return info;
   } catch (err) {
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err });
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
     throw err;
   }
 }

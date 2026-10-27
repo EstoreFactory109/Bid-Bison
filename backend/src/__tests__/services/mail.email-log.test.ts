@@ -31,9 +31,13 @@ beforeEach(() => {
 describe('email logging', () => {
   it('records a user email under its name', async () => {
     await sendOtpEmail('jane@example.com', '123456');
-    expect(record).toHaveBeenCalledWith({
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({
       emailName: 'OTP verification', to: 'jane@example.com', subject: 'Your BidBison verification code', ok: true,
-    });
+    }));
+    // What was sent travels with it, for the Email Logs View button.
+    const call = record.mock.calls[0]![0];
+    expect(call.text).toContain('123456');
+    expect(String(call.from)).toContain('Bid Bison');
   });
 
   it('names lifecycle emails from their key', async () => {

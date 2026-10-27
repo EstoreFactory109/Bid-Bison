@@ -8,6 +8,20 @@ const optionalInt = (v: unknown): number | undefined => {
 };
 
 export const emailLogController = {
+  /** GET /api/v1/admin/email-logs/:id — one log with the email exactly as it was sent. */
+  async get(req: Request, res: Response): Promise<void> {
+    try {
+      const id = optionalInt(req.params['id']);
+      if (!id) { res.status(400).json({ status: false, message: 'A log id is required' }); return; }
+      const data = await emailLogService.get(id);
+      if (!data) { res.status(404).json({ status: false, message: 'That email log was not found' }); return; }
+      res.status(200).json({ data });
+    } catch (err) {
+      logger.error(`email-log: get failed: ${(err as Error).message}`);
+      res.status(500).json({ status: false, message: 'Could not load that email' });
+    }
+  },
+
   /** GET /api/v1/admin/email-logs?search=&from=&to=&status=&page=&per-page= (from/to: unix seconds). */
   async list(req: Request, res: Response): Promise<void> {
     try {

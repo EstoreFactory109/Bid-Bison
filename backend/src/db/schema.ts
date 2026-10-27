@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index, uniqueIndex } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index, uniqueIndex, mediumtext } from 'drizzle-orm/mysql-core';
 
 /** Main `users` table — aligned with live MySQL (legacy Yii app). */
 export const users = mysqlTable('users', {
@@ -416,6 +416,11 @@ export const emailLogs = mysqlTable('email_logs', {
   status:     varchar('status', { length: 20 }).notNull(),
   // The SMTP error, for a failed send.
   detail:     varchar('detail', { length: 255 }),
+  // What the user received, for the page's View button: the From line, the exact HTML
+  // (a text-only email is stored as escaped <pre>), and attachment file names (not contents).
+  from_address:     varchar('from_address', { length: 255 }),
+  body_html:        mediumtext('body_html'),
+  attachment_names: varchar('attachment_names', { length: 500 }),
   sent_at:    bigint('sent_at', { mode: 'number' }).notNull(),
 }, (t) => [
   index('idx-email_logs-sent_at').on(t.sent_at),

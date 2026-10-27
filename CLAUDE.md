@@ -114,6 +114,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 
 **`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged):
 - `user_id` (resolved from the recipient), `recipient`, `email_name`, `subject`, `status` (`sent` = SES accepted it / `failed` = SMTP error), `detail` (the error), `sent_at`
+- `from_address`, `body_html` (the exact HTML sent; a text-only email as escaped `<pre>`), `attachment_names`: shown by the page's View button (`GET /admin/email-logs/:id`, sandboxed iframe, links switched off so the preview never counts as the user's click). Logs from before these columns have no body.
 - Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
 
 ### 1.5 Middleware — `backend/src/middleware/`

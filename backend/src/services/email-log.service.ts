@@ -37,9 +37,46 @@ function recipientOf(to: unknown): string | null {
   return null;
 }
 
+/** Stored bodies above this are cut (MEDIUMTEXT holds 16 MB; no email here comes close). */
+const MAX_BODY_CHARS = 2_000_000;
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** The HTML the user got; a text-only email as escaped <pre>. Pure, for the tests. */
+export function bodyOf(html: unknown, text: unknown): string | null {
+  if (typeof html === 'string' && html.trim()) return html.slice(0, MAX_BODY_CHARS);
+  if (typeof text === 'string' && text.trim()) {
+    return `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif;font-size:14px">${escapeHtml(text.slice(0, MAX_BODY_CHARS))}</pre>`;
+  }
+  return null;
+}
+
+function fromLine(from: unknown): string | null {
+  if (typeof from === 'string') return from || null;
+  if (from && typeof from === 'object' && 'address' in from) {
+    const f = from as { name?: string; address?: string };
+    return f.name ? `"${f.name}" <${f.address}>` : f.address ?? null;
+  }
+  return null;
+}
+
+function attachmentNamesOf(list: unknown): string | null {
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.map((a) => String((a as { filename?: unknown })?.filename ?? 'attachment')).join(', ');
+}
+
 export const emailLogService = {
-  /** Logs one send. Never throws. */
-  async record(opts: { emailName: string; to: unknown; subject: unknown; ok: boolean; error?: unknown }): Promise<void> {
+  /** One log with its stored body, for the View button. */
+  async get(id: number) {
+    return emailLogRepository.getById(id);
+  },
+
+  /** Logs one send, with what was sent (for the View button). Never throws. */
+  async record(opts: {
+    emailName: string; to: unknown; subject: unknown; ok: boolean; error?: unknown;
+    from?: unknown; html?: unknown; text?: unknown; attachments?: unknown;
+  }): Promise<void> {
     const recipient = recipientOf(opts.to);
     if (!recipient) return;
     try {
@@ -50,6 +87,9 @@ export const emailLogService = {
         status: opts.ok ? 'sent' : 'failed',
         detail: opts.ok ? null : opts.error instanceof Error ? opts.error.message : opts.error ? String(opts.error) : null,
         sentAt: Math.floor(Date.now() / 1000),
+        from: fromLine(opts.from),
+        bodyHtml: bodyOf(opts.html, opts.text),
+        attachmentNames: attachmentNamesOf(opts.attachments),
       });
     } catch (err) {
       logger.warn(`email-log: could not record "${opts.emailName}" to ${recipient}: ${(err as Error).message}`);
