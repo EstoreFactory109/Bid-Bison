@@ -31,6 +31,10 @@ export const aiCheckRuns = mysqlTable(
     trigger:        varchar('trigger', { length: 12 }).notNull(),
     strategies:     int('strategies').notNull().default(0),
     campaigns:      int('campaigns').notNull().default(0),
+    /** Campaigns the checked strategies hold; `campaigns` is how many of them were looked at. */
+    campaigns_in_scope: int('campaigns_in_scope').notNull().default(0),
+    /** JSON [{ campaign_id, campaign_name, reason }]: in scope but not looked at, and why. */
+    skipped_campaigns: text('skipped_campaigns'),
     seen:           int('seen').notNull().default(0),
     raised:         int('raised').notNull().default(0),
     lowered:        int('lowered').notNull().default(0),

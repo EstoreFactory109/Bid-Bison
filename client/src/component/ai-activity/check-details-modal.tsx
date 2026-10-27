@@ -84,6 +84,17 @@ export default function CheckDetailsModal({
       title={shown?.at ? `AI check · ${dateTimeText(shown.at)}` : "AI check"}
     >
       {shown?.headline && <div className="text-gray-700 fs-6 mb-4">{shown.headline}</div>}
+      {(shown?.skipped_campaigns?.length ?? 0) > 0 && (
+        <div className="bg-light-warning rounded px-4 py-3 mb-4 fs-7 text-gray-800">
+          <b>{shown!.skipped_campaigns!.length}</b> of {shown!.campaigns_in_scope} managed campaigns had nothing to check:
+          <ul className="mb-0 mt-2 ps-5">
+            {shown!.skipped_campaigns!.slice(0, 20).map((s) => (
+              <li key={s.campaign_id}>{s.campaign_name || s.campaign_id}: {s.reason}</li>
+            ))}
+            {shown!.skipped_campaigns!.length > 20 && <li>and {shown!.skipped_campaigns!.length - 20} more</li>}
+          </ul>
+        </div>
+      )}
       {shown && (shown.left_alone ?? 0) > 0 && (
         <div className="bg-light-success rounded px-4 py-3 mb-4 fs-7 text-gray-800">
           ✅ <b>{(shown.left_alone ?? 0).toLocaleString("en-US")}</b> keywords were already on track, so the AI looked and left them alone on purpose.

@@ -156,6 +156,41 @@ export function planFor(j: Judgement, daysSinceChange: number): EntityPlan {
   return { action: 'free' };
 }
 
+/**
+ * The daily rule run is 12:xx UTC (scheduler, rule-evaluation); by this hour it has started.
+ * The next check is shown as due at this time on its day.
+ */
+export const DAILY_RUN_HOUR_UTC = 13;
+
+const ymdOf = (unixSec: number): string => new Date(unixSec * 1000).toISOString().slice(0, 10);
+const daysBetween = (from: string, to: string): number =>
+  Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/**
+ * ONE AI check cycle per account and marketplace: every AI strategy is checked in the same
+ * run, every CHECK_EVERY_DAYS days, counted from the last scheduled check. It used to be a
+ * cycle per strategy, each anchored on its own last run, so strategies drifted onto
+ * alternate days: a "check" ran every day but covered only some campaigns (That Mouse:
+ * 699 keywords in 17 of 48 campaigns one day, 219 the next), and every screen showed a
+ * different "next check".
+ */
+export function aiCheckDueToday(lastScheduledCheckAt: number | null, todayYmd: string): boolean {
+  if (!lastScheduledCheckAt) return true;
+  return daysBetween(ymdOf(lastScheduledCheckAt), todayYmd) >= CHECK_EVERY_DAYS;
+}
+
+/** When the next scheduled AI check runs (unix seconds), for every screen that says so. */
+export function nextAiCheckAt(lastScheduledCheckAt: number | null, nowSec: number): number {
+  const today = ymdOf(nowSec);
+  let day = lastScheduledCheckAt
+    ? new Date(Date.parse(`${ymdOf(lastScheduledCheckAt)}T00:00:00Z`) + CHECK_EVERY_DAYS * 86_400_000).toISOString().slice(0, 10)
+    : today;
+  if (day < today) day = today;
+  const at = Math.floor(Date.parse(`${day}T00:00:00Z`) / 1000) + DAILY_RUN_HOUR_UTC * 3600;
+  // Overdue and today's run is already behind us: it is tomorrow's run.
+  return at <= nowSec ? at + 86_400 : at;
+}
+
 /** The same 2-day cadence for every AI strategy, in the shape isRuleDueToday reads. */
 export function aiScheduleOf(master: Record<string, unknown>): Record<string, unknown> {
   return { ...master, schedule_type: 'custom_schedule', schedule_day: CHECK_EVERY_DAYS, schedule_day_name: 'days' };

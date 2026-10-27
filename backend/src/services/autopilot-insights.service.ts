@@ -24,6 +24,8 @@ import { budgetPacerService } from './budget-pacer.service.js';
 import { daysWithData, hasCoverage, latestReportDate } from './strategy-insights.service.js';
 import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
+import { nextAiCheckAt } from '../utils/ai-check.util.js';
+import { lastScheduledCheckAt } from './ai-check.service.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 
 const DAY = 86_400;
@@ -42,7 +44,10 @@ export interface StatusInput {
   activeStrategies: number;
   dataProgress: { done: number; total: number } | null;
   changesSoFar: number;
+  /** The weekly strategy review (the planner). */
   nextCheckAt: number | null;
+  /** The account's next 48-hour AI bid check (nextAiCheckAt). */
+  nextAiCheckAt?: number | null;
   now: number;
 }
 
@@ -76,7 +81,10 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     data_progress: i.dataProgress,
     started_at: i.settings?.created_at ?? null,
   };
-  const next = i.nextCheckAt ? ` Next check ${fmtDate(i.nextCheckAt)}.` : '';
+  // Two schedules, named apart: the weekly strategy review, and the AI bid check every 48
+  // hours. Both used to be called "check", next to an AI check badge with another date.
+  const next = (i.nextCheckAt ? ` Next strategy review ${fmtDate(i.nextCheckAt)}.` : '')
+    + (i.nextAiCheckAt ? ` Bids are checked every 48 hours, next on ${fmtDate(i.nextAiCheckAt)}.` : '');
 
   if (!i.platformEnabled) {
     return { ...base, state: 'not_available', tone: 'grey', title: 'Autopilot is not available on your account yet.', detail: null };
@@ -117,7 +125,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     return {
       ...base, state: 'running', tone: 'green',
       title: 'Autopilot is running.',
-      detail: `Last checked ${p.created_at ? fmtDate(p.created_at) : '-'}.${next}${changes}`,
+      detail: `Strategies reviewed ${p.created_at ? fmtDate(p.created_at) : '-'}.${next}${changes}`,
     };
   }
   return {
@@ -196,6 +204,8 @@ export const autopilotInsightsService = {
       platformEnabled, settings, latestPlan, activeStrategies, dataProgress: progress, changesSoFar,
       nextCheckAt: settings && settings.mode !== 'off' && settings.paused_at == null
         ? nextWeeklyCheck(userId, marketplaceId, now) : null,
+      nextAiCheckAt: settings && settings.mode !== 'off' && settings.paused_at == null && activeStrategies > 0
+        ? nextAiCheckAt((await lastScheduledCheckAt(getTenantPool(dbName), marketplaceId)) ?? null, now) : null,
       now,
     });
   },

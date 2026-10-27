@@ -9,7 +9,8 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
-import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, resultsLine, successRate } from '../utils/ai-check.util.js';
+import { MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
+import { lastScheduledCheckAt } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -34,6 +35,10 @@ export interface CheckSummary {
   trigger: 'schedule' | 'manual';
   strategies: number;
   campaigns: number;
+  /** Campaigns the checked strategies hold (0 on checks from before this was recorded). */
+  campaigns_in_scope: number;
+  /** In scope but not looked at, with the reason. */
+  skipped_campaigns: Array<{ campaign_id: string; campaign_name: string | null; reason: string }>;
   seen: number;
   raised: number;
   lowered: number;
@@ -123,7 +128,12 @@ function toCheck(r: RowDataPacket): CheckSummary {
   const n = (k: string): number => Number(r[k]) || 0;
   return {
     id: n('id'), at: n('created_at'), trigger: r['trigger'] === 'manual' ? 'manual' : 'schedule',
-    strategies: n('strategies'), campaigns: n('campaigns'), seen: n('seen'), raised: n('raised'),
+    strategies: n('strategies'), campaigns: n('campaigns'),
+    campaigns_in_scope: n('campaigns_in_scope'),
+    skipped_campaigns: (() => {
+      try { const v = JSON.parse(String(r['skipped_campaigns'] ?? '[]')); return Array.isArray(v) ? v : []; } catch { return []; }
+    })(),
+    seen: n('seen'), raised: n('raised'),
     lowered: n('lowered'), measuring: n('measuring'), kept: n('kept'), left_alone: n('left_alone'),
     judged_worked: n('judged_worked'), judged_flat: n('judged_flat'), judged_worse: n('judged_worse'),
     headline: r['headline'] ? String(r['headline']) : null,
@@ -136,7 +146,7 @@ export const aiActivityService = {
     const pool = getTenantPool(dbName);
     const [masters, last, running, total, outcomes] = await Promise.all([
       pool.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS n, MIN(next_execution_time) AS next_at
+        `SELECT COUNT(*) AS n
            FROM master_rule_data
           WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY' AND rule_status = 'ACTIVE' AND deleted_at IS NULL`,
         [marketplaceId]),
@@ -153,16 +163,17 @@ export const aiActivityService = {
         `SELECT verdict, COUNT(*) AS n FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict`, [marketplaceId]),
     ]).catch((err: unknown) => {
       logger.warn(`ai-activity: summary read failed for ${dbName} - ${(err as Error).message}`);
-      return [[[{ n: 0, next_at: null }]], [[]], [[{ n: 0 }]], [[{ n: 0 }]], [[]]] as unknown as Array<[RowDataPacket[]]>;
+      return [[[{ n: 0 }]], [[]], [[{ n: 0 }]], [[{ n: 0 }]], [[]]] as unknown as Array<[RowDataPacket[]]>;
     });
 
     const active = Number(masters[0][0]?.['n']) || 0;
     const lastRow = last[0][0];
     const lastCheck = lastRow ? toCheck(lastRow) : null;
-    let nextAt = Number(masters[0][0]?.['next_at']) || null;
-    // No stamped due date (a strategy that has not run since the 48-hour cadence began) falls
-    // back to two days after the last check; never a date in the past.
-    if (!nextAt && lastCheck) nextAt = lastCheck.at + CHECK_EVERY_DAYS * 86_400;
+    // The account's one cycle (nextAiCheckAt), the same date on every screen. It used to be the
+    // earliest of the strategies' own due dates, so one stale strategy made the header say
+    // "due now" while the Autopilot page named a day a week away.
+    const anchor = await lastScheduledCheckAt(pool, marketplaceId);
+    const nextAt = nextAiCheckAt(anchor ?? null, Math.floor(Date.now() / 1000));
 
     const by: Record<string, number> = {};
     for (const r of outcomes[0]) by[String(r['verdict'])] = Number(r['n']) || 0;

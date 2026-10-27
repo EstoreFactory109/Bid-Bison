@@ -41,9 +41,9 @@ import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../r
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, lastScheduledCheckAt, targetAcosOf,
 } from '../services/ai-check.service.js';
-import { aiScheduleOf } from '../utils/ai-check.util.js';
+import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
@@ -2754,7 +2754,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     : [data.marketplaceId];
 
   const [masterRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, name, description, rule_type, rule_mode,
+    `SELECT id, name, description, rule_type, rule_mode, campaign_list,
             schedule_type, schedule_day, schedule_day_name, schedule_week_days,
             created_at, previous_execution_time
      FROM master_rule_data WHERE ${masterWhere}`,
@@ -2768,6 +2768,18 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
   const masters = masterRows as RowDataPacket[];
   if (!masters.length) return;
+
+  // ONE AI check cycle for the account (aiCheckDueToday): every AI strategy is checked in the
+  // same run, so a check covers every managed campaign. Null when the anchor cannot be read
+  // (no check tables): each strategy then keeps its own cadence, as before.
+  const hasAi = masters.some((m) => String(m['rule_mode'] ?? '') === 'AI_STRATEGY');
+  const aiAnchor = hasAi && !data.masterRuleId && (await ensureAiTables(data.dbName))
+    ? await lastScheduledCheckAt(pool, data.marketplaceId)
+    : undefined;
+  const aiCycleDue = aiAnchor === undefined ? null : aiCheckDueToday(aiAnchor, today());
+  if (aiCycleDue === false) {
+    logger.info(`rule-eval: AI check not due today (last ${new Date(Number(aiAnchor) * 1000).toISOString().slice(0, 10)}), AI strategies wait userId=${data.userId} marketplace=${data.marketplaceId}`);
+  }
 
   let totalBidRules = 0;
   let totalBudgetRules = 0;
@@ -2786,7 +2798,9 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // schedule it was created with — the point is a check the seller can rely on.
     const isAiStrategy = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
     const schedCfg = isAiStrategy ? aiScheduleOf(master as Record<string, unknown>) : (master as Record<string, unknown>);
-    if (!data.masterRuleId) {
+    if (!data.masterRuleId && isAiStrategy && aiCycleDue !== null) {
+      if (!aiCycleDue) continue;
+    } else if (!data.masterRuleId) {
       const verdict = isRuleDueToday(schedCfg, today());
       if (!verdict.due) {
         logger.info(
@@ -2816,6 +2830,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           live: data.mode === 'live',
         });
       }
+      holder.check?.noteScope(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
       aiCheckStore.enterWith(
         holder.check
           ? holder.check.scopeFor(

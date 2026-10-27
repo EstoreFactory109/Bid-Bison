@@ -13,6 +13,10 @@ export interface AiCheck {
   trigger: "schedule" | "manual";
   strategies: number;
   campaigns: number;
+  /** Campaigns the checked strategies hold (0 on older checks). */
+  campaigns_in_scope?: number;
+  /** In scope but not looked at, with the reason. */
+  skipped_campaigns?: Array<{ campaign_id: string; campaign_name: string | null; reason: string }>;
   seen: number;
   raised: number;
   lowered: number;
