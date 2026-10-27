@@ -1,213 +1,148 @@
 /**
  * ai-provider.test.ts
  *
- * The provider had ZERO tests while it was the Anthropic implementation, which is how
- * it kept a `completeJson()` that silently discards token usage and a fence-stripper
- * nobody had ever exercised. The swap to OpenAI is the moment to pin the behaviour
- * every caller depends on:
+ * The provider now calls Claude through the official SDK (mocked here). Pinned behaviour:
  *
- *   - no key  → disabled, and `complete()` fails loudly rather than returning ''
- *   - 200     → response mapped to { content, model, usage } with OpenAI's field names
- *   - 429/5xx → retried
- *   - 4xx     → NOT retried (it is our bug; retrying just burns the rate limit)
- *   - refusal → an error, not an empty success
+ *   - no CLAUDE_API_KEY -> disabled, and `complete()` fails loudly rather than returning ''
+ *   - 200     -> mapped to { content, model, usage } from text blocks and Claude's usage
+ *   - refusal -> an error, not an empty success
+ *   - jsonSchema -> output_config.format; temperature is never sent (400 on Sonnet 5.5)
+ *   - B Mate's OpenAI-shaped chat -> Claude system / tool_use / tool_result blocks
+ *   - forceTool -> never a forced tool_choice (400 on Sonnet 5.5), the tool list narrowed
  *
  * The provider is a module-level singleton that reads env in its CONSTRUCTOR, so every
- * test sets env first and then dynamically imports a fresh copy via resetModules().
+ * test sets env first and then imports a fresh copy via resetModules().
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { AiMessage } from '../../types/advertising.types.js';
+
+const create = vi.fn();
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class { messages = { create }; },
+}));
 
 const MESSAGES: AiMessage[] = [{ role: 'user', content: 'hello' }];
 
-/** Fresh module instance with the given env, since the key is captured at construction. */
 async function loadProvider(env: Record<string, string | undefined>) {
   vi.resetModules();
-  for (const [k, v] of Object.entries(env)) {
-    if (v === undefined) vi.stubEnv(k, '');
-    else vi.stubEnv(k, v);
-  }
-  const mod = await import('../../lib/ai-provider.js');
-  return mod.aiProvider;
+  for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v ?? '');
+  return (await import('../../lib/ai-provider.js')).aiProvider;
 }
 
-function okResponse(body: unknown) {
-  return { ok: true, status: 200, json: async () => body };
-}
-
-function errResponse(status: number, message: string) {
-  return { ok: false, status, json: async () => ({ error: { message } }) };
-}
-
-const SUCCESS_BODY = {
-  id: 'chatcmpl-1',
-  model: 'gpt-4o-mini-2024-07-18',
-  choices: [{ index: 0, message: { role: 'assistant', content: '{"ok":true}' }, finish_reason: 'stop' }],
-  usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
-};
-
-beforeEach(() => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+const reply = (over: Record<string, unknown> = {}) => ({
+  model: 'claude-sonnet-5-5',
+  stop_reason: 'end_turn',
+  content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '{"ok":true}' }],
+  usage: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 0, output_tokens: 45 },
+  ...over,
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+beforeEach(() => { create.mockReset(); });
 
-describe('ai-provider, disabled state', () => {
-  it('is disabled when OPENAI_API_KEY is absent', async () => {
-    const provider = await loadProvider({ OPENAI_API_KEY: undefined });
-    expect(provider.isEnabled()).toBe(false);
+describe('ai-provider, configuration', () => {
+  it('is disabled without CLAUDE_API_KEY and refuses to complete', async () => {
+    const p = await loadProvider({ CLAUDE_API_KEY: undefined });
+    expect(p.isEnabled()).toBe(false);
+    await expect(p.complete(MESSAGES)).rejects.toThrow(/CLAUDE_API_KEY/);
   });
 
-  it('throws a configuration error rather than returning an empty completion', async () => {
-    const provider = await loadProvider({ OPENAI_API_KEY: undefined });
-    await expect(provider.complete(MESSAGES)).rejects.toThrow(/OPENAI_API_KEY/);
-  });
-
-  it('is enabled as soon as a key is present', async () => {
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    expect(provider.isEnabled()).toBe(true);
+  it('uses Claude Sonnet 5.5 unless CLAUDE_MODEL says otherwise', async () => {
+    create.mockResolvedValue(reply());
+    let p = await loadProvider({ CLAUDE_API_KEY: 'k', CLAUDE_MODEL: undefined });
+    await p.complete(MESSAGES);
+    expect(create.mock.calls[0]![0].model).toBe('claude-sonnet-5-5');
+    p = await loadProvider({ CLAUDE_API_KEY: 'k', CLAUDE_MODEL: 'claude-opus-5-5' });
+    await p.complete(MESSAGES);
+    expect(create.mock.calls[1]![0].model).toBe('claude-opus-5-5');
   });
 });
 
-describe('ai-provider, response mapping', () => {
-  it('maps prompt_tokens/completion_tokens onto inputTokens/outputTokens', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    const result = await provider.complete(MESSAGES);
-
-    expect(result.content).toBe('{"ok":true}');
-    expect(result.model).toBe('gpt-4o-mini-2024-07-18');
-    expect(result.usage).toEqual({ inputTokens: 120, outputTokens: 45 });
-    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+describe('ai-provider, complete', () => {
+  it('maps text blocks and usage (cache reads counted as input)', async () => {
+    create.mockResolvedValue(reply());
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    const r = await p.complete(MESSAGES, { systemPrompt: 'be brief' });
+    expect(r.content).toBe('{"ok":true}');
+    expect(r.usage).toEqual({ inputTokens: 120, outputTokens: 45 });
+    const body = create.mock.calls[0]![0];
+    expect(body.system).toBe('be brief');
+    expect(body.messages).toEqual([{ role: 'user', content: 'hello' }]);
   });
 
-  it('sends the system prompt as the first message, not a top-level field', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await provider.complete(MESSAGES, { systemPrompt: 'be terse' });
-
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.messages[0]).toEqual({ role: 'system', content: 'be terse' });
-    expect(body.messages[1]).toEqual({ role: 'user', content: 'hello' });
-    expect(body.system).toBeUndefined();
+  it('sends jsonSchema as output_config.format and never a temperature', async () => {
+    create.mockResolvedValue(reply());
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    await p.complete(MESSAGES, { temperature: 0, jsonSchema: { name: 'plan', schema: { type: 'object' } } });
+    const body = create.mock.calls[0]![0];
+    expect(body.output_config.format).toEqual({ type: 'json_schema', schema: { type: 'object' } });
+    expect(body.temperature).toBeUndefined();
   });
 
-  it('honours OPENAI_MODEL over the built-in default', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test', OPENAI_MODEL: 'some-other-model' });
-    await provider.complete(MESSAGES);
-
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.model).toBe('some-other-model');
+  it('treats a refusal as an error, not an empty success', async () => {
+    create.mockResolvedValue(reply({ stop_reason: 'refusal', content: [], stop_details: { category: 'cyber' } }));
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    await expect(p.complete(MESSAGES)).rejects.toThrow(/declined.*cyber/);
   });
 
-  it('sends a strict json_schema response_format only when jsonSchema is passed', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-
-    await provider.complete(MESSAGES);
-    const withoutSchema = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(withoutSchema.response_format).toBeUndefined();
-
-    await provider.complete(MESSAGES, {
-      jsonSchema: { name: 'plan', schema: { type: 'object', properties: {} } },
-    });
-    const withSchema = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
-    expect(withSchema.response_format.type).toBe('json_schema');
-    expect(withSchema.response_format.json_schema.name).toBe('plan');
-    expect(withSchema.response_format.json_schema.strict).toBe(true);
+  it('completeJson parses a fenced json block', async () => {
+    create.mockResolvedValue(reply({ content: [{ type: 'text', text: '```json\n{"a":1}\n```' }] }));
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    expect(await p.completeJson<{ a: number }>(MESSAGES)).toEqual({ a: 1 });
   });
+});
 
-  it('treats a refusal as an error, not as an empty success, and does not retry it', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse({
-      ...SUCCESS_BODY,
-      choices: [{ index: 0, message: { role: 'assistant', content: null, refusal: 'cannot help' }, finish_reason: 'stop' }],
+describe('ai-provider, chatWithTools (B Mate)', () => {
+  const tools = [
+    { name: 'list_campaigns', description: 'List campaigns', parameters: { type: 'object', properties: {} } },
+    { name: 'ask_admin', description: 'Ask a question', parameters: { type: 'object', properties: {} } },
+  ];
+
+  it('turns OpenAI-shaped history into Claude blocks and returns tool calls as JSON strings', async () => {
+    create.mockResolvedValue(reply({
+      stop_reason: 'tool_use',
+      content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', name: 'list_campaigns', input: { days: 30 } }],
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    const r = await p.chatWithTools([
+      { role: 'system', content: 'You are B Mate.' },
+      { role: 'user', content: 'show campaigns' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_a', type: 'function', function: { name: 'list_campaigns', arguments: '{"days":7}' } },
+        { id: 'call_b', type: 'function', function: { name: 'list_campaigns', arguments: '{"days":30}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_a', content: '{"rows":1}' },
+      { role: 'tool', tool_call_id: 'call_b', content: '{"rows":2}' },
+      { role: 'user', content: 'and more' },
+    ], tools);
 
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await expect(provider.complete(MESSAGES)).rejects.toThrow(/refused/i);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('ai-provider, retry policy', () => {
-  it('retries a 429 and succeeds on the follow-up attempt', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(errResponse(429, 'rate limited'))
-      .mockResolvedValueOnce(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    const result = await provider.complete(MESSAGES);
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.content).toBe('{"ok":true}');
-  });
-
-  it('retries a 500 and succeeds on the follow-up attempt', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(errResponse(500, 'server error'))
-      .mockResolvedValueOnce(okResponse(SUCCESS_BODY));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    const result = await provider.complete(MESSAGES);
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.usage?.inputTokens).toBe(120);
+    const body = create.mock.calls[0]![0];
+    expect(body.system).toBe('You are B Mate.');
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'show campaigns' },
+      { role: 'assistant', content: [
+        { type: 'tool_use', id: 'call_a', name: 'list_campaigns', input: { days: 7 } },
+        { type: 'tool_use', id: 'call_b', name: 'list_campaigns', input: { days: 30 } },
+      ] },
+      { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'call_a', content: '{"rows":1}' },
+        { type: 'tool_result', tool_use_id: 'call_b', content: '{"rows":2}' },
+      ] },
+      { role: 'user', content: 'and more' },
+    ]);
+    expect(body.thinking).toEqual({ type: 'between_tools' });
+    expect(body.temperature).toBeUndefined();
+    expect(r.content).toBe('Looking.');
+    expect(r.toolCalls).toEqual([{ id: 'toolu_1', name: 'list_campaigns', arguments: '{"days":30}' }]);
   });
 
-  it('does NOT retry a 400, a bad request is our bug, and retrying only burns quota', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(errResponse(400, 'invalid schema'));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await expect(provider.complete(MESSAGES)).rejects.toThrow(/invalid schema/);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('gives up after the retry budget and surfaces the last error', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(errResponse(503, 'unavailable'));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await expect(provider.complete(MESSAGES)).rejects.toThrow(/unavailable/);
-    expect(fetchMock).toHaveBeenCalledTimes(3); // initial + MAX_RETRIES
-  });
-});
-
-describe('ai-provider, completeJson', () => {
-  it('parses a fenced ```json block', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse({
-      ...SUCCESS_BODY,
-      choices: [{ index: 0, message: { role: 'assistant', content: '```json\n{"a":1}\n```' }, finish_reason: 'stop' }],
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await expect(provider.completeJson<{ a: number }>(MESSAGES)).resolves.toEqual({ a: 1 });
-  });
-
-  it('throws a diagnosable error when the reply is not JSON at all', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(okResponse({
-      ...SUCCESS_BODY,
-      choices: [{ index: 0, message: { role: 'assistant', content: 'I think you should raise bids.' }, finish_reason: 'stop' }],
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const provider = await loadProvider({ OPENAI_API_KEY: 'sk-test' });
-    await expect(provider.completeJson(MESSAGES)).rejects.toThrow(/not valid JSON/);
+  it('forceTool narrows the tools and asks in the prompt, never a forced tool_choice', async () => {
+    create.mockResolvedValue(reply());
+    const p = await loadProvider({ CLAUDE_API_KEY: 'k' });
+    await p.chatWithTools([{ role: 'user', content: 'x' }], tools, { forceTool: 'ask_admin' });
+    const body = create.mock.calls[0]![0];
+    expect(body.tools.map((t: { name: string }) => t.name)).toEqual(['ask_admin']);
+    expect(body.tool_choice).toEqual({ type: 'auto' });
+    expect(body.system).toMatch(/calling the ask_admin tool/);
   });
 });

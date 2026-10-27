@@ -930,7 +930,7 @@ export const autopilotService = {
     } else {
       const { systemPrompt, messages, jsonSchema } = buildAutopilotMessages(snapshot);
       try {
-        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE });
+        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' });
         rawContent   = result.content;
         model        = result.model;
         inputTokens  = result.usage?.inputTokens ?? null;
@@ -954,7 +954,7 @@ export const autopilotService = {
               { role: 'assistant', content: result.content.slice(0, 2000) },
               { role: 'user', content: `That reply was rejected: ${firstPass.rejections[0]?.detail ?? 'it was not valid JSON'}. Reply with the plan JSON only, matching the schema exactly.` },
             ],
-            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE },
+            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' },
           );
           rawContent   = retry.content;
           model        = retry.model;

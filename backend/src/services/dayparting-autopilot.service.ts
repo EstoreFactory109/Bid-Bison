@@ -183,7 +183,7 @@ export const daypartingAutopilotService = {
         };
       }), settings.target_acos);
       try {
-        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: 8_000, temperature: 0 });
+        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: 8_000, temperature: 0, effort: 'medium' });
         model = result.model; inTok = result.usage?.inputTokens ?? null; outTok = result.usage?.outputTokens ?? null;
         const v = validateDaypartingChoices(
           result.content,

@@ -776,7 +776,7 @@ export const bmateService = {
     onProgress?: (step: string) => void,
   ): Promise<{ conversation_id: number }> {
     const progress = (step: string): void => { try { onProgress?.(step); } catch { /* the view is optional */ } };
-    if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs an OpenAI key (OPENAI_API_KEY) on the server.');
+    if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs a Claude key (CLAUDE_API_KEY) on the server.');
     const text = input.message.trim().slice(0, 4000);
     if (!text) throw new BmateRefused('Type a message.');
 
