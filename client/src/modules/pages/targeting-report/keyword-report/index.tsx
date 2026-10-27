@@ -34,7 +34,7 @@ import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
 import MaxBidBar from "../../../../component/max-bid/max-bid-bar";
 import TableSkeleton from "../../../../component/table-skeleton";
-import { getCached, setCached } from "../../../../utils/api-cache";
+import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { formatTargetingText } from "../../../../utils/targeting-text";
 import AiBadge, { useAiBadges } from "../../../../component/ai-activity/ai-badge";
@@ -66,6 +66,8 @@ const Keyword = () => {
   const [sum_of_all_data, set_sum_of_all_data] = useState({});
   const [budgetAmount, setBudgetAmount] = useState("");
   const [keywordStatus, setKeywordStatus] = useState(null);
+  // Which row's pencil editor is open ("bid:<id>" / "state:<id>"), so a save can close it.
+  const [openEditor, setOpenEditor] = useState<string | null>(null);
   const [syncBidsLoading, setSyncBidsLoading] = useState(false);
 
   const [selectedKeyword, setSelectedKeyword] = useState([]);
@@ -273,11 +275,12 @@ const Keyword = () => {
     };
     GetKeywordList(apiObj);
   };
+  // Reloads the page the seller is on, from the server: after a change the cached copy is
+  // stale, and jumping back to page 1 with 10 rows lost their place in the list.
   const refreshList = () => {
+    clearCacheByPrefix("keyword-list:");
     const apiObj = {
       ...all_filters,
-      page: 1,
-      "per-page": DefaultPerPage,
       start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
       end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
       metric_filter:
@@ -287,9 +290,27 @@ const Keyword = () => {
       order_column: sortOrderColumns,
       order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
     };
-    set_all_filters({ ...all_filters, page: 1, "per-page": DefaultPerPage });
     setLoading(true);
     GetKeywordList(apiObj);
+  };
+
+  /**
+   * After a save, shows what Amazon accepted in the rows themselves (the bid actually sent,
+   * which may be the max bid) instead of reloading the table. Returns how many rows changed.
+   */
+  const patchRows = (response, field: "keyword_bid" | "ad_keyword_status") => {
+    const actions = (response?.data as any)?.data?.actions ?? [];
+    const key = field === "keyword_bid" ? "bid" : "state";
+    const sent = new Map<string, any>();
+    for (const a of actions) {
+      const v = a?.new_value?.[key];
+      if (a?.status !== "failed" && v !== undefined && v !== null) sent.set(String(a.entity_id), v);
+    }
+    clearCacheByPrefix("keyword-list:");
+    if (!sent.size) return 0;
+    set_list((rows) => (rows || []).map((r) =>
+      sent.has(String(r?.keyword_id)) ? { ...r, [field]: sent.get(String(r?.keyword_id)) } : r));
+    return sent.size;
   };
 
   const SyncKeywordBids = async () => {
@@ -328,16 +349,17 @@ const Keyword = () => {
       false
     );
     message.destroy();
+    if (response?.status) {
+      setOpenEditor(null);
+      if (!patchRows(response, "keyword_bid")) refreshList();
+    }
     if (response?.status && Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
       // Some rows were refused by Amazon: the message says how many and why.
-      refreshList();
       DisplayNotification("warning", "Not everything was updated", response?.message);
     } else if (response?.status && Number((response?.data as any)?.data?.capped_count ?? 0) > 0) {
       // Above the account's max bid: Amazon got the max instead.
-      refreshList();
       DisplayNotification("info", "Held at your max bid", response?.message);
     } else if (response?.status) {
-      refreshList();
       DisplayNotification(
         "success",
         "Updated Successfully",
@@ -359,12 +381,14 @@ const Keyword = () => {
       false
     );
     message.destroy();
+    if (response?.status) {
+      setOpenEditor(null);
+      if (!patchRows(response, "ad_keyword_status")) refreshList();
+    }
     if (response?.status && Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
       // Some rows were refused by Amazon: the message says how many and why.
-      refreshList();
       DisplayNotification("warning", "Not everything was updated", response?.message);
     } else if (response?.status) {
-      refreshList();
       DisplayNotification(
         "success",
         "Updated Successfully",
@@ -455,8 +479,10 @@ const Keyword = () => {
             )}
             <Popover
               title="Update Keyword Status"
-              onOpenChange={() => {
+              open={openEditor === `state:${record?.keyword_id}`}
+              onOpenChange={(o) => {
                 setKeywordStatus(null);
+                setOpenEditor(o ? `state:${record?.keyword_id}` : null);
               }}
               content={
                 <div className="text-center">
@@ -527,8 +553,10 @@ const Keyword = () => {
             )}
             <Popover
               title="Update Bid"
-              onOpenChange={() => {
+              open={openEditor === `bid:${record?.keyword_id}`}
+              onOpenChange={(o) => {
                 setBudgetAmount("");
+                setOpenEditor(o ? `bid:${record?.keyword_id}` : null);
               }}
               content={
                 <div className="text-center">
@@ -1494,6 +1522,7 @@ const Keyword = () => {
             setIsOpenBulkOperationModal(false);
           }}
           onSuccess={() => {
+            clearCacheByPrefix("keyword-list:");
             setLoading(true);
             GetKeywordList({
               ...all_filters,

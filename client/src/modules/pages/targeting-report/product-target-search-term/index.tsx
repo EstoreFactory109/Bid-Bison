@@ -31,7 +31,7 @@ import {
 } from "../../../../config";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import TableSkeleton from "../../../../component/table-skeleton";
-import { getCached, setCached } from "../../../../utils/api-cache";
+import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { formatTargetingText } from "../../../../utils/targeting-text";
 
@@ -275,15 +275,11 @@ const ProductTargetSearchterm = () => {
     );
     if (response?.status) {
       message.destroy();
-      set_all_filters({
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-      });
+      // Stay on the page the seller is on, and reload it from the server: the cached copy
+      // still has the old value.
+      clearCacheByPrefix("product-target-search-term:");
       const apiObj = {
         ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:

@@ -115,6 +115,8 @@ export function formatMutationSummary(entry: MutationHistory): Record<string, un
       action:      a.action,
       status:      a.status,
       error:       a.error ?? null,
+      // What was sent (e.g. a bid held at the max bid), so a page can show it without reloading.
+      new_value:   a.new_value ?? null,
     })),
   };
 }

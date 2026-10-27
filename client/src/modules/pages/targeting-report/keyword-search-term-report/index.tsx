@@ -30,7 +30,7 @@ import {
   safeJsonParse,
 } from "../../../../config";
 import TableSkeleton from "../../../../component/table-skeleton";
-import { getCached, setCached } from "../../../../utils/api-cache";
+import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { formatTargetingText } from "../../../../utils/targeting-text";
@@ -265,11 +265,11 @@ const KeywordSearchTermsReport = () => {
     GetKeywordSearchTerm(apiObj);
   };
 
+  // After a change: the page the seller is on, fresh from the server (the cached copy is stale).
   const refreshList = () => {
+    clearCacheByPrefix("keyword-search-term:");
     const apiObj = {
       ...all_filters,
-      page: 1,
-      "per-page": DefaultPerPage,
       start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
       end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
       metric_filter:
@@ -279,7 +279,6 @@ const KeywordSearchTermsReport = () => {
       order_column: sortOrderColumns,
       order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
     };
-    set_all_filters({ ...all_filters, page: 1, "per-page": DefaultPerPage });
     setLoading(true);
     GetKeywordSearchTerm(apiObj);
   };
