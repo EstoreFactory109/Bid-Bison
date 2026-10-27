@@ -570,6 +570,28 @@ export const advertisingRepository = {
     };
   },
 
+  /**
+   * The bids actually in effect per ad group: the range of its enabled keywords' and targets'
+   * own bids. An ad group's default bid only applies to a keyword or target without one, so a
+   * £0.02 default next to keywords bidding £0.30 is normal, and the default alone misled.
+   */
+  async adGroupBidRanges(dbName: string, marketplaceId: string | undefined): Promise<Map<string, { min: number; max: number; n: number }>> {
+    const out = new Map<string, { min: number; max: number; n: number }>();
+    if (!marketplaceId) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT ad_group_id, MIN(keyword_bid) AS mn, MAX(keyword_bid) AS mx, COUNT(*) AS n
+         FROM all_targeting_list
+        WHERE marketplace_id = ? AND keyword_bid > 0 AND UPPER(COALESCE(ad_keyword_status, '')) = 'ENABLED'
+          AND ad_group_id IS NOT NULL AND ad_group_id <> ''
+        GROUP BY ad_group_id`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['ad_group_id']), { min: Number(r['mn']), max: Number(r['mx']), n: Number(r['n']) });
+    }
+    return out;
+  },
+
   async listAdGroups(
     dbName: string,
     q: AdGroupListQuery,

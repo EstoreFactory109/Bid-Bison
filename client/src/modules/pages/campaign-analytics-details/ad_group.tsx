@@ -26,6 +26,7 @@ import {
   Tag,
   Checkbox,
   Dropdown,
+  Tooltip,
 } from "antd";
 import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
@@ -489,7 +490,11 @@ const AdGroupList = (props) => {
       },
     },
     {
-      title: "Default Bid",
+      title: (
+        <Tooltip title="The ad group's default bid on Amazon. It is only used by keywords and targets that have no bid of their own.">
+          <span>Default Bid</span>
+        </Tooltip>
+      ),
       dataIndex: "defaultBid",
       key: "defaultBid",
       sortOn: true,
@@ -508,25 +513,29 @@ const AdGroupList = (props) => {
         ),
     },
     {
-      // Named to make the difference from "Default Bid" obvious: that column shows the bid the ad
-      // group has configured (including paused ones), this one shows the bid actually in effect,
-      // which only exists while the ad group is ENABLED.
-      title: "Active Bid (ENABLED only)",
-      dataIndex: "activeDefaultBid",
-      key: "activeDefaultBid",
+      // The bids actually in effect: the range of the ad group's enabled keywords' and targets'
+      // own bids. The default bid only applies to a keyword or target without one, so a £0.02
+      // default next to keywords bidding £0.30 is normal; showing only the default (twice, as
+      // "Default" and "Active") read as every bid being £0.02.
+      title: "Keyword / target bids",
+      dataIndex: "keyword_bid_max",
+      key: "keyword_bid_max",
       sortOn: true,
       width: 170,
-      // No Amazon ad-group endpoint (SP/SB/SD) returns an "active" default bid, so this has no
-      // data source and is always absent. Same reasoning as Default Bid above: render a dash
-      // rather than letting NumberWithCommas turn the missing value into a misleading "$ 0".
-      render: (value) =>
-        value === null || value === undefined ? (
-          <span className="text-muted">-</span>
-        ) : (
-          <span>
-            {selected_currency_sign} {NumberWithCommas(value)}
-          </span>
-        ),
+      render: (_value, record) => {
+        const lo = record?.keyword_bid_min;
+        const hi = record?.keyword_bid_max;
+        if (lo === null || lo === undefined) return <span className="text-muted">-</span>;
+        const n = Number(record?.keyword_bid_count || 0);
+        return (
+          <Tooltip title={`Own bids of ${n} enabled keyword${n === 1 ? "" : "s"}/target${n === 1 ? "" : "s"} in this ad group`}>
+            <span>
+              {selected_currency_sign} {NumberWithCommas(lo)}
+              {hi !== lo && <> - {selected_currency_sign} {NumberWithCommas(hi)}</>}
+            </span>
+          </Tooltip>
+        );
+      },
     },
     {
       title: "Labels",

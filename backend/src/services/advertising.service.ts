@@ -923,7 +923,10 @@ export const advertisingService = {
     q.start_date = start_date;
     q.end_date   = end_date;
 
-    const { sp, sb, sd } = await advertisingRepository.listAdGroups(dbName, q);
+    const [{ sp, sb, sd }, bidRanges] = await Promise.all([
+      advertisingRepository.listAdGroups(dbName, q),
+      advertisingRepository.adGroupBidRanges(dbName, q.marketplace_id),
+    ]);
     let allRows = [...sp, ...sb, ...sd] as Record<string, unknown>[];
 
     // "Active Default Bid" = the default bid of an ad group that is currently ENABLED; a paused or
@@ -938,6 +941,11 @@ export const advertisingService = {
       if (typeof r['ad_status'] === 'string') r['ad_status'] = r['ad_status'].toUpperCase();
       if (typeof r['campaign_status'] === 'string') r['campaign_status'] = r['campaign_status'].toUpperCase();
       r['activeDefaultBid'] = r['ad_status'] === 'ENABLED' ? r['defaultBid'] : null;
+      // The bids in effect: its enabled keywords' and targets' own bids (see adGroupBidRanges).
+      const range = bidRanges.get(String(r['ad_group_id'] ?? ''));
+      r['keyword_bid_min'] = range ? Math.round(range.min * 100) / 100 : null;
+      r['keyword_bid_max'] = range ? Math.round(range.max * 100) / 100 : null;
+      r['keyword_bid_count'] = range?.n ?? 0;
     }
 
     // Optional ad_type filter
