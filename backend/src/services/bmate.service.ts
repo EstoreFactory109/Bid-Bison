@@ -158,6 +158,7 @@ export function buildSummary(i: SummaryInput): {
 export function toolStep(tool: string): string {
   if (tool === 'ask_admin' || tool === 'pick_products') return 'Preparing a question';
   if (toolKind(tool) === 'write') return 'Preparing the change';
+  if (tool === 'live_keywords') return 'Reading live bids from Amazon';
   const words = tool.replace(/^(list|get)_/, '').replace(/_/g, ' ');
   return `Looking up ${words}`;
 }
@@ -168,6 +169,7 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   sales_summary: { path: '/dashboard', label: 'Dashboard' },
   list_campaigns: { path: '/campaign', label: 'Campaigns' },
   list_keywords: { path: '/keyword-report', label: 'Keyword report' },
+  live_keywords: { path: '/keyword-report', label: 'Keyword report' },
   list_search_terms: { path: '/keyword-search-terms-report', label: 'Search terms' },
   list_products: { path: '/product-list', label: 'Products' },
   get_product: { path: '/product-list', label: 'Products' },
@@ -267,6 +269,9 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
     '- Any period works: pass start_date and end_date (YYYY-MM-DD) for exact ranges like a calendar month, or days for the last N days. If a result has data_note or data_available_from, say that data starts then; never call missing data "no sales".',
     '- What the AI has done and achieved (checks, verdicts, wasted spend stopped, keywords found): ai_results. How one AI strategy is doing: strategy_results with its id from list_automations. Quote only the numbers they return, and say that other things also move ACoS.',
+    '- Current bids and on/off states (anything "now", "currently", "above/below X", "all auto groups", "every enabled keyword"): use live_keywords, which reads Amazon right now and includes keywords with no clicks and all four auto groups. list_keywords is for performance in a period (spend, sales, ACoS) and its bids can be out of date. Before proposing bid or on/off changes for a whole campaign or "all" of something, read it with live_keywords so nothing is left out, and only include the ones that match the request (for example only ENABLED ones). "Above" means strictly greater: a bid equal to the limit is not above it. Report total_matching as the count.',
+    '- Say how fresh the data is when the admin asks about "now" or "right now": live_keywords is live; campaign lists and campaign counts come from the last daily sync, so say "as of the last sync" for those.',
+    '- Keep every keyword or target text exactly as the tool gives it, in one piece; never split it into several rows.',
     '- Keywords and targets of Sponsored Brands and Display: list_keywords with ad_type SB or SD (search terms exist for SP and SB only). Total store sales and TACoS: sales_summary. Stock and days left: list_stock. Alerts: list_alerts. A downloadable Excel file: export_report.',
     '- Name time periods exactly as the tools give them (this month, the last 30 days, last month with its dates). Never call a rolling 30-day window a calendar month.',
     '',

@@ -34,6 +34,7 @@ import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
 import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { describeForTool } from './bmate-describe.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
+import { filterLive, liveEnabledCampaigns, liveTargets, liveTargetsByIds, type LiveAdType, type LiveTarget } from './bmate-live.service.js';
 
 export interface ToolContext {
   userId: string;
@@ -217,6 +218,23 @@ export const BMATE_TOOLS: ToolDef[] = [
         sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks'] },
         order: { type: 'string', enum: ['desc', 'asc'] },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'live_keywords',
+    description: 'Keywords and targets read LIVE from Amazon right now: every one (auto targeting groups close-match / loose-match / substitutes / complements included, even with no clicks), with its current on/off state and bid. Use it for anything about current bids or states: "bids above X", "all auto groups", "every enabled keyword in campaign Y", and before proposing bid or on/off changes. bid_above is strictly greater (25p is not above 25p). Without campaign_id it reads the whole account for that ad type.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'SD'], description: 'Default SP.' },
+        campaign_id: { type: 'string' },
+        state: { type: 'string', enum: ['ENABLED', 'PAUSED', 'ALL'], description: 'Default ALL.' },
+        bid_above: { type: 'number', description: 'Only bids strictly greater than this.' },
+        bid_below: { type: 'number', description: 'Only bids strictly lower than this.' },
+        only_enabled_campaigns: { type: 'boolean', description: 'Only in campaigns that are enabled on Amazon right now.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
       },
       additionalProperties: false,
     },
@@ -809,6 +827,15 @@ async function targetMeta(ctx: ToolContext, ids: string[]): Promise<Map<string, 
   return out;
 }
 
+/** Live bid and state for synced keywords/targets (best-effort; missing = could not read). */
+async function liveFor(ctx: ToolContext, meta: Map<string, RowDataPacket>): Promise<Map<string, LiveTarget>> {
+  const items = [...meta.entries()].map(([id, m]) => {
+    const t = String(m['campaign_type'] ?? '').toUpperCase();
+    return { id, adType: (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType };
+  });
+  return liveTargetsByIds(ctx.dbName, ctx.marketplaceId, items).catch(() => new Map<string, LiveTarget>());
+}
+
 /**
  * The bid B Mate is shown for a keyword or target. The saved copy is not always right: a
  * target with no bid of its own falls back to the ad group default, and that default can be
@@ -844,6 +871,16 @@ export function bidView(m: RowDataPacket | Record<string, unknown> | undefined, 
 
 const labelOf = (m: RowDataPacket | undefined, id: string): string =>
   String(m?.['keyword'] || m?.['targeting'] || id);
+
+/**
+ * A keyword on a change card, with its match type: the same text often exists as EXACT and
+ * BROAD in one campaign (Vitalura: the card said "vitalura labs" and the console showed the
+ * paused EXACT one while the BROAD one had changed).
+ */
+export const cardLabel = (m: RowDataPacket | Record<string, unknown> | undefined, id: string): string => {
+  const mt = String(m?.['match_type'] ?? '').toUpperCase();
+  return `"${labelOf(m as RowDataPacket, id)}"${['EXACT', 'PHRASE', 'BROAD'].includes(mt) ? ` ${mt.toLowerCase()}` : ''}`;
+};
 
 /** The whole previous calendar month, all campaigns together. */
 async function lastCalendarMonth(ctx: ToolContext): Promise<Record<string, unknown>> {
@@ -956,7 +993,13 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const by = String(a['sort_by'] ?? 'spend') as 'spend' | 'sales' | 'acos' | 'orders' | 'roas';
     const dir = a['order'] === 'asc' ? 1 : -1;
     rows.sort((x, y) => ((x[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) > ((y[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) ? dir : -dir);
-    return { period: per.label, ...(await coverage(ctx, 'sp_campaigns_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), total_matching: rows.length, campaigns: rows.slice(0, clampInt(a['limit'], 1, 50, 15)) };
+    // Campaign states and budgets are the last daily sync, not this minute: say when that was.
+    const [synced] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT MAX(updated_at) AS at FROM all_campaign_list WHERE marketplace_id = ?`, [ctx.marketplaceId],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const at = Number(synced[0]?.['at']) || 0;
+    const statesAsOf = at ? `${new Date((at > 1e12 ? at : at * 1000)).toISOString().slice(0, 16).replace('T', ' ')} UTC (last sync; campaigns made since then are not counted)` : 'last sync';
+    return { period: per.label, ...(await coverage(ctx, 'sp_campaigns_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), states_as_of: statesAsOf, total_matching: rows.length, campaigns: rows.slice(0, clampInt(a['limit'], 1, 50, 15)) };
   },
 
   async list_keywords(ctx, a) {
@@ -998,6 +1041,33 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     });
     if (textFilter) out = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase())).slice(0, limit);
     return { period: per.label, ...(await coverage(ctx, R.table, per.from)), currency: currencySymbolFor(ctx.marketplaceId), keywords: out };
+  },
+
+  async live_keywords(ctx, a) {
+    const adType = (['SB', 'SD'].includes(String(a['ad_type'])) ? String(a['ad_type']) : 'SP') as LiveAdType;
+    const cid = a['campaign_id'] ? String(a['campaign_id']) : '';
+    const asOf = new Date().toISOString();
+    const [rows, enabled, meta] = await Promise.all([
+      liveTargets(ctx.dbName, ctx.marketplaceId, adType, cid ? [cid] : undefined),
+      a['only_enabled_campaigns'] ? liveEnabledCampaigns(ctx.dbName, ctx.marketplaceId, adType) : Promise.resolve(null),
+      advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }),
+    ]);
+    const names = new Map(meta.map((m) => [String(m['campaign_id']), String(m['campaign_name'] ?? '')]));
+    const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    const hits = filterLive(rows, { state: String(a['state'] ?? 'ALL'), bid_above: num(a['bid_above']), bid_below: num(a['bid_below']), campaigns: enabled });
+    const limit = clampInt(a['limit'], 1, 200, 100);
+    return {
+      source: `live from Amazon, read ${asOf.slice(0, 16).replace('T', ' ')} UTC`,
+      ad_type: adType, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(enabled ? { enabled_campaigns_now: enabled.size } : {}),
+      total_matching: hits.length,
+      keywords: hits.slice(0, limit).map((r) => ({
+        keyword_id: r.id, kind: r.kind, text: r.text, match_type: r.match_type, state: r.state,
+        current_bid: r.bid, ...(r.bid_from_ad_group ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}),
+        campaign: names.get(r.campaign_id) ?? null, campaign_id: r.campaign_id, ad_group_id: r.ad_group_id,
+      })),
+      ...(hits.length > limit ? { note: `${hits.length - limit} more not listed; the count above is complete.` } : {}),
+    };
   },
 
   async list_search_terms(ctx, a) {
@@ -1445,6 +1515,7 @@ export const bmateWriteTools: Record<string, {
     async prepare(ctx, a) {
       const ups = (a['updates'] as Array<{ keyword_id: string; new_bid?: number; change_percent?: number }>) ?? [];
       const meta = await targetMeta(ctx, ups.map((u) => String(u.keyword_id)));
+      const live = await liveFor(ctx, meta);
       const maxOf = await maxBidResolver(ctx.dbName, ctx.marketplaceId);
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
@@ -1455,7 +1526,9 @@ export const bmateWriteTools: Record<string, {
         const ctype = String(m['campaign_type'] ?? 'SPONSORED_PRODUCTS').toUpperCase();
         // Sponsored Display bid changes have not been checked live: always ask first.
         if (ctype.includes('DISPLAY')) small = false;
-        const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
+        // The bid Amazon has now; the synced copy only when Amazon could not be read.
+        const lv = live.get(String(u.keyword_id));
+        const old = lv ? lv.bid : Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
         const bid = targetBid(old, u, labelOf(m, u.keyword_id));
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
         // The account's max bid (account_max_bids): the app would send the max instead, so the
@@ -1468,9 +1541,12 @@ export const bmateWriteTools: Record<string, {
         clean.push({ keyword_id: String(u.keyword_id), bid, ...(ctype.includes('BRAND') && m['ad_group_id'] ? { ad_group_id: String(m['ad_group_id']) } : {}), campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         if (!smallMove(old, bid)) small = false;
         const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
-        lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
+        const paused = lv && lv.state !== 'ENABLED' ? ` [${lv.state.toLowerCase()} on Amazon]` : '';
+        lines.push(`${cardLabel(m, u.keyword_id)} (${m['campaign_name'] ?? 'campaign'}): ${old == null ? 'current bid unknown' : money(ctx, old)} -> ${money(ctx, bid)}${dir}${paused}`);
       }
-      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: small };
+      const unread = ups.filter((u) => !live.has(String(u.keyword_id))).length;
+      const note = unread ? `\n(${unread} current bid(s) could not be read from Amazon just now; shown from the last sync.)` : '';
+      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}${note}`, args: { updates: clean }, auto: small && !unread };
     },
     async execute(ctx, a) {
       return advertisingService.updateKeywordBids(ctx.userId, { marketplace_id: ctx.marketplaceId, updates: a['updates'] as never });
@@ -1482,14 +1558,20 @@ export const bmateWriteTools: Record<string, {
       const ids = ((a['keyword_ids'] as string[]) ?? []).map(String);
       const state = a['state'] === 'ENABLED' ? 'ENABLED' : 'PAUSED';
       const meta = await targetMeta(ctx, ids);
+      const live = await liveFor(ctx, meta);
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
+      const already: string[] = [];
       for (const id of ids) {
         const m = meta.get(id);
         if (!m) throw new ToolRefused(`Keyword ${id} was not found in this account.`);
+        // Already in that state on Amazon: not a change (the synced copy can be out of date).
+        if (live.get(id)?.state === state) { already.push(labelOf(m, id)); continue; }
         clean.push({ keyword_id: id, state, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
-        lines.push(`"${labelOf(m, id)}" (${m['campaign_name'] ?? 'campaign'})`);
+        lines.push(`${cardLabel(m, id)} (${m['campaign_name'] ?? 'campaign'})`);
       }
+      if (!clean.length) throw new ToolRefused(`Nothing to change: on Amazon ${already.length === 1 ? `"${already[0]}" is` : `all ${already.length} are`} already ${state === 'PAUSED' ? 'paused' : 'on'}.`);
+      if (already.length) lines.push(`(Left out, already ${state === 'PAUSED' ? 'paused' : 'on'} on Amazon: ${already.map((t) => `"${t}"`).join(', ')})`);
       // Sponsored Display on/off has not been checked live: ask first.
       const sd = clean.some((c) => String(c['campaign_type'] ?? '').toUpperCase().includes('DISPLAY'));
       return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: clean.length <= AUTO_MAX_ITEMS && !sd };
