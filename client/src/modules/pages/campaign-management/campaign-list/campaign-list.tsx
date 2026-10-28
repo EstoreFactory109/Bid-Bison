@@ -730,7 +730,7 @@ const CampaignList = (props) => {
       ),
     },
     {
-      key: "4",
+      key: "5",
       label: (
         <span
           onClick={() => {
@@ -1726,6 +1726,22 @@ const CampaignList = (props) => {
                 const toolbarActions = (
                   <>
                 <AttributionToggle className="me-3" />
+                <div className="position-relative me-2">
+                  <Tooltip title={selectedCampaign.length === 0 ? "Select campaigns to update them together" : ""}>
+                    <span>
+                      <Dropdown
+                        menu={{ items }}
+                        placement="bottom"
+                        disabled={selectedCampaign.length === 0}
+                        trigger={["click"]}
+                      >
+                        <button className="btn btn-light-primary btn-sm" disabled={selectedCampaign.length === 0}>
+                          Bulk update{selectedCampaign.length > 0 ? ` (${selectedCampaign.length})` : ""}
+                        </button>
+                      </Dropdown>
+                    </span>
+                  </Tooltip>
+                </div>
                 <div className="position-relative me-2">
                   <Dropdown
                     disabled={list?.length === 0 || loading || columnConfigLoading}

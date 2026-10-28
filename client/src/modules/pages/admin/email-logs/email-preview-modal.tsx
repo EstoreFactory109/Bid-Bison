@@ -49,7 +49,8 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
     return () => { live = false; };
   }, [logId]);
 
-  // Grow the frame to the email's own height, so the modal scrolls instead of the frame.
+  // The frame takes the email's own height, up to 55% of the screen; a longer email scrolls
+  // inside the frame, so the modal stays short.
   const fit = () => {
     const doc = frame.current?.contentDocument;
     if (doc?.body) setHeight(Math.min(Math.max(doc.documentElement.scrollHeight, 200), 4000));
@@ -63,7 +64,7 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
   );
 
   return (
-    <Modal open={logId !== null} onCancel={onClose} footer={null} width={780} title={data?.email_name ?? "Email"} destroyOnClose>
+    <Modal open={logId !== null} onCancel={onClose} footer={null} width={780} centered title={data?.email_name ?? "Email"} destroyOnClose>
       {error ? (
         <div className="text-danger fs-7">{error}</div>
       ) : !data ? (
@@ -86,7 +87,7 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
                 sandbox="allow-same-origin"
                 srcDoc={NO_LINKS + data.body_html}
                 onLoad={fit}
-                style={{ width: "100%", height, border: "1px solid #eee", borderRadius: 6, background: "#fff" }}
+                style={{ width: "100%", height, maxHeight: "55vh", border: "1px solid #eee", borderRadius: 6, background: "#fff" }}
               />
               <div className="text-muted fs-8 mt-2">Links are switched off in this preview, so opening it is not counted as the user's click.</div>
             </>
