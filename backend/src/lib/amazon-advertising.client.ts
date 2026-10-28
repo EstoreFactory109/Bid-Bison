@@ -1603,8 +1603,38 @@ export class AmazonAdvertisingClient {
     VIDEO:              '/sb/v4/ads/video',
     BRAND_VIDEO:        '/sb/v4/ads/brandVideo',
   };
+  /**
+   * Amazon refuses every SB keyword update without its ad group ("Keyword was specified
+   * without an ad group id"). Callers that do not know it (bulk on/off, History undo) get it
+   * from the synced keyword lists. A lookup failure leaves it missing, and Amazon says why.
+   */
+  private async withSbAdGroups<T extends { keywordId: string | number; adGroupId?: string | number }>(rows: T[]): Promise<T[]> {
+    const missing = [...new Set(rows.filter((r) => !r.adGroupId).map((r) => String(r.keywordId)))];
+    if (!missing.length) return rows;
+    const found = new Map<string, string>();
+    try {
+      const pool = getTenantPool(this.dbName);
+      const marks = missing.map(() => '?').join(',');
+      const [a] = await pool.query<RowDataPacket[]>(
+        `SELECT keyword_id, MAX(ad_group_id) AS ad_group_id FROM all_targeting_list
+          WHERE keyword_id IN (${marks}) AND ad_group_id IS NOT NULL AND ad_group_id <> '' GROUP BY keyword_id`, missing);
+      for (const r of a) found.set(String(r['keyword_id']), String(r['ad_group_id']));
+      const rest = missing.filter((id) => !found.has(id));
+      if (rest.length) {
+        const [b] = await pool.query<RowDataPacket[]>(
+          `SELECT keyword_id, MAX(ad_group_id) AS ad_group_id FROM advertising_keyword_targeting
+            WHERE keyword_id IN (${rest.map(() => '?').join(',')}) AND ad_group_id IS NOT NULL AND ad_group_id <> '' GROUP BY keyword_id`, rest)
+          .catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+        for (const r of b) found.set(String(r['keyword_id']), String(r['ad_group_id']));
+      }
+    } catch (err) {
+      logger.warn(`ad-client: SB keyword ad group lookup failed db=${this.dbName}: ${(err as Error).message}`);
+    }
+    return rows.map((r) => (r.adGroupId ? r : { ...r, adGroupId: found.get(String(r.keywordId)) }));
+  }
+
   async bulkUpdateSbKeywordBids(input: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const updates = await this.capBids('SB', input, (u) => String(u.keywordId));
+    const updates = await this.withSbAdGroups(await this.capBids('SB', input, (u) => String(u.keywordId)));
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
       // SB requires adGroupId on each keyword ("Keyword was specified without an ad group id").
       async (batch) => this.normalizeUpdateResponse(await this.put(
@@ -1613,9 +1643,13 @@ export class AmazonAdvertisingClient {
         'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
-  async bulkUpdateSbKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+  /** SB keyword on/off. Needs the ad group like bids do, and takes the state in lower case. */
+  async bulkUpdateSbKeywordStates(input: { keywordId: string; state: string; adGroupId?: string }[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.withSbAdGroups(input);
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords',
+        batch.map(u => ({ keywordId: u.keywordId, adGroupId: u.adGroupId, state: String(u.state).toLowerCase() })),
+        'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
   // ⚠️ SB product/category target bid updates. NO CALLER in the codebase (AI strategies are
