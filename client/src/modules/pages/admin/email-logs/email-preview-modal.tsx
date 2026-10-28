@@ -92,9 +92,8 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
             </>
           ) : (
             <div className="text-muted fs-7">
-              {/^OTP verification$/i.test(data.email_name ?? "")
-                ? "The text of this email is not kept, because it carries a verification code."
-                : "This email was sent before Bid Bison started keeping a copy of each email, so only the details above are available."}
+              This email was sent before Bid Bison started keeping a copy of each email, so only the
+              details above are available.
             </div>
           )}
         </>

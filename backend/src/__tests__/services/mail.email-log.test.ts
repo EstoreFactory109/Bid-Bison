@@ -34,10 +34,9 @@ describe('email logging', () => {
     expect(record).toHaveBeenCalledWith(expect.objectContaining({
       emailName: 'OTP verification', to: 'jane@example.com', subject: 'Your BidBison verification code', ok: true,
     }));
-    // The code itself is never kept: an admin or a DB reader could otherwise reset passwords.
+    // The whole email is kept, code included, so View shows exactly what the user got.
     const call = record.mock.calls[0]![0];
-    expect(call.text).toBeUndefined();
-    expect(call.html).toBeUndefined();
+    expect(call.text).toContain('123456');
     expect(String(call.from)).toContain('Bid Bison');
   });
 
