@@ -162,6 +162,59 @@ export function toolStep(tool: string): string {
   return `Looking up ${words}`;
 }
 
+/** The app page that shows the details behind each lookup (seller routes in the client). */
+const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
+  account_overview: { path: '/dashboard', label: 'Dashboard' },
+  sales_summary: { path: '/dashboard', label: 'Dashboard' },
+  list_campaigns: { path: '/campaign', label: 'Campaigns' },
+  list_keywords: { path: '/keyword-report', label: 'Keyword report' },
+  list_search_terms: { path: '/keyword-search-terms-report', label: 'Search terms' },
+  list_products: { path: '/product-list', label: 'Products' },
+  get_product: { path: '/product-list', label: 'Products' },
+  list_listings: { path: '/product-list', label: 'Products' },
+  list_stock: { path: '/product-list', label: 'Products' },
+  list_ad_groups: { path: '/ad-groups', label: 'Ad groups' },
+  list_product_ads: { path: '/product-ads-list', label: 'Product ads' },
+  list_portfolios: { path: '/portfolio', label: 'Portfolios' },
+  get_placements: { path: '/placement', label: 'Placements' },
+  list_negatives: { path: '/keyword-management/keyword-harvesting/manage-negatives', label: 'Negatives' },
+  list_alerts: { path: '/recommendation-alerts', label: 'Alerts' },
+  recent_changes: { path: '/history', label: 'History' },
+  list_automations: { path: '/ai-strategies', label: 'AI Strategies' },
+  list_strategy_presets: { path: '/ai-strategies', label: 'AI Strategies' },
+  strategy_results: { path: '/ai-strategies', label: 'AI Strategies' },
+  ai_results: { path: '/ai-strategies', label: 'AI Strategies' },
+  autopilot_status: { path: '/automation/autopilot', label: 'Autopilot' },
+  autopilot_plan: { path: '/automation/autopilot', label: 'Autopilot' },
+};
+const MAX_PAGE_LINKS = 2;
+
+/**
+ * "See the details on the X page" buttons for each answer, from the lookups that answer
+ * actually made (stored tool calls, so old chats get them too), never from the model's
+ * words. Attached to the first written answer after the lookups of each question.
+ * Pure, for the tests.
+ */
+export function pageLinks(rows: Array<{ id: number; role: string; content?: string | null; tool_calls?: string | null }>): Map<number, Array<{ path: string; label: string }>> {
+  const out = new Map<number, Array<{ path: string; label: string }>>();
+  let tools: string[] = [];
+  let placed = false;
+  for (const r of rows) {
+    if (r.role === 'user') { tools = []; placed = false; continue; }
+    if (r.role !== 'assistant') continue;
+    if (r.tool_calls) {
+      try { for (const c of JSON.parse(r.tool_calls) as Array<{ name?: string }>) if (c?.name) tools.push(c.name); } catch { /* not JSON */ }
+    }
+    if (!placed && tools.length && String(r.content ?? '').trim()) {
+      const seen = new Set<string>();
+      const links = tools.map((t) => PAGE_OF_TOOL[t]).filter((p): p is { path: string; label: string } => !!p && !seen.has(p.path) && !!seen.add(p.path)).slice(0, MAX_PAGE_LINKS);
+      if (links.length) out.set(r.id, links);
+      placed = true;
+    }
+  }
+  return out;
+}
+
 /** Proposals where a newer one from a later message replaces the older one still waiting. */
 const REPLACEABLE_TOOLS = new Set(['create_sp_campaign', 'autopilot_settings']);
 
@@ -453,6 +506,9 @@ export function usageSummary(rows: Array<Record<string, unknown>>): {
 /** Context window of the models B Mate may run on, in tokens. */
 export function contextWindowOf(model: string | null): number {
   const m = String(model ?? '').toLowerCase();
+  // Claude: 1M on every current model, 200K on Haiku 4.5.
+  if (/claude-haiku-4/.test(m)) return 200_000;
+  if (/claude/.test(m)) return 1_000_000;
   if (/gpt-4\.1|gpt-5/.test(m)) return 400_000;
   if (/gpt-4o|o1|o3|o4/.test(m)) return 128_000;
   return 128_000;
@@ -692,9 +748,18 @@ export const bmateService = {
         [id],
       ),
     ]);
+    // Which page shows the details of each answer, from the lookups made for it.
+    const [turnRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, role, content, tool_calls FROM bmate_messages WHERE conversation_id = ? AND role IN ('user','assistant') ORDER BY id ASC`,
+      [id],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const links = pageLinks(turnRows as Array<{ id: number; role: string; content?: string | null; tool_calls?: string | null }>);
     return {
       conversation: conv,
-      messages: (msgs as RowDataPacket[]).map((m) => ({ id: m['id'], role: m['role'], content: m['content'], created_at: m['created_at'] })),
+      messages: (msgs as RowDataPacket[]).map((m) => ({
+        id: m['id'], role: m['role'], content: m['content'], created_at: m['created_at'],
+        ...(links.has(Number(m['id'])) ? { links: links.get(Number(m['id'])) } : {}),
+      })),
       // The screen shows B Mate's own version, never the AI model behind it.
       usage: (({ model: _model, ...rest }) => rest)(usageSummary(msgs as RowDataPacket[])),
       actions: (acts as RowDataPacket[]).map((a) => ({
@@ -714,7 +779,7 @@ export const bmateService = {
     onProgress?: (step: string) => void,
   ): Promise<{ conversation_id: number }> {
     const progress = (step: string): void => { try { onProgress?.(step); } catch { /* the view is optional */ } };
-    if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs an OpenAI key (OPENAI_API_KEY) on the server.');
+    if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs a Claude key (CLAUDE_API_KEY) on the server.');
     const text = input.message.trim().slice(0, 4000);
     if (!text) throw new BmateRefused('Type a message.');
 

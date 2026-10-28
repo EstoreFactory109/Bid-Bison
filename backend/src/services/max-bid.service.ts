@@ -1,0 +1,134 @@
+import { userRepository } from '../repositories/user.repository.js';
+import { maxBidRepository, type OverMaxRow } from '../repositories/max-bid.repository.js';
+import { advertisingService } from './advertising.service.js';
+import { subscriptionPauseGate } from './subscription-pause-gate.service.js';
+import type { ChangeSource } from './change-event.service.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { currencySymbolFor } from '../utils/marketplace.data.js';
+import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidProblem, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
+import { logger } from '../utils/logger.js';
+
+/**
+ * The account max bid (Keyword Report > Max bids): read, save, the list of bids above it,
+ * and lowering them. Holding NEW bids under it is done where bids are sent (the Ads client
+ * guard and the engine paths); this file is about the bids that are already too high.
+ */
+
+/** How many bids one Amazon call batch of lowering covers (updateKeywordBids chunks further). */
+const LOWER_BATCH = 500;
+/** Rows returned to the page; the counts always cover all of them. */
+const LIST_LIMIT = 500;
+
+export class MaxBidInputError extends Error {}
+
+async function requireDb(userId: string): Promise<string> {
+  const user = await userRepository.findById(Number(userId));
+  if (!user?.db_name) throw new MaxBidInputError('No data is available for this account yet.');
+  return user.db_name;
+}
+
+function counts(rows: OverMaxRow[]): Record<MaxBidAdType, number> {
+  const out: Record<MaxBidAdType, number> = { SP: 0, SB: 0, SD: 0 };
+  for (const r of rows) out[r.ad_type]++;
+  return out;
+}
+
+export interface LowerResult {
+  attempted: number;
+  lowered: number;
+  failed: number;
+  /** Amazon's first refusal reason, if any. */
+  reason: string | null;
+}
+
+async function lowerRows(userId: string, marketplaceId: string, rows: OverMaxRow[], source: ChangeSource): Promise<LowerResult> {
+  const decimals = getBidLimits(marketplaceId).decimals;
+  const out: LowerResult = { attempted: rows.length, lowered: 0, failed: 0, reason: null };
+  for (let i = 0; i < rows.length; i += LOWER_BATCH) {
+    const batch = rows.slice(i, i + LOWER_BATCH);
+    const res = await advertisingService.updateKeywordBids(userId, {
+      marketplace_id: marketplaceId,
+      updates: batch.map((r) => ({
+        keyword_id: r.keyword_id,
+        bid: capBid(r.bid, r.max_bid, decimals),
+        campaign_type: r.campaign_type,
+        ...(r.targeting_type ? { targeting_type: r.targeting_type } : {}),
+        ...(r.ad_group_id ? { ad_group_id: r.ad_group_id } : {}),
+      })),
+    } as never, { source }) as unknown as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
+    out.lowered += Number(res.affected_count ?? 0);
+    out.failed += Number(res.failed_count ?? 0);
+    out.reason ??= res.actions?.find((a) => a.status === 'failed')?.error ?? null;
+  }
+  return out;
+}
+
+export const maxBidService = {
+  async status(userId: string, marketplaceId: string) {
+    const dbName = await requireDb(userId);
+    const limits = await maxBidRepository.get(dbName, marketplaceId);
+    const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits);
+    return {
+      limits,
+      currency: currencySymbolFor(marketplaceId),
+      min_bid: getBidLimits(marketplaceId).minBid,
+      over_total: rows.length,
+      over_by_type: counts(rows),
+      rows: rows.slice(0, LIST_LIMIT),
+    };
+  },
+
+  /**
+   * Saves the max bids. With `lower_existing`, the bids already above them are lowered now
+   * (as the seller's own change in History) and again after every daily bid sync.
+   */
+  async save(userId: string, marketplaceId: string, input: Partial<Record<MaxBidAdType, unknown>> & { lower_existing?: unknown }) {
+    const dbName = await requireDb(userId);
+    const minBid = getBidLimits(marketplaceId).minBid;
+    const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: input.lower_existing === true || input.lower_existing === 1 || input.lower_existing === '1' || input.lower_existing === 'true' };
+    const names: Record<MaxBidAdType, string> = { SP: 'Sponsored Products', SB: 'Sponsored Brands', SD: 'Sponsored Display' };
+    for (const t of MAX_BID_AD_TYPES) {
+      const problem = maxBidProblem(input[t], minBid);
+      if (problem) throw new MaxBidInputError(`The ${names[t]} max bid ${problem}.`);
+      const raw = input[t];
+      value[t] = raw === null || raw === undefined || raw === '' ? null : Math.round(Number(raw) * 10000) / 10000;
+    }
+    await maxBidRepository.save(dbName, marketplaceId, value, Number(userId) || null);
+
+    let lowered: LowerResult | null = null;
+    if (value.lower_existing && hasAnyMax(value)) {
+      const rows = await maxBidRepository.overMax(dbName, marketplaceId, value, 20000);
+      if (rows.length) lowered = await lowerRows(userId, marketplaceId, rows, 'you');
+    }
+    return { ...(await this.status(userId, marketplaceId)), lowered };
+  },
+
+  /** "Lower them to the max" on the page: every bid above the max, as the seller's change. */
+  async lowerNow(userId: string, marketplaceId: string): Promise<LowerResult> {
+    const dbName = await requireDb(userId);
+    const limits = await maxBidRepository.get(dbName, marketplaceId);
+    if (!hasAnyMax(limits)) throw new MaxBidInputError('Set a max bid first.');
+    const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits, 20000);
+    if (!rows.length) return { attempted: 0, lowered: 0, failed: 0, reason: null };
+    return lowerRows(userId, marketplaceId, rows, 'you');
+  },
+
+  /**
+   * After the daily bid sync (which reads the live bids, including ones changed in the Amazon
+   * console): lowers anything above the max, when the seller asked for that. Never throws;
+   * skipped while the subscription is paused, like every job that changes Amazon.
+   */
+  async enforceAfterSync(userId: string, dbName: string, marketplaceId: string): Promise<void> {
+    try {
+      const limits = await maxBidRepository.get(dbName, marketplaceId);
+      if (!limits.lower_existing || !hasAnyMax(limits)) return;
+      if (await subscriptionPauseGate.shouldSkip(userId, 'max-bid')) return;
+      const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits, 20000);
+      if (!rows.length) return;
+      const r = await lowerRows(userId, marketplaceId, rows, 'max_bid');
+      logger.info(`max-bid: lowered ${r.lowered}/${r.attempted} bids to the max userId=${userId} mkt=${marketplaceId}${r.failed ? ` failed=${r.failed} (${r.reason})` : ''}`);
+    } catch (err) {
+      logger.warn(`max-bid: enforce after sync failed userId=${userId} mkt=${marketplaceId}: ${String(err)}`);
+    }
+  },
+};

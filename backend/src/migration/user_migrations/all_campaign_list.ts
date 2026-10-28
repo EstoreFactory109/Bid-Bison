@@ -28,6 +28,8 @@ export const allCampaignList = mysqlTable(
     budget_amount: float('budget_amount'),
     budget_currency: varchar('budget_currency', { length: 20 }),
     targeting_settings: varchar('targeting_settings', { length: 50 }),
+    // SB / SD: Amazon's costType (cpc / vcpm), from campaign-sync. The reports never carry it.
+    cost_type: varchar('cost_type', { length: 20 }),
     top_of_search_placement: float('top_of_search_placement').default(0),
     product_pages_placement: float('product_pages_placement').default(0),
     rest_of_search_placement: float('rest_of_search_placement').default(0),

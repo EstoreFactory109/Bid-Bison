@@ -18,5 +18,6 @@ router.get('/ai-activity/timeline', authMiddleware, (req, res) => aiActivityCont
 router.get('/ai-activity/scoreboard', authMiddleware, (req, res) => aiActivityController.scoreboard(req, res));
 router.get('/ai-activity/checks', authMiddleware, (req, res) => aiActivityController.checks(req, res));
 router.get('/ai-activity/checks/:id', authMiddleware, (req, res) => aiActivityController.check(req, res));
+router.post('/ai-activity/check-now', authMiddleware, (req, res) => aiActivityController.checkNow(req, res));
 
 export default router;

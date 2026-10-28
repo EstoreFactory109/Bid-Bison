@@ -50,6 +50,8 @@ const StockRuleModal = ({
   const [name, setName] = useState("");
   const [autoRun, setAutoRun] = useState(true);
   const [pauseDays, setPauseDays] = useState(DEFAULT_PAUSE_DAYS);
+  // Editing a rule whose saved pause level cannot be read (so it pauses nothing).
+  const [missingLevel, setMissingLevel] = useState(false);
   const [resumeDays, setResumeDays] = useState(DEFAULT_RESUME_DAYS);
   const [campaignIds, setCampaignIds] = useState<string[]>([]);
   const [asins, setAsins] = useState<string[]>([]);
@@ -68,6 +70,7 @@ const StockRuleModal = ({
       setName("");
       setAutoRun(true);
       setPauseDays(DEFAULT_PAUSE_DAYS);
+      setMissingLevel(false);
       setResumeDays(DEFAULT_RESUME_DAYS);
       setCampaignIds([]);
       setAsins([]);
@@ -85,7 +88,11 @@ const StockRuleModal = ({
 
     setName(rule?.name || "");
     setAutoRun(rule?.rule_mode !== "manual");
-    setPauseDays(String(findDays(parse(sub?.criteria)) ?? DEFAULT_PAUSE_DAYS));
+    // No silent default when editing: a level the rule does not have must not be shown as
+    // 14 days (the list said "-" while this form said 14, for a rule that paused nothing).
+    const pause = findDays(parse(sub?.criteria));
+    setPauseDays(pause === undefined || pause === null || pause === "" ? "" : String(pause));
+    setMissingLevel(pause === undefined || pause === null || pause === "");
     const resume = findDays(parse(sub?.negative_criteria));
     setResumeDays(resume === undefined || resume === null ? "" : String(resume));
     setAsins(parse(sub?.asin_included).map((a: any) => String(a).toUpperCase()));
@@ -217,6 +224,12 @@ const StockRuleModal = ({
       </Modal.Header>
 
       <Modal.Body id="stock-rule-modal-body">
+        {missingLevel && (
+          <div className="alert alert-light-danger py-3 px-4 fs-8 mb-5" style={{ borderRadius: 6 }}>
+            This rule has no pause level saved that Bid Bison can read, so it has not been
+            pausing anything. Enter the level below and save.
+          </div>
+        )}
         <div className="alert alert-light-primary py-3 px-4 fs-8 mb-5" style={{ borderRadius: 6 }}>
           <div className="fw-bolder mb-1">
             <i className="ki-outline ki-box fs-5 me-2" />

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useLayoutEffect, useContext } from "react";
 import PageRouter from "../../router";
 import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
+import ReportAccessNotice from "../../component/reconnect-prompt/report-access-notice";
+import UnadvertisedProductsModal from "../../component/unadvertised-products/unadvertised-products-modal";
 import Sidebar from "../layout/sidebar";
 import DemoBanner from "../../component/demo-banner";
 import Header from "../layout/header";
@@ -359,6 +361,9 @@ const PageIndex = () => {
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign
                   was Amazon's raw error on whatever page the seller happened to open. */}
               <ReconnectPromptModal />
+              <ReportAccessNotice />
+              {/* Products with stock and no running campaign, once a day. */}
+              <UnadvertisedProductsModal />
               <SubscriptionPausedModal
                 open={pausedPopup}
                 pausedUntil={subscriptionPausedUntil(

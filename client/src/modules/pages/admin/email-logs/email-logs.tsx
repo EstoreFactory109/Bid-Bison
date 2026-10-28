@@ -11,6 +11,7 @@ import {
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { Wrapper } from "../manage-user/style";
+import EmailPreviewModal from "./email-preview-modal";
 
 /**
  * Admin → Email Logs: every email sent to a user (team notifications are not
@@ -61,6 +62,8 @@ const formatTime = (sec: number) => dayjs.unix(sec).format("MMM D, YYYY h:mm A")
 const EmailLogs = () => {
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<EmailLogRow[]>([]);
+  // The log whose email is open in the View modal.
+  const [viewId, setViewId] = useState<number | null>(null);
   const [totalPage, setTotalPage] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
@@ -189,11 +192,12 @@ const EmailLogs = () => {
                         <th className="min-w-200px">User</th>
                         <th className="min-w-250px">Email</th>
                         <th className="min-w-125px text-center">Status</th>
+                        <th className="min-w-100px text-center">Email</th>
                       </tr>
                     </thead>
                     <tbody>
                       {loading ? (
-                        getTableLoading(5)
+                        getTableLoading(6)
                       ) : rows.length > 0 ? (
                         rows.map((d, i) => {
                           const status = STATUS[d.status] ?? STATUS.sent;
@@ -225,12 +229,17 @@ const EmailLogs = () => {
                               <td className="text-center">
                                 {d.detail ? <Tooltip title={d.detail}>{badge}</Tooltip> : badge}
                               </td>
+                              <td className="text-center">
+                                <button type="button" className="btn btn-sm btn-light-primary" onClick={() => setViewId(d.id)}>
+                                  View
+                                </button>
+                              </td>
                             </tr>
                           );
                         })
                       ) : (
                         <tr>
-                          <td colSpan={5}>
+                          <td colSpan={6}>
                             <NoData type="new" />
                           </td>
                         </tr>
@@ -251,6 +260,7 @@ const EmailLogs = () => {
           </div>
         </div>
       </div>
+      <EmailPreviewModal logId={viewId} onClose={() => setViewId(null)} />
     </Wrapper>
   );
 };

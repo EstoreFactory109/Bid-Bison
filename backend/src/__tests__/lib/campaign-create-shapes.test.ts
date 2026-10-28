@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AmazonAdvertisingClient } from '../../lib/amazon-advertising.client.js';
+import { AmazonAdvertisingClient, normalizeSbTargetUpdate } from '../../lib/amazon-advertising.client.js';
 import { sdDefaultBid, toCompactDate, toSdTargetType, toSpTargetType, toStCampaign, toStTargets } from '../../utils/campaign-create.util.js';
 
 describe('target type spellings', () => {
@@ -119,5 +119,42 @@ describe('SD audience targets (T00030)', () => {
     // The whole expression goes to Amazon as is.
     const t = toSdTargets('9', [byId.get('purchases-exact-365') as never]);
     expect(t).toEqual([{ adGroupId: 9, state: 'enabled', expressionType: 'manual', expression: [{ type: 'purchases', value: [{ type: 'exactProduct' }, { type: 'lookback', value: '365' }] }] }]);
+  });
+});
+
+describe('bulk campaign edits: portfolio and end date', () => {
+  it('SP v3 sends portfolioId null to take a campaign out of its portfolio, and the end date', async () => {
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER', 'p1');
+    const puts: any[] = [];
+    (client as any).put = vi.fn(async (_p: string, body: any) => { puts.push(body); return { campaigns: { success: [], error: [] } }; });
+    await client.bulkUpdateSPCampaigns([{ campaignId: '1', portfolioId: null }, { campaignId: '2', portfolioId: '77', endDate: '2026-12-31' }]);
+    expect(puts[0].campaigns).toEqual([{ campaignId: '1', portfolioId: null }, { campaignId: '2', portfolioId: '77', endDate: '2026-12-31' }]);
+  });
+
+  it('SD sends portfolioId null the same way', async () => {
+    const { toSdCampaignUpdate } = await import('../../utils/campaign-create.util.js');
+    expect(toSdCampaignUpdate({ campaignId: '5', portfolioId: null })).toEqual({ campaignId: 5, portfolioId: null });
+  });
+});
+
+describe('SB target update answer', () => {
+  it('maps successes and errors back to the request order by targetRequestIndex', () => {
+    const out = normalizeSbTargetUpdate({
+      updateTargetSuccessResults: [{ targetId: 22, targetRequestIndex: 1 }],
+      updateTargetErrorResults: [{ code: 'INVALID_ARGUMENT', details: 'Ad group was not found.', targetRequestIndex: 0 }],
+    }, ['11', '22', '33']);
+    expect(out[0]).toMatchObject({ code: 'INVALID_ARGUMENT', targetId: '11', details: 'Ad group was not found.' });
+    expect(out[1]).toMatchObject({ code: 'SUCCESS', targetId: '22' });
+    // Nothing said about the third: never counted as done.
+    expect(out[2].code).not.toBe('SUCCESS');
+  });
+
+  it('PUT /sb/targets sends the wrapped body with numeric ids and the v3 accept', async () => {
+    const client = new AmazonAdvertisingClient('esf_db_test', 'ATVPDKIKX0DER');
+    const put = vi.spyOn(client, 'put').mockResolvedValue({ updateTargetSuccessResults: [{ targetId: 5, targetRequestIndex: 0 }] });
+    const res = await client.bulkUpdateSbTargetBids([{ targetId: '5', bid: 0.15, adGroupId: '6', campaignId: '7' }]);
+    expect(put).toHaveBeenCalledWith('/sb/targets', { targets: [{ targetId: 5, adGroupId: 6, campaignId: 7, bid: 0.15 }] },
+      'application/json', 'application/vnd.updatetargetsresponse.v3+json');
+    expect(res[0].code).toBe('SUCCESS');
   });
 });

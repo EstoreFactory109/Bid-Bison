@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index, uniqueIndex } from 'drizzle-orm/mysql-core';
+import { mysqlTable, varchar, int, text, bigint, boolean, decimal, index, uniqueIndex, mediumtext } from 'drizzle-orm/mysql-core';
 
 /** Main `users` table — aligned with live MySQL (legacy Yii app). */
 export const users = mysqlTable('users', {
@@ -80,6 +80,12 @@ export const users = mysqlTable('users', {
   // Stripe subscription has been cancelled, and every Stripe webhook for its customer
   // is ignored so nothing from Stripe can overwrite the plan — see grantManagedPlan.
   managed_plan_at: bigint('managed_plan_at', { mode: 'number' }),
+  // Autopilot, mirrored from the tenant's autopilot_settings for the admin Manage Users list
+  // (which never queries tenant DBs): 'auto' | 'suggest' (on) | 'paused' | NULL (never set up
+  // or switched off). autopilot_on_at = when it was switched on. Written without touching
+  // updated_at, by autopilotService.syncAdminFlag and the sales-snapshot sweep.
+  autopilot_status: varchar('autopilot_status', { length: 16 }),
+  autopilot_on_at: bigint('autopilot_on_at', { mode: 'number' }),
   // ── automation onboarding ────────────────────────────────────────────────
   //
   // Set when the seller answers the "run this yourself, or let Autopilot run it?"
@@ -416,6 +422,11 @@ export const emailLogs = mysqlTable('email_logs', {
   status:     varchar('status', { length: 20 }).notNull(),
   // The SMTP error, for a failed send.
   detail:     varchar('detail', { length: 255 }),
+  // What the user received, for the page's View button: the From line, the exact HTML
+  // (a text-only email is stored as escaped <pre>), and attachment file names (not contents).
+  from_address:     varchar('from_address', { length: 255 }),
+  body_html:        mediumtext('body_html'),
+  attachment_names: varchar('attachment_names', { length: 500 }),
   sent_at:    bigint('sent_at', { mode: 'number' }).notNull(),
 }, (t) => [
   index('idx-email_logs-sent_at').on(t.sent_at),

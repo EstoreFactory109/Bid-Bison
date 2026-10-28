@@ -1,4 +1,6 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { autopilotAdminStatus } from '../utils/autopilot-guard.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { getExchangeRates } from '../lib/exchange-rate.client.js';
 import { USD_EXCHANGE_RATES } from './agency-broadcast.service.js';
@@ -204,6 +206,11 @@ export const salesSnapshotService = {
         try {
           const snapshot = pickTopMarketplace(await readTenant(tenant.db_name), rates);
           await userManagementRepository.saveSalesSnapshot(tenant.id, snapshot, now);
+          // Same pass keeps the list's Autopilot flag right (a missed live update, or a
+          // tenant that set Autopilot up before the flag existed).
+          await autopilotRepository.listSettingsStrict(tenant.db_name)
+            .then((s) => userManagementRepository.setAutopilotStatus(tenant.id, autopilotAdminStatus(s), now))
+            .catch(() => null);
           updated += 1;
         } catch (err) {
           failed += 1;
@@ -216,6 +223,35 @@ export const salesSnapshotService = {
     await invalidateAdminUsersList();
     logger.info(`sales-snapshot: updated ${updated}/${tenants.length} tenants (${failed} failed)`);
     return { updated, failed };
+  },
+
+  /**
+   * Fills the Manage Users Autopilot flag for every account from its autopilot_settings, in
+   * one pass. Run at every boot: the flag is otherwise only written when a seller changes
+   * Autopilot or by the 6-hour sweep, so after the column first shipped every account that
+   * had Autopilot on long before (That Mouse) showed nothing. One small query per tenant.
+   */
+  async syncAutopilotFlags(): Promise<{ on: number; checked: number }> {
+    const tenants = await userManagementRepository.findForSalesSnapshot();
+    const now = Math.floor(Date.now() / 1000);
+    let on = 0;
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < tenants.length) {
+        const t = tenants[next++]!;
+        try {
+          const status = autopilotAdminStatus(await autopilotRepository.listSettingsStrict(t.db_name));
+          await userManagementRepository.setAutopilotStatus(t.id, status, now);
+          if (status === 'auto' || status === 'suggest') on += 1;
+        } catch (err) {
+          logger.debug(`autopilot-flags: skipped userId=${t.id} - ${(err as Error).message}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tenants.length) }, worker));
+    await invalidateAdminUsersList();
+    logger.info(`autopilot-flags: ${on} of ${tenants.length} accounts have Autopilot on`);
+    return { on, checked: tenants.length };
   },
 
   /** True once any account has a snapshot — used to decide whether to sweep at boot. */

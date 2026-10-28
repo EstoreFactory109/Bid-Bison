@@ -2414,10 +2414,14 @@ function AddRuleBookModal(props) {
                                         e
                                       )
                                     }
-                                    options={campaign_list?.map((c) => ({
-                                      label: c?.campaign_name,
-                                      value: c?.campaign_id,
-                                    }))}
+                                    options={[
+                                      // Same value as NEGATE_IN_SOURCE_CAMPAIGN on the server.
+                                      { label: "The campaign where the term wasted money", value: "__source__" },
+                                      ...(campaign_list?.map((c) => ({
+                                        label: c?.campaign_name,
+                                        value: c?.campaign_id,
+                                      })) ?? []),
+                                    ]}
                                   />
                                 </div>
                               </div>

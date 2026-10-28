@@ -1,0 +1,50 @@
+/**
+ * The seller's hard max bid per ad type (table `account_max_bids`). Pure helpers, shared by
+ * the Ads client guard, the engine paths that compute bids, and the Max bids page.
+ */
+
+export type MaxBidAdType = 'SP' | 'SB' | 'SD';
+export const MAX_BID_AD_TYPES: MaxBidAdType[] = ['SP', 'SB', 'SD'];
+
+export interface MaxBids {
+  SP: number | null;
+  SB: number | null;
+  SD: number | null;
+  /** Lower bids already above the max, on save and after every daily bid sync. */
+  lower_existing: boolean;
+}
+
+export const NO_MAX_BIDS: MaxBids = { SP: null, SB: null, SD: null, lower_existing: false };
+
+/** SP / SB / SD from any of the spellings the app stores (campaign_type, ad_type). */
+export function maxBidAdType(campaignType: string | null | undefined): MaxBidAdType | null {
+  const t = String(campaignType ?? '').toUpperCase();
+  if (t === 'SP' || t === 'SPONSORED_PRODUCTS') return 'SP';
+  if (t === 'SB' || t === 'SPONSORED_BRANDS') return 'SB';
+  if (t === 'SD' || t === 'SPONSORED_DISPLAY') return 'SD';
+  return null;
+}
+
+export function hasAnyMax(m: MaxBids): boolean {
+  return m.SP != null || m.SB != null || m.SD != null;
+}
+
+/**
+ * The bid held at or under `max`. A capped bid is rounded DOWN to the currency's precision,
+ * so rounding can never put it back above the max. No max (null) leaves the bid alone.
+ */
+export function capBid(bid: number, max: number | null | undefined, decimals = 2): number {
+  if (max == null || !Number.isFinite(max) || max <= 0 || !Number.isFinite(bid)) return bid;
+  if (bid <= max + 1e-9) return bid;
+  const f = 10 ** decimals;
+  return Math.floor(max * f + 1e-6) / f;
+}
+
+/** Why a max bid cannot be saved, or null. `minBid` is the marketplace's minimum bid. */
+export function maxBidProblem(value: unknown, minBid: number | null): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 'must be a number above 0';
+  if (minBid != null && n < minBid) return `cannot be below Amazon's minimum bid of ${minBid}`;
+  return null;
+}

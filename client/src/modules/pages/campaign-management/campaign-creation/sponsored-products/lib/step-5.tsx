@@ -372,7 +372,16 @@ const SPStep5 = (props) => {
       true
     );
     if (response?.status) {
-      const data = response?.data?.records?.map((d) => {
+      // The list is in data.records (the API sends { data }); unreadable entries come back
+      // in data.invalid. Reading response.data.records found nothing, so "Add" did nothing.
+      const body = (response?.data as any)?.data ?? response?.data;
+      if (body?.invalid?.length) {
+        DisplayNotification("warning", "Not added", `Not a valid ASIN: ${body.invalid.join(", ")}`);
+      }
+      if (!body?.records?.length && !body?.invalid?.length) {
+        DisplayNotification("warning", "Nothing to add", "Enter one or more ASINs.");
+      }
+      const data = body?.records?.map((d) => {
         const isExact =
           selected_individual_product_filter_by?.includes("Exact");
         const isExpanded =

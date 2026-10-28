@@ -9,7 +9,7 @@ import RangePickerESF from "../../../component/range-picker";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import TableSkeleton from "../../../component/table-skeleton";
-import { getCached, setCached } from "../../../utils/api-cache";
+import { clearCacheByPrefix, getCached, setCached } from "../../../utils/api-cache";
 import {
   ConvertParams,
   DateFormat,
@@ -258,15 +258,11 @@ const PlacementReport = () => {
     );
     if (response?.status) {
       message.destroy();
-      set_all_filters({
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-      });
+      // Stay on the page the seller is on, and reload it from the server: the cached copy
+      // still has the old value.
+      clearCacheByPrefix("placement:");
       const apiObj = {
         ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
         start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
         end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
         metric_filter:
@@ -278,7 +274,11 @@ const PlacementReport = () => {
       };
       setLoading(true);
       GetPlacementReportList(apiObj);
-      DisplayNotification("success", "Success", response?.message);
+      if (Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
+        DisplayNotification("warning", "Not everything was updated", response?.message);
+      } else {
+        DisplayNotification("success", "Success", response?.message);
+      }
     } else {
       message.destroy();
       DisplayNotification("error", "Error", response?.message);

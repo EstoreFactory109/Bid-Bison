@@ -11,6 +11,7 @@ import ruleRoutes from '../routes/rule.routes.js';
 import rulePresetRoutes from '../routes/rule-preset.routes.js';
 import autopilotRoutes from '../routes/autopilot.routes.js';
 import changeHistoryRoutes from '../routes/change-history.routes.js';
+import maxBidRoutes from '../routes/max-bid.routes.js';
 import changeUndoRoutes from '../routes/change-undo.routes.js';
 import aiActivityRoutes from '../routes/ai-activity.routes.js';
 import aiActivityOpenRoutes from '../routes/ai-activity-open.routes.js';
@@ -204,6 +205,7 @@ app.use('/api/v1', dataGuard, rulePresetRoutes);
 // ── Autopilot — plans which preset goes on which campaign, then applies via the above ─
 app.use('/api/v1', dataGuard, autopilotRoutes);
 app.use('/api/v1', dataGuard, changeHistoryRoutes);
+app.use('/api/v1', dataGuard, maxBidRoutes);
 app.use('/api/v1', dataGuard, changeUndoRoutes);
 app.use('/api/v1', dataGuard, aiActivityRoutes);
 

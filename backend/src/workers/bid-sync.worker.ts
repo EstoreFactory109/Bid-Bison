@@ -9,6 +9,7 @@ import { keywordEntityRepository } from '../repositories/keyword-entity.reposito
 import { productTargetEntityRepository } from '../repositories/product-target-entity.repository.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
+import { maxBidService } from '../services/max-bid.service.js';
 
 interface BidSyncJobData {
   userId: string;
@@ -63,6 +64,7 @@ export async function mirrorSpTargets(
   dbName: string,
   marketplaceId: string,
   userId: string,
+  onListed?: (targets: ProductTargetEntity[]) => Promise<void>,
 ): Promise<boolean> {
   let targets: ProductTargetEntity[];
   try {
@@ -71,6 +73,7 @@ export async function mirrorSpTargets(
     logger.warn(`bid-sync: SP target listing failed userId=${userId}: ${(err as Error).message}`);
     return false;
   }
+  if (onListed) await onListed(targets).catch((err: Error) => logger.warn(`bid-sync: SP target bids failed userId=${userId}: ${err.message}`));
   try {
     const n = await productTargetEntityRepository.replaceProductTargetEntities(dbName, marketplaceId, targets);
     logger.info(`bid-sync: mirrored ${n} SP targeting clauses userId=${userId}`);
@@ -142,7 +145,29 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   // (Keyword Harvesting, ASIN search terms) sees targets that have not served recently.
   // listAllSpTargets throws on a failed or truncated listing, and only a completed one
   // replaces the stored copy.
-  await mirrorSpTargets(client, dbName, marketplaceId, userId);
+  // Their live bids go into all_targeting_list as well: SP auto groups (close/loose match,
+  // substitutes, complements) and product targets were never refreshed there, so the Keyword
+  // Report and the ad-group bid range showed whatever the report row first carried.
+  await mirrorSpTargets(client, dbName, marketplaceId, userId, async (targets) => {
+    const bids = targets.filter((t) => t.bid != null).map((t) => ({ keywordId: String(t.targetId), bid: Number(t.bid) }));
+    if (!bids.length) return;
+    const updated = await applyBidUpdates(pool, bids, marketplaceId, 'sp_targeting_report');
+    logger.info(`bid-sync: SP targets updated ${updated} rows userId=${userId}`);
+  });
+
+  // ── SB targets ───────────────────────────────────────────────────────────────
+  // SB product/category targets were never synced, so their bid showed 0 on the Keyword
+  // Report while they cost money per click. Their ids live in keyword_id (targeting-sync
+  // takes them from sb_targeting_report). A target Amazon lists without a bid keeps no bid.
+  const sbTargets = await client.listAllSbTargets().catch((err: Error) => {
+    logger.warn(`bid-sync: SB target fetch failed userId=${userId}: ${err.message}`);
+    return [] as Array<{ targetId: string; bid: number | null }>;
+  });
+  const sbWithBid = sbTargets.filter((t) => t.bid != null).map((t) => ({ keywordId: t.targetId, bid: Number(t.bid) }));
+  if (sbWithBid.length) {
+    const updated = await applyBidUpdates(pool, sbWithBid, marketplaceId, 'sb_targeting_report');
+    logger.info(`bid-sync: SB targets updated ${updated} rows userId=${userId}`);
+  }
 
   // ── SD targets ───────────────────────────────────────────────────────────────
   // The SD report carries no bid, so the SD rule engine's current bid comes from
@@ -160,6 +185,10 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, sdAsKeywords, marketplaceId, 'sd_targeting_report');
     logger.info(`bid-sync: SD updated ${updated} rows userId=${userId}`);
   }
+
+  // The live bids are fresh now, including ones changed in the Amazon console: hold them at
+  // the seller's max bid when they asked for that (account_max_bids.lower_existing).
+  await maxBidService.enforceAfterSync(userId, dbName, marketplaceId);
 }
 
 let lastError = '';

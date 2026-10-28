@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
-import { advertisingService } from '../services/advertising.service.js';
+import { unadvertisedProductsService } from '../services/unadvertised-products.service.js';
+import { advertisingService, RuleConflictError } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
 import { describeError } from '../utils/error-cause.util.js';
 import { escapeCsvField } from '../utils/export.util.js';
@@ -27,6 +28,26 @@ import type {
   TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery, TargetingProductAudienceQuery,
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
+
+/**
+ * A per-row mutation's answer, honest about Amazon's refusals: nothing accepted -> 422 with
+ * Amazon's reason (the page shows it as an error); some refused -> 200 saying how many and
+ * why. It used to be a plain 200 "processed", which pages showed as "Updated Successfully".
+ */
+function sendMutationOutcome(res: Response, data: unknown, what: string, okMessage: string): void {
+  const d = (data ?? {}) as { affected_count?: number; failed_count?: number; capped_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
+  const failed = Number(d.failed_count ?? 0);
+  const done = Number(d.affected_count ?? 0);
+  const capped = Number(d.capped_count ?? 0);
+  const reason = d.actions?.find((a) => a.status === 'failed')?.error ?? null;
+  if (failed && !done) {
+    res.status(422).json({ success: false, message: `Amazon did not accept the ${what} change${reason ? `: ${reason}` : '.'}`, data });
+    return;
+  }
+  // A bid above the seller's max bid is sent AT the max (account_max_bids); say so.
+  const cappedNote = capped ? ` ${capped === 1 ? 'The bid was' : `${capped} bids were`} set to your max bid instead.` : '';
+  res.status(200).json({ success: true, message: (failed ? `${done} updated, ${failed} not updated${reason ? `: ${reason}` : '.'}` : okMessage) + cappedNote, data });
+}
 
 export const advertisingController = {
 
@@ -333,6 +354,19 @@ export const advertisingController = {
     }
   },
 
+  // GET /api/v1/advertising/unadvertised-products?marketplace_id= — products with stock and no running campaign.
+  async getUnadvertisedProducts(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String(req.query['marketplace_id'] ?? '');
+      if (!marketplaceId) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await unadvertisedProductsService.list(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'OK', data });
+    } catch (err) {
+      logger.warn(`getUnadvertisedProducts failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(200).json({ success: true, message: 'OK', data: { count: 0, products: [] } });
+    }
+  },
+
   // POST /api/v1/rule-management/create-rule
   async createRule(req: Request, res: Response): Promise<void> {
     try {
@@ -352,7 +386,7 @@ export const advertisingController = {
       logger.error(`createRule: failed for user ${req.user!.id}`, {
         name: b?.name, rule_type: b?.rule_type, marketplace_id: b?.marketplace_id, error: msg,
       });
-      res.status(500).json({ success: false, message: msg });
+      res.status(err instanceof RuleConflictError ? 409 : 500).json({ success: false, message: msg });
     }
   },
 
@@ -366,7 +400,7 @@ export const advertisingController = {
       res.status(200).json({ success: true, message: 'Rule updated successfully.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      const status = msg.includes('not found') ? 404 : 500;
+      const status = err instanceof RuleConflictError ? 409 : msg.includes('not found') ? 404 : 500;
       logger.error(`updateRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
@@ -982,7 +1016,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateKeywordBids(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Keyword bids processed.', data });
+      sendMutationOutcome(res, data, 'bid', 'Keyword bids processed.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -998,7 +1032,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateKeywordStates(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Keyword states processed.', data });
+      sendMutationOutcome(res, data, 'status', 'Keyword states processed.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });

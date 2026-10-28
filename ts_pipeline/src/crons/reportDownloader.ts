@@ -4,9 +4,10 @@ import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, getPhase2Events, getDistinctPendingProfiles,
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
-  updateMasterPendingReports, getPendingCount,
+  updateMasterPendingReports, getPendingCount, deferThrottledEvent,
   getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
+import { isRateLimited, SpRateLimitedError, MAX_THROTTLE_DEFERRALS } from '../utils/spRateLimiter';
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
 import { saveAdvData } from '../savers/advSaver';
@@ -211,6 +212,37 @@ async function processUserDownloader(
             );
           }
         } catch (err) {
+          // SP-API throttle on getReport / getReportDocument (Amazon's 429, or our
+          // limiter holding the call back; see utils/spRateLimiter). This used to
+          // fall into the FAILED branch below, so every morning the 30-day orders
+          // refresh lost a handful of finished reports to getReportDocument's
+          // 1-per-minute quota. The report is still on Amazon's side: put the
+          // event back to PENDING with its report_id and no retry spent, and let
+          // the rest of this seller's SP downloads wait for a later tick (the
+          // quota is per seller). Only Amazon's 429s count towards the cap.
+          if (eventType === SP_REPORT && isRateLimited(err)) {
+            const rl         = err instanceof SpRateLimitedError ? err : null;
+            const fromAmazon = rl ? rl.fromAmazon : true;
+            const throttled  = (Number(details.throttled) || 0) + (fromAmazon ? 1 : 0);
+            if (throttled <= MAX_THROTTLE_DEFERRALS) {
+              try {
+                if (fromAmazon) {
+                  details.throttled = throttled;
+                  await deferThrottledEvent(conn, event.id, details,
+                    `throttled by Amazon (429) ${throttled}x while downloading, waiting for quota`);
+                } else {
+                  await setEventPending(conn, event.id);
+                }
+              } catch (deferErr) {
+                logger.error('Could not defer throttled event', { userId, eventId: event.id, error: String(deferErr) });
+              }
+              const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
+              if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+              else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+              break;
+            }
+          }
+
           const msg = err instanceof Error ? err.message : String(err);
           logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
 

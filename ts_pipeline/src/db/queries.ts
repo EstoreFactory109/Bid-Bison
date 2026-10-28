@@ -269,7 +269,11 @@ export async function bumpRetryKeepPending(
  * retry_count is raised to 3 — "permanently failed" — on purpose: the seeder's
  * strict skip rule re-seeds exactly those rows at its next daily boundary, so
  * once the seller re-authorizes with the role the window back-fills by itself
- * at the cost of one refused request per day until then.
+ * at the cost of one refused request per day until then. The requester also
+ * records the refusal on user_credentials.report_access_denied and, until its
+ * recheck time or a reconnect, fails the re-seeded rows here without asking
+ * Amazon at all (utils/spReportAccess.ts). Callers prefix `note` with
+ * ACCESS_DENIED_NOTE_PREFIX so these rows are distinguishable.
  *
  * Returns the number of rows failed (including the one that hit the 403).
  */
@@ -300,6 +304,80 @@ export async function failPendingReportType(
     [note.substring(0, 1000), eventType, eventName, marketplaceId],
   );
   return result.affectedRows;
+}
+
+/**
+ * Put an event Amazon throttled (429) back to PENDING without spending a retry:
+ * a throttle says "not now", not "this request is wrong". `details` must carry
+ * the incremented `throttled` count (and keeps any report_id, so the downloader
+ * resumes where it was). Callers cap the count; past it a 429 is handled as an
+ * ordinary transient failure.
+ */
+export async function deferThrottledEvent(
+  conn: mysql.Connection,
+  eventId: number,
+  details: ParsedEventDetails,
+  note: string,
+): Promise<void> {
+  await conn.execute(
+    `UPDATE system_event_processes
+     SET event_status  = 'PENDING',
+         event_details = ?,
+         note          = ?,
+         updated_at    = UNIX_TIMESTAMP()
+     WHERE id = ?`,
+    [JSON.stringify(details), note.substring(0, 1000), eventId],
+  );
+}
+
+/** MySQL "Unknown column": the backend has not added the column to this tenant yet. */
+function isUnknownColumn(err: unknown): boolean {
+  const e = err as { code?: string; errno?: number };
+  return e?.code === 'ER_BAD_FIELD_ERROR' || e?.errno === 1054;
+}
+
+/**
+ * user_credentials.report_access_denied for one credential row (see
+ * utils/spReportAccess.ts for the shape). Returns undefined when the column
+ * does not exist on this tenant yet, so the caller carries on without it.
+ */
+export async function getSpReportAccess(
+  conn: mysql.Connection,
+  credentialId: number,
+): Promise<string | null | undefined> {
+  try {
+    const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+      'SELECT report_access_denied FROM user_credentials WHERE id = ? LIMIT 1',
+      [credentialId],
+    );
+    if (!rows.length) return null;
+    return (rows[0].report_access_denied as string | null) ?? null;
+  } catch (err) {
+    if (isUnknownColumn(err)) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * Write user_credentials.report_access_denied (NULL clears it). updated_at is
+ * left alone: this is the pipeline's observation, not a change to the
+ * connection. Returns false when the column does not exist yet.
+ */
+export async function saveSpReportAccess(
+  conn: mysql.Connection,
+  credentialId: number,
+  value: string | null,
+): Promise<boolean> {
+  try {
+    await conn.execute(
+      'UPDATE user_credentials SET report_access_denied = ? WHERE id = ?',
+      [value, credentialId],
+    );
+    return true;
+  } catch (err) {
+    if (isUnknownColumn(err)) return false;
+    throw err;
+  }
 }
 
 export async function getPendingCount(conn: mysql.Connection): Promise<number> {

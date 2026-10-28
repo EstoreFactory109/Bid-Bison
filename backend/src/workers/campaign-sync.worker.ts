@@ -76,6 +76,18 @@ function normalizeListItem(row: Record<string, unknown>): AmazonCampaign | null 
 
 // method: 'POST' means use POST /path with JSON body (SB v4 uses this instead of GET with query params)
 // stateFilter overrides the default per-ad-type: SP/SD use lowercase; SB POST uses an array body
+const costTypeEnsured = new Set<string>();
+async function ensureCostTypeColumn(dbName: string): Promise<void> {
+  if (costTypeEnsured.has(dbName)) return;
+  try {
+    const { maxBidSchemaService } = await import('../services/user-db-migration.service.js');
+    await maxBidSchemaService.ensureForTenant(dbName);
+    costTypeEnsured.add(dbName);
+  } catch (e) {
+    logger.warn(`campaign-sync: cost_type column not ensured db=${dbName}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 type AdTypeEntry = { adType: string; path: string; acceptType: string; method?: 'POST'; stateFilter?: string };
 
 const AD_TYPE_ENTRIES: AdTypeEntry[] = [
@@ -568,6 +580,9 @@ async function runCampaignSync(
     return;
   }
 
+  // all_campaign_list.cost_type (vCPM vs CPC, for the account max bid) on older tenants.
+  await ensureCostTypeColumn(data.dbName);
+
   // One-time-per-process cleanup: collapse duplicate campaign rows and enforce the
   // identity unique index so the upserts below can dedupe atomically. Guarded.
   await ensureCampaignIdentityIndex(pool, data.dbName);
@@ -669,6 +684,14 @@ async function runCampaignSync(
             );
           }
           upserted++;
+          // SB / SD cost type (cpc / vcpm): the account max bid must never cap a vCPM bid.
+          const costType = raw['costType'];
+          if (costType != null && entry.adType !== 'SPONSORED_PRODUCTS') {
+            await pool.query(
+              `UPDATE all_campaign_list SET cost_type = ? WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [String(costType).toLowerCase(), c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+          }
         } catch (e) {
           logger.warn(`campaign-sync: upsert error userId=${data.userId} profileId=${profileId} ${entry.adType} campaignId=${c.campaignId}: ${e instanceof Error ? e.message : String(e)}`);
         }

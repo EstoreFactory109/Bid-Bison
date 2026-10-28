@@ -1,0 +1,259 @@
+import type { RowDataPacket } from 'mysql2/promise';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidAdType, NO_MAX_BIDS, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
+import { logger } from '../utils/logger.js';
+
+/**
+ * The seller's max bid per ad type (`account_max_bids`), and the guard every bid passes on
+ * its way to Amazon (`capBidsForAmazon`, called inside AmazonAdvertisingClient).
+ *
+ * Reads are cached for a minute per tenant and marketplace: the guard runs on every bid
+ * batch the rule engine and day-parting send. Saving drops the cache in this process.
+ */
+
+const CACHE_MS = 60_000;
+const VCPM_CACHE_MS = 10 * 60_000;
+const ensured = new Set<string>();
+const cache = new Map<string, { at: number; value: MaxBids }>();
+const vcpmCache = new Map<string, { at: number; ids: Set<string> }>();
+const key = (dbName: string, marketplaceId: string): string => `${dbName}|${marketplaceId}`;
+
+async function ensureTable(dbName: string): Promise<void> {
+  if (ensured.has(dbName)) return;
+  // Imported lazily: the migration service pulls in every table definition.
+  const { maxBidSchemaService } = await import('../services/user-db-migration.service.js');
+  await maxBidSchemaService.ensureForTenant(dbName);
+  ensured.add(dbName);
+}
+
+export interface OverMaxRow {
+  keyword_id: string;
+  keyword: string | null;
+  match_type: string | null;
+  targeting_type: string | null;
+  ad_type: MaxBidAdType;
+  campaign_type: string;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  ad_group_id: string | null;
+  ad_group_name: string | null;
+  state: string | null;
+  bid: number;
+  max_bid: number;
+}
+
+export const maxBidRepository = {
+  async get(dbName: string, marketplaceId: string): Promise<MaxBids> {
+    const hit = cache.get(key(dbName, marketplaceId));
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+    await ensureTable(dbName);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT ad_type, max_bid, lower_existing FROM account_max_bids WHERE marketplace_id = ?`,
+      [marketplaceId],
+    );
+    const value: MaxBids = { ...NO_MAX_BIDS };
+    for (const r of rows) {
+      const t = maxBidAdType(String(r['ad_type'] ?? ''));
+      if (!t) continue;
+      const n = r['max_bid'] == null ? null : Number(r['max_bid']);
+      // FLOAT columns read back as 0.25000000372; keep the cents the seller typed.
+      value[t] = n != null && n > 0 ? Math.round(n * 10000) / 10000 : null;
+      if (Number(r['lower_existing'] ?? 0) === 1) value.lower_existing = true;
+    }
+    cache.set(key(dbName, marketplaceId), { at: Date.now(), value });
+    return value;
+  },
+
+  async save(dbName: string, marketplaceId: string, value: MaxBids, userId: number | null): Promise<void> {
+    await ensureTable(dbName);
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    for (const t of MAX_BID_AD_TYPES) {
+      await pool.query(
+        `INSERT INTO account_max_bids (marketplace_id, ad_type, max_bid, lower_existing, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE max_bid = VALUES(max_bid), lower_existing = VALUES(lower_existing),
+                                 updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
+        [marketplaceId, t, value[t], value.lower_existing ? 1 : 0, userId, now],
+      );
+    }
+    cache.delete(key(dbName, marketplaceId));
+  },
+
+  /**
+   * SB / SD campaigns a CPC max must not touch: billed per thousand impressions (a 15p vCPM
+   * bid is not a bid), or not yet known to be CPC. The cost type is Amazon's own, saved by
+   * campaign-sync on all_campaign_list (the campaign reports never carry it). Until a
+   * campaign's first sync says CPC its bids are left alone, never cut by mistake.
+   */
+  async vcpmCampaignIds(dbName: string, marketplaceId: string): Promise<Set<string>> {
+    const hit = vcpmCache.get(key(dbName, marketplaceId));
+    if (hit && Date.now() - hit.at < VCPM_CACHE_MS) return hit.ids;
+    await ensureTable(dbName);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id FROM all_campaign_list
+        WHERE marketplace_id = ? AND ad_type IN ('SPONSORED_BRANDS', 'SPONSORED_DISPLAY')
+          AND LOWER(COALESCE(cost_type, '')) <> 'cpc'`,
+      [marketplaceId],
+    );
+    const ids = new Set<string>();
+    for (const r of rows as RowDataPacket[]) if (r['campaign_id']) ids.add(String(r['campaign_id']));
+    vcpmCache.set(key(dbName, marketplaceId), { at: Date.now(), ids });
+    return ids;
+  },
+
+  /** Every live keyword/target whose bid is above the max for its ad type (vCPM left out). */
+  async overMax(dbName: string, marketplaceId: string, max: MaxBids, limit = 5000): Promise<OverMaxRow[]> {
+    const types = MAX_BID_AD_TYPES.filter((t) => max[t] != null);
+    if (!types.length) return [];
+    const longName: Record<MaxBidAdType, string> = { SP: 'SPONSORED_PRODUCTS', SB: 'SPONSORED_BRANDS', SD: 'SPONSORED_DISPLAY' };
+    const conds = types.map(() => '(campaign_type = ? AND keyword_bid > ?)').join(' OR ');
+    const params = types.flatMap((t) => [longName[t], Number(max[t]) + 0.000001]);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT keyword_id, COALESCE(keyword, targeting) AS keyword, match_type, targeting_type, campaign_type,
+              campaign_id, campaign_name, ad_group_id, ad_group_name, ad_keyword_status, keyword_bid
+         FROM all_targeting_list
+        WHERE marketplace_id = ? AND (${conds})
+          AND keyword_id IS NOT NULL AND keyword_id <> ''
+          AND UPPER(COALESCE(ad_keyword_status, '')) NOT IN ('ARCHIVED', 'DELETED')
+          AND UPPER(COALESCE(campaign_status, '')) NOT IN ('ARCHIVED', 'DELETED')
+        ORDER BY keyword_bid DESC
+        LIMIT ${Math.max(1, Math.min(20000, Math.floor(limit)))}`,
+      [marketplaceId, ...params],
+    );
+    // null = cost types unreadable: SB/SD rows are left out rather than risk listing vCPM bids.
+    const vcpm = types.some((t) => t !== 'SP') ? await this.vcpmCampaignIds(dbName, marketplaceId).catch(() => null) : new Set<string>();
+    const out: OverMaxRow[] = [];
+    for (const r of rows) {
+      const t = maxBidAdType(String(r['campaign_type'] ?? ''));
+      if (!t || max[t] == null) continue;
+      if (t !== 'SP' && (!vcpm || vcpm.has(String(r['campaign_id'] ?? '')))) continue;
+      out.push({
+        keyword_id: String(r['keyword_id']),
+        keyword: r['keyword'] == null ? null : String(r['keyword']),
+        match_type: r['match_type'] == null ? null : String(r['match_type']),
+        targeting_type: r['targeting_type'] == null ? null : String(r['targeting_type']),
+        ad_type: t,
+        campaign_type: String(r['campaign_type']),
+        campaign_id: r['campaign_id'] == null ? null : String(r['campaign_id']),
+        campaign_name: r['campaign_name'] == null ? null : String(r['campaign_name']),
+        ad_group_id: r['ad_group_id'] == null ? null : String(r['ad_group_id']),
+        ad_group_name: r['ad_group_name'] == null ? null : String(r['ad_group_name']),
+        state: r['ad_keyword_status'] == null ? null : String(r['ad_keyword_status']).toUpperCase(),
+        bid: Math.round(Number(r['keyword_bid']) * 10000) / 10000,
+        max_bid: Number(max[t]),
+      });
+    }
+    return out;
+  },
+
+  /** The campaign of each keyword/target id, for the vCPM check on SB/SD bids. */
+  async campaignOf(dbName: string, marketplaceId: string, ids: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const uniq = [...new Set(ids.filter(Boolean))];
+    if (!uniq.length) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT keyword_id, campaign_id FROM all_targeting_list WHERE marketplace_id = ? AND keyword_id IN (?)`,
+      [marketplaceId, uniq],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    for (const r of rows as RowDataPacket[]) if (r['campaign_id']) out.set(String(r['keyword_id']), String(r['campaign_id']));
+    return out;
+  },
+};
+
+/**
+ * The max that applies to one bid: by ad type, and none for an SB/SD campaign billed per
+ * thousand impressions. For callers that compute bids and record them (rules, day-parting,
+ * manual edits), so what they record is what was sent. Fails open (no max) on a lookup error.
+ */
+export async function maxBidResolver(
+  dbName: string, marketplaceId: string,
+): Promise<(adType: string | null | undefined, campaignId?: string | null) => number | null> {
+  try {
+    const m = await maxBidRepository.get(dbName, marketplaceId);
+    if (!hasAnyMax(m)) return () => null;
+    const vcpm = m.SB != null || m.SD != null ? await maxBidRepository.vcpmCampaignIds(dbName, marketplaceId) : new Set<string>();
+    return (adType, campaignId) => {
+      const t = maxBidAdType(adType);
+      if (!t) return null;
+      if (t !== 'SP' && campaignId && vcpm.has(String(campaignId))) return null;
+      return m[t];
+    };
+  } catch (err) {
+    logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
+    return () => null;
+  }
+}
+
+/** Test hook: forget cached limits. */
+export function clearMaxBidCache(): void {
+  cache.clear();
+  vcpmCache.clear();
+}
+
+/**
+ * The last line of the max bid: every bid the Ads client sends passes through here, so no
+ * path (rules, strategies, Autopilot, day-parting, undo, B Mate, new keywords) can send a bid
+ * above the seller's max. Callers that record what they sent cap first (`capBid`), so this
+ * normally changes nothing; when it does, it logs, because a caller missed it.
+ *
+ * Fails OPEN on a lookup error (logged): a database blip must not stop every bid change.
+ * The daily sweep (maxBidService.enforceAfterSync) catches anything that slips through.
+ */
+export async function capBidsForAmazon<T>(
+  dbName: string,
+  marketplaceId: string,
+  adType: MaxBidAdType,
+  items: T[],
+  opts: {
+    bidOf: (item: T) => number | null | undefined;
+    withBid: (item: T, bid: number) => T;
+    idOf?: (item: T) => string | null | undefined;
+    campaignOf?: (item: T) => string | null | undefined;
+  },
+): Promise<T[]> {
+  if (!items.length) return items;
+  let max: number | null;
+  try {
+    max = (await maxBidRepository.get(dbName, marketplaceId))[adType];
+  } catch (err) {
+    logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}, bids sent unchecked: ${String(err)}`);
+    return items;
+  }
+  if (max == null) return items;
+  const over = items.filter((i) => {
+    const b = opts.bidOf(i);
+    return b != null && Number(b) > max + 1e-9;
+  });
+  if (!over.length) return items;
+
+  let skip = (_i: T): boolean => false;
+  if (adType !== 'SP') {
+    try {
+      const vcpm = await maxBidRepository.vcpmCampaignIds(dbName, marketplaceId);
+      if (vcpm.size) {
+        const missing = over.filter((i) => !opts.campaignOf?.(i)).map((i) => String(opts.idOf?.(i) ?? '')).filter(Boolean);
+        const looked = await maxBidRepository.campaignOf(dbName, marketplaceId, missing);
+        skip = (i) => {
+          const c = opts.campaignOf?.(i) ?? looked.get(String(opts.idOf?.(i) ?? ''));
+          return c != null && vcpm.has(String(c));
+        };
+      }
+    } catch {
+      // Cost type unknown: leave SB/SD bids alone rather than cut a vCPM bid.
+      skip = () => true;
+    }
+  }
+
+  const decimals = getBidLimits(marketplaceId).decimals;
+  let capped = 0;
+  const out = items.map((i) => {
+    const b = opts.bidOf(i);
+    if (b == null || Number(b) <= max + 1e-9 || skip(i)) return i;
+    capped++;
+    return opts.withBid(i, capBid(Number(b), max, decimals));
+  });
+  if (capped) logger.info(`max-bid: held ${capped} ${adType} bid(s) at the max ${max} db=${dbName} mkt=${marketplaceId}`);
+  return out;
+}

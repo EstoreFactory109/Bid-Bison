@@ -12,6 +12,9 @@ export interface NewEmailLog {
   status: EmailLogStatus;
   detail: string | null;
   sentAt: number;
+  from?: string | null;
+  bodyHtml?: string | null;
+  attachmentNames?: string | null;
 }
 
 export interface EmailLogListFilters {
@@ -44,6 +47,29 @@ function likePattern(term: string): string {
 export const emailLogRepository = {
   /** Writes one row; user_id is looked up from the recipient address. */
   async insert(log: NewEmailLog): Promise<void> {
+    try {
+      await pool.query<ResultSetHeader>(
+        `INSERT INTO email_logs (user_id, recipient, email_name, subject, status, detail, from_address, body_html, attachment_names, sent_at)
+         SELECT (SELECT u.id FROM users u WHERE u.email = ? ORDER BY u.deleted_at IS NULL DESC, u.id DESC LIMIT 1),
+                ?, ?, ?, ?, ?, ?, ?, ?, ?`,
+        [
+          log.recipient,
+          log.recipient,
+          log.emailName.slice(0, 100),
+          log.subject ? log.subject.slice(0, 255) : null,
+          log.status,
+          log.detail ? log.detail.slice(0, 255) : null,
+          log.from ? log.from.slice(0, 255) : null,
+          log.bodyHtml ?? null,
+          log.attachmentNames ? log.attachmentNames.slice(0, 500) : null,
+          log.sentAt,
+        ],
+      );
+      return;
+    } catch (err) {
+      // Until the boot-time schema sync has added the body columns, log without them.
+      if ((err as { code?: string }).code !== 'ER_BAD_FIELD_ERROR') throw err;
+    }
     await pool.query<ResultSetHeader>(
       `INSERT INTO email_logs (user_id, recipient, email_name, subject, status, detail, sent_at)
        SELECT (SELECT u.id FROM users u WHERE u.email = ? ORDER BY u.deleted_at IS NULL DESC, u.id DESC LIMIT 1),
@@ -108,4 +134,32 @@ export const emailLogRepository = {
     );
     return res.affectedRows;
   },
+
+  /** One log row with its stored body; null when there is no such row. */
+  async getById(id: number): Promise<EmailLogDetail | null> {
+    const cols = 'l.id, l.user_id, u.name AS user_name, l.recipient, l.email_name, l.subject, l.status, l.detail, l.sent_at';
+    const sql = (extra: string) => `SELECT ${cols}${extra} FROM email_logs l LEFT JOIN users u ON u.id = l.user_id WHERE l.id = ?`;
+    let rows: RowDataPacket[];
+    try {
+      [rows] = await pool.query<RowDataPacket[]>(sql(', l.from_address, l.body_html, l.attachment_names'), [id]);
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ER_BAD_FIELD_ERROR') throw err;
+      [rows] = await pool.query<RowDataPacket[]>(sql(''), [id]);
+    }
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      ...(r as unknown as EmailLogListRow),
+      from_address: r['from_address'] ?? null,
+      body_html: r['body_html'] ?? null,
+      attachment_names: r['attachment_names'] ?? null,
+    };
+  },
 };
+
+/** One log with what was sent, for the View button. */
+export interface EmailLogDetail extends EmailLogListRow {
+  from_address: string | null;
+  body_html: string | null;
+  attachment_names: string | null;
+}

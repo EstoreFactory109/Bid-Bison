@@ -52,7 +52,7 @@ export const changeEvents = mysqlTable(
     old_value: varchar('old_value', { length: 255 }),
     new_value: varchar('new_value', { length: 255 }),
 
-    /** you | rule | autopilot | stock_guard | harvest | dayparting | old_record */
+    /** you | rule | autopilot | stock_guard | harvest | dayparting | max_bid | old_record */
     source:      varchar('source', { length: 20 }).notNull(),
     /** The rule (master_rule_data.id) or schedule that made it, when there is one. */
     source_id:   int('source_id'),

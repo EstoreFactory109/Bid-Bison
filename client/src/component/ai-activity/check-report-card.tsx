@@ -77,7 +77,11 @@ export default function CheckReportCard({
     <>
       <div className="fs-6 text-gray-800 mb-4">
         Checked <b>{c.seen.toLocaleString("en-US")}</b> keywords
-        {c.campaigns > 0 && <> across <b>{c.campaigns}</b> {c.campaigns === 1 ? "campaign" : "campaigns"}</>}
+        {c.campaigns > 0 && (c.campaigns_in_scope ?? 0) > c.campaigns ? (
+          // Not every managed campaign could be looked at: say how many, and the details say why.
+          <> across <b>{c.campaigns}</b> of {c.campaigns_in_scope} campaigns{" "}
+            <a className="fs-7" onClick={() => setOpen("changed")} role="button">(why not all?)</a></>
+        ) : c.campaigns > 0 && <> across <b>{c.campaigns}</b> {c.campaigns === 1 ? "campaign" : "campaigns"}</>}
         {embedded && <span className="text-muted"> · {dateTimeText(c.at)}</span>}
       </div>
       <div className="d-flex flex-wrap gap-3">

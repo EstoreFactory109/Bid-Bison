@@ -14,6 +14,7 @@
  *              created and switched ON → 'applied'
  *   discard / revert / pause / switch-off → autopilot schedules deleted, bids restored
  */
+import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS } from '../utils/autopilot-guard.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
@@ -52,11 +53,26 @@ async function requireDb(userId: string): Promise<string> {
  * Same rule as the strategy planner's breaker: last 7 days vs the 7 before, both spend up
  * >50% AND ACoS worse. Computed from the stream data the plan is built on.
  */
+const pointMs = (p: HourlyPoint): number =>
+  Date.parse(p.timeWindowStart.includes('T') ? p.timeWindowStart : `${p.timeWindowStart.replace(' ', 'T')}Z`);
+
+/**
+ * The points of campaigns that already had stream data more than
+ * BREAKER_MIN_CAMPAIGN_AGE_DAYS ago: a newly launched campaign is planned growth and is left
+ * out of the breaker, as in the strategy planner (breakerKpis).
+ */
+export function establishedPoints(byCampaign: Iterable<HourlyPoint[]>, nowMs: number): HourlyPoint[] {
+  const cutoff = nowMs - BREAKER_MIN_CAMPAIGN_AGE_DAYS * 86_400_000;
+  const out: HourlyPoint[] = [];
+  for (const pts of byCampaign) if (pts.some((p) => pointMs(p) < cutoff)) out.push(...pts);
+  return out;
+}
+
 export function daypartingBreaker(points: HourlyPoint[], nowMs: number): { trip: boolean; reason: string } {
   const sum = (from: number, to: number) => {
     let cost = 0; let sales = 0;
     for (const p of points) {
-      const t = Date.parse(p.timeWindowStart.includes('T') ? p.timeWindowStart : `${p.timeWindowStart.replace(' ', 'T')}Z`);
+      const t = pointMs(p);
       if (t >= from && t < to) { cost += p.cost; sales += p.sales; }
     }
     return { cost, acos: sales > 0 ? (cost / sales) * 100 : Infinity };
@@ -167,7 +183,7 @@ export const daypartingAutopilotService = {
         };
       }), settings.target_acos);
       try {
-        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: 8_000, temperature: 0 });
+        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: 8_000, temperature: 0, effort: 'medium' });
         model = result.model; inTok = result.usage?.inputTokens ?? null; outTok = result.usage?.outputTokens ?? null;
         const v = validateDaypartingChoices(
           result.content,
@@ -217,10 +233,20 @@ export const daypartingAutopilotService = {
     if (!planCampaigns.length) return { planId, status: 'pending', campaigns: 0, rejections };
 
     if (settings.mode === 'auto') {
-      const breaker = daypartingBreaker([...hourly.values()].flat(), Date.now());
-      if (breaker.trip) {
+      const breaker = daypartingBreaker(establishedPoints(hourly.values(), Date.now()), Date.now());
+      // Not right after the seller resumed Autopilot (same grace as the strategy planner).
+      const resumed = breaker.trip
+        ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
+        : null;
+      const inGrace = !!resumed && Date.now() / 1000 - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * 86_400;
+      if (breaker.trip && inGrace) {
+        logger.info(`dayparting-autopilot: circuit breaker would trip but the seller resumed recently, carrying on plan=${planId} userId=${userId} - ${breaker.reason}`);
+      } else if (breaker.trip) {
         await daypartingAutopilotRepository.update(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Day-parting circuit breaker: ${breaker.reason}`);
+        // Manage Users shows the pause now, not at the next 6-hour sweep. Imported lazily:
+        // autopilot.service imports this service.
+        void import('./autopilot.service.js').then(({ autopilotService }) => autopilotService.syncAdminFlag(userId, dbName)).catch(() => {});
         await this.removeAll(dbName, marketplaceId);
         logger.warn(`dayparting-autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
         return { planId, status: 'failed', campaigns: planCampaigns.length, rejections };

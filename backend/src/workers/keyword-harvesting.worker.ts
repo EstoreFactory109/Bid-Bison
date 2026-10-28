@@ -28,6 +28,7 @@
  * Runs daily at 06:00 AM — after fresh report data lands.
  */
 
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { Worker }                          from 'bullmq';
 import type { Pool, RowDataPacket }         from 'mysql2/promise';
 import { redisConnection }                  from '../queues/redis.js';
@@ -38,11 +39,15 @@ import { AmazonAdvertisingClient }          from '../lib/amazon-advertising.clie
 import { QUEUE_NAMES }                      from '../lib/queue.js';
 import { evaluateRule }                     from '../utils/rule-engine.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                           from '../utils/logger.js';
 import { dataFetchGate }                    from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }            from '../services/subscription-pause-gate.service.js';
 import type { RuleEvaluationJobData }        from '../types/advertising.types.js';
+import { HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN } from '../constants/automation-rule-names.js';
+import { autopilotRepository }              from '../repositories/autopilot.repository.js';
 import {
   keywordEntityRepository,
   normalizeKeywordText,
@@ -310,6 +315,7 @@ export async function executeHarvestRule(
   // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
+  const maxSp        = (await maxBidResolver(data.dbName, data.marketplaceId))('SP');
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = coerceCriteria(sub['criteria']);
   const negCriteria  = coerceCriteria(sub['negative_criteria']);
@@ -318,11 +324,17 @@ export async function executeHarvestRule(
   const negTypes      = toStringArray(sub['move_to_negative_targeting_type']);
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
-  if (!criteria.length || !campaignIds.length) return;
-
   // Negatives run only when the rule has a separate wasteful-term criteria AND target
-  // campaigns to add them to. This is independent of the harvest (positive) criteria.
+  // campaigns to add them to. This is independent of the harvest (positive) criteria, so a
+  // rule may block wasteful terms without harvesting (Autopilot with harvesting switched off).
   const negativesEnabled = negCriteria.length > 0 && negTargetIds.length > 0;
+  // "The campaign where it wasted": each term is blocked only where it spent without selling.
+  const negateInSource = negTargetIds.includes(NEGATE_IN_SOURCE_CAMPAIGN);
+  const fixedNegTargets = negTargetIds.filter((id) => id !== NEGATE_IN_SOURCE_CAMPAIGN);
+  const negTargetsFor = (sourceCampaignId: string): string[] =>
+    [...new Set([...(negateInSource ? [sourceCampaignId] : []), ...fixedNegTargets])];
+  const harvestEnabled = criteria.length > 0;
+  if ((!harvestEnabled && !negativesEnabled) || !campaignIds.length) return;
   // One or more negative match types now, not just one — a legacy rule's single scalar value
   // normalizes to a 1-element array above, so this whitelist-filter behaves identically for it.
   const NEG_MATCH_TYPES = ['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'] as const;
@@ -413,7 +425,7 @@ export async function executeHarvestRule(
   const okAt = (results: Array<{ code?: string } | undefined> | undefined, i: number): boolean =>
     String(results?.[i]?.code ?? '').toUpperCase() === 'SUCCESS';
   const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
-  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0;
+  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0, skippedAutoKeywords = 0;
 
   for (const st of searchTerms) {
     evaluated++;
@@ -450,16 +462,24 @@ export async function executeHarvestRule(
     // An ASIN from an auto-targeting campaign: its own ad group cannot hold a manual product
     // target, so the rule has nowhere to put it — left for the seller (Keyword Harvesting page).
     const asinFromAuto = !!asin && targetingTypes.get(campaignId) === 'AUTO';
-    if (!existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
+    // Same for a keyword: Amazon takes no keywords in an auto-targeting ad group, so creating
+    // one there is always refused, and its log row (written as success before Amazon answers)
+    // then hid the term for 30 days. Left out until the rule can name a manual campaign.
+    const keywordFromAuto = !asin && targetingTypes.get(campaignId) === 'AUTO';
+    // An empty criteria list passes everything, so no criteria must mean no harvesting.
+    if (harvestEnabled && !existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
       // Bid = average CPC from the search term data, floored and rounded in the
       // marketplace's own currency — a 0.02 floor is meaningless in yen, and rounding one
       // to 2 decimals produces a quantity that currency does not have.
       const factor       = 10 ** bidDecimals;
       const suggestedBid = Math.max(Number(st['cpc'] ?? bidFloor), bidFloor);
-      const bid          = Math.max(Math.round(suggestedBid * factor) / factor, bidFloor);
+      // Never above the seller's max bid for Sponsored Products (account_max_bids).
+      const bid          = capBid(Math.max(Math.round(suggestedBid * factor) / factor, bidFloor), maxSp, bidDecimals);
 
       if (asinFromAuto) {
         skippedAutoAsins++;
+      } else if (keywordFromAuto) {
+        skippedAutoKeywords++;
       } else if (asin) {
         matched++;
         // One product target in the ad group where the ASIN converted, at the same bid a
@@ -505,7 +525,10 @@ export async function executeHarvestRule(
 
     // ── Negatives: block wasteful terms (separate criteria, exclusion campaigns) ──
     // Never negate a term we just promoted, to avoid promoting and blocking the same term.
+    // In source-campaign mode a term that is already a keyword there is left to the bid
+    // strategies: a negative exact would silently switch the seller's own keyword off.
     if (negativesEnabled && !harvestedKeys.has(termKey)
+        && !(negateInSource && existing.has(termKey))
         && evaluateRule({ criteria: negCriteria as never }, metrics).passed) {
       negated++;
       if (asin) {
@@ -515,7 +538,7 @@ export async function executeHarvestRule(
         const idx: number[] = [];
         let knownAdGroups = 0;
         const asinKey = asin.toLowerCase();
-        for (const negCid of negTargetIds) {
+        for (const negCid of negTargetsFor(campaignId)) {
           const { adGroups, negated: already } = await negatedAsinsFor(negCid);
           knownAdGroups += adGroups.length;
           if (already.has(`*|${asinKey}`)) continue;
@@ -540,7 +563,7 @@ export async function executeHarvestRule(
       } else {
         // One negative keyword per (target campaign × selected negative match type) — a legacy
         // single-select rule has exactly one type in resolvedNegTypes, unchanged from before.
-        for (const negCid of negTargetIds) {
+        for (const negCid of negTargetsFor(campaignId)) {
           for (const nt of resolvedNegTypes) {
             toNegative.push({
               campaign_id:  negCid,
@@ -688,12 +711,17 @@ export async function executeHarvestRule(
     `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `asin_targets=${toCreateAsin.length} asin_negatives=${toNegativeAsin.length} ` +
-    `skipped_auto_asins=${skippedAutoAsins} ` +
+    `skipped_auto_asins=${skippedAutoAsins} skipped_auto_keywords=${skippedAutoKeywords} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
 }
 
 // ─── main job ─────────────────────────────────────────────────────────────────
+
+/** Autopilot's own harvesting rule (found by name, as Autopilot itself finds it). */
+export function isAutopilotHarvestRule(master: Record<string, unknown>): boolean {
+  return HARVEST_RULE_NAMES.includes(String(master['name'] ?? ''));
+}
 
 async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> {
   const { start, end } = lookback(30);
@@ -719,8 +747,23 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
   const masters = masterRows as RowDataPacket[];
   if (!masters.length) return;
 
+  // The scheduled sweep is still dry_run for the seller's own Rule Book rules (scheduler,
+  // "GATED FOR TESTING PHASE"). Autopilot's harvesting rule is the exception: the seller
+  // switched harvesting/blocking on in Autopilot and approved its plan, and the page promises
+  // it. Kept in dry_run it never blocked or added a single term (That Mouse, 10+ days). Live
+  // only while Autopilot itself is on and not paused; AUTOPILOT_HARVEST_LIVE=false opts out.
+  const autopilotLive = !data.masterRuleId && data.mode !== 'live'
+    && process.env['AUTOPILOT_HARVEST_LIVE'] !== 'false'
+    && masters.some(isAutopilotHarvestRule)
+    // The admin platform switch stops every Autopilot change, this one included.
+    && await appSettingsRepository.getAutopilotEnabled().catch(() => false)
+    && await autopilotRepository.getSettings(data.dbName, data.marketplaceId)
+      .then((s) => !!s && s.mode !== 'off' && s.paused_at == null)
+      .catch(() => false);
+
   for (const master of masters) {
     const masterId = Number(master['id']);
+    const runData: RuleEvaluationJobData = autopilotLive && isAutopilotHarvestRule(master) ? { ...data, mode: 'live' } : data;
 
     // Same schedule check as rule-evaluation, from the same shared predicate. A
     // search-term rule set to "Mondays only" has to mean that here too, or the
@@ -737,6 +780,8 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       }
     }
 
+    // A NULL status counts as active: Autopilot's rule was written with raw SQL that left the
+    // sub-rule's status empty, so this sweep skipped it (the master's status is the switch).
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria, negative_criteria,
               campaign_list, filtered_by,
@@ -745,13 +790,13 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
               exclude_campaigns
        FROM rule_management
        WHERE master_rule_id = ? AND rule_type = 'search_term'
-         AND deleted_at IS NULL AND rule_status = 'ACTIVE'`,
+         AND deleted_at IS NULL AND (rule_status = 'ACTIVE' OR rule_status IS NULL)`,
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     for (const sub of subRows as RowDataPacket[]) {
       try {
-        await executeHarvestRule(pool, data, masterId, sub as Record<string, unknown>, start, end);
+        await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end);
       } catch (err) {
         logger.error(
           `keyword-harvest: sub-rule ${sub['id']} failed: ${err instanceof Error ? err.message : String(err)}`,

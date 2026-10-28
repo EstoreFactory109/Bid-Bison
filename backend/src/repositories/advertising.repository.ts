@@ -570,6 +570,28 @@ export const advertisingRepository = {
     };
   },
 
+  /**
+   * The bids actually in effect per ad group: the range of its enabled keywords' and targets'
+   * own bids. An ad group's default bid only applies to a keyword or target without one, so a
+   * £0.02 default next to keywords bidding £0.30 is normal, and the default alone misled.
+   */
+  async adGroupBidRanges(dbName: string, marketplaceId: string | undefined): Promise<Map<string, { min: number; max: number; n: number }>> {
+    const out = new Map<string, { min: number; max: number; n: number }>();
+    if (!marketplaceId) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT ad_group_id, MIN(keyword_bid) AS mn, MAX(keyword_bid) AS mx, COUNT(*) AS n
+         FROM all_targeting_list
+        WHERE marketplace_id = ? AND keyword_bid > 0 AND UPPER(COALESCE(ad_keyword_status, '')) = 'ENABLED'
+          AND ad_group_id IS NOT NULL AND ad_group_id <> ''
+        GROUP BY ad_group_id`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['ad_group_id']), { min: Number(r['mn']), max: Number(r['mx']), n: Number(r['n']) });
+    }
+    return out;
+  },
+
   async listAdGroups(
     dbName: string,
     q: AdGroupListQuery,
@@ -1719,6 +1741,31 @@ export const advertisingRepository = {
       ],
     );
     return result.insertId;
+  },
+
+  /**
+   * Every live stock rule of a marketplace with its sub-rules, for the Stock Rules list
+   * (levels as the guard reads them) and the same-products check.
+   */
+  async listStockRulesWithSubs(dbName: string, marketplaceId: string): Promise<Array<{
+    id: number; name: string; rule_status: string; subs: RowDataPacket[];
+  }>> {
+    const pool = getTenantPool(dbName);
+    const [masters] = await pool.query<RowDataPacket[]>(
+      `SELECT id, name, rule_status FROM master_rule_data
+        WHERE rule_type = 'inventory' AND marketplace_id = ? AND deleted_at IS NULL`,
+      [marketplaceId],
+    );
+    if (!masters.length) return [];
+    const [subs] = await pool.query<RowDataPacket[]>(
+      `SELECT master_rule_id, rule_type, criteria, negative_criteria, campaign_list, asin_included, filtered_by
+         FROM rule_management WHERE master_rule_id IN (?) AND deleted_at IS NULL ORDER BY id ASC`,
+      [masters.map((m) => m['id'])],
+    );
+    return masters.map((m) => ({
+      id: Number(m['id']), name: String(m['name'] ?? ''), rule_status: String(m['rule_status'] ?? ''),
+      subs: subs.filter((s) => Number(s['master_rule_id']) === Number(m['id'])),
+    }));
   },
 
   async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
@@ -4187,18 +4234,20 @@ export const advertisingRepository = {
   },
 
   // Check specific ASINs against product_report_data
-  async findProductsByAsins(dbName: string, asins: string[]): Promise<RowDataPacket[]> {
+  async findProductsByAsins(dbName: string, asins: string[], marketplaceId?: string): Promise<RowDataPacket[]> {
     if (!asins.length) return [];
     const pool = getTenantPool(dbName);
+    // With a marketplace, only its listings: the same ASIN sells under a different SKU elsewhere.
+    const mkt = marketplaceId ? ' AND marketplace_id = ?' : '';
     // product_report_data holds duplicate rows per ASIN (no unique key), some with a
     // blank image_url. Collapse to one row per ASIN and keep the best non-empty image
     // so products added via Enter List / Upload show their image and aren't duplicated.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT MAX(id) AS id, MAX(item_name) AS item_name, MAX(seller_sku) AS seller_sku,
               asin1, NULLIF(MAX(image_url), '') AS image_url, MAX(price) AS price
-       FROM product_report_data WHERE asin1 IN (?)
+       FROM product_report_data WHERE asin1 IN (?)${mkt}
        GROUP BY asin1`,
-      [asins],
+      marketplaceId ? [asins, marketplaceId] : [asins],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
   },

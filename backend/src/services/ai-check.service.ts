@@ -128,6 +128,8 @@ export class AiCheck {
   readonly kept = new Set<string>();
   private readonly strategies = new Set<number>();
   private readonly campaigns = new Set<string>();
+  /** Every campaign the checked strategies hold, looked at or not. */
+  private readonly inScope = new Set<string>();
   private judgedWorked = 0;
   private judgedFlat = 0;
   private judgedWorse = 0;
@@ -176,6 +178,37 @@ export class AiCheck {
     for (const id of ids) this.campaigns.add(id);
   }
 
+  /** A checked strategy's whole campaign list, so a campaign left out is reported, not lost. */
+  noteScope(ids: string[]): void {
+    for (const id of ids) if (id) this.inScope.add(String(id));
+  }
+
+  /**
+   * The in-scope campaigns this check did not look at, each with the reason a seller can act
+   * on. Read from the campaign list the daily sync keeps; best-effort.
+   */
+  private async skipped(): Promise<Array<{ campaign_id: string; campaign_name: string | null; reason: string }>> {
+    const ids = [...this.inScope].filter((id) => !this.campaigns.has(id));
+    if (!ids.length) return [];
+    const meta = new Map<string, RowDataPacket>();
+    try {
+      const [rows] = await this.pool.query<RowDataPacket[]>(
+        `SELECT campaign_id, campaign_name, state FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?)`,
+        [this.marketplaceId, ids],
+      );
+      for (const r of rows) meta.set(String(r['campaign_id']), r);
+    } catch { /* reasons fall back to the generic one */ }
+    return ids.map((id) => {
+      const m = meta.get(id);
+      const state = String(m?.['state'] ?? '').toUpperCase();
+      const reason = !m ? 'Not in your campaign list any more (removed on Amazon?)'
+        : state === 'ARCHIVED' ? 'Campaign is archived'
+          : state === 'PAUSED' ? 'Campaign is paused'
+            : 'No keywords or targets with data to check in the last 30 days';
+      return { campaign_id: id, campaign_name: m?.['campaign_name'] ? String(m['campaign_name']) : null, reason };
+    });
+  }
+
   counts(): CheckCounts {
     const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept]);
     let left = 0;
@@ -198,6 +231,7 @@ export class AiCheck {
   async finish(ok: boolean): Promise<void> {
     if (!this.id) return;
     const c = this.counts();
+    const skipped = await this.skipped().catch(() => []);
     try {
       await this.pool.query(
         `UPDATE ai_check_runs SET status = ?, strategies = ?, campaigns = ?, seen = ?, raised = ?, lowered = ?,
@@ -206,6 +240,11 @@ export class AiCheck {
         [ok ? 'done' : 'failed', c.strategies, c.campaigns, c.seen, c.raised, c.lowered, c.measuring, c.kept,
          c.left_alone, c.judged_worked, c.judged_flat, c.judged_worse, headlineFor(c).slice(0, 500), now(), this.id],
       );
+      // Separate, so a tenant whose table has not got the columns yet still closes its check.
+      await this.pool.query(
+        `UPDATE ai_check_runs SET campaigns_in_scope = ?, skipped_campaigns = ? WHERE id = ?`,
+        [Math.max(this.inScope.size, c.campaigns), skipped.length ? JSON.stringify(skipped.slice(0, 300)) : null, this.id],
+      ).catch(() => null);
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -429,4 +468,22 @@ export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): P
   })();
   scope.holds.set(key, run);
   return run;
+}
+
+/**
+ * When the account's last SCHEDULED AI check ran (unix seconds), or null. The one anchor of the
+ * account-wide 48-hour cycle (aiCheckDueToday / nextAiCheckAt). Undefined when it cannot be
+ * read, so the caller can fall back rather than run every day.
+ */
+export async function lastScheduledCheckAt(pool: Pool, marketplaceId: string): Promise<number | null | undefined> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT MAX(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ? AND \`trigger\` = 'schedule' AND status = 'done'`,
+      [marketplaceId],
+    );
+    const at = Number(rows[0]?.['at']);
+    return at > 0 ? at : null;
+  } catch {
+    return undefined;
+  }
 }

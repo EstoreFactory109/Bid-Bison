@@ -36,6 +36,7 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { routeKey, sendRestore } from './change-history.service.js';
 import { changeEventService, acceptedIds, type ChangeEventInput } from './change-event.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { logger } from '../utils/logger.js';
 import { getPresetByName } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
@@ -244,6 +245,15 @@ export const changeUndoService = {
 
     const drift = await driftReason(dbName, row);
     if (drift) throw new UndoRefused(drift);
+
+    // An undo never puts a bid back above the seller's max bid (account_max_bids).
+    if (row.field === 'bid' && (row.entity_type === 'keyword' || row.entity_type === 'target')) {
+      const max = (await maxBidResolver(dbName, marketplaceId))(row.ad_type, row.campaign_id);
+      if (max != null && Number(row.old_value) > max + 1e-9) {
+        const cur = currencySymbolFor(marketplaceId);
+        throw new UndoRefused(`That would set the bid back to ${cur}${Number(row.old_value).toFixed(2)}, above your max bid of ${cur}${max.toFixed(2)}.`);
+      }
+    }
 
     const entityId = String(row.entity_id);
     let undoEvent: Omit<ChangeEventInput, 'marketplace_id' | 'source' | 'undo_of_id'>;

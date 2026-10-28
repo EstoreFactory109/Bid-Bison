@@ -32,6 +32,20 @@ export const userCredentials = mysqlTable(
      * entirely, exactly when the seller needs to see it there and press Reconnect.
      */
     reconnect_required_at: bigint('reconnect_required_at', { mode: 'number' }),
+    /**
+     * SP-API rows only. JSON map of the report types Amazon refuses (401/403) for this
+     * connection, written by ts_pipeline's report requester; NULL when none is refused.
+     * Keyed by upper-case report type, e.g.
+     *   { "GET_SALES_AND_TRAFFIC_REPORT": { "status": 403, "role": "Brand Analytics",
+     *     "first_denied_at": <unix s>, "last_denied_at": <unix s>, "next_check_at": <unix s>,
+     *     "denials": 3, "token_fp": "<12 hex>", "amazon": "<Amazon's body, 300 chars>" } }
+     * Usually means the developer app lacks the role the report needs, or the seller
+     * authorized before it was added and must reconnect SP-API. The pipeline clears an
+     * entry itself once Amazon accepts that report again. Shape and lifecycle:
+     * ts_pipeline/src/utils/spReportAccess.ts. Reaches existing tenants through
+     * credentialConstraintService (applyTable on every boot).
+     */
+    report_access_denied: text('report_access_denied'),
     profile_id: varchar('profile_id', { length: 255 }),
     last_used_datetime: bigint('last_used_datetime', { mode: 'number' }),
     created_at: bigint('created_at', { mode: 'number' }),

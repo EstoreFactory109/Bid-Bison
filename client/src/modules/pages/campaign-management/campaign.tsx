@@ -6,7 +6,10 @@ import PortfolioList from "./portfolio/portfolio-list";
 
 export default function (props) {
   const { setSelctedCampaignData } = props;
-  const [mode, setMode] = useState("campaign-list");
+  // ?create=sp (the "products with no campaign" popup) opens straight on campaign creation.
+  const [mode, setMode] = useState(() =>
+    new URLSearchParams(window.location.search).get("create") ? "campaign-creation" : "campaign-list"
+  );
   // Slot in the tab row that CampaignList portals its action buttons
   // (Filters, Export, Column Config, Sync) into, so they sit beside the tabs.
   const [actionsSlot, setActionsSlot] = useState(null);

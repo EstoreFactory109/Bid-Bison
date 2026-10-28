@@ -31,6 +31,7 @@ router.get('/admin/workers',                                     ...auth, (req, 
 
 // ── Email logs ────────────────────────────────────────────────────────────────
 router.get('/admin/email-logs',                                  ...auth, (req, res) => emailLogController.list(req, res));
+router.get('/admin/email-logs/:id',                              ...auth, (req, res) => emailLogController.get(req, res));
 
 // ── Payment settings ────────────────────────────────────────────────────────
 router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));

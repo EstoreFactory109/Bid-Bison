@@ -20,9 +20,11 @@ export default function (props) {
     onHide,
     operationType,
     selectedCampaign,
+    campaignList,
     setLoading,
     onSuccess,
     portfolioList,
+    selected_marketplace,
   } = props;
   const [sending, setSending] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState("PAUSED");
@@ -37,23 +39,80 @@ export default function (props) {
       }))
     : [];
 
-  const UpdateCampaignStatusAction = async (data) => {
-    const response = await MakeApiCall(
-      `advertising/update-bulk-campaign`,
-      `put`,
-      data,
-      true
-    );
-    if (response?.status) {
-      setLoading(true);
-      setTimeout(() => {
-        setSending(false);
-        onSuccess();
-        DisplayNotification("success", "Success", response?.message);
-      }, [5000]);
-    } else {
+  // The bulk route wants { marketplace_id, campaigns: [{ campaign_id, ... }] }; this used to
+  // send the old { ids, campaign_status } shape and was refused every time. 100 per request
+  // (the route's limit).
+  // "Increase by 10%" etc. are worked out per campaign from its current budget. They used to be
+  // sent as Amazon's budget type with the typed number as the budget, so every campaign's
+  // budget became that number (SD/TV) or the change was refused (SP).
+  const budgetOf = (id: string): number | null => {
+    const c = (campaignList ?? []).find((d: any) => String(d?.campaign_id) === id);
+    const n = Number(c?.budget_amount);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const newBudget = (current: number | null, op: string, value: number): number | null => {
+    if (op === "set_budget") return value;
+    if (current == null) return null;
+    const next =
+      op === "increase_budget_by_per" ? current * (1 + value / 100)
+      : op === "decrease_budget_by_per" ? current * (1 - value / 100)
+      : op === "increase_budget_by_value" ? current + value
+      : op === "decrease_budget_by_value" ? current - value
+      : value;
+    return Math.round(next * 100) / 100;
+  };
+
+  const UpdateCampaignStatusAction = async (change: Record<string, unknown>) => {
+    const ids: string[] = (selectedCampaign ?? []).map((c: any) => String(c?.campaign_id ?? c)).filter(Boolean);
+    if (!ids.length) {
       setSending(false);
-      DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", "Select at least one campaign.");
+      return;
+    }
+    let applied = 0;
+    let failed = 0;
+    let firstError = "";
+    const { budget_op, ...rest } = change as { budget_op?: string } & Record<string, unknown>;
+    const rows: Array<Record<string, unknown>> = [];
+    for (const campaign_id of ids) {
+      if (!budget_op) { rows.push({ campaign_id, ...rest }); continue; }
+      const budget = newBudget(budgetOf(campaign_id), budget_op, Number(rest.budget));
+      if (budget == null || !(budget > 0)) {
+        failed += 1;
+        firstError = firstError || "the new budget would be 0 or less, or the current budget is unknown";
+        continue;
+      }
+      rows.push({ campaign_id, budget });
+    }
+    for (let i = 0; i < rows.length; i += 100) {
+      const campaigns = rows.slice(i, i + 100);
+      const response: any = await MakeApiCall(
+        `advertising/update-bulk-campaign`,
+        `put`,
+        { marketplace_id: selected_marketplace, campaigns },
+        true
+      );
+      const result = response?.data?.data;
+      if (!response?.status) {
+        failed += campaigns.length;
+        firstError = firstError || response?.message || "Amazon did not accept the change.";
+        continue;
+      }
+      applied += Number(result?.affected_count ?? campaigns.length);
+      failed += Number(result?.failed_count ?? 0);
+      const err = (result?.actions ?? []).find((a: any) => a?.status === "failed")?.error;
+      if (err && !firstError) firstError = err;
+    }
+    setSending(false);
+    if (applied) {
+      setLoading(true);
+      onSuccess();
+    }
+    if (failed) {
+      DisplayNotification(applied ? "warning" : "error", applied ? "Partly updated" : "Error",
+        `${applied} updated, ${failed} not updated${firstError ? `: ${firstError}` : "."}`);
+    } else {
+      DisplayNotification("success", "Success", `${applied} campaign${applied === 1 ? "" : "s"} updated on Amazon.`);
     }
   };
 
@@ -200,29 +259,33 @@ export default function (props) {
           class="btn btn-primary fs-7"
           disabled={sending}
           onClick={() => {
-            const data = {
-              ids: selectedCampaign,
-            };
-            if (operationType === "status") {
-              data.campaign_status = selectedStatus;
-            }
+            const change: Record<string, unknown> = {};
+            if (operationType === "status") change.state = selectedStatus;
             if (operationType === "budget") {
-              data.budget_value = budgetValue;
-              data.budget_type = selectedBudgetType;
+              if (!(Number(budgetValue) > 0)) {
+                DisplayNotification("error", "Error", "Enter a budget greater than 0.");
+                return;
+              }
+              change.budget = Number(budgetValue);
+              change.budget_op = selectedBudgetType || "set_budget";
             }
             if (operationType === "move_to_portfolio") {
-              data.move_to_portfolio = selectedPortfolio;
+              if (!selectedPortfolio) {
+                DisplayNotification("error", "Error", "Choose a portfolio.");
+                return;
+              }
+              change.portfolio_id = String(selectedPortfolio);
             }
-            if (operationType === "remove_portfolio") {
-              data.remove_from_portfolio = "removed";
-            }
+            if (operationType === "remove_portfolio") change.portfolio_id = null;
             if (operationType === "end_date") {
-              data.end_date = endDate
-                ? moment(endDate.$d).format("YYYY-MM-DD")
-                : null;
+              if (!endDate) {
+                DisplayNotification("error", "Error", "Choose an end date.");
+                return;
+              }
+              change.end_date = moment(endDate.$d).format("YYYY-MM-DD");
             }
             setSending(true);
-            UpdateCampaignStatusAction(data);
+            void UpdateCampaignStatusAction(change);
           }}
         >
           Update

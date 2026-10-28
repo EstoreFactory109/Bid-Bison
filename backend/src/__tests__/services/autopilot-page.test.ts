@@ -106,6 +106,18 @@ describe('statusOf', () => {
     expect(statusOf(input({ latestPlan: { id: 4, status: 'pending', error: null, created_at: 1 } })).state).toBe('nothing_to_do');
   });
 
+  it('names the weekly strategy review and the 48-hour AI check apart', () => {
+    const d = statusOf(input({
+      latestPlan: { id: 3, status: 'applied', error: null, created_at: Date.parse('2026-10-21T07:00:00Z') / 1000 },
+      activeStrategies: 3,
+      nextCheckAt: Date.parse('2026-10-28T07:00:00Z') / 1000,
+      nextAiCheckAt: Date.parse('2026-10-23T13:00:00Z') / 1000,
+    })).detail ?? '';
+    expect(d).toMatch(/Strategies reviewed 21 Oct\. Next strategy review 28 Oct\./);
+    expect(d).toMatch(/Bids are checked every 48 hours, next on 23 Oct\./);
+    expect(d).not.toMatch(/Last checked/);
+  });
+
   it('is "getting ready" before the first plan exists', () => {
     expect(statusOf(input()).state).toBe('starting');
   });

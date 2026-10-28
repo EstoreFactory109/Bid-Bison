@@ -28,20 +28,22 @@ import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput }
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
-import { PAUSE_STREAK_DAYS, computeDaysOfStock, decideGuardAction, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
-import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
+import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, lastScheduledCheckAt, targetAcosOf,
 } from '../services/ai-check.service.js';
-import { aiScheduleOf } from '../utils/ai-check.util.js';
+import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
@@ -143,6 +145,11 @@ function safeJson<T>(v: unknown, fb: T): T {
 }
 
 function today(): string { return new Date().toISOString().slice(0, 10); }
+function shiftYmdDays(ymd: string, days: number): string {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 // Normalize a value that may be a JS Date (mysql2 returns DATE columns as Date objects — the
 // tenant pool has no dateStrings), an ISO string, or a YYYY-MM-DD string into YYYY-MM-DD.
@@ -616,6 +623,9 @@ async function executeBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -719,14 +729,14 @@ async function executeBidRule(
     // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
     // ZERO, which is worse than the bug it replaces. The two go together or neither works.
     const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
-    const newBid     = computeNewBid(currentBid, {
+    const newBid     = capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals);
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
@@ -1279,16 +1289,6 @@ type GuardStateRow = {
   pausedDates: string[];
 };
 
-/** Every YYYY-MM-DD from `from` to `to` inclusive, or [] if the range is empty. */
-function datesBetween(from: string, to: string): string[] {
-  const a = Date.parse(`${from}T00:00:00Z`);
-  const b = Date.parse(`${to}T00:00:00Z`);
-  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return [];
-  const out: string[] = [];
-  for (let t = a; t <= b; t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
-  return out;
-}
-
 function chunked<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -1684,29 +1684,17 @@ async function executeInventoryGuardRule(
     return;
   }
 
-  const [stockResult, salesResult, oosByAsin] = await Promise.all([
+  const [stockResult, salesResult, oosByAsin, firstSeen] = await Promise.all([
     loadStockByAsin(pool, data.marketplaceId, universe),
     loadDailyUnitsByAsin(pool, data.marketplaceId, universe, start, end),
     loadOutOfStockDates(pool, data.marketplaceId, universe, start, end),
+    loadFirstSeenDates(pool, data.marketplaceId, universe, shiftYmdDays(start, -30)),
   ]);
   const stockByAsin = stockResult.stock;
   const stockUnknownByAsin = stockResult.unknown;
   const unitsByAsin = salesResult.units;
   const diag0 = salesResult.diagnostics;
   const salesSourceByAsin = salesResult.sources;
-
-  // How far a usable demand source actually reaches into the window. This is the
-  // line between "the source covered that day and the product sold nothing" and
-  // "there is no data to have an opinion about", and the difference is the whole
-  // accuracy of the sales rate.
-  const sourceEnds = [diag0.latestDate, diag0.ordersLatestDate].filter(Boolean) as string[];
-  const coverageEnd = sourceEnds.length
-    ? [...sourceEnds].sort().reverse()[0]!
-    : null;
-  // Clamped to the window, so a source that runs past `end` does not invent days.
-  const coveredDays = coverageEnd && coverageEnd >= start
-    ? datesBetween(start, coverageEnd < end ? coverageEnd : end)
-    : [];
 
   // One line per run saying what the two SP-API reports actually provided. Without
   // it, "the rule did nothing" has three indistinguishable causes: the sales table
@@ -1774,6 +1762,8 @@ async function executeInventoryGuardRule(
 
   const planned: Planned[] = [];
   let alreadyEvaluated = 0;
+  // Products whose stock figure is older than STOCK_STALE_DAYS, for the run summary.
+  const staleStock: string[] = [];
 
   for (const asin of universe) {
     const prior = states.get(asin);
@@ -1808,13 +1798,22 @@ async function executeInventoryGuardRule(
     //
     // Days beyond the source's reach are left out entirely, so a report that is
     // behind narrows the sample instead of diluting it with false zeros.
-    const own = unitsByAsin.get(asin) ?? [];
-    const ownByDate = new Map(own.map(r => [r.date, r.units]));
-    const sampleDays = [...new Set([...coveredDays, ...ownByDate.keys()])].sort();
-    const dailyUnits = sampleDays.map(date => ({ date, units: ownByDate.get(date) ?? 0 }));
-    const salesSource = salesSourceByAsin.get(asin)
-      ?? (coveredDays.length ? 'orders report' : undefined);
+    //
+    // "Covered" is per source and per day: only days on which the product's own source holds
+    // rows at all. A day the report failed (429) or has not arrived yet (Sales & Traffic
+    // refused with 403) is a gap, and used to be counted as zero sales: That Mouse's fast
+    // sellers then averaged a fraction of their real rate and were never paused. And a
+    // product launched inside the window is counted from its first day, not from before it
+    // existed.
+    const ownSource = salesSourceByAsin.get(asin);
+    const { dailyUnits, salesSource } = demandSample({
+      own: unitsByAsin.get(asin) ?? [], ownSource,
+      salesTrafficDates: salesResult.coveredDates.salesTraffic, orderDates: salesResult.coveredDates.orders,
+      start, end, launched: firstSeen.get(asin) ?? null,
+    });
 
+    const stockAge = reading?.asOf ? Math.max(0, Math.round((Date.parse(`${td}T00:00:00Z`) - Date.parse(`${reading.asOf}T00:00:00Z`)) / 86_400_000)) : null;
+    if (stockAge !== null && stockAge > STOCK_STALE_DAYS) staleStock.push(asin);
     const result = computeDaysOfStock({
       stockQty: reading ? reading.qty : null,
       ...(reading && { stockSource: reading.source }),
@@ -1864,6 +1863,8 @@ async function executeInventoryGuardRule(
       decision: decideGuardAction(
         { consecutiveBelowDays: state.consecutiveBelowDays, isPaused: state.isPaused },
         { pauseMatched, resumeMatched },
+        PAUSE_STREAK_DAYS,
+        result.infinite ? null : result.daysRemaining,
       ),
       metrics: {
         stockQty: result.stockQty,
@@ -2189,6 +2190,26 @@ async function executeInventoryGuardRule(
     `held=${held} adFailures=${failed} skippedAlreadyEvaluated=${alreadyEvaluated} ` +
     `mode=${data.mode} userId=${data.userId} marketplace=${data.marketplaceId}`,
   );
+
+  // One summary row per run in the rule's log: what it checked, what it did, every product it
+  // could not judge and why, and how fresh the data was. Products used to be logged only on a
+  // change or on the first day they could not be judged, so a rule working from stale reports
+  // looked exactly like one with nothing to do. Status 'skipped' so it never counts as a change.
+  if (planned.length) {
+    const pending = planned.filter(p => !p.inconclusive && !p.state.isPaused && p.decision.action !== 'pause' && p.decision.consecutiveBelowDays > 0).length;
+    const skipped = planned.filter(p => p.inconclusive);
+    await writeLog(pool, {
+      date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, asin: '',
+      display_change_text: guardRunSummary({ checked: planned.length, paused, resumed, pending, skipped: skipped.length }),
+      remark: guardDataNotes({
+        today: td, windowEnd: end,
+        salesTrafficLatest: diag.latestDate ?? null, ordersLatest: diag.ordersLatestDate ?? null,
+        staleStock: staleStock.length,
+        skipped: skipped.map(p => ({ asin: p.asin, reason: p.explain })),
+      }),
+      marketplace_id: data.marketplaceId, status: 'skipped',
+    });
+  }
 }
 
 // ─── Sponsored Brands bid rule (AI Strategies — SB) ─────────────────────────────
@@ -2210,6 +2231,9 @@ async function executeSbBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -2324,14 +2348,14 @@ async function executeSbBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const newBid     = computeNewBid(currentBid, {
+    const newBid     = capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals);
 
     if (newBid === currentBid) continue;
 
@@ -2342,7 +2366,9 @@ async function executeSbBidRule(
 
     pending.push({
       entityId: keywordId,
-      isTarget: false, // SB path is keyword-based
+      // SB product/category targets are their own Amazon resource (/sb/targets); sent to
+      // /sb/keywords they were refused every time.
+      isTarget: isTargetingClause(kw['match_type']),
       bid: newBid,
       log: {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
@@ -2365,6 +2391,7 @@ async function executeSbBidRule(
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   const appliedCount = await applyAndLog(pool, data.mode, pending, {
     keyword: (u) => client.bulkUpdateSbKeywordBids(u),
+    target:  (u) => client.bulkUpdateSbTargetBids(u),
   });
 
   logger.info(
@@ -2392,6 +2419,9 @@ async function executeSdBidRule(
   // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
   // floor. `minBid` is null only for a marketplace whose currency we do not record.
   const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -2405,7 +2435,8 @@ async function executeSdBidRule(
   // MEMORY: scoped to this sub-rule's campaigns — vcpmCampaigns is only ever consulted for
   // campaign_id values drawn from `targets` below, itself already filtered to campaignIds.
   const [costRows] = await pool.query<RowDataPacket[]>(
-    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM sd_campaigns_report
+    // Amazon's cost type, saved by campaign-sync (sd_campaigns_report never carries it).
+    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM all_campaign_list
      WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
      GROUP BY campaign_id`,
     [data.marketplaceId, ...campaignIds],
@@ -2507,14 +2538,14 @@ async function executeSdBidRule(
 
     matched++;
     const baseBid = Math.max(currentBid, bidFloor);
-    const newBid  = computeNewBid(baseBid, {
+    const newBid  = capBid(computeNewBid(baseBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals);
+    }, bidDecimals), maxOf('SD', campaignId), bidDecimals);
 
     if (newBid === baseBid) continue;
 
@@ -2737,13 +2768,15 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
   // an explicit 'manual' is excluded.
   const masterWhere = data.masterRuleId
     ? 'marketplace_id = ? AND deleted_at IS NULL AND id = ?'
-    : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND COALESCE(rule_mode, \'\') <> \'manual\'';
+    : data.aiCheckNow
+      ? 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND rule_mode = \'AI_STRATEGY\''
+      : 'marketplace_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE" AND COALESCE(rule_mode, \'\') <> \'manual\'';
   const masterParams = data.masterRuleId
     ? [data.marketplaceId, data.masterRuleId]
     : [data.marketplaceId];
 
   const [masterRows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, name, description, rule_type, rule_mode,
+    `SELECT id, name, description, rule_type, rule_mode, campaign_list,
             schedule_type, schedule_day, schedule_day_name, schedule_week_days,
             created_at, previous_execution_time
      FROM master_rule_data WHERE ${masterWhere}`,
@@ -2757,6 +2790,18 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
   const masters = masterRows as RowDataPacket[];
   if (!masters.length) return;
+
+  // ONE AI check cycle for the account (aiCheckDueToday): every AI strategy is checked in the
+  // same run, so a check covers every managed campaign. Null when the anchor cannot be read
+  // (no check tables): each strategy then keeps its own cadence, as before.
+  const hasAi = masters.some((m) => String(m['rule_mode'] ?? '') === 'AI_STRATEGY');
+  const aiAnchor = hasAi && !data.masterRuleId && !data.aiCheckNow && (await ensureAiTables(data.dbName))
+    ? await lastScheduledCheckAt(pool, data.marketplaceId)
+    : undefined;
+  const aiCycleDue = aiAnchor === undefined ? null : aiCheckDueToday(aiAnchor, today());
+  if (aiCycleDue === false) {
+    logger.info(`rule-eval: AI check not due today (last ${new Date(Number(aiAnchor) * 1000).toISOString().slice(0, 10)}), AI strategies wait userId=${data.userId} marketplace=${data.marketplaceId}`);
+  }
 
   let totalBidRules = 0;
   let totalBudgetRules = 0;
@@ -2775,7 +2820,11 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // schedule it was created with — the point is a check the seller can rely on.
     const isAiStrategy = String((master as Record<string, unknown>)['rule_mode'] ?? '') === 'AI_STRATEGY';
     const schedCfg = isAiStrategy ? aiScheduleOf(master as Record<string, unknown>) : (master as Record<string, unknown>);
-    if (!data.masterRuleId) {
+    if (data.aiCheckNow) {
+      // Asked for now: no schedule check.
+    } else if (!data.masterRuleId && isAiStrategy && aiCycleDue !== null) {
+      if (!aiCycleDue) continue;
+    } else if (!data.masterRuleId) {
       const verdict = isRuleDueToday(schedCfg, today());
       if (!verdict.due) {
         logger.info(
@@ -2801,10 +2850,11 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       if (!holder.check && (await ensureAiTables(data.dbName))) {
         holder.check = await AiCheck.open(pool, {
           marketplaceId: data.marketplaceId,
-          trigger: data.masterRuleId ? 'manual' : 'schedule',
+          trigger: data.masterRuleId || data.aiCheckNow ? 'manual' : 'schedule',
           live: data.mode === 'live',
         });
       }
+      holder.check?.noteScope(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
       aiCheckStore.enterWith(
         holder.check
           ? holder.check.scopeFor(
@@ -2828,7 +2878,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // The scheduled sweep still only runs ACTIVE sub-rules (unchanged).
     const subWhere = data.masterRuleId
       ? 'master_rule_id = ? AND deleted_at IS NULL'
-      : 'master_rule_id = ? AND deleted_at IS NULL AND rule_status = "ACTIVE"';
+      // NULL counts as active: the master's status is the switch, and the stock and harvesting
+      // rules Autopilot wrote with raw SQL left the sub-rule's status empty, so the scheduled
+      // sweep silently skipped them.
+      : 'master_rule_id = ? AND deleted_at IS NULL AND (rule_status = "ACTIVE" OR rule_status IS NULL)';
     const [subRows] = await pool.query<RowDataPacket[]>(
       `SELECT id, rule_type, criteria, negative_criteria,
               bid_change_type, bid_value, bid_value_type, min_bid, max_bid, max_afford_bid,
@@ -3019,7 +3072,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     // Only the scheduled sweep stamps it. An on-demand "Run now" is an extra run
     // outside the schedule, and letting it move the anchor would silently push the
     // next scheduled run back by however long the seller's gap is.
-    if (!data.masterRuleId) {
+    if (!data.masterRuleId && !data.aiCheckNow) {
       const ranAt = today();
       const next = nextDueDate(schedCfg, ranAt);
       await pool.query(

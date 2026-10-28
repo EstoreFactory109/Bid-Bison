@@ -315,6 +315,10 @@ router.post("/advertising/get-product-targeting-suggestions", authMiddleware, (r
 router.post("/advertising/get-categories-targeting-suggestions", authMiddleware, (req, res) =>
   advertisingController.getCategoryTargetingSuggestions(req, res),
 );
+// Products with stock and no running campaign (the "not advertised" popup).
+router.get("/advertising/unadvertised-products", authMiddleware, (req, res) =>
+  advertisingController.getUnadvertisedProducts(req, res),
+);
 router.post("/advertising/check-product-targeting-by-asin", authMiddleware, (req, res) =>
   advertisingController.checkProductTargetingByAsin(req, res),
 );

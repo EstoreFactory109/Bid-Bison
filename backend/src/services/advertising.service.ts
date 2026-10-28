@@ -5,10 +5,16 @@ import { targetingReportRepository } from '../repositories/targeting-report.repo
 import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
-  sdAudienceItems, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
+  autoDefaultBid, autoGroupChoices, autoGroupUpdates, groupKeywordRecommendations, parseAsinList, sdAudienceItems, sdCostType, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
 } from '../utils/campaign-create.util.js';
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { capBid } from '../utils/max-bid.util.js';
+import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js';
+import { stockDataWarning } from '../repositories/inventory.repository.js';
+import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
+import { maxBidResolver } from '../repositories/max-bid.repository.js';
+import { unadvertisedProductsService } from './unadvertised-products.service.js';
 import { amazonFileName, checkStvVideo } from '../utils/stv-video.util.js';
 import { asinFromSearchTerm, ASIN_SAME_AS } from '../repositories/product-target-entity.repository.js';
 import { buildPagination, buildPaginationMeta, paginateInMemory } from '../utils/pagination.util.js';
@@ -76,7 +82,7 @@ import type {
   ExecutionMode,
   SbAdRecord, SbCreativeInput, SbCreativeQuery, UpdateSbCreativeRequest,
 } from '../types/advertising.types.js';
-import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput } from './change-event.service.js';
+import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput, type ChangeSource } from './change-event.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
@@ -262,6 +268,31 @@ export function amazonReason(item: unknown): string {
     try { details = amazonReason(JSON.parse(e['details'])); } catch { details = e['details']; }
   }
   return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
+}
+
+/** A request refused because it conflicts with existing data (HTTP 409). */
+export class RuleConflictError extends Error {}
+
+/**
+ * Refuses a second stock rule that watches exactly the same products as an existing one:
+ * both would pause (and resume) the same ads, so they act twice. That Mouse had two identical
+ * stock rules, both on. A rule with different products, or narrower ones, is allowed.
+ */
+async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRuleInput>, selfId: number | null): Promise<void> {
+  if (body.rule_type !== 'inventory' || !body.marketplace_id || !body.sub_rules?.length) return;
+  const scope = summarizeStockRule(body.sub_rules as unknown as Record<string, unknown>[]).scope;
+  const existing = await advertisingRepository.listStockRulesWithSubs(dbName, body.marketplace_id).catch(() => []);
+  // A pair that was already duplicated before this check existed stays editable (levels, name)
+  // as long as the edit does not change its products; only moving INTO a clash is refused.
+  const self = selfId != null ? existing.find((r) => r.id === selfId) : undefined;
+  if (self && summarizeStockRule(self.subs as Record<string, unknown>[]).scope === scope) return;
+  const clash = existing.find((r) => r.id !== selfId && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === scope);
+  if (clash) {
+    throw new RuleConflictError(
+      `The stock rule "${clash.name}" already watches the same products${clash.rule_status === 'ACTIVE' ? '' : ' (it is off)'}. ` +
+      'Two rules on the same products pause them twice, so edit that rule instead.',
+    );
+  }
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
@@ -742,6 +773,12 @@ function scheduleChange(
   }];
 }
 
+/** Found products and the asked-for ASINs that are not in the catalogue, as the wizard reads them. */
+function productListOf(rows: RowDataPacket[], asked: string[]): { product_list: RowDataPacket[]; asin_not_found: string[] } {
+  const found = new Set(rows.map((r) => String(r['asin1'] ?? '').toUpperCase()));
+  return { product_list: rows, asin_not_found: [...new Set(asked)].filter((a) => !found.has(a)) };
+}
+
 export const advertisingService = {
 
   async getCampaigns(userId: string, q: CampaignListQuery) {
@@ -899,7 +936,10 @@ export const advertisingService = {
     q.start_date = start_date;
     q.end_date   = end_date;
 
-    const { sp, sb, sd } = await advertisingRepository.listAdGroups(dbName, q);
+    const [{ sp, sb, sd }, bidRanges] = await Promise.all([
+      advertisingRepository.listAdGroups(dbName, q),
+      advertisingRepository.adGroupBidRanges(dbName, q.marketplace_id),
+    ]);
     let allRows = [...sp, ...sb, ...sd] as Record<string, unknown>[];
 
     // "Active Default Bid" = the default bid of an ad group that is currently ENABLED; a paused or
@@ -914,6 +954,11 @@ export const advertisingService = {
       if (typeof r['ad_status'] === 'string') r['ad_status'] = r['ad_status'].toUpperCase();
       if (typeof r['campaign_status'] === 'string') r['campaign_status'] = r['campaign_status'].toUpperCase();
       r['activeDefaultBid'] = r['ad_status'] === 'ENABLED' ? r['defaultBid'] : null;
+      // The bids in effect: its enabled keywords' and targets' own bids (see adGroupBidRanges).
+      const range = bidRanges.get(String(r['ad_group_id'] ?? ''));
+      r['keyword_bid_min'] = range ? Math.round(range.min * 100) / 100 : null;
+      r['keyword_bid_max'] = range ? Math.round(range.max * 100) / 100 : null;
+      r['keyword_bid_count'] = range?.n ?? 0;
     }
 
     // Optional ad_type filter
@@ -1621,6 +1666,27 @@ export const advertisingService = {
       schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
     }));
 
+    // Stock rules: each row carries its levels as the guard reads them and the other rules
+    // that watch the same products, so the list never shows a level the engine cannot use
+    // and two rules pausing the same products twice are visible.
+    if (q.rule_type === 'inventory' && q.marketplace_id) {
+      const all = await advertisingRepository.listStockRulesWithSubs(dbName, q.marketplace_id).catch(() => []);
+      const summaries = all.map((r) => ({ id: r.id, name: r.name, rule_status: r.rule_status, ...summarizeStockRule(r.subs as Record<string, unknown>[]) }));
+      const same = sameScopeRules(summaries);
+      const byId = new Map(summaries.map((s) => [s.id, s]));
+      const dataWarning = await stockDataWarning(getTenantPoolFor(dbName), q.marketplace_id).catch(() => null);
+      for (const row of parsed as Record<string, unknown>[]) {
+        const s = byId.get(Number(row['id']));
+        if (!s) continue;
+        row['stock'] = {
+          pause_below_days: s.pause_below_days,
+          resume_at_days: s.resume_at_days,
+          same_products_as: (same.get(s.id) ?? []).map((o) => ({ id: o.id, name: o.name, rule_status: o.rule_status })),
+          data_warning: dataWarning,
+        };
+      }
+    }
+
     return { records: parsed, pagination: buildPaginationMeta(page, limit, total) };
   },
 
@@ -1643,6 +1709,7 @@ export const advertisingService = {
   async createRule(userId: string, body: MasterRuleInput) {
     const { dbName } = await requireDb(userId);
     assertAdTypeSupported(body);
+    await assertNoSameScopeStockRule(dbName, body, null);
     const masterId = await advertisingRepository.createMasterRule(dbName, {
       name:                  body.name,
       description:           buildRuleDescription(body),
@@ -1674,6 +1741,11 @@ export const advertisingService = {
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     assertAdTypeSupported(body);
+    await assertNoSameScopeStockRule(dbName, {
+      ...body,
+      rule_type: body.rule_type ?? (master as Record<string, unknown>)['rule_type'] as MasterRuleInput['rule_type'],
+      marketplace_id: body.marketplace_id ?? String((master as Record<string, unknown>)['marketplace_id'] ?? ''),
+    }, ruleId);
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, {
       name:               body.name,
@@ -2015,6 +2087,11 @@ export const advertisingService = {
     const isSd         = adType === 'SPONSORED_DISPLAY' || adType === 'SD';
     const isTv         = adType === 'SPONSORED_TV' || adType === 'SPONSORED_TELEVISION' || adType === 'ST';
     const sdStrat      = sdStrategy(cd['optimization_strategy']);
+    // The seller's max bid for SD (account_max_bids), for CPC only: Reach bids are vCPM.
+    // SP and SB bids are held by the Ads client itself (capBidsForAmazon).
+    const sdMax        = isSd && sdCostType(sdStrat) === 'cpc'
+      ? (await maxBidResolver(dbName, marketplaceId))('SD')
+      : null;
     // Things the seller should know that are not failures (e.g. a TV campaign still needs its
     // video in the Amazon console). Returned with the result.
     const notes: string[] = [];
@@ -2183,7 +2260,7 @@ export const advertisingService = {
       for (const ag of adGroupsData) {
         const agName0 = String(ag['name'] ?? 'Ad Group 1');
         const agPayload: Record<string, unknown> = isSd
-          ? toSdAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: sdDefaultBid(sdStrat, ag['default_bid'], cd['cost_per_click']), strategy: sdStrat })
+          ? toSdAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: capBid(sdDefaultBid(sdStrat, ag['default_bid'], cd['cost_per_click']), sdMax), strategy: sdStrat })
           : isTv
             ? toStAdGroup({ campaignId, name: agName0, state: ag['state'], defaultBid: Number(ag['default_bid']) || undefined })
             : {
@@ -2192,7 +2269,11 @@ export const advertisingService = {
               state: String(ag['state'] ?? 'ENABLED'),
               // SB ad groups have no default bid — SB bids live on the keywords — and the v4
               // ad-group resource rejects the unknown property, so it is SP only.
-              ...(isSb ? {} : { defaultBid: Number(ag['default_bid']) || 0.02 }),
+              // An auto ad group with bids set per targeting group sends default_bid 0; it
+              // used to become 0.02 (see autoDefaultBid).
+              ...(isSb ? {} : { defaultBid: targetingType.toUpperCase() === 'AUTO'
+                ? autoDefaultBid(ag['default_bid'], autoGroupChoices(ag['product_targeting']))
+                : Number(ag['default_bid']) || 0.02 }),
             };
 
         const agEvent = createAuditEvent('ad_group', String(ag['name'] ?? ''), 'CREATE', null, agPayload, mode);
@@ -2340,7 +2421,8 @@ export const advertisingService = {
           // (see the note on bulkUpdateSbTargetBids). Skipping with a warning beats issuing
           // a call that is guaranteed to fail.
           if (isSd) {
-            const sdTargets = toSdTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? []);
+            const sdTargets = toSdTargets(adGroupId, (ag['product_targeting'] as Array<Record<string, unknown>>) ?? [])
+              .map((t) => (t['bid'] != null ? { ...t, bid: capBid(Number(t['bid']), sdMax) } : t));
             const res = await client.createSDTargets(sdTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
             history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', sdTargets.length,
               res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
@@ -2390,6 +2472,34 @@ export const advertisingService = {
               const res = await client.createProductTargets(asinTargets).catch((e: Error) => [{ code: 'ERROR', details: e.message }] as AdApiUpdateResponse[]);
               history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'CREATE', asinTargets.length,
                 res.filter((r) => r?.code === 'SUCCESS').length, res.find((r) => r?.code !== 'SUCCESS'), mode));
+            }
+          }
+
+          // SP AUTO: the four targeting groups (close / loose match, substitutes, complements)
+          // are created by Amazon with the ad group and cannot be created by us (SP v3 spec), so
+          // the wizard's per-group bids and on/off are applied to them here. They used to be
+          // dropped: every group bid the 2p default (Sleep Mate).
+          const autoGroups = !isSb && !isSd && !isTv && targetingType.toUpperCase() === 'AUTO'
+            ? autoGroupChoices(ag['product_targeting']) : [];
+          if (autoGroups.length) {
+            try {
+              let listed = await client.listSpTargetsInAdGroup(adGroupId);
+              if (!listed.length) { await new Promise((r) => setTimeout(r, 2000)); listed = await client.listSpTargetsInAdGroup(adGroupId); }
+              const { bids, states, missing } = autoGroupUpdates(autoGroups, listed);
+              const res = [
+                ...(bids.length ? await client.bulkUpdateSpTargetBids(bids) : []),
+                ...(states.length ? await client.bulkUpdateSpTargetStates(states) : []),
+              ];
+              const total = bids.length + states.length;
+              if (total) {
+                history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'UPDATE', total,
+                  res.filter((r) => String(r?.code ?? '').toUpperCase() === 'SUCCESS').length, res.find((r) => String(r?.code ?? '').toUpperCase() !== 'SUCCESS'), mode));
+              }
+              if (missing.length) notes.push(`Amazon had not created these automatic targeting groups yet, so their bids were not set: ${missing.join(', ').toLowerCase().replace(/_/g, ' ')}. Set them on the ad group page.`);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.warn(`[createCampaign] auto targeting group bids failed ad group ${adGroupId}: ${msg}`);
+              history.actions.push(countEvent('target', `${campaignId}/${adGroupId}`, 'UPDATE', autoGroups.length, 0, { details: msg }, mode));
             }
           }
 
@@ -2503,6 +2613,8 @@ export const advertisingService = {
     }
 
     const summary = formatMutationSummary(finalizeMutationHistory(history));
+    // A new campaign: the "products with no campaign" popup must not keep naming its products.
+    if (campaignId && !isDryRun) unadvertisedProductsService.forget(dbName, marketplaceId);
     return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 
@@ -2739,10 +2851,12 @@ export const advertisingService = {
     );
     if (!validation.valid) throw new Error(validation.errors.join('; '));
 
-    const payloads = body.campaigns.map(c => ({
+    const payloads: CampaignUpdatePayload[] = body.campaigns.map(c => ({
       campaignId: c.campaign_id,
       ...(c.state  !== undefined && { state: c.state }),
-      ...(c.budget !== undefined && { budget: { budgetType: 'DAILY', budget: c.budget } }),
+      ...(c.budget !== undefined && { budget: { budgetType: c.budget_type ?? 'DAILY', budget: c.budget } }),
+      ...(c.end_date !== undefined && c.end_date !== null && c.end_date !== '' && { endDate: c.end_date }),
+      ...(c.portfolio_id !== undefined && { portfolioId: c.portfolio_id === '' ? null : c.portfolio_id }),
     }));
 
     if (!isDryRun) {
@@ -2781,7 +2895,21 @@ export const advertisingService = {
             // SPONSORED_PRODUCTS and anything else → SP v3
             results = await client.bulkUpdateSPCampaigns(groupPayloads);
           }
-          items.forEach((x, j) => resultMap.set(x.idx, results[j] ?? null));
+          // Successes come first and errors after, so a position is not a campaign: match by
+          // id, then by the index Amazon gives errors, and by position only for a bare array.
+          const byId = new Map(results.filter(r => r?.campaignId != null).map(r => [String(r.campaignId), r]));
+          const byIndex = new Map(results.filter(r => typeof r?.index === 'number').map(r => [r.index as number, r]));
+          const used = new Set<AdApiUpdateResponse>();
+          const unmatched: Array<typeof items[number]> = [];
+          items.forEach((x, j) => {
+            const id = String(x.payload.campaignId ?? '');
+            const r = byId.get(id) ?? byIndex.get(j);
+            if (r && !used.has(r)) { used.add(r); resultMap.set(x.idx, r); } else unmatched.push(x);
+          });
+          // Whatever is left (an error with neither id nor index) goes to the rest in order,
+          // so a refusal is never read as a success.
+          const rest = results.filter(r => r && !used.has(r));
+          unmatched.forEach((x, k) => resultMap.set(x.idx, rest[k] ?? null));
         } catch (err) {
           items.forEach(x => resultMap.set(x.idx, { code: 'ERROR', details: err instanceof Error ? err.message : 'Amazon API error' }));
         }
@@ -3375,11 +3503,12 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest): Promise<MutationResult> {
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
     const history = initMutationHistory(userId, body.marketplace_id, mode);
+    const cappedIds = new Set<string>();
 
     for (const u of body.updates) {
       const v = validateBidUpdate(u.keyword_id, u.bid);
@@ -3394,25 +3523,72 @@ export const advertisingService = {
         const accepted = new Set<string>();
         const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
 
-        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
-        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
-        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        // The seller's max bid (account_max_bids). Held here as well as in the Ads client so
+        // History and the page show the bid that was actually sent.
+        const maxOf = await maxBidResolver(dbName, body.marketplace_id);
+        const bidDecimals = getBidLimits(body.marketplace_id).decimals;
+        body = { ...body, updates: body.updates.map(u => {
+          const b = before.get(String(u.keyword_id));
+          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id), bidDecimals);
+          if (held === Number(u.bid)) return u;
+          cappedIds.add(String(u.keyword_id));
+          return { ...u, bid: held };
+        }) };
+
+        // A target (product/category or auto group) goes to /sp/targets. The synced row's
+        // match_type says so; targeting_type is never filled for SP rows, so testing only it
+        // sent every SP target to /sp/keywords, where Amazon refused it.
+        const isTargetRow = (u: { keyword_id: string; targeting_type?: string }) =>
+          /TARGETING_EXPRESSION/i.test(String(u.targeting_type ?? '')) || before.get(String(u.keyword_id))?.is_target === true;
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && !isTargetRow(u));
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && isTargetRow(u));
+        // SB product/category targets live under the same campaign type as SB keywords but
+        // are a different Amazon resource (/sb/targets); sending them to /sb/keywords was
+        // refused for every one, while the page still said "Updated Successfully".
+        const isSbTarget = (u: { keyword_id: string; targeting_type?: string }) =>
+          u.targeting_type === 'TARGETING_EXPRESSION' || before.get(String(u.keyword_id))?.is_target === true;
+        const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sbTargets  = sbAll.filter(isSbTarget);
+        const sbKeywords = sbAll.filter(u => !isSbTarget(u));
         const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
         const untyped    = body.updates.filter(u => !u.campaign_type);
+        const why = new Map<string, string>();
+        // Amazon's reason per refused id. v3 answers list successes before errors and an
+        // error may carry no id, so an unmatched refusal's reason goes to the group's
+        // unaccepted ids rather than being matched by position.
+        const track = (ids: string[], resp: unknown): void => {
+          keep(resp);
+          let fallback: string | null = null;
+          for (const r of (Array.isArray(resp) ? resp : []) as Array<Record<string, unknown>>) {
+            if (String(r?.['code'] ?? '').toUpperCase() === 'SUCCESS') continue;
+            const id = r['keywordId'] ?? r['targetId'] ?? r['campaignId'];
+            if (id != null && id !== '') why.set(String(id), amazonReason(r));
+            else fallback ??= amazonReason(r);
+          }
+          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) why.set(id, fallback);
+        };
 
-        if (spKeywords.length || untyped.length)
-          keep(await client.bulkUpdateKeywordBids([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+        if (spKeywords.length || untyped.length) {
+          const g = [...spKeywords, ...untyped];
+          track(g.map(u => String(u.keyword_id)), await client.bulkUpdateKeywordBids(g.map(u => ({ keywordId: u.keyword_id, bid: u.bid }))));
+        }
         if (spTargets.length)
-          keep(await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+          track(spTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSpTargetBids(spTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+        if (sbTargets.length)
+          track(sbTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSbTargetBids(sbTargets.map(u => ({
+            targetId: u.keyword_id, bid: u.bid,
+            adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
+            campaignId: before.get(String(u.keyword_id))?.campaign_id ?? undefined,
+          }))));
         if (sbKeywords.length)
           // Amazon refuses an SB keyword bid without its ad group ("Keyword was specified
           // without an ad group id"), so it comes from the request or the synced keyword.
-          keep(await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
+          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordBids(sbKeywords.map(u => ({
             keywordId: u.keyword_id, bid: u.bid,
             adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
           }))));
         if (sdTargets.length)
-          keep(await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+          track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
 
         changeEventService.recordInBackground(dbName, body.updates
           .filter(u => accepted.has(String(u.keyword_id)))
@@ -3427,17 +3603,25 @@ export const advertisingService = {
               entity_label: b?.label ?? null, match_type: b?.match_type ?? null,
               campaign_id: b?.campaign_id ?? null, campaign_name: b?.campaign_name ?? null,
               ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
-              field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: 'you',
+              field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: opts.source ?? 'you',
             };
           }));
 
+        // Only what Amazon accepted is written locally and reported as done; a refusal is
+        // reported with Amazon's reason (it used to be written and shown as applied anyway).
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
-          await tenantPool.query(
-            `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
-            [u.bid, u.keyword_id, body.marketplace_id],
-          ).catch(() => null);
-          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode));
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_BID', null, { bid: u.bid }, mode);
+          if (accepted.has(String(u.keyword_id))) {
+            await tenantPool.query(
+              `UPDATE all_targeting_list SET keyword_bid = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+              [u.bid, u.keyword_id, body.marketplace_id],
+            ).catch(() => null);
+          } else {
+            event.status = 'failed';
+            event.error = why.get(String(u.keyword_id)) ?? 'Amazon did not confirm this change.';
+          }
+          history.actions.push(event);
         }
       } catch (err) {
         for (const u of body.updates) {
@@ -3453,7 +3637,7 @@ export const advertisingService = {
       }
     }
 
-    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+    return { ...formatMutationSummary(finalizeMutationHistory(history)), capped_count: cappedIds.size } as unknown as MutationResult;
   },
 
   async updateKeywordStates(userId: string, body: KeywordStateUpdateRequest): Promise<MutationResult> {
@@ -3470,20 +3654,52 @@ export const advertisingService = {
         const accepted = new Set<string>();
         const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
 
-        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
-        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
-        const sbKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        // A target (product/category or auto group) goes to /sp/targets. The synced row's
+        // match_type says so; targeting_type is never filled for SP rows, so testing only it
+        // sent every SP target to /sp/keywords, where Amazon refused it.
+        const isTargetRow = (u: { keyword_id: string; targeting_type?: string }) =>
+          /TARGETING_EXPRESSION/i.test(String(u.targeting_type ?? '')) || before.get(String(u.keyword_id))?.is_target === true;
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && !isTargetRow(u));
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && isTargetRow(u));
+        const isSbTarget = (u: { keyword_id: string; targeting_type?: string }) =>
+          u.targeting_type === 'TARGETING_EXPRESSION' || before.get(String(u.keyword_id))?.is_target === true;
+        const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
+        const sbTargets  = sbAll.filter(isSbTarget);
+        const sbKeywords = sbAll.filter(u => !isSbTarget(u));
         const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
         const untyped    = body.updates.filter(u => !u.campaign_type);
+        const why = new Map<string, string>();
+        // Amazon's reason per refused id. v3 answers list successes before errors and an
+        // error may carry no id, so an unmatched refusal's reason goes to the group's
+        // unaccepted ids rather than being matched by position.
+        const track = (ids: string[], resp: unknown): void => {
+          keep(resp);
+          let fallback: string | null = null;
+          for (const r of (Array.isArray(resp) ? resp : []) as Array<Record<string, unknown>>) {
+            if (String(r?.['code'] ?? '').toUpperCase() === 'SUCCESS') continue;
+            const id = r['keywordId'] ?? r['targetId'] ?? r['campaignId'];
+            if (id != null && id !== '') why.set(String(id), amazonReason(r));
+            else fallback ??= amazonReason(r);
+          }
+          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) why.set(id, fallback);
+        };
 
-        if (spKeywords.length || untyped.length)
-          keep(await client.bulkUpdateKeywordStates([...spKeywords, ...untyped].map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+        if (spKeywords.length || untyped.length) {
+          const g = [...spKeywords, ...untyped];
+          track(g.map(u => String(u.keyword_id)), await client.bulkUpdateKeywordStates(g.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+        }
         if (spTargets.length)
-          keep(await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+          track(spTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSpTargetStates(spTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+        if (sbTargets.length)
+          track(sbTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSbTargetStates(sbTargets.map(u => ({
+            targetId: u.keyword_id, state: u.state,
+            adGroupId: before.get(String(u.keyword_id))?.ad_group_id ?? undefined,
+            campaignId: before.get(String(u.keyword_id))?.campaign_id ?? undefined,
+          }))));
         if (sbKeywords.length)
-          keep(await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
         if (sdTargets.length)
-          keep(await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
+          track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
 
         changeEventService.recordInBackground(dbName, body.updates
           .filter(u => accepted.has(String(u.keyword_id)))
@@ -3504,11 +3720,17 @@ export const advertisingService = {
 
         const tenantPool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
         for (const u of body.updates) {
-          await tenantPool.query(
-            `UPDATE all_targeting_list SET ad_keyword_status = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
-            [u.state, u.keyword_id, body.marketplace_id],
-          ).catch(() => null);
-          history.actions.push(createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode));
+          const event = createAuditEvent('keyword', u.keyword_id, 'UPDATE_STATE', null, { state: u.state }, mode);
+          if (accepted.has(String(u.keyword_id))) {
+            await tenantPool.query(
+              `UPDATE all_targeting_list SET ad_keyword_status = ?, updated_at = UNIX_TIMESTAMP() WHERE keyword_id = ? AND marketplace_id = ?`,
+              [u.state, u.keyword_id, body.marketplace_id],
+            ).catch(() => null);
+          } else {
+            event.status = 'failed';
+            event.error = why.get(String(u.keyword_id)) ?? 'Amazon did not confirm this change.';
+          }
+          history.actions.push(event);
         }
       } catch (err) {
         for (const u of body.updates) {
@@ -4235,11 +4457,17 @@ export const advertisingService = {
   async getKeywordTargetingSuggestions(userId: string, body: KeywordTargetingSuggestionsRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    return client.getKeywordTargetingSuggestions({
-      adGroupId: body.ad_group_id,
-      asins: body.asins,
-      recommendationType: body.recommendation_type,
-    });
+    const [raw, avgCpc] = await Promise.all([
+      client.getKeywordTargetingSuggestions({
+        asins: body.asins,
+        adGroupId: body.ad_group_id,
+        campaignId: (body as unknown as Record<string, string | undefined>)['campaign_id'],
+      }),
+      accountAvgCpc(dbName, body.marketplace_id),
+    ]);
+    // One row per keyword with a bid per match type, the shape the wizard's table reads.
+    // A match type Amazon gave no bid for falls back to the account's 30-day CPC, not a flat 0.75.
+    return groupKeywordRecommendations(raw, avgCpc || null, 10 ** getBidLimits(body.marketplace_id).decimals);
   },
 
   async getProductTargetingSuggestions(userId: string, body: ProductTargetingSuggestionsRequest) {
@@ -4435,11 +4663,14 @@ export const advertisingService = {
     return rows;
   },
 
+  /**
+   * The wizard's Enter List / Upload boxes (and the "products with no campaign" popup):
+   * the account's own products for these ASINs in this marketplace, plus the ASINs not found.
+   */
   async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {
     const { dbName } = await requireDb(userId);
-    const asins = body.asins ?? body.product_asins ?? [];
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+    const asins = (body.asins ?? body.product_asins ?? []).map((a) => String(a).trim().toUpperCase()).filter(Boolean);
+    return productListOf(await advertisingRepository.findProductsByAsins(dbName, asins, body.marketplace_id), asins);
   },
 
   async getNegativeTargetingBrandSuggestionsForCampaign(userId: string, body: NegativeTargetingBrandRequest) {
@@ -4457,11 +4688,37 @@ export const advertisingService = {
     return client.getNegativeTargetingBrandSearch(params);
   },
 
+  /**
+   * ASINs typed or pasted into the campaign wizard (product targets, negative products), as
+   * rows the wizard can add. Every well-formed ASIN is returned, ours or not: product targeting
+   * mostly targets OTHER sellers' products, and this used to return only catalogue matches, in
+   * a bare array the wizard did not read, so "Add" did nothing at all (Sleep Mate).
+   */
   async checkProductTargetingByAsin(userId: string, body: ProductTargetingByAsinRequest) {
     const { dbName } = await requireDb(userId);
-    const asins = body.asins ?? [];
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+    const { valid, invalid } = parseAsinList(body.asins ?? []);
+    if (!valid.length) return { records: [], invalid };
+    // Amazon gives no bid for a typed ASIN: suggest the account's 30-day CPC, as the suggestion
+    // list does. Without one the wizard's "suggested bid" was 0 and Amazon refused every target.
+    const [known, suggestedBid] = await Promise.all([
+      advertisingRepository.findProductsByAsins(dbName, valid, body.marketplace_id),
+      body.marketplace_id ? accountAvgCpc(dbName, body.marketplace_id) : Promise.resolve(null),
+    ]);
+    const byAsin = new Map((known as Record<string, unknown>[]).map((r) => [String(r['asin1'] ?? '').toUpperCase(), r]));
+    const records = valid.map((asin) => {
+      const r = byAsin.get(asin);
+      return {
+        id: r?.['id'] ?? asin,
+        asin,
+        product_name: r?.['item_name'] ?? null,
+        image_url: r?.['image_url'] ?? null,
+        item_price: r?.['price'] ?? null,
+        sku: r?.['seller_sku'] ?? null,
+        suggested_bid: suggestedBid,
+        in_catalog: !!r,
+      };
+    });
+    return { records, invalid };
   },
 
   async getTargetingCategoriesListForCampaign(userId: string, body: TargetingCategoriesRequest) {
@@ -4780,9 +5037,9 @@ export const advertisingService = {
     const asins: string[] = text
       .split(/\r?\n/)
       .flatMap(line => line.split(',').map(v => v.trim().replace(/^"(.*)"$/, '$1')))
-      .filter(v => /^[A-Z0-9]{10}$/i.test(v));
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+      .filter(v => /^[A-Z0-9]{10}$/i.test(v))
+      .map(v => v.toUpperCase());
+    return productListOf(await advertisingRepository.findProductsByAsins(dbName, asins, marketplaceId), asins);
   },
 
   async createStoresAssets(

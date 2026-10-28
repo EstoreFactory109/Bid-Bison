@@ -13,6 +13,10 @@ export interface AiCheck {
   trigger: "schedule" | "manual";
   strategies: number;
   campaigns: number;
+  /** Campaigns the checked strategies hold (0 on older checks). */
+  campaigns_in_scope?: number;
+  /** In scope but not looked at, with the reason. */
+  skipped_campaigns?: Array<{ campaign_id: string; campaign_name: string | null; reason: string }>;
   seen: number;
   raised: number;
   lowered: number;
@@ -31,6 +35,10 @@ export interface AiSummary {
   running: boolean;
   last_check: AiCheck | null;
   next_check_at: number | null;
+  /** A scheduled check is more than a day late. */
+  overdue?: boolean;
+  /** The newest check that did not finish, when newer than the last finished one. */
+  last_failed_at?: number | null;
   total_checks: number;
   outcomes: { worked: number; flat: number; worse: number };
 }

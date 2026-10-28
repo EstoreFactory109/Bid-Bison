@@ -657,6 +657,10 @@ async function scheduleSalesSnapshot(): Promise<void> {
       logger.warn(`scheduler: failed to register sales-snapshot job: ${err.message}`),
     );
 
+  // The Manage Users Autopilot flag, filled for every account at boot (see syncAutopilotFlags).
+  void salesSnapshotService.syncAutopilotFlags()
+    .catch((err: Error) => logger.warn(`scheduler: autopilot flag sync failed: ${err.message}`));
+
   const seeded = await salesSnapshotService.hasAnySnapshot().catch(() => true);
   if (!seeded) {
     await salesSnapshotQueue

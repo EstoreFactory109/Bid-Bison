@@ -242,6 +242,21 @@ export const autopilotRepository = {
   },
 
   /**
+   * Like listSettings, but a read error throws instead of reading as "no settings": the
+   * Manage Users flag must not be wiped (and its "since" date lost) by a passing DB error.
+   * Only a tenant without the table (never set up) is empty.
+   */
+  async listSettingsStrict(dbName: string): Promise<AutopilotSettings[]> {
+    try {
+      const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(`SELECT * FROM autopilot_settings ORDER BY id ASC`);
+      return (rows as RowDataPacket[]).map(toSettings);
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ER_NO_SUCH_TABLE') return [];
+      throw err;
+    }
+  },
+
+  /**
    * Create-or-update, keyed on the unique marketplace_id index.
    *
    * Only the columns present in `patch` are written, so a partial save (say, flipping

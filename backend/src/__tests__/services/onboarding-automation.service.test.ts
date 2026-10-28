@@ -18,7 +18,7 @@ vi.mock('../../repositories/user.repository.js', () => ({
   userRepository: { findById: vi.fn(), setAutomationChoice: vi.fn() },
 }));
 vi.mock('../../services/autopilot.service.js', () => ({
-  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn(), averageCpc: vi.fn(async () => 0.8) },
+  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn(), averageCpc: vi.fn(async () => 0.8), syncAdminFlag: vi.fn(async () => undefined) },
   defaultBidLimits: (cpc: number | null, l: { minBid: number | null }) => ({ bid_floor: l.minBid ?? 0.02, bid_ceiling: Math.round((cpc ?? 0) * 3 * 100) / 100 }),
   normalizeAsins: (a: unknown[]) => (a as string[]).map((x) => String(x).toUpperCase()).filter((x) => /^[A-Z0-9]{10}$/.test(x)),
 }));

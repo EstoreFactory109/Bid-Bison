@@ -28,6 +28,8 @@ export interface ParsedEventDetails {
   data_start_time?: string;
   data_end_time?: string;
   is_search_term?: boolean | number | string;
+  /** Times Amazon answered this event with 429 (deferred without a retry). */
+  throttled?: number;
 }
 
 export interface SpCredentials {

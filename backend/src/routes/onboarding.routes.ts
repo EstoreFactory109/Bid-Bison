@@ -1,3 +1,4 @@
+import { reportAccessIssues } from '../utils/sp-report-access.util.js';
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -39,7 +40,7 @@ router.get('/onboarding/status', async (req, res) => {
   try {
     const user = await userRepository.findById(req.user!.id);
     if (!user?.db_name) {
-      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null, needsReconnect: [] } });
+      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null, needsReconnect: [], reportAccess: [] } });
       return;
     }
     const pool = getTenantPool(user.db_name);
@@ -64,6 +65,17 @@ router.get('/onboarding/status', async (req, res) => {
         since:           Number(r['reconnect_required_at']),
       }));
 
+    // SP-API reports Amazon refuses for this connection (a missing role, e.g. Sales and
+    // Traffic needs Brand Analytics), written by ts_pipeline. Read separately so a tenant
+    // whose table has not got the column yet still gets everything above.
+    const [accessRows] = await pool.query<RowDataPacket[]>(
+      `SELECT marketplace_id, marketplace, credential_details, report_access_denied
+         FROM user_credentials
+        WHERE credential_type = 'SP-API' AND status = 1 AND deleted_at IS NULL
+          AND report_access_denied IS NOT NULL`,
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const reportAccess = reportAccessIssues(accessRows as RowDataPacket[]);
+
     res.json({
       status: true,
       data: {
@@ -71,6 +83,7 @@ router.get('/onboarding/status', async (req, res) => {
         adsConnected:  types.has('Advertising-API'),
         spMarketplace: resolveSpMarketplace(rows),
         needsReconnect,
+        reportAccess,
       },
     });
   } catch {

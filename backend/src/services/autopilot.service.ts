@@ -17,9 +17,11 @@
  * engine remains the only thing that writes a bid.
  */
 
+import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { invalidateAdminUsersList } from '../utils/cache.util.js';
 import { autopilotRepository, type AutopilotPlanRow } from '../repositories/autopilot.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
+import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -34,6 +36,7 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
+import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus } from '../utils/autopilot-guard.util.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -284,9 +287,9 @@ async function upsertHarvestRule(
     negMatch: string;
   },
 ): Promise<number | null> {
-  // No harvest criteria means the worker would return immediately. Writing the rule anyway
-  // would put a row in the seller's list that can never do anything.
-  if (!cfg.criteria.length) return null;
+  // Nothing to harvest and nothing to block: writing the rule would put a row in the
+  // seller's list that can never do anything. Blocking alone is a valid rule.
+  if (!cfg.criteria.length && !cfg.negativeCriteria.length) return null;
 
   const pool = getTenantPool(dbName);
   const ts = nowSec();
@@ -361,9 +364,9 @@ async function upsertHarvestRule(
       `INSERT INTO rule_management
          (master_rule_id, rule_name, rule_type, campaign_list, criteria, negative_criteria,
           move_to_negative_targeting_ids, move_to_negative_targeting_type,
-          filtered_by, time_periods, created_at, updated_at)
-       VALUES (?, ?, 'search_term', ?, ?, ?, ?, ?, '[]', '[]', ?, ?)`,
-      [masterId, HARVEST_RULE_NAME, ...subValues.slice(0, 5), ts, ts],
+          filtered_by, time_periods, rule_status, marketplace_id, created_at, updated_at)
+       VALUES (?, ?, 'search_term', ?, ?, ?, ?, ?, '[]', '[]', 'ACTIVE', ?, ?, ?)`,
+      [masterId, HARVEST_RULE_NAME, ...subValues.slice(0, 5), marketplaceId, ts, ts],
     );
   }
 
@@ -413,6 +416,31 @@ export function guardContextFrom(
  * worsening ACoS alone is normal noise. Together they mean the last plan made things worse,
  * and a fresh plan is unlikely to fix what a stop will.
  */
+/**
+ * The breaker's two 7-day windows over ESTABLISHED campaigns only: one at least
+ * BREAKER_MIN_CAMPAIGN_AGE_DAYS old, or, when its start date is unknown, one that already
+ * spent in the earlier week. Like is compared with like, so a launch never reads as a fault.
+ * Pure, for the tests.
+ */
+export function breakerKpis(
+  recent: Map<string, { kpi: KpiSnapshot }>,
+  prior: Map<string, { kpi: KpiSnapshot }>,
+  ageDaysOf: (campaignId: string) => number | null,
+): { recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number } {
+  const r: KpiSnapshot[] = [];
+  const p: KpiSnapshot[] = [];
+  let excluded = 0;
+  for (const id of new Set([...recent.keys(), ...prior.keys()])) {
+    const age = ageDaysOf(id);
+    const priorSpend = prior.get(id)?.kpi.spend ?? 0;
+    const isNew = age != null ? age < BREAKER_MIN_CAMPAIGN_AGE_DAYS : priorSpend <= 0;
+    if (isNew) { if ((recent.get(id)?.kpi.spend ?? 0) > 0 || priorSpend > 0) excluded++; continue; }
+    if (recent.has(id)) r.push(recent.get(id)!.kpi);
+    if (prior.has(id)) p.push(prior.get(id)!.kpi);
+  }
+  return { recent7: sumKpi(r), prior7: sumKpi(p), excluded };
+}
+
 export function shouldTripCircuitBreaker(
   recent: KpiSnapshot,
   prior: KpiSnapshot,
@@ -433,6 +461,20 @@ export function shouldTripCircuitBreaker(
 }
 
 export const autopilotService = {
+  /**
+   * Mirrors this account's Autopilot state onto users (Manage Users shows and filters by it).
+   * Best-effort: the list is a guide, and the 6-hour sales-snapshot sweep repairs it.
+   */
+  async syncAdminFlag(userId: string | number, dbName: string): Promise<void> {
+    try {
+      const status = autopilotAdminStatus(await autopilotRepository.listSettingsStrict(dbName));
+      await userManagementRepository.setAutopilotStatus(Number(userId), status, nowSec());
+      await invalidateAdminUsersList();
+    } catch (err) {
+      logger.debug(`autopilot: admin flag not synced userId=${userId}: ${(err as Error).message}`);
+    }
+  },
+
   /**
    * Exposed so the controller can run a plan inline without duplicating the user lookup.
    * generatePlan takes dbName rather than resolving it itself because the worker already
@@ -613,6 +655,7 @@ export const autopilotService = {
     if (!saved) throw new Error('Failed to save Autopilot settings.');
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
+    void this.syncAdminFlag(userId, dbName);
     return saved;
   },
 
@@ -695,6 +738,8 @@ export const autopilotService = {
     snapshot: AutopilotSnapshot;
     recent7: KpiSnapshot;
     prior7: KpiSnapshot;
+    /** Campaigns left out of recent7/prior7 for being too new (see breakerKpis). */
+    breakerExcluded: number;
     /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
     manuallyManaged: string[];
     /** Campaigns with any data at all, before the product filter. Zero = data not arrived. */
@@ -813,10 +858,12 @@ export const autopilotService = {
       campaigns,
     };
 
+    const breaker = breakerKpis(mRecent, mPrior, (id) => ageDaysFrom(metaById.get(id)?.['start_date'], now));
     return {
       snapshot,
-      recent7: sumKpi([...mRecent.values()].map((v) => v.kpi)),
-      prior7:  sumKpi([...mPrior.values()].map((v) => v.kpi)),
+      recent7: breaker.recent7,
+      prior7:  breaker.prior7,
+      breakerExcluded: breaker.excluded,
       manuallyManaged: [...manuallyManaged],
       campaignsWithData: m30.size,
     };
@@ -876,7 +923,7 @@ export const autopilotService = {
     assertRunnable(settings);
 
     const now = nowSec();
-    const { snapshot, recent7, prior7, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
 
     let source: PlanSource = 'rule_based';
     let rawContent: string | null = null;
@@ -900,7 +947,7 @@ export const autopilotService = {
     } else {
       const { systemPrompt, messages, jsonSchema } = buildAutopilotMessages(snapshot);
       try {
-        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE });
+        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' });
         rawContent   = result.content;
         model        = result.model;
         inputTokens  = result.usage?.inputTokens ?? null;
@@ -924,7 +971,7 @@ export const autopilotService = {
               { role: 'assistant', content: result.content.slice(0, 2000) },
               { role: 'user', content: `That reply was rejected: ${firstPass.rejections[0]?.detail ?? 'it was not valid JSON'}. Reply with the plan JSON only, matching the schema exactly.` },
             ],
-            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE },
+            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' },
           );
           rawContent   = retry.content;
           model        = retry.model;
@@ -1015,9 +1062,20 @@ export const autopilotService = {
     // mechanism would cause the outage it exists to prevent.
     if (settings.mode === 'auto') {
       const breaker = shouldTripCircuitBreaker(recent7, prior7);
-      if (breaker.trip) {
+      if (breaker.trip && breakerExcluded > 0) {
+        breaker.reason += ` (${breakerExcluded} campaign${breakerExcluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
+      }
+      // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
+      // pausing again on the same numbers the next minute only stops all optimisation.
+      const resumed = breaker.trip
+        ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
+        : null;
+      if (resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY) {
+        logger.info(`autopilot: circuit breaker would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on plan=${planId} userId=${userId} - ${breaker.reason}`);
+      } else if (breaker.trip) {
         await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
+        void this.syncAdminFlag(userId, dbName);
         await autopilotRepository.addEvent(dbName, {
           marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
           message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
@@ -1127,8 +1185,13 @@ export const autopilotService = {
     plan: AutopilotPlan,
     activate: boolean,
   ): Promise<number | null> {
-    const harvestOn = settings.harvesting_enabled && (plan.harvesting?.enabled ?? false);
-    const negateOn  = settings.negation_enabled  && (plan.negation?.enabled  ?? false);
+    // The SELLER's switches decide (Autopilot setup, "Keywords" step; both on by default).
+    // They used to be ANDed with the model's `enabled`, which the prompt told it to leave off
+    // and the rule-based fallback always sets false: That Mouse ran Autopilot for 10+ days
+    // with both switches on and not one term was harvested or blocked, while the page said it
+    // would. The plan still picks the campaigns and the thresholds.
+    const harvestOn = settings.harvesting_enabled;
+    const negateOn  = settings.negation_enabled;
     if (!harvestOn && !negateOn) return null;
 
     // The campaigns to harvest FROM. The plan names them when the model picked a subset;
@@ -1165,7 +1228,9 @@ export const autopilotService = {
     ] : [];
 
     // The worker needs BOTH a negative criteria and target campaigns before it will negate.
-    const negTargets = negativeCriteria.length ? Object.keys(campaignList) : [];
+    // Each term is blocked in the campaign where it wasted the money, not in every managed
+    // campaign: a term that never sells in one may sell in another.
+    const negTargets = negativeCriteria.length ? [NEGATE_IN_SOURCE_CAMPAIGN] : [];
 
     return upsertHarvestRule(dbName, marketplaceId, {
       activate,
@@ -1518,6 +1583,7 @@ export const autopilotService = {
   async pause(userId: string, marketplaceId: string, reason = 'Paused by user'): Promise<{ deactivated: number }> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.pauseAutopilot(dbName, marketplaceId, reason);
+    void this.syncAdminFlag(userId, dbName);
 
     const deactivated = await this.deactivateOwnStrategies(userId, dbName, marketplaceId);
     await daypartingAutopilotService.removeAll(dbName, marketplaceId);
@@ -1533,6 +1599,7 @@ export const autopilotService = {
   async resume(userId: string, marketplaceId: string): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
+    void this.syncAdminFlag(userId, dbName);
     logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message: 'You resumed Autopilot.' });
     // Pausing switched its strategies off, and nothing else turns them back on. Plan now when

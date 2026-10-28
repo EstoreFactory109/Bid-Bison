@@ -1,269 +1,234 @@
 /**
  * ai-provider.ts — the single outbound LLM hop for the whole backend.
  *
- * Provider: OpenAI Chat Completions.
+ * Provider: Anthropic Claude (Messages API, official SDK). Key from CLAUDE_API_KEY; model
+ * Claude Sonnet 5.5 unless CLAUDE_MODEL names another.
  *
- * The public surface (`isEnabled` / `complete` / `completeJson`) is deliberately
- * unchanged from the previous Anthropic implementation so that every existing caller
- * — today only `services/ai-optimization.service.ts` — keeps working untouched.
+ * The public surface (`isEnabled` / `complete` / `completeJson` / `chatWithTools`) is the one
+ * the OpenAI implementation had, so callers did not change. In particular `chatWithTools`
+ * still takes and returns OpenAI-shaped chat messages (`tool_calls`, `role: 'tool'`): B Mate
+ * stores its history that way, and the conversion to Claude's content blocks happens here.
  *
- * Two things callers should know:
+ * Things callers should know:
  *
- *  1. `complete()` returns `usage`. `completeJson()` does NOT — it throws the token
- *     counts away. Anything that records cost per call (Autopilot does) must use
- *     `complete()` and parse the content itself.
- *  2. `opts.jsonSchema` turns on OpenAI's enforced structured output. That guarantees
- *     the SHAPE of the reply and nothing else — it says nothing about whether the ids
- *     inside are real or the numbers sane. Domain validation is still the caller's job.
+ *  1. `complete()` returns `usage`. `completeJson()` does NOT — it throws the token counts
+ *     away. Anything that records cost per call (Autopilot does) must use `complete()`.
+ *  2. `opts.jsonSchema` turns on Claude's structured output (`output_config.format`). That
+ *     guarantees the SHAPE of the reply and nothing else: whether the ids inside are real or
+ *     the numbers sane is still the caller's job.
+ *  3. `opts.temperature` is accepted and ignored: Claude Sonnet 5.5 rejects sampling
+ *     parameters (400).
+ *  4. Claude Sonnet 5.5 rejects forced tool choice (`any` / `tool`, a 400). `forceTool` and
+ *     `requireTool` therefore narrow the tools and say so in the system prompt, with
+ *     `tool_choice: auto`. A call is likely, not guaranteed; callers already check.
  */
 
+import Anthropic from '@anthropic-ai/sdk';
 import { logger } from '../utils/logger.js';
 import type { AiMessage, AiCompletionOptions, AiCompletionResult } from '../types/advertising.types.js';
 
-const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
-
-/**
- * Overridable with OPENAI_MODEL. This constant is a known-valid id, not a
- * recommendation — confirm the current best price/capability model for this workload
- * before production rather than inheriting whatever was cheapest when this was written.
- */
-const DEFAULT_MODEL      = 'gpt-4o-mini';
+/** Claude Sonnet 5.5. Overridable with CLAUDE_MODEL. */
+const DEFAULT_MODEL      = 'claude-sonnet-5-5';
 const DEFAULT_MAX_TOKENS = 2048;
-const DEFAULT_TIMEOUT_MS = 30_000;
+/**
+ * Thinking counts toward max_tokens. Callers size maxTokens for the ANSWER (the OpenAI
+ * habit), so this much is added on top to keep a reply from being cut off mid-JSON. Only
+ * tokens actually generated are billed.
+ */
+const THINKING_HEADROOM  = 4000;
+const DEFAULT_TIMEOUT_MS = 60_000;
+/** The SDK retries 408/409/429/5xx and connection errors itself. */
 const MAX_RETRIES        = 2;
 
-interface OpenAiErrorBody {
-  error?: { message?: string; type?: string; code?: string };
-}
+type Effort = 'low' | 'medium' | 'high';
 
-interface OpenAiResponseBody {
-  id:      string;
-  model:   string;
-  choices: Array<{
-    index:         number;
-    message:       { role: string; content: string | null; refusal?: string | null };
-    finish_reason: string;
-  }>;
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
-}
+/** An OpenAI-shaped chat message, as B Mate builds and stores them. */
+type ChatMessage = Record<string, unknown>;
 
 /**
- * An error the retry loop must not swallow.
+ * OpenAI-shaped chat messages to Claude's `system` + `messages`.
  *
- * The previous implementation threw a plain Error for a non-retryable 4xx and was then
- * caught by its own `catch`, which fell through to the next iteration — so every
- * "do not retry" case retried the full budget anyway, tripling the damage of a bad
- * request instead of failing fast. Tagging the class is what makes the catch able to
- * tell "this attempt failed" from "stop attempting".
+ * system messages -> the top-level system prompt; an assistant `tool_calls` entry -> a
+ * `tool_use` block; each `role: 'tool'` message -> a `tool_result` block, with consecutive
+ * results merged into ONE user message (Claude reads a turn's parallel results together).
+ * Empty assistant turns are dropped (Claude refuses empty content). Exported for the tests.
  */
-class NonRetryableAiError extends Error {
-  readonly nonRetryable = true;
+export function toClaudeMessages(chat: ChatMessage[]): { system: string; messages: Anthropic.MessageParam[] } {
+  const system: string[] = [];
+  const messages: Anthropic.MessageParam[] = [];
+  let pendingResults: Anthropic.ToolResultBlockParam[] = [];
+
+  const flushResults = (): void => {
+    if (!pendingResults.length) return;
+    messages.push({ role: 'user', content: pendingResults });
+    pendingResults = [];
+  };
+
+  for (const m of chat) {
+    const role = String(m['role'] ?? '');
+    const text = typeof m['content'] === 'string' ? m['content'] : m['content'] == null ? '' : JSON.stringify(m['content']);
+
+    if (role === 'system') { if (text) system.push(text); continue; }
+
+    if (role === 'tool') {
+      pendingResults.push({ type: 'tool_result', tool_use_id: String(m['tool_call_id'] ?? ''), content: text || '(no result)' });
+      continue;
+    }
+    flushResults();
+
+    if (role === 'assistant') {
+      const blocks: Anthropic.ContentBlockParam[] = [];
+      if (text.trim()) blocks.push({ type: 'text', text });
+      for (const c of (m['tool_calls'] as Array<Record<string, unknown>> | undefined) ?? []) {
+        const fn = (c['function'] ?? c) as Record<string, unknown>;
+        let input: unknown = {};
+        try { input = JSON.parse(String(fn['arguments'] ?? '{}')); } catch { input = {}; }
+        blocks.push({ type: 'tool_use', id: String(c['id'] ?? ''), name: String(fn['name'] ?? ''), input: (input ?? {}) as Record<string, unknown> });
+      }
+      if (blocks.length) messages.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+
+    if (text.trim()) messages.push({ role: 'user', content: text });
+  }
+  flushResults();
+  return { system: system.join('\n\n'), messages };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`AI provider timed out after ${ms}ms`)), ms),
-    ),
-  ]);
+/** The reply's text, from its `text` blocks only (thinking and tool blocks are not the answer). */
+function textOf(content: Anthropic.ContentBlock[]): string {
+  return content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
 }
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Every input token billed: uncached plus cache writes plus cache reads. */
+function usageOf(u: Anthropic.Usage): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+    outputTokens: u.output_tokens ?? 0,
+  };
+}
+
+/** A declined request is an error, never an empty success: callers fall back to rules. */
+function assertAnswered(r: Anthropic.Message): void {
+  if (r.stop_reason === 'refusal') {
+    const category = (r as unknown as { stop_details?: { category?: string | null } }).stop_details?.category;
+    throw new Error(`Claude declined the request${category ? ` (${category})` : ''}`);
+  }
 }
 
 class AiProvider {
-  private readonly apiKey: string;
-  private readonly model:  string;
-  private readonly enabled: boolean;
+  private readonly client: Anthropic | null;
+  private readonly model: string;
 
   constructor() {
-    this.apiKey  = process.env['OPENAI_API_KEY'] ?? '';
-    this.model   = process.env['OPENAI_MODEL'] ?? DEFAULT_MODEL;
-    this.enabled = this.apiKey.length > 0;
-
-    if (!this.enabled) {
-      logger.warn('ai-provider: OPENAI_API_KEY not set, AI completions disabled, falling back to rule-based analysis');
+    const apiKey = process.env['CLAUDE_API_KEY'] ?? '';
+    this.model = process.env['CLAUDE_MODEL'] || DEFAULT_MODEL;
+    this.client = apiKey ? new Anthropic({ apiKey, maxRetries: MAX_RETRIES, timeout: DEFAULT_TIMEOUT_MS }) : null;
+    if (!this.client) {
+      logger.warn('ai-provider: CLAUDE_API_KEY not set, AI completions disabled, falling back to rule-based analysis');
     }
   }
 
   isEnabled(): boolean {
-    return this.enabled;
+    return this.client !== null;
+  }
+
+  private requireClient(): Anthropic {
+    if (!this.client) throw new Error('AI provider is not configured. Set CLAUDE_API_KEY to enable AI features.');
+    return this.client;
   }
 
   async complete(
     messages: AiMessage[],
-    opts: AiCompletionOptions = {},
+    opts: AiCompletionOptions & { effort?: Effort } = {},
   ): Promise<AiCompletionResult> {
-    if (!this.enabled) {
-      throw new Error('AI provider is not configured. Set OPENAI_API_KEY to enable AI features.');
-    }
-
+    const client = this.requireClient();
     const start = Date.now();
-    let lastError: Error = new Error('Unknown error');
+    const { system, messages: claudeMessages } = toClaudeMessages(messages as unknown as ChatMessage[]);
+    const systemPrompt = [opts.systemPrompt ?? '', system].filter(Boolean).join('\n\n');
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      if (attempt > 0) {
-        await sleep(500 * attempt);
+    try {
+      // Adaptive thinking (the model's default) at `low` effort unless the caller asks for
+      // more: classification and extraction need little thinking, and it costs latency.
+      const response = await client.messages.create({
+        model: this.model,
+        max_tokens: (opts.maxTokens ?? DEFAULT_MAX_TOKENS) + THINKING_HEADROOM,
+        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: claudeMessages,
+        output_config: {
+          effort: opts.effort ?? 'low',
+          ...(opts.jsonSchema ? { format: { type: 'json_schema' as const, schema: opts.jsonSchema.schema } } : {}),
+        },
+      } as Anthropic.MessageCreateParamsNonStreaming);
+      assertAnswered(response);
+      if (response.stop_reason === 'max_tokens') {
+        logger.warn(`ai-provider: reply cut off at max_tokens (${(opts.maxTokens ?? DEFAULT_MAX_TOKENS) + THINKING_HEADROOM})`);
       }
-
-      try {
-        // OpenAI carries the system prompt as the first message rather than a
-        // top-level field, so it is prepended here instead of set alongside.
-        const chatMessages: Array<{ role: string; content: string }> = [];
-        if (opts.systemPrompt) {
-          chatMessages.push({ role: 'system', content: opts.systemPrompt });
-        }
-        for (const m of messages) {
-          chatMessages.push({ role: m.role, content: m.content });
-        }
-
-        const body: Record<string, unknown> = {
-          model:      this.model,
-          max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
-          messages:   chatMessages,
-        };
-
-        if (opts.temperature !== undefined) {
-          body['temperature'] = opts.temperature;
-        }
-
-        if (opts.jsonSchema) {
-          body['response_format'] = {
-            type: 'json_schema',
-            json_schema: {
-              name:   opts.jsonSchema.name,
-              schema: opts.jsonSchema.schema,
-              strict: true,
-            },
-          };
-        }
-
-        const response = await withTimeout(
-          fetch(OPENAI_API_URL, {
-            method:  'POST',
-            headers: {
-              'content-type':  'application/json',
-              'authorization': `Bearer ${this.apiKey}`,
-            },
-            body: JSON.stringify(body),
-          }),
-          DEFAULT_TIMEOUT_MS,
-        );
-
-        if (!response.ok) {
-          const errBody = (await response.json().catch(() => ({}))) as OpenAiErrorBody;
-          const msg = errBody.error?.message ?? `HTTP ${response.status}`;
-          // 5xx and rate limits are worth another attempt; a 4xx is our own bug and is not.
-          if (response.status >= 500 || response.status === 429) {
-            lastError = new Error(`OpenAI API error: ${msg}`);
-            continue;
-          }
-          throw new NonRetryableAiError(`OpenAI API error: ${msg}`);
-        }
-
-        const data = (await response.json()) as OpenAiResponseBody;
-        const choice = data.choices?.[0];
-
-        // A refusal is a successful HTTP call that deliberately carries no answer.
-        // Surfacing it as an error routes the caller to its fallback instead of
-        // letting an empty string look like a valid empty result.
-        // Non-retryable: a model that declines this prompt declines it again. The
-        // caller's rule-based fallback is the right next step, not three more calls.
-        if (choice?.message?.refusal) {
-          throw new NonRetryableAiError(`OpenAI refused the request: ${choice.message.refusal}`);
-        }
-
-        return {
-          content:   choice?.message?.content ?? '',
-          model:     data.model,
-          usage: {
-            inputTokens:  data.usage?.prompt_tokens     ?? 0,
-            outputTokens: data.usage?.completion_tokens ?? 0,
-          },
-          durationMs: Date.now() - start,
-        };
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-        if (err instanceof NonRetryableAiError) {
-          logger.error(`ai-provider: non-retryable failure - ${lastError.message}`);
-          throw lastError;
-        }
-        if (attempt < MAX_RETRIES) {
-          logger.warn(`ai-provider: attempt ${attempt + 1} failed - ${lastError.message}`);
-        }
-      }
+      return {
+        content: textOf(response.content),
+        model: response.model,
+        usage: usageOf(response.usage),
+        durationMs: Date.now() - start,
+      };
+    } catch (err) {
+      logger.error(`ai-provider: completion failed - ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
     }
-
-    logger.error('ai-provider: all retries exhausted', { error: lastError.message });
-    throw lastError;
   }
 
   /**
-   * One chat turn with tools (OpenAI function calling), for B Mate.
+   * One chat turn with tools, for B Mate. Takes OpenAI-shaped chat messages (system, user,
+   * assistant with `tool_calls`, `tool` results) and returns the assistant turn: text, tool
+   * calls (arguments as a JSON string), or both.
    *
-   * Takes raw chat messages, including earlier assistant tool calls and `tool` results,
-   * because a tool conversation cannot be squeezed into the plain {role, content} shape the
-   * other methods use. Returns the assistant message: text, tool calls, or both.
+   * Thinking is `between_tools` (Claude Sonnet 5.5's lowest setting): B Mate keeps only text
+   * and tool calls in its history, so thinking blocks could not be passed back, and with
+   * `between_tools` leaving them out is allowed. The system prompt and tools are cached.
    */
   async chatWithTools(
     messages: Array<Record<string, unknown>>,
     tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
-    opts: { maxTokens?: number; temperature?: number; timeoutMs?: number; /** Force this one tool. */ forceTool?: string; /** Force at least one tool call (any tool). */ requireTool?: boolean } = {},
+    opts: { maxTokens?: number; temperature?: number; timeoutMs?: number; /** Steer to this one tool. */ forceTool?: string; /** Steer to calling some tool. */ requireTool?: boolean } = {},
   ): Promise<{
     content: string;
     toolCalls: Array<{ id: string; name: string; arguments: string }>;
     model: string;
     usage: { inputTokens: number; outputTokens: number };
   }> {
-    if (!this.enabled) {
-      throw new Error('AI provider is not configured. Set OPENAI_API_KEY to enable AI features.');
-    }
-    let lastError: Error = new Error('Unknown error');
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      if (attempt > 0) await sleep(500 * attempt);
-      try {
-        const body: Record<string, unknown> = {
-          model: this.model,
-          max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
-          messages,
-          ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: opts.forceTool ? { type: 'function', function: { name: opts.forceTool } } : opts.requireTool ? 'required' : 'auto' } : {}),
-          ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
-        };
-        const response = await withTimeout(
-          fetch(OPENAI_API_URL, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-            body: JSON.stringify(body),
-          }),
-          opts.timeoutMs ?? 60_000,
-        );
-        if (!response.ok) {
-          const errBody = (await response.json().catch(() => ({}))) as OpenAiErrorBody;
-          const msg = errBody.error?.message ?? `HTTP ${response.status}`;
-          if (response.status >= 500 || response.status === 429) { lastError = new Error(`OpenAI API error: ${msg}`); continue; }
-          throw new NonRetryableAiError(`OpenAI API error: ${msg}`);
-        }
-        const data = (await response.json()) as {
-          model: string;
-          choices: Array<{ message: { content: string | null; refusal?: string | null; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }>;
-          usage?: { prompt_tokens: number; completion_tokens: number };
-        };
-        const msg = data.choices?.[0]?.message;
-        if (msg?.refusal) throw new NonRetryableAiError(`OpenAI refused the request: ${msg.refusal}`);
-        return {
-          content: msg?.content ?? '',
-          toolCalls: (msg?.tool_calls ?? []).map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments })),
-          model: data.model,
-          usage: { inputTokens: data.usage?.prompt_tokens ?? 0, outputTokens: data.usage?.completion_tokens ?? 0 },
-        };
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-        if (err instanceof NonRetryableAiError) throw lastError;
-      }
-    }
-    throw lastError;
+    const client = this.requireClient();
+    const { system, messages: claudeMessages } = toClaudeMessages(messages);
+
+    // Forced tool choice is a 400 on this model: narrow the list and ask in the prompt instead.
+    const offered = opts.forceTool ? tools.filter((t) => t.name === opts.forceTool) : tools;
+    const steer = opts.forceTool
+      ? `Answer now by calling the ${opts.forceTool} tool. Do not reply in plain text.`
+      : opts.requireTool
+        ? 'Answer now by calling one of the tools. Do not reply in plain text.'
+        : '';
+
+    const response = await client.messages.create({
+      model: this.model,
+      max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+      cache_control: { type: 'ephemeral' },
+      ...(system || steer ? { system: [system, steer].filter(Boolean).join('\n\n') } : {}),
+      messages: claudeMessages,
+      ...(offered.length ? {
+        tools: offered.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as Anthropic.Tool.InputSchema })),
+        tool_choice: { type: 'auto' as const },
+      } : {}),
+      thinking: { type: 'between_tools' },
+      output_config: { effort: 'medium' },
+    } as unknown as Anthropic.MessageCreateParamsNonStreaming, { timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+    assertAnswered(response);
+
+    return {
+      content: textOf(response.content),
+      toolCalls: response.content
+        .filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')
+        .map((b) => ({ id: b.id, name: b.name, arguments: JSON.stringify(b.input ?? {}) })),
+      model: response.model,
+      usage: usageOf(response.usage),
+    };
   }
 
   async completeJson<T>(

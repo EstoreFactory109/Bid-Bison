@@ -655,13 +655,16 @@ const CampaignList = (props) => {
       end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
     };
     if (response?.status) {
-      const mutData = (response?.data ?? {}) as any;
+      // The summary is in the body's `data`; reading one level up found no status, so a
+      // refused pause still said "paused successfully".
+      const mutData = ((response?.data as any)?.data ?? {}) as any;
       const mutStatus = mutData?.status;
       const affected = mutData?.affected_count ?? 0;
       const failed = mutData?.failed_count ?? 0;
-      if (mutStatus === "failed") {
-        DisplayNotification("error", "Failed", "Campaign update failed on Amazon. Please try again.");
-      } else if (mutStatus === "partial") {
+      const reason = (mutData?.actions ?? []).find((a: any) => a?.status === "failed")?.error;
+      if (mutStatus === "failed" || (failed > 0 && affected === 0)) {
+        DisplayNotification("error", "Not changed", reason ? `Amazon refused the change: ${reason}` : "Campaign update failed on Amazon. Please try again.");
+      } else if (mutStatus === "partial" || failed > 0) {
         DisplayNotification("warning", "Partial", `${affected} campaign(s) updated, ${failed} failed on Amazon.`);
       } else {
         DisplayNotification("success", "Updated", `Campaign ${state === "ENABLED" ? "enabled" : "paused"} successfully.`);
@@ -2181,7 +2184,9 @@ const CampaignList = (props) => {
           show={isOpenBulkOperationModal}
           operationType={bulkOperationType}
           selectedCampaign={selectedCampaign}
+          campaignList={list}
           portfolioList={portfolioList}
+          selected_marketplace={selected_marketplace}
           setLoading={setLoading}
           onHide={() => {
             setIsOpenBulkOperationModal(false);
