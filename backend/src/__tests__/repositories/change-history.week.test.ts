@@ -8,7 +8,7 @@
  * Monday-start, UTC, matching the logs' own `date` column.
  */
 import { describe, it, expect } from 'vitest';
-import { weekStartOf, weekEndOf } from '../../repositories/change-history.repository.js';
+import { weekStartOf, weekEndOf, ymdOfDbDate } from '../../repositories/change-history.repository.js';
 
 describe('weekStartOf', () => {
   it('returns the day itself for a Monday', () => {
@@ -66,5 +66,21 @@ describe('weekEndOf', () => {
       expect(weekStartOf(nextStart)).toBe(nextStart);
       cursor = nextStart;
     }
+  });
+});
+
+describe('ymdOfDbDate', () => {
+  // mysql2 returns a DATE column as a JS Date at local midnight. Reading it with
+  // String(d).slice(0, 10) gave "Mon Oct 13", which crashed the Autopilot before/after block.
+  it('reads a DATE that mysql2 returned as a Date', () => {
+    expect(ymdOfDbDate(new Date(2026, 9, 12))).toBe('2026-10-12');
+  });
+  it('keeps a string date as it is', () => {
+    expect(ymdOfDbDate('2026-10-12')).toBe('2026-10-12');
+    expect(ymdOfDbDate('2026-10-12T00:00:00.000Z')).toBe('2026-10-12');
+  });
+  it('gives an empty string for nothing or an invalid date', () => {
+    expect(ymdOfDbDate(null)).toBe('');
+    expect(ymdOfDbDate(new Date('nope'))).toBe('');
   });
 });

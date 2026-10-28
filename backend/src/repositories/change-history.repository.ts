@@ -79,6 +79,19 @@ export interface UndoCandidate {
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
+/**
+ * A DATE column as YYYY-MM-DD. mysql2 hands DATE back as a JS Date (local midnight), and
+ * String(date).slice(0, 10) of that is "Mon Oct 13", which every caller then failed to parse.
+ */
+export function ymdOfDbDate(v: unknown): string {
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return '';
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+  }
+  return v == null ? '' : String(v).slice(0, 10);
+}
+
 /** Monday of the week containing `ymd`, as YYYY-MM-DD. UTC, like the logs' own `date`. */
 export function weekStartOf(ymd: string): string {
   const d = new Date(`${ymd}T00:00:00Z`);
@@ -273,7 +286,7 @@ export const changeHistoryRepository = {
       [marketplaceId, feature, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
 
-    const weekList = weekRows.map((r) => String(r['week_start']).slice(0, 10));
+    const weekList = weekRows.map((r) => ymdOfDbDate(r['week_start']));
     if (!weekList.length) return { rows: [], weeks };
 
     const [rows] = await pool.query<RowDataPacket[]>(
@@ -483,7 +496,7 @@ export const changeHistoryRepository = {
       [marketplaceId],
     ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
     const w = rows?.[0]?.['w'];
-    return w ? String(w).slice(0, 10) : null;
+    return w ? ymdOfDbDate(w) || null : null;
   },
 
   /** Every week with at least one log row in the window, so the rollup knows what to rebuild. */
@@ -502,7 +515,7 @@ export const changeHistoryRepository = {
 
     const weeks = new Set<string>();
     for (const r of rows) {
-      const d = String(r['d'] ?? '').slice(0, 10);
+      const d = ymdOfDbDate(r['d']);
       if (d) weeks.add(weekStartOf(d));
     }
     return [...weeks].sort();
@@ -559,7 +572,7 @@ function toSummary(r: RowDataPacket): SummaryRow {
     id: Number(r['id']),
     marketplace_id: String(r['marketplace_id']),
     feature: String(r['feature']) as HistoryFeature,
-    week_start: String(r['week_start']).slice(0, 10),
+    week_start: ymdOfDbDate(r['week_start']),
     scope_id: Number(r['scope_id'] ?? 0),
     scope_name: r['scope_name'] == null ? null : String(r['scope_name']),
     changes_applied: Number(r['changes_applied'] ?? 0),
