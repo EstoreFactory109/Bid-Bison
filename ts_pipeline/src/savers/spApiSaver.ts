@@ -379,7 +379,7 @@ export async function saveSpApiReport(
     return false;
   }
 
-  await saveTsv(conn, table, rows, eventId, marketplaceId, region);
+  await saveTsv(conn, table, table === 'fba_fulfilled_inventory' ? afnInventoryRows(rows) : rows, eventId, marketplaceId, region);
 
   // FBA is the authoritative stock source for FBA listings (their merchant
   // `quantity` is 0). Re-apply fulfillable units onto product_report_data after
@@ -398,6 +398,45 @@ export async function saveSpApiReport(
 
   logger.info('SP API report saved', { action: 'sp_save', table, rows: rows.length, eventId });
   return true;
+}
+
+// ─── AFN inventory report ─────────────────────────────────────────────────────
+
+/**
+ * GET_AFN_INVENTORY_DATA comes as seller-sku / fulfillment-channel-sku / asin /
+ * condition-type / Warehouse-Condition-code / Quantity Available, one row per SKU and
+ * warehouse condition. fba_fulfilled_inventory has sku / fnsku / afn_*_quantity, so not
+ * one of those columns matched and every row was saved with only its ASIN (That Mouse:
+ * 65,779 rows, all quantity 0, no SKU), which left the stock rule blind.
+ *
+ * One row per SKU: SELLABLE units are the fulfillable stock, everything else unsellable.
+ * The stock reader takes each SKU's newest row, so a SKU split over two rows would read
+ * whichever came last, possibly 0 for a product in stock. Exported for the tests.
+ */
+export function afnInventoryRows(rows: Record<string, string>[], today = new Date().toISOString().slice(0, 10)): Record<string, string>[] {
+  const bySku = new Map<string, { sku: string; fnsku: string; asin: string; condition: string; sellable: number; unsellable: number }>();
+  for (const r of rows) {
+    const sku = (r['seller_sku'] ?? r['sku'] ?? '').trim();
+    if (!sku) continue;
+    const qty = Number(r['quantity available'] ?? r['quantity_available'] ?? r['afn_fulfillable_quantity'] ?? 0) || 0;
+    const wh = (r['warehouse_condition_code'] ?? 'SELLABLE').trim().toUpperCase();
+    const e = bySku.get(sku) ?? {
+      sku, fnsku: (r['fulfillment_channel_sku'] ?? '').trim(), asin: (r['asin'] ?? '').trim(),
+      condition: (r['condition_type'] ?? '').trim(), sellable: 0, unsellable: 0,
+    };
+    if (wh === 'SELLABLE' || wh === '') e.sellable += qty; else e.unsellable += qty;
+    bySku.set(sku, e);
+  }
+  return [...bySku.values()].map((e) => ({
+    sku: e.sku,
+    fnsku: e.fnsku,
+    asin: e.asin,
+    condition: e.condition,
+    afn_fulfillable_quantity: String(e.sellable),
+    afn_unsellable_quantity: String(e.unsellable),
+    afn_total_quantity: String(e.sellable + e.unsellable),
+    snapshot_date: today,
+  }));
 }
 
 // ─── FBA Stock Sync ───────────────────────────────────────────────────────────

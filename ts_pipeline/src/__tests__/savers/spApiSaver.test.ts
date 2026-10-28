@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SP_TABLE_MAP, parseTsv, saveSalesTrafficReport, saveTsv, toSql } from '../../savers/spApiSaver';
+import { SP_TABLE_MAP, afnInventoryRows, parseTsv, saveSalesTrafficReport, saveTsv, toSql } from '../../savers/spApiSaver';
 
 const tsv = (...lines: string[]) => lines.join('\n');
 
@@ -717,3 +717,26 @@ describe('saveTsv — purchase_date_n survives a bad first row', () => {
     for (const ins of c.inserts()) expect(ins.sql).toContain('purchase_date_n')
   })
 })
+
+describe('afnInventoryRows: GET_AFN_INVENTORY_DATA into fba_fulfilled_inventory', () => {
+  // The report's own headers, as parseTsv turns them into keys ("Quantity Available" keeps
+  // its space). None of them matched the table, so every row was saved with only an ASIN.
+  const tsv = [
+    'seller-sku\tfulfillment-channel-sku\tasin\tcondition-type\tWarehouse-Condition-code\tQuantity Available',
+    'JP-BRAVE-3PACK\tX001\tB0H3L888QJ\tNewItem\tSELLABLE\t4',
+    'JP-BRAVE-3PACK\tX001\tB0H3L888QJ\tNewItem\tUNSELLABLE\t2',
+    'CH-CRYSTAL\tX002\tB0H343SSCH\tNewItem\tSELLABLE\t0',
+  ].join('\n');
+
+  it('maps the columns and keeps one row per SKU, sellable units as fulfillable stock', () => {
+    const out = afnInventoryRows(parseTsv(tsv), '2026-10-28');
+    expect(out).toEqual([
+      { sku: 'JP-BRAVE-3PACK', fnsku: 'X001', asin: 'B0H3L888QJ', condition: 'NewItem', afn_fulfillable_quantity: '4', afn_unsellable_quantity: '2', afn_total_quantity: '6', snapshot_date: '2026-10-28' },
+      { sku: 'CH-CRYSTAL', fnsku: 'X002', asin: 'B0H343SSCH', condition: 'NewItem', afn_fulfillable_quantity: '0', afn_unsellable_quantity: '0', afn_total_quantity: '0', snapshot_date: '2026-10-28' },
+    ]);
+  });
+
+  it('drops rows with no SKU', () => {
+    expect(afnInventoryRows([{ asin: 'B0X' }])).toEqual([]);
+  });
+});
