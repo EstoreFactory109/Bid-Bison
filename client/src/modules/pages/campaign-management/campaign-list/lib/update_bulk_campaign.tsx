@@ -20,6 +20,7 @@ export default function (props) {
     onHide,
     operationType,
     selectedCampaign,
+    campaignList,
     setLoading,
     onSuccess,
     portfolioList,
@@ -41,6 +42,26 @@ export default function (props) {
   // The bulk route wants { marketplace_id, campaigns: [{ campaign_id, ... }] }; this used to
   // send the old { ids, campaign_status } shape and was refused every time. 100 per request
   // (the route's limit).
+  // "Increase by 10%" etc. are worked out per campaign from its current budget. They used to be
+  // sent as Amazon's budget type with the typed number as the budget, so every campaign's
+  // budget became that number (SD/TV) or the change was refused (SP).
+  const budgetOf = (id: string): number | null => {
+    const c = (campaignList ?? []).find((d: any) => String(d?.campaign_id) === id);
+    const n = Number(c?.budget_amount);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const newBudget = (current: number | null, op: string, value: number): number | null => {
+    if (op === "set_budget") return value;
+    if (current == null) return null;
+    const next =
+      op === "increase_budget_by_per" ? current * (1 + value / 100)
+      : op === "decrease_budget_by_per" ? current * (1 - value / 100)
+      : op === "increase_budget_by_value" ? current + value
+      : op === "decrease_budget_by_value" ? current - value
+      : value;
+    return Math.round(next * 100) / 100;
+  };
+
   const UpdateCampaignStatusAction = async (change: Record<string, unknown>) => {
     const ids: string[] = (selectedCampaign ?? []).map((c: any) => String(c?.campaign_id ?? c)).filter(Boolean);
     if (!ids.length) {
@@ -51,8 +72,20 @@ export default function (props) {
     let applied = 0;
     let failed = 0;
     let firstError = "";
-    for (let i = 0; i < ids.length; i += 100) {
-      const campaigns = ids.slice(i, i + 100).map((campaign_id) => ({ campaign_id, ...change }));
+    const { budget_op, ...rest } = change as { budget_op?: string } & Record<string, unknown>;
+    const rows: Array<Record<string, unknown>> = [];
+    for (const campaign_id of ids) {
+      if (!budget_op) { rows.push({ campaign_id, ...rest }); continue; }
+      const budget = newBudget(budgetOf(campaign_id), budget_op, Number(rest.budget));
+      if (budget == null || !(budget > 0)) {
+        failed += 1;
+        firstError = firstError || "the new budget would be 0 or less, or the current budget is unknown";
+        continue;
+      }
+      rows.push({ campaign_id, budget });
+    }
+    for (let i = 0; i < rows.length; i += 100) {
+      const campaigns = rows.slice(i, i + 100);
       const response: any = await MakeApiCall(
         `advertising/update-bulk-campaign`,
         `put`,
@@ -234,7 +267,7 @@ export default function (props) {
                 return;
               }
               change.budget = Number(budgetValue);
-              if (selectedBudgetType) change.budget_type = String(selectedBudgetType).toUpperCase();
+              change.budget_op = selectedBudgetType || "set_budget";
             }
             if (operationType === "move_to_portfolio") {
               if (!selectedPortfolio) {

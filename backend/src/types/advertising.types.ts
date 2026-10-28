@@ -573,6 +573,8 @@ export interface ScheduledJobConfig {
 // Amazon mutation API response shapes
 export interface AdApiUpdateResponse {
   campaignId?: string;
+  /** Position of the item in the request, when Amazon gives it (v3/v4 wrappers do). */
+  index?: number;
   keywordId?: string;
   targetId?: string;
   /**

@@ -28,6 +28,7 @@
  * Runs daily at 06:00 AM — after fresh report data lands.
  */
 
+import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { Worker }                          from 'bullmq';
 import type { Pool, RowDataPacket }         from 'mysql2/promise';
 import { redisConnection }                  from '../queues/redis.js';
@@ -424,7 +425,7 @@ export async function executeHarvestRule(
   const okAt = (results: Array<{ code?: string } | undefined> | undefined, i: number): boolean =>
     String(results?.[i]?.code ?? '').toUpperCase() === 'SUCCESS';
   const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
-  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0;
+  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0, skippedAutoKeywords = 0;
 
   for (const st of searchTerms) {
     evaluated++;
@@ -461,6 +462,10 @@ export async function executeHarvestRule(
     // An ASIN from an auto-targeting campaign: its own ad group cannot hold a manual product
     // target, so the rule has nowhere to put it — left for the seller (Keyword Harvesting page).
     const asinFromAuto = !!asin && targetingTypes.get(campaignId) === 'AUTO';
+    // Same for a keyword: Amazon takes no keywords in an auto-targeting ad group, so creating
+    // one there is always refused, and its log row (written as success before Amazon answers)
+    // then hid the term for 30 days. Left out until the rule can name a manual campaign.
+    const keywordFromAuto = !asin && targetingTypes.get(campaignId) === 'AUTO';
     // An empty criteria list passes everything, so no criteria must mean no harvesting.
     if (harvestEnabled && !existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
       // Bid = average CPC from the search term data, floored and rounded in the
@@ -473,6 +478,8 @@ export async function executeHarvestRule(
 
       if (asinFromAuto) {
         skippedAutoAsins++;
+      } else if (keywordFromAuto) {
+        skippedAutoKeywords++;
       } else if (asin) {
         matched++;
         // One product target in the ad group where the ASIN converted, at the same bid a
@@ -704,7 +711,7 @@ export async function executeHarvestRule(
     `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `asin_targets=${toCreateAsin.length} asin_negatives=${toNegativeAsin.length} ` +
-    `skipped_auto_asins=${skippedAutoAsins} ` +
+    `skipped_auto_asins=${skippedAutoAsins} skipped_auto_keywords=${skippedAutoKeywords} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
 }
@@ -748,6 +755,8 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
   const autopilotLive = !data.masterRuleId && data.mode !== 'live'
     && process.env['AUTOPILOT_HARVEST_LIVE'] !== 'false'
     && masters.some(isAutopilotHarvestRule)
+    // The admin platform switch stops every Autopilot change, this one included.
+    && await appSettingsRepository.getAutopilotEnabled().catch(() => false)
     && await autopilotRepository.getSettings(data.dbName, data.marketplaceId)
       .then((s) => !!s && s.mode !== 'off' && s.paused_at == null)
       .catch(() => false);

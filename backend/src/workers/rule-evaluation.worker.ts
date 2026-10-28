@@ -2366,7 +2366,9 @@ async function executeSbBidRule(
 
     pending.push({
       entityId: keywordId,
-      isTarget: false, // SB path is keyword-based
+      // SB product/category targets are their own Amazon resource (/sb/targets); sent to
+      // /sb/keywords they were refused every time.
+      isTarget: isTargetingClause(kw['match_type']),
       bid: newBid,
       log: {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
@@ -2389,6 +2391,7 @@ async function executeSbBidRule(
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
   const appliedCount = await applyAndLog(pool, data.mode, pending, {
     keyword: (u) => client.bulkUpdateSbKeywordBids(u),
+    target:  (u) => client.bulkUpdateSbTargetBids(u),
   });
 
   logger.info(
@@ -2432,7 +2435,8 @@ async function executeSdBidRule(
   // MEMORY: scoped to this sub-rule's campaigns — vcpmCampaigns is only ever consulted for
   // campaign_id values drawn from `targets` below, itself already filtered to campaignIds.
   const [costRows] = await pool.query<RowDataPacket[]>(
-    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM sd_campaigns_report
+    // Amazon's cost type, saved by campaign-sync (sd_campaigns_report never carries it).
+    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM all_campaign_list
      WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
      GROUP BY campaign_id`,
     [data.marketplaceId, ...campaignIds],

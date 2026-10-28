@@ -122,7 +122,7 @@ const SponsoredProducts = (props) => {
         true
       );
       if (!response?.status) return;
-      const found = ((response?.data as any)?.product_list || []).map((d) => ({ ...d, state: "ENABLED" }));
+      const found = ((response?.data as any)?.data?.product_list || []).map((d) => ({ ...d, state: "ENABLED" }));
       if (found.length) {
         set_selected_product_list((prev) => {
           const have = new Set((prev || []).map((s) => s?.asin1));

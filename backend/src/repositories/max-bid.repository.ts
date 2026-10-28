@@ -82,23 +82,23 @@ export const maxBidRepository = {
   },
 
   /**
-   * SB / SD campaigns billed per thousand impressions. Their bids are vCPM, so a CPC max
-   * must never touch them (a 15p vCPM bid is not a bid).
+   * SB / SD campaigns a CPC max must not touch: billed per thousand impressions (a 15p vCPM
+   * bid is not a bid), or not yet known to be CPC. The cost type is Amazon's own, saved by
+   * campaign-sync on all_campaign_list (the campaign reports never carry it). Until a
+   * campaign's first sync says CPC its bids are left alone, never cut by mistake.
    */
   async vcpmCampaignIds(dbName: string, marketplaceId: string): Promise<Set<string>> {
     const hit = vcpmCache.get(key(dbName, marketplaceId));
     if (hit && Date.now() - hit.at < VCPM_CACHE_MS) return hit.ids;
-    const pool = getTenantPool(dbName);
+    await ensureTable(dbName);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id FROM all_campaign_list
+        WHERE marketplace_id = ? AND ad_type IN ('SPONSORED_BRANDS', 'SPONSORED_DISPLAY')
+          AND LOWER(COALESCE(cost_type, '')) <> 'cpc'`,
+      [marketplaceId],
+    );
     const ids = new Set<string>();
-    for (const table of ['sb_campaigns_report', 'sd_campaigns_report']) {
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT DISTINCT campaign_id FROM ${table}
-          WHERE marketplace_id = ? AND LOWER(cost_type) = 'vcpm'
-            AND report_date >= DATE_SUB(CURDATE(), INTERVAL 90 DAY)`,
-        [marketplaceId],
-      ).catch(() => [[] as RowDataPacket[], null] as const);
-      for (const r of rows as RowDataPacket[]) if (r['campaign_id']) ids.add(String(r['campaign_id']));
-    }
+    for (const r of rows as RowDataPacket[]) if (r['campaign_id']) ids.add(String(r['campaign_id']));
     vcpmCache.set(key(dbName, marketplaceId), { at: Date.now(), ids });
     return ids;
   },
@@ -122,12 +122,13 @@ export const maxBidRepository = {
         LIMIT ${Math.max(1, Math.min(20000, Math.floor(limit)))}`,
       [marketplaceId, ...params],
     );
-    const vcpm = types.some((t) => t !== 'SP') ? await this.vcpmCampaignIds(dbName, marketplaceId) : new Set<string>();
+    // null = cost types unreadable: SB/SD rows are left out rather than risk listing vCPM bids.
+    const vcpm = types.some((t) => t !== 'SP') ? await this.vcpmCampaignIds(dbName, marketplaceId).catch(() => null) : new Set<string>();
     const out: OverMaxRow[] = [];
     for (const r of rows) {
       const t = maxBidAdType(String(r['campaign_type'] ?? ''));
       if (!t || max[t] == null) continue;
-      if (t !== 'SP' && vcpm.has(String(r['campaign_id'] ?? ''))) continue;
+      if (t !== 'SP' && (!vcpm || vcpm.has(String(r['campaign_id'] ?? '')))) continue;
       out.push({
         keyword_id: String(r['keyword_id']),
         keyword: r['keyword'] == null ? null : String(r['keyword']),
@@ -239,7 +240,10 @@ export async function capBidsForAmazon<T>(
           return c != null && vcpm.has(String(c));
         };
       }
-    } catch { /* treat as CPC */ }
+    } catch {
+      // Cost type unknown: leave SB/SD bids alone rather than cut a vCPM bid.
+      skip = () => true;
+    }
   }
 
   const decimals = getBidLimits(marketplaceId).decimals;

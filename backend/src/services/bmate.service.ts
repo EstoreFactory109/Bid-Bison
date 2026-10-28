@@ -506,6 +506,9 @@ export function usageSummary(rows: Array<Record<string, unknown>>): {
 /** Context window of the models B Mate may run on, in tokens. */
 export function contextWindowOf(model: string | null): number {
   const m = String(model ?? '').toLowerCase();
+  // Claude: 1M on every current model, 200K on Haiku 4.5.
+  if (/claude-haiku-4/.test(m)) return 200_000;
+  if (/claude/.test(m)) return 1_000_000;
   if (/gpt-4\.1|gpt-5/.test(m)) return 400_000;
   if (/gpt-4o|o1|o3|o4/.test(m)) return 128_000;
   return 128_000;

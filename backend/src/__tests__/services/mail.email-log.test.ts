@@ -34,10 +34,16 @@ describe('email logging', () => {
     expect(record).toHaveBeenCalledWith(expect.objectContaining({
       emailName: 'OTP verification', to: 'jane@example.com', subject: 'Your BidBison verification code', ok: true,
     }));
-    // What was sent travels with it, for the Email Logs View button.
+    // The code itself is never kept: an admin or a DB reader could otherwise reset passwords.
     const call = record.mock.calls[0]![0];
-    expect(call.text).toContain('123456');
+    expect(call.text).toBeUndefined();
+    expect(call.html).toBeUndefined();
     expect(String(call.from)).toContain('Bid Bison');
+  });
+
+  it('keeps the body of an ordinary user email, for the View button', async () => {
+    await sendLifecycleEmail({ to: 'jane@example.com', subject: 'Audit', html: '<p>hello</p>', fromName: 'Bid Bison', emailKey: 'flow2_email01' });
+    expect(String(record.mock.calls[0]![0].html)).toContain('hello');
   });
 
   it('names lifecycle emails from their key', async () => {

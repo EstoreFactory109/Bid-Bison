@@ -65,7 +65,10 @@ export function reportAccessIssues(rows: Array<Record<string, unknown>>, roles: 
         report: REPORT_LABEL[reportType] ?? reportType.replace(/^GET_|_REPORT$/g, '').replace(/_/g, ' ').toLowerCase(),
         role,
         since: Number(e['first_denied_at'] ?? 0),
-        action: role && roles.has(role.toLowerCase()) ? 'reconnect' : 'ours',
+        // 'ours' only when the report needs a role our app has not been granted yet. A refusal
+        // with no role behind it (wrong region, a revoked or partial authorization) is fixed
+        // by the seller reconnecting, so that is what they are asked.
+        action: role && !roles.has(role.toLowerCase()) ? 'ours' : 'reconnect',
       });
     }
   }

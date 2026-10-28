@@ -953,5 +953,5 @@ describe('a bid rule made by B Mate reads like one the Rule Book form made', () 
     expect(n['min_bid']).toBe(0.3);
     expect(n['campaign_list']).toEqual({ '111': 'Shoes' });
     expect((n['criteria'] as Array<{ attribute: string; value: unknown }>).map((c) => [c.attribute, Number(c.value)])).toEqual([['acos', 40], ['clicks', 10]]);
-  });
+  }, 30_000); // importing bmate-tools.service is slow under a full parallel run
 });

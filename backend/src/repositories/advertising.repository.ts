@@ -4234,18 +4234,20 @@ export const advertisingRepository = {
   },
 
   // Check specific ASINs against product_report_data
-  async findProductsByAsins(dbName: string, asins: string[]): Promise<RowDataPacket[]> {
+  async findProductsByAsins(dbName: string, asins: string[], marketplaceId?: string): Promise<RowDataPacket[]> {
     if (!asins.length) return [];
     const pool = getTenantPool(dbName);
+    // With a marketplace, only its listings: the same ASIN sells under a different SKU elsewhere.
+    const mkt = marketplaceId ? ' AND marketplace_id = ?' : '';
     // product_report_data holds duplicate rows per ASIN (no unique key), some with a
     // blank image_url. Collapse to one row per ASIN and keep the best non-empty image
     // so products added via Enter List / Upload show their image and aren't duplicated.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT MAX(id) AS id, MAX(item_name) AS item_name, MAX(seller_sku) AS seller_sku,
               asin1, NULLIF(MAX(image_url), '') AS image_url, MAX(price) AS price
-       FROM product_report_data WHERE asin1 IN (?)
+       FROM product_report_data WHERE asin1 IN (?)${mkt}
        GROUP BY asin1`,
-      [asins],
+      marketplaceId ? [asins, marketplaceId] : [asins],
     ).catch(() => [[] as RowDataPacket[], null]);
     return rows as RowDataPacket[];
   },

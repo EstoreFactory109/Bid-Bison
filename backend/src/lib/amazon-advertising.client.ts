@@ -687,6 +687,7 @@ export class AmazonAdvertisingClient {
         out.push({
           code: 'SUCCESS',
           campaignId: s.adId ?? s.campaignId ?? s.keywordId ?? s.targetId,
+          ...(typeof s.index === 'number' && { index: s.index }),
           ...(s.adId && { adId: s.adId }),
           // Kept in its own field as well as the coalesced one: create callers look up
           // keywordId to write the new keyword locally, and would otherwise find it only
@@ -706,6 +707,7 @@ export class AmazonAdvertisingClient {
           details: e.details ?? nested?.message
             ?? Object.values((nested?.errorValue ?? {}) as Record<string, any>).map((v) => v?.message).find(Boolean),
           campaignId: e.adId ?? e.campaignId ?? e.keywordId ?? e.targetId,
+          ...(typeof e.index === 'number' && { index: e.index }),
           ...(e.adId && { adId: e.adId }),
         });
       }
@@ -767,6 +769,9 @@ export class AmazonAdvertisingClient {
       if ((p as any).name)    v4.name    = (p as any).name;
       if (p.budget)           v4.budget  = p.budget;
       if (p.portfolioId !== undefined) v4.portfolioId = p.portfolioId;
+      // SB v4 takes the end date as YYYY-MM-DD; it used to be dropped, so a bulk end-date
+      // change sent { campaignId } alone and was reported as done.
+      if (p.endDate)          v4.endDate = toV3Date(p.endDate);
       return v4;
     });
     const raw = await this.put('/sb/v4/campaigns', { campaigns }, 'application/vnd.sbcampaignresource.v4+json');

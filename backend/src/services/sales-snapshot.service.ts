@@ -208,9 +208,9 @@ export const salesSnapshotService = {
           await userManagementRepository.saveSalesSnapshot(tenant.id, snapshot, now);
           // Same pass keeps the list's Autopilot flag right (a missed live update, or a
           // tenant that set Autopilot up before the flag existed).
-          await userManagementRepository.setAutopilotStatus(
-            tenant.id, autopilotAdminStatus(await autopilotRepository.listSettings(tenant.db_name)), now,
-          ).catch(() => null);
+          await autopilotRepository.listSettingsStrict(tenant.db_name)
+            .then((s) => userManagementRepository.setAutopilotStatus(tenant.id, autopilotAdminStatus(s), now))
+            .catch(() => null);
           updated += 1;
         } catch (err) {
           failed += 1;
@@ -240,7 +240,7 @@ export const salesSnapshotService = {
       while (next < tenants.length) {
         const t = tenants[next++]!;
         try {
-          const status = autopilotAdminStatus(await autopilotRepository.listSettings(t.db_name));
+          const status = autopilotAdminStatus(await autopilotRepository.listSettingsStrict(t.db_name));
           await userManagementRepository.setAutopilotStatus(t.id, status, now);
           if (status === 'auto' || status === 'suggest') on += 1;
         } catch (err) {

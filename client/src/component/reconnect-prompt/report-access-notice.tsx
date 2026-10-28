@@ -112,9 +112,10 @@ const ReportAccessNotice = () => {
         </p>
       )}
       <div className="alert alert-warning py-3 px-4 fs-8 mb-0">
-        Until then, stock rules work out days of stock from your orders report instead, and
-        sales figures that come from this report may be a few days behind. Everything else
-        keeps syncing as normal.
+        {items.every((i) => i.report_type === "GET_SALES_AND_TRAFFIC_REPORT")
+          ? "Until then, stock rules work out days of stock from your orders report instead, and sales figures that come from this report may be a few days behind."
+          : "Until then, figures that come from this report may be missing or a few days behind."}{" "}
+        Everything else keeps syncing as normal.
       </div>
     </Modal>
   );

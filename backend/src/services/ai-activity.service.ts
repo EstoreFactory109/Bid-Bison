@@ -168,7 +168,7 @@ export const aiActivityService = {
     const slot = Math.floor(Date.now() / 120_000);
     await ruleEvaluationQueue.add('ai-check-now',
       { userId, dbName, marketplaceId, mode: 'live', aiCheckNow: true },
-      { jobId: `ai-check-now:${userId}:${marketplaceId}:${slot}` });
+      { jobId: `ai-check-now-${userId}-${marketplaceId}-${slot}` });
     return { started: true, message: 'The AI is checking your account now. The AI Check Report updates in a few minutes.' };
   },
 

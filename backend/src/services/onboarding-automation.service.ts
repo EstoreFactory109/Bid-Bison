@@ -253,7 +253,9 @@ async function createStockRule(
   // Nor beside a rule the seller made on the Stock Rules page for every product: both would
   // pause the same ads (That Mouse had two identical stock rules, both on).
   const sameScope = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch(() => []))
-    .find((r) => summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
+    // Only one that is on: a switched-off rule protects nothing, and the seller who asked
+    // Autopilot for stock rules would be left with none.
+    .find((r) => r.rule_status === 'ACTIVE' && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
   if (sameScope) return sameScope.id;
 
   const ts = nowSec();

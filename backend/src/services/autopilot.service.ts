@@ -467,7 +467,7 @@ export const autopilotService = {
    */
   async syncAdminFlag(userId: string | number, dbName: string): Promise<void> {
     try {
-      const status = autopilotAdminStatus(await autopilotRepository.listSettings(dbName));
+      const status = autopilotAdminStatus(await autopilotRepository.listSettingsStrict(dbName));
       await userManagementRepository.setAutopilotStatus(Number(userId), status, nowSec());
       await invalidateAdminUsersList();
     } catch (err) {

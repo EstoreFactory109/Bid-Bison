@@ -201,6 +201,13 @@ function shiftYmd(ymd: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Every YYYY-MM-DD from `from` to `to`, inclusive (at most 400 days). */
+function datesBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  for (let d = from; d <= to && out.length < 400; d = shiftYmd(d, 1)) out.push(d);
+  return out;
+}
+
 export async function loadDailyUnitsByAsin(
   pool: Pool,
   marketplaceId: string,
@@ -355,6 +362,23 @@ export async function loadDailyUnitsByAsin(
     [marketplaceId, start, end],
   ).catch(() => [[] as RowDataPacket[], null]);
   for (const r of orderDays as RowDataPacket[]) if (r['d']) coveredDates.orders.add(String(r['d']));
+  // A day with no order at all is a real zero, not a gap: the orders report for it comes back
+  // empty (NO_DATA). Days whose report was fetched count as covered, so a slow seller's quiet
+  // days are not dropped (that made 1 sale in 3 days of 14 read as 1 a day, and paused it).
+  const [fetchedDays] = await pool.query<RowDataPacket[]>(
+    `SELECT DISTINCT DATE_FORMAT(event_date, '%Y-%m-%d') AS d FROM system_event_processes
+      WHERE marketplace_id = ? AND LOWER(event_name) = 'get_flat_file_all_orders_data_by_order_date_general'
+        AND event_status IN ('DONE', 'NO_DATA') AND event_date BETWEEN ? AND ?`,
+    [marketplaceId, start, end],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  for (const r of fetchedDays as RowDataPacket[]) if (r['d']) coveredDates.orders.add(String(r['d']));
+  if (!(fetchedDays as RowDataPacket[]).length) {
+    // No fetch records (older accounts): every day from the window's first order to the
+    // latest order the table holds is covered.
+    const days = [...coveredDates.orders].sort();
+    const last = ordersLatestDate && ordersLatestDate < end ? ordersLatestDate : end;
+    if (days.length) for (const d of datesBetween(days[0]!, last)) coveredDates.orders.add(d);
+  }
 
   return {
     units,

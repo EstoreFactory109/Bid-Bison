@@ -20,8 +20,10 @@ import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { logger } from '../utils/logger.js';
 
 const CACHE_MS = 6 * 60 * 60 * 1000;
-/** Products sent to the popup; the count covers all of them. */
-const MAX_LISTED = 50;
+/** Products sent to the popup (and on to Add campaign); the count covers all of them. */
+const MAX_LISTED = 200;
+/** After a failed Amazon listing, how long before trying again (not on every popup check). */
+const FAILURE_RETRY_MS = 30 * 60 * 1000;
 
 export interface UnadvertisedProduct {
   asin: string;
@@ -135,7 +137,9 @@ export const unadvertisedProductsService = {
       ads = [...sp, ...sd];
     } catch (err) {
       logger.warn(`unadvertised-products: ad listing failed db=${dbName} mkt=${marketplaceId}: ${(err as Error).message}`);
-      return { count: 0, products: [] };
+      const value = { count: 0, products: [] };
+      cache.set(key(dbName, marketplaceId), { at: Date.now() - CACHE_MS + FAILURE_RETRY_MS, value });
+      return value;
     }
 
     const [[campaignRows], [adGroupRows], [skuRows], stock] = await Promise.all([

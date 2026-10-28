@@ -244,6 +244,9 @@ export const daypartingAutopilotService = {
       } else if (breaker.trip) {
         await daypartingAutopilotRepository.update(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
         await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Day-parting circuit breaker: ${breaker.reason}`);
+        // Manage Users shows the pause now, not at the next 6-hour sweep. Imported lazily:
+        // autopilot.service imports this service.
+        void import('./autopilot.service.js').then(({ autopilotService }) => autopilotService.syncAdminFlag(userId, dbName)).catch(() => {});
         await this.removeAll(dbName, marketplaceId);
         logger.warn(`dayparting-autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
         return { planId, status: 'failed', campaigns: planCampaigns.length, rejections };

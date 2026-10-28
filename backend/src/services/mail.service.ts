@@ -75,6 +75,11 @@ interface MailOptions extends nodemailer.SendMailOptions {
    * user; team notifications leave it out and are not logged.
    */
   logAs?: string;
+  /**
+   * false: log the email without its body. For emails carrying a live code (OTP, which is
+   * also the password-reset code), which must never sit readable in the Email Logs.
+   */
+  logBody?: boolean;
 }
 
 /**
@@ -85,7 +90,7 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
-  const { listUnsubUrl, logAs, ...base } = opts;
+  const { listUnsubUrl, logAs, logBody = true, ...base } = opts;
 
   if (base.html && !base.text) {
     base.text = htmlToText(String(base.html));
@@ -104,10 +109,10 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   // Admin Email Logs: one row per user email, sent or failed.
   try {
     const info = await transporter.sendMail(base);
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, ...(logBody && { html: base.html, text: base.text }), attachments: base.attachments });
     return info;
   } catch (err) {
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
+    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err, from: base.from, ...(logBody && { html: base.html, text: base.text }), attachments: base.attachments });
     throw err;
   }
 }
@@ -191,6 +196,7 @@ export async function sendOtpEmail(email: string, otp: string): Promise<void> {
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
       logAs: 'OTP verification',
+      logBody: false,
       subject: 'Your BidBison verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
     });

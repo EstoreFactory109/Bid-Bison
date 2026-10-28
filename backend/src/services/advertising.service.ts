@@ -282,6 +282,10 @@ async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRu
   if (body.rule_type !== 'inventory' || !body.marketplace_id || !body.sub_rules?.length) return;
   const scope = summarizeStockRule(body.sub_rules as unknown as Record<string, unknown>[]).scope;
   const existing = await advertisingRepository.listStockRulesWithSubs(dbName, body.marketplace_id).catch(() => []);
+  // A pair that was already duplicated before this check existed stays editable (levels, name)
+  // as long as the edit does not change its products; only moving INTO a clash is refused.
+  const self = selfId != null ? existing.find((r) => r.id === selfId) : undefined;
+  if (self && summarizeStockRule(self.subs as Record<string, unknown>[]).scope === scope) return;
   const clash = existing.find((r) => r.id !== selfId && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === scope);
   if (clash) {
     throw new RuleConflictError(
@@ -767,6 +771,12 @@ function scheduleChange(
     entity_label: name == null ? null : String(name),
     field: 'schedule', new_value: what, source: 'you',
   }];
+}
+
+/** Found products and the asked-for ASINs that are not in the catalogue, as the wizard reads them. */
+function productListOf(rows: RowDataPacket[], asked: string[]): { product_list: RowDataPacket[]; asin_not_found: string[] } {
+  const found = new Set(rows.map((r) => String(r['asin1'] ?? '').toUpperCase()));
+  return { product_list: rows, asin_not_found: [...new Set(asked)].filter((a) => !found.has(a)) };
 }
 
 export const advertisingService = {
@@ -2885,7 +2895,21 @@ export const advertisingService = {
             // SPONSORED_PRODUCTS and anything else → SP v3
             results = await client.bulkUpdateSPCampaigns(groupPayloads);
           }
-          items.forEach((x, j) => resultMap.set(x.idx, results[j] ?? null));
+          // Successes come first and errors after, so a position is not a campaign: match by
+          // id, then by the index Amazon gives errors, and by position only for a bare array.
+          const byId = new Map(results.filter(r => r?.campaignId != null).map(r => [String(r.campaignId), r]));
+          const byIndex = new Map(results.filter(r => typeof r?.index === 'number').map(r => [r.index as number, r]));
+          const used = new Set<AdApiUpdateResponse>();
+          const unmatched: Array<typeof items[number]> = [];
+          items.forEach((x, j) => {
+            const id = String(x.payload.campaignId ?? '');
+            const r = byId.get(id) ?? byIndex.get(j);
+            if (r && !used.has(r)) { used.add(r); resultMap.set(x.idx, r); } else unmatched.push(x);
+          });
+          // Whatever is left (an error with neither id nor index) goes to the rest in order,
+          // so a refusal is never read as a success.
+          const rest = results.filter(r => r && !used.has(r));
+          unmatched.forEach((x, k) => resultMap.set(x.idx, rest[k] ?? null));
         } catch (err) {
           items.forEach(x => resultMap.set(x.idx, { code: 'ERROR', details: err instanceof Error ? err.message : 'Amazon API error' }));
         }
@@ -3511,8 +3535,13 @@ export const advertisingService = {
           return { ...u, bid: held };
         }) };
 
-        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
-        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
+        // A target (product/category or auto group) goes to /sp/targets. The synced row's
+        // match_type says so; targeting_type is never filled for SP rows, so testing only it
+        // sent every SP target to /sp/keywords, where Amazon refused it.
+        const isTargetRow = (u: { keyword_id: string; targeting_type?: string }) =>
+          /TARGETING_EXPRESSION/i.test(String(u.targeting_type ?? '')) || before.get(String(u.keyword_id))?.is_target === true;
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && !isTargetRow(u));
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && isTargetRow(u));
         // SB product/category targets live under the same campaign type as SB keywords but
         // are a different Amazon resource (/sb/targets); sending them to /sb/keywords was
         // refused for every one, while the page still said "Updated Successfully".
@@ -3625,8 +3654,13 @@ export const advertisingService = {
         const accepted = new Set<string>();
         const keep = (r: unknown): void => { for (const id of acceptedIds(r)) accepted.add(id); };
 
-        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type !== 'TARGETING_EXPRESSION');
-        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && u.targeting_type === 'TARGETING_EXPRESSION');
+        // A target (product/category or auto group) goes to /sp/targets. The synced row's
+        // match_type says so; targeting_type is never filled for SP rows, so testing only it
+        // sent every SP target to /sp/keywords, where Amazon refused it.
+        const isTargetRow = (u: { keyword_id: string; targeting_type?: string }) =>
+          /TARGETING_EXPRESSION/i.test(String(u.targeting_type ?? '')) || before.get(String(u.keyword_id))?.is_target === true;
+        const spKeywords = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && !isTargetRow(u));
+        const spTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_PRODUCTS' && isTargetRow(u));
         const isSbTarget = (u: { keyword_id: string; targeting_type?: string }) =>
           u.targeting_type === 'TARGETING_EXPRESSION' || before.get(String(u.keyword_id))?.is_target === true;
         const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
@@ -4629,11 +4663,14 @@ export const advertisingService = {
     return rows;
   },
 
+  /**
+   * The wizard's Enter List / Upload boxes (and the "products with no campaign" popup):
+   * the account's own products for these ASINs in this marketplace, plus the ASINs not found.
+   */
   async checkProductByAsin(userId: string, body: CheckProductByAsinRequest) {
     const { dbName } = await requireDb(userId);
-    const asins = body.asins ?? body.product_asins ?? [];
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+    const asins = (body.asins ?? body.product_asins ?? []).map((a) => String(a).trim().toUpperCase()).filter(Boolean);
+    return productListOf(await advertisingRepository.findProductsByAsins(dbName, asins, body.marketplace_id), asins);
   },
 
   async getNegativeTargetingBrandSuggestionsForCampaign(userId: string, body: NegativeTargetingBrandRequest) {
@@ -4661,7 +4698,12 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const { valid, invalid } = parseAsinList(body.asins ?? []);
     if (!valid.length) return { records: [], invalid };
-    const known = await advertisingRepository.findProductsByAsins(dbName, valid);
+    // Amazon gives no bid for a typed ASIN: suggest the account's 30-day CPC, as the suggestion
+    // list does. Without one the wizard's "suggested bid" was 0 and Amazon refused every target.
+    const [known, suggestedBid] = await Promise.all([
+      advertisingRepository.findProductsByAsins(dbName, valid, body.marketplace_id),
+      body.marketplace_id ? accountAvgCpc(dbName, body.marketplace_id) : Promise.resolve(null),
+    ]);
     const byAsin = new Map((known as Record<string, unknown>[]).map((r) => [String(r['asin1'] ?? '').toUpperCase(), r]));
     const records = valid.map((asin) => {
       const r = byAsin.get(asin);
@@ -4672,6 +4714,7 @@ export const advertisingService = {
         image_url: r?.['image_url'] ?? null,
         item_price: r?.['price'] ?? null,
         sku: r?.['seller_sku'] ?? null,
+        suggested_bid: suggestedBid,
         in_catalog: !!r,
       };
     });
@@ -4994,9 +5037,9 @@ export const advertisingService = {
     const asins: string[] = text
       .split(/\r?\n/)
       .flatMap(line => line.split(',').map(v => v.trim().replace(/^"(.*)"$/, '$1')))
-      .filter(v => /^[A-Z0-9]{10}$/i.test(v));
-    if (!asins.length) return [];
-    return advertisingRepository.findProductsByAsins(dbName, asins);
+      .filter(v => /^[A-Z0-9]{10}$/i.test(v))
+      .map(v => v.toUpperCase());
+    return productListOf(await advertisingRepository.findProductsByAsins(dbName, asins, marketplaceId), asins);
   },
 
   async createStoresAssets(

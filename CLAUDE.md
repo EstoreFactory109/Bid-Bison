@@ -116,6 +116,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 **`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged):
 - `user_id` (resolved from the recipient), `recipient`, `email_name`, `subject`, `status` (`sent` = SES accepted it / `failed` = SMTP error), `detail` (the error), `sent_at`
 - `from_address`, `body_html` (the exact HTML sent; a text-only email as escaped `<pre>`), `attachment_names`: shown by the page's View button (`GET /admin/email-logs/:id`, sandboxed iframe, links switched off so the preview never counts as the user's click). Logs from before these columns have no body.
+- The OTP email (also the password-reset code) is logged without its body (`logBody: false`)
 - Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
 
 ### 1.5 Middleware — `backend/src/middleware/`
@@ -769,7 +770,7 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
 
 Tenant table `account_max_bids` (one row per marketplace and SP/SB/SD; `max_bid` NULL = no limit; `lower_existing`). Set on the Keyword Report (`component/max-bid/max-bid-bar.tsx`: current maxes, warning list of bids above them, "Lower to the max"). API: `GET|PUT /max-bids`, `POST /max-bids/lower` (`max-bid.service.ts`).
 - **Every bid sent is held at or under it.** Last line: `capBidsForAmazon` (`repositories/max-bid.repository.ts`) inside every Ads client bid method (SP/SB keyword and target bid updates, SD target bids, keyword and target creates, SP ad group default bid). Fails open on a lookup error. Paths that record what they send cap first with `maxBidResolver` + `capBid` so History matches: manual/bulk edits (`updateKeywordBids` returns `capped_count`, the message says the max was used), the three rule-engine bid executors (AI strategies and Autopilot run through them), day-parting and its restore, keyword harvesting, SD campaign creation (CPC only). Undo refuses to put a bid back above the max. B Mate refuses a bid above it.
-- **vCPM is never capped:** SB/SD campaigns whose report `cost_type` is vcpm (last 90 days), and SD Reach campaigns being created. TV is not covered.
+- **vCPM is never capped:** SB/SD campaigns whose Amazon `costType` is not CPC, or not known yet (`all_campaign_list.cost_type`, written by campaign-sync; the campaign reports never carry it), and SD Reach campaigns being created. TV is not covered.
 - **Bids already above it:** listed on the page; with `lower_existing` they are lowered on save and after every daily bid sync (`maxBidService.enforceAfterSync`, History source `max_bid`, skipped while the subscription is paused).
 
 ### 4.7a-5 Stock Rules list and duplicates

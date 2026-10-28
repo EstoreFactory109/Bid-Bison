@@ -24,7 +24,9 @@ interface EmailLogDetail {
   attachment_names: string | null;
 }
 
-const NO_LINKS = "<style>a{pointer-events:none!important;cursor:default!important}</style>";
+// Links off: no pointer events, and every link targets a new window, which the sandbox (no
+// allow-popups) refuses, so Tab + Enter cannot follow one either.
+const NO_LINKS = '<base target="_blank"><style>a{pointer-events:none!important;cursor:default!important}</style>';
 
 const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: () => void }) => {
   const [data, setData] = useState<EmailLogDetail | null>(null);
@@ -90,8 +92,9 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
             </>
           ) : (
             <div className="text-muted fs-7">
-              This email was sent before Bid Bison started keeping a copy of each email, so only the
-              details above are available.
+              {/^OTP verification$/i.test(data.email_name ?? "")
+                ? "The text of this email is not kept, because it carries a verification code."
+                : "This email was sent before Bid Bison started keeping a copy of each email, so only the details above are available."}
             </div>
           )}
         </>

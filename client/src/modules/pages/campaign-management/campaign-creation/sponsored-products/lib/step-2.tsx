@@ -62,8 +62,9 @@ const SPStep2 = (props) => {
     if (response?.status) {
       setLoading(false);
       set_enter_list_val("");
-      setInValidAsin(response?.data?.asin_not_found);
-      const newData = (response?.data?.product_list || []).map((d) => ({
+      // The rows sit in the response body's `data`; they were read one level too high and nothing was added.
+      setInValidAsin((response?.data as any)?.data?.asin_not_found || []);
+      const newData = ((response?.data as any)?.data?.product_list || []).map((d) => ({
         ...d,
         state: "ENABLED",
       }));
@@ -103,7 +104,7 @@ const SPStep2 = (props) => {
           "Success",
           "Asin list uploaded successfully"
         );
-        const newData = (response?.data?.product_list || []).map((d) => ({
+        const newData = ((response?.data as any)?.data?.product_list || []).map((d) => ({
           ...d,
           state: "ENABLED",
         }));
