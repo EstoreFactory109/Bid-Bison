@@ -83,8 +83,10 @@ export function statusOf(i: StatusInput): AutopilotStatus {
   };
   // Two schedules, named apart: the weekly strategy review, and the AI bid check every 48
   // hours. Both used to be called "check", next to an AI check badge with another date.
-  const next = (i.nextCheckAt ? ` Next strategy review ${fmtDate(i.nextCheckAt)}.` : '')
-    + (i.nextAiCheckAt ? ` Bids are checked every 48 hours, next on ${fmtDate(i.nextAiCheckAt)}.` : '');
+  // The bid check comes first: it is the one the AI Check Report below is about. The weekly
+  // review is said in full, since "Next strategy review 4 Nov" alone read as the next check.
+  const next = (i.nextAiCheckAt ? ` Bids are checked every 48 hours, next on ${fmtDate(i.nextAiCheckAt)}.` : '')
+    + (i.nextCheckAt ? ` Which strategy each campaign runs is reviewed once a week, next on ${fmtDate(i.nextCheckAt)}.` : '');
 
   if (!i.platformEnabled) {
     return { ...base, state: 'not_available', tone: 'grey', title: 'Autopilot is not available on your account yet.', detail: null };

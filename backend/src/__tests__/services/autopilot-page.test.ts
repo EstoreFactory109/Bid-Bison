@@ -113,7 +113,8 @@ describe('statusOf', () => {
       nextCheckAt: Date.parse('2026-10-28T07:00:00Z') / 1000,
       nextAiCheckAt: Date.parse('2026-10-23T13:00:00Z') / 1000,
     })).detail ?? '';
-    expect(d).toMatch(/Strategies reviewed 21 Oct\. Next strategy review 28 Oct\./);
+    expect(d).toMatch(/Strategies reviewed 21 Oct\./);
+    expect(d).toMatch(/reviewed once a week, next on 28 Oct\./);
     expect(d).toMatch(/Bids are checked every 48 hours, next on 23 Oct\./);
     expect(d).not.toMatch(/Last checked/);
   });
