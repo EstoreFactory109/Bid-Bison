@@ -153,3 +153,25 @@ describe('normalizeAsins / defaultBidLimits', () => {
     expect(defaultBidLimits(null, { minBid: 2, decimals: 0 })).toEqual({ bid_floor: 2, bid_ceiling: 20 });
   });
 });
+
+describe('a circuit-breaker pause', () => {
+  it('is told apart from a seller pause', async () => {
+    const { isBreakerPause } = await import('../../utils/autopilot-guard.util.js');
+    expect(isBreakerPause('Circuit breaker: Spend rose 79.6%')).toBe(true);
+    expect(isBreakerPause('Day-parting circuit breaker: spend rose')).toBe(true);
+    expect(isBreakerPause('Paused by user')).toBe(false);
+    expect(isBreakerPause(null)).toBe(false);
+  });
+
+  it('tells the seller it starts again by itself, and why it stopped', () => {
+    const st = statusOf(input({ settings: settings({ paused_at: 1_760_050_000, paused_reason: 'Circuit breaker: Spend rose 79.6% (2328.55 → 4181.68) while ACoS worsened 16.4% → 24.5%.' }) }));
+    expect(st.state).toBe('paused');
+    expect(st.detail).toMatch(/^Autopilot paused itself to protect your budget\. Spend rose 79\.6%/);
+    expect(st.detail).toMatch(/starts again by itself once spend and ACoS are back within limits/);
+    expect(st.detail).not.toMatch(/—/);
+  });
+
+  it('a seller pause still just says Resume', () => {
+    expect(statusOf(input({ settings: settings({ paused_at: 1_760_050_000, paused_reason: 'Paused by user' }) })).detail).toBe('Press Resume to start it again.');
+  });
+});

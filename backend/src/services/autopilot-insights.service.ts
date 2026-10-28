@@ -26,6 +26,7 @@ import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { nextAiCheckAt } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt } from './ai-check.service.js';
+import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 
 const DAY = 86_400;
@@ -99,7 +100,10 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     return {
       ...base, state: 'paused', tone: 'grey',
       title: `Autopilot is paused since ${fmtDate(s.paused_at)}.`,
-      detail: s.paused_reason && s.paused_reason !== 'Paused by user' ? s.paused_reason : 'Press Resume to start it again.',
+      detail: isBreakerPause(s.paused_reason)
+        // Said plainly, so a seller does not read the pause as Autopilot switching itself off for good.
+        ? `Autopilot paused itself to protect your budget. ${String(s.paused_reason).replace(/^(Day-parting )?circuit breaker:\s*/i, '')} It checks every day and starts again by itself once spend and ACoS are back within limits. Your other strategies and rules keep running. Press Resume to start it now.`
+        : s.paused_reason && s.paused_reason !== 'Paused by user' ? s.paused_reason : 'Press Resume to start it again.',
     };
   }
   const p = i.latestPlan;

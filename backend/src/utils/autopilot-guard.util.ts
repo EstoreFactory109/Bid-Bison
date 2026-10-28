@@ -44,6 +44,16 @@ import type {
 export const BREAKER_MIN_CAMPAIGN_AGE_DAYS = 14;
 /** After the seller resumes Autopilot, the breaker still checks but does not pause, this long. */
 export const BREAKER_GRACE_AFTER_RESUME_DAYS = 7;
+/**
+ * A circuit-breaker pause is looked at again once a day after this many days, and lifted by
+ * itself when the last 7 days no longer trip the breaker. A seller's own pause never is.
+ */
+export const BREAKER_AUTO_RESUME_AFTER_DAYS = 1;
+
+/** True for a pause the circuit breaker made (strategy or day-parting), not the seller. Pure, for the tests. */
+export function isBreakerPause(reason: string | null | undefined): boolean {
+  return /^(Day-parting )?circuit breaker:/i.test(String(reason ?? '').trim());
+}
 
 export { REJECTION_CODES } from '../types/autopilot.types.js';
 
