@@ -53,6 +53,8 @@ export function coverageOf(
   last: string | null,
   daysWithData: number | null,
   today: Date = new Date(),
+  /** false for sources where a day without rows is normal (orders): judged on first/newest day only. */
+  countsDays = true,
 ): Coverage {
   const requested = { from: per.from, to: per.to, days: daysBetween(per.from, per.to) };
   if (!first || !last) {
@@ -66,7 +68,7 @@ export function coverageOf(
   const lag = Math.max(0, daysBetween(last, yesterday) - 1);
   const stale = lag > STALE_AFTER_DAYS;
   const missing = daysWithData == null ? null : Math.max(0, requested.days - daysWithData);
-  const complete = missing === 0 && first <= per.from && last >= per.to;
+  const complete = (countsDays ? missing === 0 : true) && first <= per.from && last >= per.to;
   const notes: string[] = [];
   let gap: number | null = null;
   if (first > per.to || last < per.from) {

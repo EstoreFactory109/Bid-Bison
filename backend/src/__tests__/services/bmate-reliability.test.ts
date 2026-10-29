@@ -76,13 +76,19 @@ vi.mock('../../services/bmate-tools.service.js', async (orig) => {
   const real = await orig<typeof import('../../services/bmate-tools.service.js')>();
   return {
     ...real,
-    bmateReadTools: { ...real.bmateReadTools, list_campaigns: (ctx: unknown, a: Row) => listCampaigns(ctx, a) },
+    bmateReadTools: {
+      ...real.bmateReadTools,
+      list_campaigns: (ctx: unknown, a: Row) => listCampaigns(ctx, a),
+      start_performance_analysis: async (ctx: { onTaskStarted?: (t: number, u: number) => void }) => { ctx.onTaskStarted?.(77, 192); return { status: 'starting', task_id: 77 }; },
+    },
     bmateWriteTools: { ...real.bmateWriteTools, change_keyword_bids: { prepare: () => prepare(), execute: (...a: unknown[]) => execute(...a) } },
     verifyOnAmazon: (...a: unknown[]) => verifyOnAmazon(...(a as [])),
   };
 });
 
 const svc = await import('../../services/bmate.service.js');
+const { bmateTaskService } = await import('../../services/bmate-task.service.js');
+// Spies are made inside each test: the vitest config restores mocks between tests.
 const { AmazonAdsError } = await import('../../utils/amazon-retry.util.js');
 const { withChangeSource, attributed } = await import('../../services/change-event.service.js');
 
@@ -300,5 +306,32 @@ describe('third-party text and automatic changes', () => {
       .mockResolvedValueOnce(reply({ content: 'Done.' }));
     await send('Lower the bid of keyword k1 by 10%');
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+// Found on a real chat (account 192): the analysis finished in 3 s, so its result was posted
+// ABOVE B Mate's own reply, which then said "results will appear in a minute or two".
+describe('a task started in a chat turn', () => {
+  it('is queued only after the reply is stored, so its result lands below it', async () => {
+    let messagesAtQueue = -1;
+    const enqueueSpy = vi.spyOn(bmateTaskService, 'enqueue').mockImplementation(async () => { messagesAtQueue = db.messages.length; return true; });
+    chatWithTools
+      .mockResolvedValueOnce(reply({ calls: [{ name: 'start_performance_analysis', args: { days: 30 } }] }))
+      .mockResolvedValueOnce(reply({ content: 'The analysis has started for the last 30 days.' }));
+    await send('last 30 days performance analysis');
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+    expect(enqueueSpy).toHaveBeenCalledWith(77, 192);
+    const replyIndex = db.messages.findIndex((m) => m['content'] === 'The analysis has started for the last 30 days.');
+    expect(replyIndex).toBeGreaterThanOrEqual(0);
+    expect(messagesAtQueue).toBe(db.messages.length);
+    expect(messagesAtQueue).toBeGreaterThan(replyIndex);
+  });
+
+  it('a turn without a task queues nothing', async () => {
+    const enqueueSpy = vi.spyOn(bmateTaskService, 'enqueue').mockResolvedValue(true);
+    chatWithTools.mockResolvedValueOnce(reply({ content: 'Hello.' }));
+    await send('What is my ACoS target?');
+    expect(enqueueSpy).not.toHaveBeenCalled();
   });
 });

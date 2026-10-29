@@ -905,6 +905,7 @@ export const bmateService = {
     onProgress?: (step: string) => void,
   ): Promise<{ conversation_id: number }> {
     const progress = (step: string): void => { try { onProgress?.(step); } catch { /* the view is optional */ } };
+    const startedTasks: Array<{ taskId: number; userId: number }> = [];
     if (!aiProvider.isEnabled()) throw new BmateRefused('B Mate needs a Claude key (CLAUDE_API_KEY) on the server.');
     const text = input.message.trim().slice(0, 4000);
     if (!text) throw new BmateRefused('Type a message.');
@@ -1084,7 +1085,7 @@ export const bmateService = {
         looked.add(key);
         const p = (async () => {
           const raw = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
-          return bmateReadTools[call.name]!({ ...ctx, adminId, conversationId: cid }, await normalizeCampaignArgs(ctx, raw));
+          return bmateReadTools[call.name]!({ ...ctx, adminId, conversationId: cid, onTaskStarted: (taskId, userId) => startedTasks.push({ taskId, userId }) }, await normalizeCampaignArgs(ctx, raw));
         })();
         p.catch(() => undefined);
         lookups.set(call.id, p);
@@ -1208,6 +1209,8 @@ export const bmateService = {
       await addMessage(cid, { role: 'assistant', content: 'I could not finish that in one go. Please ask again in fewer words, or one part at a time.' });
     }
     await recordTurn(userMessageId, usage);
+    // Tasks started in this turn run only now, so their result is posted below the reply.
+    for (const t of startedTasks) await bmateTaskService.enqueue(t.taskId, t.userId);
     return { conversation_id: cid };
   },
 

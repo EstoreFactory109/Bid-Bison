@@ -48,6 +48,11 @@ export interface ToolContext {
   /** Set by the chat loop: the admin and the conversation, for tools that start a task. */
   adminId?: number;
   conversationId?: number;
+  /**
+   * Set by the chat loop: a task started during the turn is handed back here and queued only
+   * after the turn's reply is stored, so its result always lands BELOW that reply.
+   */
+  onTaskStarted?: (taskId: number, userId: number) => void;
 }
 
 export interface ToolDef {
@@ -140,7 +145,7 @@ async function sourceCoverage(ctx: ToolContext, table: string, per: { from: stri
     ).catch(() => null);
     days = res ? Number((res[0] as RowDataPacket[])[0]?.['d'] ?? 0) : null;
   }
-  return coverageOf(label, per, hit.first, hit.last, days);
+  return coverageOf(label, per, hit.first, hit.last, days, new Date(), o.countDays !== false);
 }
 
 /** The old coverage fields (data_available_from / data_note) plus the full `coverage` block. */
@@ -1201,10 +1206,12 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const { bmateAnalysisTaskService } = await import('./bmate-analysis-task.service.js');
     const { TaskRefused } = await import('./bmate-task.service.js');
     try {
-      const t = await bmateAnalysisTaskService.start({ conversationId: ctx.conversationId, adminId: ctx.adminId, userId: Number(ctx.userId), marketplaceId: ctx.marketplaceId, days: a['days'], start_date: a['start_date'], end_date: a['end_date'] });
+      const deferred = !!ctx.onTaskStarted;
+      const t = await bmateAnalysisTaskService.start({ conversationId: ctx.conversationId, adminId: ctx.adminId, userId: Number(ctx.userId), marketplaceId: ctx.marketplaceId, days: a['days'], start_date: a['start_date'], end_date: a['end_date'], deferQueue: deferred });
+      if (deferred) ctx.onTaskStarted!(t.task_id, Number(ctx.userId));
       return {
-        status: t.status, task_id: t.task_id, period: `${t.period.from} to ${t.period.to}`,
-        note: 'It runs in the background. Tell the admin it has started, which period it covers, and that the results will appear in this chat in a minute or two. Do not wait for it or make up results.',
+        status: deferred ? 'starting' : t.status, task_id: t.task_id, period: `${t.period.from} to ${t.period.to}`,
+        note: 'It starts as soon as your reply is sent, and its full result is posted in this chat right below your reply. Say it has started and which period it covers. Do not say how long it takes, do not promise to wait, and do not make up its results.',
       };
     } catch (err) {
       if (err instanceof TaskRefused) throw new ToolRefused(err.message);

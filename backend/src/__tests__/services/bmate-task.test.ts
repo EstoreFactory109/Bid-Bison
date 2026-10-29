@@ -605,6 +605,31 @@ describe('analysis quality', () => {
     expect(a.text).toMatch(/blocked by a negative/);
   });
 
+  // Found on a real chat (account 192): with account-wide counts the advice became "block
+  // 7,751 search terms". Only listed terms with 10+ clicks and no sale are suggested.
+  it('suggests blocking only search terms with enough clicks to judge', () => {
+    const terms = [
+      { term: 'yj soft top', spend: 45, sales: 0, clicks: 30 },
+      { term: 'rare one', spend: 2, sales: 0, clicks: 1 },
+      { term: 'two clicks', spend: 1.5, sales: 0, clicks: 2 },
+    ];
+    const a = buildAnalysis(baseInput({ wastedTerms: terms, wastedTermTotals: { rows: 7751, spend: 7563.7 } }));
+    const rec = a.recommendations.find((r) => /blocking/.test(r))!;
+    expect(rec).toMatch(/Consider blocking 1 of the listed search terms that took 10\+ clicks/);
+    expect(rec).toMatch(/"yj soft top" \(30 clicks/);
+    expect(rec).not.toMatch(/rare one|7751/);
+    expect(a.text).toMatch(/Search terms that spent with no sale: 7751/);
+    const none = buildAnalysis(baseInput({ wastedTerms: terms.slice(1) }));
+    expect(none.recommendations.some((r) => /blocking/.test(r))).toBe(false);
+  });
+
+  it('a start from a chat turn writes the task but leaves queueing to the chat', async () => {
+    const r = await bmateAnalysisTaskService.start({ conversationId: 1, adminId: 7, userId: 192, marketplaceId: 'ATVPDKIKX0DER', days: 30, deferQueue: true });
+    expect(r.status).toBe('planned');
+    expect(db.steps.filter((x) => x['task_id'] === r.task_id)).toHaveLength(7);
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
   it('without an account ACoS no converting term is suggested', () => {
     const a = buildAnalysis(baseInput({ campaigns: [{ name: 'A', spend: 100, sales: 0 }], campaignTotals: { spend: 100, sales: 0, campaigns: 1 }, convertingTerms: [term('red shoes', 'not_found')] }));
     expect(a.converting_terms!.suggest).toEqual([]);

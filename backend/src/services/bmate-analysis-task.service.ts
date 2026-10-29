@@ -190,7 +190,10 @@ export function buildAnalysis(i: AnalysisInput): Analysis {
     if (zero.length) out.recommendations.push(`Review ${zero.length} campaign(s) that spent ${m(zero.reduce((t, c) => t + c.spend, 0))} without a sale: ${zero.slice(0, 3).map((c) => `${c.name} (${m(c.spend)})`).join(', ')}.`);
     if (pause.length) out.recommendations.push(`Pause ${pause.length} keyword(s) that took ${PAUSE_MIN_CLICKS}+ clicks and no sale (${m(pauseSpend)} spent). A card is waiting for your Confirm.`);
     else if (out.pause_withheld) out.recommendations.push(`Some keywords took ${PAUSE_MIN_CLICKS}+ clicks with no sale, but no pause is suggested: ${out.pause_withheld}, so "no sale" may not be final.`);
-    if (wt.length) out.recommendations.push(`Block search terms that spent with no sale (${wtCount}, ${m(wtSpend)}), for example ${out.wasted_terms.top.slice(0, 3).map((t) => `"${t.term}" (${m(t.spend)})`).join(', ')}. Ask me to add them as negatives in their campaigns.`);
+    // Only terms with enough clicks to judge (the same 10+ clicks as pausing): a term with one or
+    // two clicks and no sale is normal, and "block all 7,000" was the advice on a real account.
+    const blockable = wt.filter((t) => n(t['clicks']) >= PAUSE_MIN_CLICKS);
+    if (blockable.length) out.recommendations.push(`Consider blocking ${blockable.length} of the listed search terms that took ${PAUSE_MIN_CLICKS}+ clicks with no sale (${m(blockable.reduce((t, x) => t + n(x['spend']), 0))}), for example ${blockable.slice(0, 3).map((t) => `"${String(t['term'])}" (${n(t['clicks'])} clicks, ${m(n(t['spend']))})`).join(', ')}. Ask me to add them as negatives in the campaigns they ran in.`);
     if (converting?.suggest.length) {
       out.recommendations.push(`Consider adding ${converting.suggest.length} converting search term(s) as keywords: no keyword with that text exists yet, each has ${SUGGEST_MIN_ORDERS}+ orders and an ACoS at or below the account's ${accountAcos}%: ${converting.suggest.slice(0, 3).map((t) => `"${t.term}" (${t.orders} orders, ${m(t.sales)} sales, ${m(t.spend)} spend, ${t.clicks} clicks${t.acos != null ? `, ACoS ${t.acos}%` : ''})`).join(', ')}. Ask me to add them; nothing is added without your Confirm.`);
     }
@@ -298,7 +301,7 @@ export const bmateAnalysisTaskService = {
    * Writes the task and its steps, then queues it. Returns at once with the task id; the
    * result arrives as a message in the chat and in GET /bmate/tasks/:id.
    */
-  async start(i: { conversationId: number; adminId: number; userId: number; marketplaceId: string; days?: unknown; start_date?: unknown; end_date?: unknown }): Promise<{ task_id: number; status: 'queued' | 'planned'; period: { from: string; to: string } }> {
+  async start(i: { conversationId: number; adminId: number; userId: number; marketplaceId: string; days?: unknown; start_date?: unknown; end_date?: unknown; deferQueue?: boolean }): Promise<{ task_id: number; status: 'queued' | 'planned'; period: { from: string; to: string } }> {
     let per: { from: string; to: string };
     try {
       per = periodOf({ days: i.days, start_date: i.start_date, end_date: i.end_date });
@@ -323,8 +326,10 @@ export const bmateAnalysisTaskService = {
         { kind: 'compute', tool: ANALYSIS_INTENT, args: { from: per.from, to: per.to } },
       ],
     });
-    const queued = await bmateTaskService.enqueue(taskId, i.userId);
-    logger.info(`bmate-task: analysis task=${taskId} ${per.from}..${per.to} admin=${i.adminId} user=${i.userId} queued=${queued}`);
+    // deferQueue: the chat queues it once its reply is stored (if that never happens, the
+    // stalled-task sweep queues the planned task).
+    const queued = i.deferQueue ? false : await bmateTaskService.enqueue(taskId, i.userId);
+    logger.info(`bmate-task: analysis task=${taskId} ${per.from}..${per.to} admin=${i.adminId} user=${i.userId} queued=${queued}${i.deferQueue ? ' (after the reply)' : ''}`);
     return { task_id: taskId, status: queued ? 'queued' : 'planned', period: per };
   },
 };

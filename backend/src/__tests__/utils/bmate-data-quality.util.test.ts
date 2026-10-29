@@ -56,6 +56,13 @@ describe('coverageOf', () => {
     expect(combineCoverage([lateOnly, hole])).toMatchObject({ missing_days: 1, gap_days: 1, data_through: '2026-10-27' });
   });
 
+  // Found on a real chat: orders coverage always said complete: false, because order days are
+  // not counted (a day with no orders is normal).
+  it('a source whose days are not counted is complete when its first and newest days cover the period', () => {
+    expect(coverageOf('orders', per, '2026-01-01', '2026-10-28', null, today, false)).toMatchObject({ complete: true, missing_days: null, gap_days: null });
+    expect(coverageOf('orders', per, '2026-01-01', '2026-10-25', null, today, false).complete).toBe(false);
+  });
+
   it('days that could not be counted are unknown, not complete', () => {
     expect(coverageOf('SP', per, '2026-01-01', '2026-10-28', null, today)).toMatchObject({ missing_days: null, complete: false });
   });
