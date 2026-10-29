@@ -108,6 +108,28 @@ export const bmateController = {
     }
   },
 
+  /** POST /bmate/tasks: starts the performance analysis in the background; answers at once. */
+  async startTask(req: Request, res: Response): Promise<void> {
+    try {
+      const b = req.body ?? {};
+      const marketplaceId = String(b.marketplace_id ?? '');
+      if (!marketplaceId) throw new BmateRefused('Pick a marketplace first.');
+      const data = await bmateService.startAnalysisTask(adminId(req), accountId(req), {
+        marketplace_id: marketplaceId, conversation_id: b.conversation_id ? Number(b.conversation_id) : null,
+        days: b.days, start_date: b.start_date, end_date: b.end_date,
+      });
+      res.status(202).json({ success: true, message: 'Started.', data });
+    } catch (err) { fail(res, err, 'startTask'); }
+  },
+
+  /** GET /bmate/tasks/:id: status, progress and summary (this account's tasks only). */
+  async task(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await bmateService.getTask(Number(req.params['id']), accountId(req));
+      res.json({ success: true, message: 'OK', data });
+    } catch (err) { fail(res, err, 'task'); }
+  },
+
   async decide(req: Request, res: Response): Promise<void> {
     try {
       const approve = req.path.endsWith('/confirm');

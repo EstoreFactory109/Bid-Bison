@@ -8,6 +8,7 @@ import { integrationCompleteEmailService } from './services/integration-complete
 import { getEnvPlans } from './lib/stripe-plans.js';
 import { startTenantPoolSweeper } from './lib/tenant-db.js';
 import { amsPollerService } from './services/ams-poller.service.js';
+import { startStaleActionSweeper } from './services/bmate.service.js';
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -29,6 +30,7 @@ import './workers/autopilot.worker.js';     // weekly AI planner; writes strateg
 import './workers/lifecycle-email.worker.js'; // lifecycle flow emails; all flows on unless LIFECYCLE_FLOWS says otherwise
 import './workers/ams-ingest.worker.js';      // Marketing Stream records → tenant hourly tables
 import './workers/sales-snapshot.worker.js';  // admin list Sales (30d) / Products, every 6h
+import './workers/bmate-task.worker.js';      // B Mate background tasks (durable, DB is the authority)
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.
@@ -86,6 +88,8 @@ mainDbMigrationService.syncSchema()
       startTenantPoolSweeper();
       // Marketing Stream SQS long-poll. No-op unless AMS_ENABLED=true.
       amsPollerService.start();
+      // B Mate changes left `running` by a crash become `uncertain` (never re-run).
+      startStaleActionSweeper();
       // Start scheduler after server is listening so DB is ready
       schedulerService.start().catch((err: Error) => {
         logger.error(`Scheduler failed to start: ${err.message}`);

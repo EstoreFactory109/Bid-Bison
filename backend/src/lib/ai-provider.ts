@@ -194,6 +194,8 @@ class AiProvider {
     toolCalls: Array<{ id: string; name: string; arguments: string }>;
     model: string;
     usage: { inputTokens: number; outputTokens: number };
+    /** Claude's stop reason. `max_tokens` means the reply (and any tool call in it) was cut off. */
+    stopReason: string | null;
   }> {
     const client = this.requireClient();
     const { system, messages: claudeMessages } = toClaudeMessages(messages);
@@ -228,6 +230,7 @@ class AiProvider {
         .map((b) => ({ id: b.id, name: b.name, arguments: JSON.stringify(b.input ?? {}) })),
       model: response.model,
       usage: usageOf(response.usage),
+      stopReason: response.stop_reason ?? null,
     };
   }
 

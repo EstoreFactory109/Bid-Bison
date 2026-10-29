@@ -73,3 +73,38 @@ describe('reading a change back from Amazon', async () => {
     expect(r.unread).toEqual(['3']);
   });
 });
+
+describe('reading a campaign change back', async () => {
+  const { compareWithAmazon, expectedAfter, outcomeLine } = await import('../../services/bmate-tools.service.js');
+  const { budgetOf } = await import('../../services/bmate-live.service.js');
+
+  it('expects each changed field of each accepted campaign', () => {
+    const args = { campaigns: [{ campaign_id: 'c1', budget: 20, state: 'PAUSED' }, { campaign_id: 'c2', budget: 5 }] };
+    const result = { actions: [{ entity_id: 'c2', status: 'failed', error: 'refused' }] };
+    expect(expectedAfter('change_campaign', args, result)).toEqual([{ id: 'c1', budget: 20 }, { id: 'c1', state: 'PAUSED' }]);
+  });
+
+  it('a matching budget is verified, a different one is reported, a missing one is unread (not wrong)', () => {
+    const live = new Map([
+      ['c1', { state: 'ENABLED', budget: 20 }],
+      ['c2', { state: 'ENABLED', budget: 10 }],
+      ['c3', { state: 'ENABLED', budget: null }],
+    ]);
+    const r = compareWithAmazon([{ id: 'c1', budget: 20 }, { id: 'c2', budget: 15 }, { id: 'c3', budget: 9 }, { id: 'c1', state: 'ENABLED' }], live);
+    expect(r.matched).toEqual(['c1', 'c1']);
+    expect(r.differ).toEqual([{ id: 'c2', want: '15.00', got: '10.00' }]);
+    expect(r.unread).toEqual(['c3']);
+  });
+
+  it('reads the budget in both of Amazon\'s shapes', () => {
+    expect(budgetOf(12.5)).toBe(12.5);
+    expect(budgetOf({ budget: 30, budgetType: 'DAILY' })).toBe(30);
+    expect(budgetOf(undefined)).toBeNull();
+  });
+
+  it('an item Amazon gave no clear answer for is "uncertain", never "done" or "refused"', () => {
+    const o = outcomeLine({ affected_count: 1, failed_count: 1, actions: [{ status: 'success' }, { status: 'failed', error: 'Outcome unknown, check on Amazon before trying again: Amazon Ads API 502: x' }] });
+    expect(o).toMatchObject({ ok: false, uncertain: true });
+    expect(o.text).toMatch(/may or may not have been made \(1 other\(s\) accepted\)/);
+  });
+});

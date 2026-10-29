@@ -3,7 +3,7 @@ import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import {
-  AmazonAdvertisingClient, type KeywordEntity, type ProductTargetEntity,
+  AmazonAdvertisingClient, type KeywordEntity, type ListingStatus, type ProductTargetEntity,
 } from '../lib/amazon-advertising.client.js';
 import { keywordEntityRepository } from '../repositories/keyword-entity.repository.js';
 import { productTargetEntityRepository } from '../repositories/product-target-entity.repository.js';
@@ -110,7 +110,10 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   logger.info(`bid-sync: fetching SP keyword bids userId=${userId} marketplace=${marketplaceId}`);
   const spEntities: KeywordEntity[] = [];
   let spListed = true;
-  const spKeywords = await client.listAllSpKeywords(spEntities).catch((err: Error) => {
+  // A listing cut short (page cap, repeated token) still updates bids, but never replaces
+  // the mirror: that would delete keywords that still exist.
+  const spStatus: ListingStatus = { complete: false };
+  const spKeywords = await client.listAllSpKeywords(spEntities, spStatus).catch((err: Error) => {
     spListed = false;
     logger.warn(`bid-sync: SP keyword fetch failed userId=${userId}: ${err.message}`);
     return [] as { keywordId: string; bid: number }[];
@@ -121,13 +124,14 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, spKeywords, marketplaceId, 'sp_targeting_report');
     logger.info(`bid-sync: SP updated ${updated} rows userId=${userId}`);
   }
-  if (spListed) await mirrorEntities('SPONSORED_PRODUCTS', spEntities);
+  if (spListed && spStatus.complete) await mirrorEntities('SPONSORED_PRODUCTS', spEntities);
 
   // ── SB keywords ────────────────────────────────────────────────────────────
   logger.info(`bid-sync: fetching SB keyword bids userId=${userId} marketplace=${marketplaceId}`);
   const sbEntities: KeywordEntity[] = [];
   let sbListed = true;
-  const sbKeywords = await client.listAllSbKeywords(sbEntities).catch((err: Error) => {
+  const sbStatus: ListingStatus = { complete: false };
+  const sbKeywords = await client.listAllSbKeywords(sbEntities, sbStatus).catch((err: Error) => {
     sbListed = false;
     logger.warn(`bid-sync: SB keyword fetch failed userId=${userId}: ${err.message}`);
     return [] as { keywordId: string; bid: number }[];
@@ -138,7 +142,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     const updated = await applyBidUpdates(pool, sbKeywords, marketplaceId, 'sb_targeting_report');
     logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
   }
-  if (sbListed) await mirrorEntities('SPONSORED_BRANDS', sbEntities);
+  if (sbListed && sbStatus.complete) await mirrorEntities('SPONSORED_BRANDS', sbEntities);
 
   // ── SP targeting clauses (entity mirror only) ─────────────────────────────────
   // Mirrored into advertising_product_targeting so "is this ASIN already a product target?"

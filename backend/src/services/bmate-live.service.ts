@@ -236,3 +236,38 @@ export async function liveTargetsByIds(dbName: string, marketplaceId: string, it
   }
   return out;
 }
+
+/** A campaign's on/off state and daily budget as Amazon has them now. */
+export interface LiveCampaign { id: string; state: string; budget: number | null }
+
+/** Amazon puts the budget as a number (SB v4, SD) or as `{ budget, budgetType }` (SP v3). Pure, for the tests. */
+export function budgetOf(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (v && typeof v === 'object') return num((v as Record<string, unknown>)['budget']);
+  return null;
+}
+
+/**
+ * Campaigns read back from Amazon by id, for checking a budget or on/off change. Best-effort:
+ * an id that could not be read is left out (and then reported as "could not be read").
+ */
+export async function liveCampaignsByIds(dbName: string, marketplaceId: string, items: Array<{ id: string; adType: LiveAdType }>): Promise<Map<string, LiveCampaign>> {
+  const out = new Map<string, LiveCampaign>();
+  const c = new AmazonAdvertisingClient(dbName, marketplaceId);
+  const keep = (r: Record<string, unknown>): void => {
+    const id = str(r['campaignId']);
+    if (id) out.set(id, { id, state: str(r['state']).toUpperCase(), budget: budgetOf(r['budget']) });
+  };
+  for (const t of ['SP', 'SB', 'SD'] as const) {
+    const ids = [...new Set(items.filter((i) => i.adType === t).map((i) => i.id))];
+    if (!ids.length) continue;
+    try {
+      if (t === 'SP') (await pagedPost(c, '/sp/campaigns/list', { campaignIdFilter: { include: ids } }, 'application/vnd.spCampaign.v3+json', 'campaigns')).forEach(keep);
+      else if (t === 'SB') (await pagedPost(c, '/sb/v4/campaigns/list', { campaignIdFilter: { include: ids } }, 'application/vnd.sbcampaignresource.v4+json', 'campaigns')).forEach(keep);
+      else for (const id of ids) { const r = await c.get<Record<string, unknown>>(`/sd/campaigns/${id}`).catch(() => null); if (r) keep(r); }
+    } catch (err) {
+      logger.warn(`bmate-live: ${t} campaign read failed db=${dbName}: ${(err as Error).message}`);
+    }
+  }
+  return out;
+}
